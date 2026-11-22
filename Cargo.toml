@@ -1,0 +1,37 @@
+[package]
+name = "cdr3po"
+version = "0.1.0"
+edition = "2021"
+description = "Native and WebAssembly V(D)J annotation engine aligned with the TRUST4 standalone path."
+license = "MIT"
+repository = "https://github.com/obenno/cdr3po"
+default-run = "cdr3po"
+exclude = [
+    "AGENTS.md",
+    "DEVELOPMENT.md",
+    "PRODUCT.md",
+    "docs/agents/**",
+    "pixi.lock",
+    "pixi.toml",
+    "tests/wasm_parity.mjs",
+]
+
+[lib]
+name = "cdr3po"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "cdr3po"
+path = "src/main.rs"
+
+[[bin]]
+name = "compare-trust4"
+path = "src/bin/compare-trust4.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+serde_json = "1"

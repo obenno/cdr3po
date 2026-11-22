@@ -1,0 +1,377 @@
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::trust4::port::{
+    annotate_trust4_port_sequence, build_trust4_port_context, Trust4PortContext,
+};
+use crate::{
+    normalize_dna, parse_combined_fasta_segments_with_annotations, AnnotationOptions,
+    GermlineDatabase,
+};
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum AnnotationEngine {
+    #[serde(rename = "trust4-port")]
+    Trust4Port,
+}
+
+impl AnnotationEngine {
+    pub const TRUST4_PORT_NAME: &'static str = "trust4-port";
+
+    pub fn parse(value: &str) -> Result<Self, AnnotationResultError> {
+        match value {
+            Self::TRUST4_PORT_NAME => Ok(Self::Trust4Port),
+            _ => Err(AnnotationResultError::new(
+                AnnotationResultErrorCode::EngineMismatch,
+                format!(
+                    "unknown engine {value}; expected {}",
+                    Self::TRUST4_PORT_NAME
+                ),
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Trust4Port => Self::TRUST4_PORT_NAME,
+        }
+    }
+}
+
+impl fmt::Display for AnnotationEngine {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct GeneCall {
+    pub id: String,
+    pub query_start: usize,
+    pub query_end: usize,
+    pub reference_start: usize,
+    pub reference_end: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Junction {
+    pub sequence: String,
+    pub amino_acids: String,
+    pub productive: Option<bool>,
+    pub query_start: Option<usize>,
+    pub query_end: Option<usize>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AirrFields {
+    pub sequence: String,
+    pub v_cigar: String,
+    pub d_cigar: String,
+    pub j_cigar: String,
+    pub c_cigar: String,
+    pub sequence_alignment: String,
+    pub germline_alignment: String,
+    pub cdr1: String,
+    pub cdr2: String,
+    pub v_identity: String,
+    pub j_identity: String,
+    pub complete_vdj: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AnnotationResult {
+    pub engine: AnnotationEngine,
+    pub query_length: usize,
+    pub rev_comp: String,
+    pub v_call: Option<GeneCall>,
+    pub d_call: Option<GeneCall>,
+    pub j_call: Option<GeneCall>,
+    pub c_call: Option<GeneCall>,
+    pub junction: Option<Junction>,
+    pub airr: AirrFields,
+    pub warnings: Vec<String>,
+}
+
+impl AnnotationResult {
+    pub fn validate_for_query(
+        &self,
+        query: &str,
+        engine: AnnotationEngine,
+    ) -> Result<(), AnnotationResultError> {
+        let normalized_query = normalize_dna(query);
+
+        if self.engine != engine {
+            return Err(AnnotationResultError::new(
+                AnnotationResultErrorCode::EngineMismatch,
+                format!(
+                    "annotation engine mismatch: expected {engine}, received {}",
+                    self.engine
+                ),
+            ));
+        }
+        if self.query_length != normalized_query.len() {
+            return Err(AnnotationResultError::new(
+                AnnotationResultErrorCode::QueryLengthMismatch,
+                format!(
+                    "annotation query length mismatch: expected {}, received {}",
+                    normalized_query.len(),
+                    self.query_length
+                ),
+            ));
+        }
+        if self.airr.sequence != normalized_query {
+            return Err(AnnotationResultError::new(
+                AnnotationResultErrorCode::AirrSequenceMismatch,
+                "annotation AIRR sequence mismatch",
+            ));
+        }
+        if !matches!(self.rev_comp.as_str(), "T" | "F" | "") {
+            return Err(AnnotationResultError::new(
+                AnnotationResultErrorCode::MalformedResult,
+                "annotation revComp must be T, F, or empty",
+            ));
+        }
+        if !matches!(self.airr.complete_vdj.as_str(), "T" | "F" | "") {
+            return Err(AnnotationResultError::new(
+                AnnotationResultErrorCode::MalformedResult,
+                "annotation AIRR completeVdj must be T, F, or empty",
+            ));
+        }
+
+        for (field, call) in [
+            ("vCall", self.v_call.as_ref()),
+            ("dCall", self.d_call.as_ref()),
+            ("jCall", self.j_call.as_ref()),
+            ("cCall", self.c_call.as_ref()),
+        ] {
+            if let Some(call) = call {
+                validate_gene_call(field, call, self.query_length)?;
+            }
+        }
+        if let Some(junction) = &self.junction {
+            validate_junction(junction, self.query_length)?;
+        }
+
+        Ok(())
+    }
+
+    pub fn to_json(&self) -> Result<String, AnnotationResultError> {
+        serde_json::to_string_pretty(self)
+            .map(|json| format!("{json}\n"))
+            .map_err(|error| {
+                AnnotationResultError::new(
+                    AnnotationResultErrorCode::MalformedJson,
+                    format!("failed to serialize annotation result: {error}"),
+                )
+            })
+    }
+
+    pub fn from_json_for_query(
+        json: &str,
+        query: &str,
+        engine: AnnotationEngine,
+    ) -> Result<Self, AnnotationResultError> {
+        let value: serde_json::Value = serde_json::from_str(json).map_err(|error| {
+            AnnotationResultError::new(
+                AnnotationResultErrorCode::MalformedJson,
+                format!("annotation result JSON is malformed: {error}"),
+            )
+        })?;
+        validate_json_envelope(&value, engine)?;
+        let result: Self = serde_json::from_value(value).map_err(|error| {
+            AnnotationResultError::new(
+                AnnotationResultErrorCode::MalformedJson,
+                format!("annotation result JSON is malformed: {error}"),
+            )
+        })?;
+        result.validate_for_query(query, engine)?;
+        Ok(result)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AnnotationResultErrorCode {
+    MalformedJson,
+    MalformedResult,
+    EngineMismatch,
+    QueryLengthMismatch,
+    AirrSequenceMismatch,
+    GeneCallCoordinates,
+    JunctionCoordinates,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnnotationResultError {
+    code: AnnotationResultErrorCode,
+    message: String,
+}
+
+impl AnnotationResultError {
+    fn new(code: AnnotationResultErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn code(&self) -> AnnotationResultErrorCode {
+        self.code
+    }
+}
+
+impl fmt::Display for AnnotationResultError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for AnnotationResultError {}
+
+fn validate_json_envelope(
+    value: &serde_json::Value,
+    expected_engine: AnnotationEngine,
+) -> Result<(), AnnotationResultError> {
+    const RESULT_KEYS: [&str; 10] = [
+        "airr",
+        "cCall",
+        "dCall",
+        "engine",
+        "jCall",
+        "junction",
+        "queryLength",
+        "revComp",
+        "vCall",
+        "warnings",
+    ];
+    let object = value.as_object().ok_or_else(|| {
+        AnnotationResultError::new(
+            AnnotationResultErrorCode::MalformedJson,
+            "annotation result JSON must be an object",
+        )
+    })?;
+    let mut actual_keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    actual_keys.sort_unstable();
+    let mut expected_keys = RESULT_KEYS.to_vec();
+    expected_keys.sort_unstable();
+    if actual_keys != expected_keys {
+        return Err(AnnotationResultError::new(
+            AnnotationResultErrorCode::MalformedJson,
+            "annotation result JSON must contain the exact supported fields",
+        ));
+    }
+
+    let engine = object
+        .get("engine")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| {
+            AnnotationResultError::new(
+                AnnotationResultErrorCode::MalformedJson,
+                "annotation result engine is malformed",
+            )
+        })?;
+    if engine != expected_engine.as_str() {
+        return Err(AnnotationResultError::new(
+            AnnotationResultErrorCode::EngineMismatch,
+            format!("annotation engine mismatch: expected {expected_engine}, received {engine}"),
+        ));
+    }
+
+    if let Some(junction) = object.get("junction").filter(|value| !value.is_null()) {
+        const JUNCTION_KEYS: [&str; 5] = [
+            "aminoAcids",
+            "productive",
+            "queryEnd",
+            "queryStart",
+            "sequence",
+        ];
+        let junction = junction.as_object().ok_or_else(|| {
+            AnnotationResultError::new(
+                AnnotationResultErrorCode::MalformedJson,
+                "annotation result junction is malformed",
+            )
+        })?;
+        let mut actual_keys: Vec<&str> = junction.keys().map(String::as_str).collect();
+        actual_keys.sort_unstable();
+        if actual_keys != JUNCTION_KEYS {
+            return Err(AnnotationResultError::new(
+                AnnotationResultErrorCode::MalformedJson,
+                "annotation result junction must contain the exact supported fields",
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+#[derive(Debug)]
+pub struct Annotator {
+    context: Trust4PortContext,
+}
+
+impl Annotator {
+    pub fn from_combined_fasta(reference_fasta: &str) -> Result<Self, String> {
+        let (segments, reference_annotations) =
+            parse_combined_fasta_segments_with_annotations(reference_fasta)?;
+        let database = GermlineDatabase::new_with_reference_annotations(
+            segments,
+            reference_annotations.clone(),
+        )?;
+        let context = build_trust4_port_context(
+            &database,
+            &reference_annotations,
+            &AnnotationOptions::default(),
+        );
+
+        Ok(Self { context })
+    }
+
+    pub fn annotate(&self, query: &str) -> Result<AnnotationResult, String> {
+        let annotation = annotate_trust4_port_sequence(query, &self.context);
+        let result =
+            crate::json_contract::trust4_port_annotation_to_result(&annotation, &self.context)?;
+        result
+            .validate_for_query(query, AnnotationEngine::Trust4Port)
+            .map_err(|error| error.to_string())?;
+
+        Ok(result)
+    }
+}
+
+fn validate_gene_call(
+    field: &str,
+    call: &GeneCall,
+    query_length: usize,
+) -> Result<(), AnnotationResultError> {
+    if call.id.is_empty()
+        || call.query_start < 1
+        || call.query_start > call.query_end
+        || call.query_end > query_length
+        || call.reference_start < 1
+        || call.reference_start > call.reference_end
+    {
+        return Err(AnnotationResultError::new(
+            AnnotationResultErrorCode::GeneCallCoordinates,
+            format!("annotation {field} coordinates are malformed"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_junction(
+    junction: &Junction,
+    query_length: usize,
+) -> Result<(), AnnotationResultError> {
+    match (junction.query_start, junction.query_end) {
+        (None, None) => Ok(()),
+        (Some(start), Some(end)) if start >= 1 && start <= end && end <= query_length => Ok(()),
+        _ => Err(AnnotationResultError::new(
+            AnnotationResultErrorCode::JunctionCoordinates,
+            "annotation junction coordinates are malformed",
+        )),
+    }
+}

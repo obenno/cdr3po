@@ -13,6 +13,10 @@ cdr3po is a product-neutral Rust reimplementation of the TRUST4 standalone V(D)J
 
 The npm registry artifact is the distribution unit for JavaScript and Bun consumers; a separate Bun-specific engine or registry release is not required unless a future compatibility decision proves otherwise.
 
+### Delivery Status — November 22, 2026
+
+The typed Rust library, native CLI, checked result contract, TRUST4 comparator, and low-level WebAssembly C ABI are implemented. The typed asynchronous JavaScript interface, packed ESM/npm artifact, npm and Bun clean-install verification, and runnable browser example remain release work. The supported-target list above is the product contract, not a claim that every distribution adapter is already published.
+
 ## Distribution Contract
 
 - Native and WASM adapters invoke one shared Rust annotation implementation.

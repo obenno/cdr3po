@@ -1,0 +1,22 @@
+[workspace]
+name = "cdr3po"
+version = "0.1.0"
+description = "Native and WebAssembly V(D)J annotation engine aligned with the TRUST4 standalone path."
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+nodejs = "24.*"
+rust = "1.98.*"
+rust-std-wasm32-unknown-unknown = "1.98.*"
+
+[tasks]
+fmt = "cargo fmt --check"
+check = "cargo check --all-targets --locked"
+test = "cargo test --all-targets --locked"
+build = "cargo build --release --locked"
+wasm-build = "cargo build --lib --target wasm32-unknown-unknown --release --locked"
+wasm-parity = { cmd = "node tests/wasm_parity.mjs", depends-on = ["build", "wasm-build"] }
+validate = { depends-on = ["fmt", "check", "test", "build", "wasm-build", "wasm-parity"] }
+annotate = "cargo run --locked --bin cdr3po --"
+compare-trust4 = "cargo run --locked --bin compare-trust4 --"

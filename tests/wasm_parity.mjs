@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const nativeExecutable = resolve(root, 'target/release/cdr3po');
+const wasmPath = resolve(root, 'target/wasm32-unknown-unknown/release/cdr3po.wasm');
+const referencePath = resolve(root, 'tests/fixtures/trust4_port_toy.fa');
+const query =
+  'ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG';
+
+const native = await runNative();
+const wasm = await runWasm();
+
+assert.deepEqual(wasm, native, 'native and WASM must emit the same complete result');
+assert.equal(digest(wasm), digest(native), 'native and WASM result digests must match');
+assert.equal(
+  digest(native),
+  '4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1',
+  'the checked fixture digest must remain stable',
+);
+
+const mutant = structuredClone(wasm);
+mutant.queryLength += 1;
+assert.notEqual(digest(mutant), digest(native), 'a deliberate one-field mutant must fail parity');
+
+console.log(`native/WASM parity passed: ${digest(native)}`);
+
+async function runNative() {
+  const { stdout } = await execFileAsync(nativeExecutable, [query, referencePath], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+    maxBuffer: 64 * 1024,
+  });
+  return JSON.parse(stdout);
+}
+
+async function runWasm() {
+  const bytes = await readFile(wasmPath);
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  const exports = instance.exports;
+
+  for (const name of [
+    'memory',
+    'cdr3po_alloc',
+    'cdr3po_dealloc',
+    'cdr3po_annotate_json',
+    'cdr3po_free_string',
+  ]) {
+    assert.ok(name in exports, `WASM export ${name} is required`);
+  }
+
+  const queryPointer = writeCString(exports, query);
+  const reference = await readFile(referencePath, 'utf8');
+  const referencePointer = writeCString(exports, reference);
+  const enginePointer = writeCString(exports, 'trust4-port');
+
+  try {
+    const resultPointer = exports.cdr3po_annotate_json(
+      queryPointer.pointer,
+      referencePointer.pointer,
+      enginePointer.pointer,
+    );
+    assert.notEqual(resultPointer, 0, 'WASM annotation must return a result pointer');
+    try {
+      return JSON.parse(readCString(exports.memory, resultPointer));
+    } finally {
+      exports.cdr3po_free_string(resultPointer);
+    }
+  } finally {
+    for (const allocation of [queryPointer, referencePointer, enginePointer]) {
+      exports.cdr3po_dealloc(allocation.pointer, allocation.length);
+    }
+  }
+}
+
+function writeCString(exports, value) {
+  const bytes = new TextEncoder().encode(`${value}\0`);
+  const pointer = exports.cdr3po_alloc(bytes.length);
+  assert.notEqual(pointer, 0, 'WASM allocation must succeed');
+  new Uint8Array(exports.memory.buffer, pointer, bytes.length).set(bytes);
+  return { pointer, length: bytes.length };
+}
+
+function readCString(memory, pointer) {
+  const bytes = new Uint8Array(memory.buffer);
+  let end = pointer;
+  while (end < bytes.length && bytes[end] !== 0) end += 1;
+  assert.ok(end < bytes.length, 'WASM result must be NUL-terminated');
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(pointer, end));
+}
+
+function canonicalJson(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  return `{${Object.keys(value)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+    .join(',')}}`;
+}
+
+function digest(value) {
+  return createHash('sha256').update(canonicalJson(value), 'utf8').digest('hex');
+}
