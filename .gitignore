@@ -3,6 +3,7 @@
 /pkg/
 /node_modules/
 /coverage/
+/.pixi
 *.log
 *.wasm
 *.tgz
@@ -15,3 +16,8 @@
 /data/
 /references/private/
 /tests/fixtures/private/
+
+# AOCI agent host integration (machine-bound; do not commit)
+opencode.json
+opencode.json.backup.*
+/AGENTS.md.backup.*
