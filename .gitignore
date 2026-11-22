@@ -1,0 +1,17 @@
+/target/
+/dist/
+/pkg/
+/node_modules/
+/coverage/
+*.log
+*.wasm
+*.tgz
+.env
+.env.*
+!.env.example
+
+# Local planning and controlled biological inputs
+/.scratch/
+/data/
+/references/private/
+/tests/fixtures/private/
