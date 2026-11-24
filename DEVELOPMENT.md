@@ -69,3 +69,63 @@
 
 - The `/data` cache and environment relocation was host-local recovery for storage and slow-transfer constraints, not a repository requirement. `.pixi` remains ignored local state.
 - Formal AOCI cognition and governance assets are tracked; machine-local runtime ledgers, generated host configuration, and agent backup files remain ignored.
+
+## November 24, 2026: First-Release Architecture and Publication Gate Approved
+
+### Scope
+
+- Approved the consolidated `1.0.0` architecture for native Rust, CLI, direct WASM, and worker WASM over one Rust annotation core.
+- Closed the technical reference-provenance frontier for the exact TRUST4 human and mouse inputs and selected deferred public publication as the rights path.
+- Recorded the compatibility boundary, package interface, reference identities, qualification rules, mixed-license handling, and release stop in `PRODUCT.md`, `GLOSSARY.md`, and ADRs 0003–0004.
+
+### Key Decisions
+
+- `1.0.0` qualifies only natural forward/original-orientation human and mouse BCR queries for IGH, IGK, and IGL. TCR, other organisms, reverse-oriented queries, synthetic/reference-derived qualification quota rows, and custom references remain unqualified.
+- The compatibility baseline is TRUST4 `v1.1.10` commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c` with immutable `human-bcr@1` and `mouse-bcr@1` packs identified by exact raw bytes.
+- The current implementation remains source-aligned to TRUST4 `v1.1.9`; first release qualification is blocked until relevant `v1.1.10` paths are ported or reviewed evidence proves them behaviorally irrelevant.
+- `qualification-natural-v1` contains 300 DOI-traceable natural queries, 50 per human/mouse IGH, IGK, and IGL stratum. All 20 declared AIRR fields must match without waivers on the Rust library, CLI, direct WASM, and worker WASM surfaces.
+- JavaScript consumers receive one ESM-only `@obenno/cdr3po` package. Its root is side-effect-free; direct annotation is synchronous after asynchronous initialization; worker annotation is asynchronous FIFO with bounded pending work; Rust owns reference decompression, integrity checks, parsing, profile checks, and annotation.
+- The exact package tarball is the release unit: build once with `npm pack`, qualify and stage those bytes, and never rebuild during promotion. Any package, source, toolchain, reference, corpus, or generated-output change invalidates qualification.
+
+### Reference Rights and Release Rule
+
+- Exact bundled TRUST4 reference parity is non-negotiable for the approved first-release design.
+- Internal implementation, package assembly, and qualification may proceed with the exact sidecars.
+- Public npm publication remains blocked until written clarification from IMGT/CNRS and, where needed, TRUST4 confirms redistribution of the exact historical transformed files through a public package available to private and commercial users.
+- Technical provenance, current license text, oracle parity, internal qualification, or informal risk acceptance does not clear this gate.
+- If clarification requires changing any reference, notice, manifest, or package byte, create a new candidate and rerun full qualification.
+- Switching to caller-supplied references or independently rebuilt current-source packs requires a new product decision and cannot preserve the exact TRUST4-reference parity claim without fresh qualification.
+
+### Licensing and Safety Rules
+
+- Mixed software/data distribution uses `SEE LICENSE IN LICENSES.md`, an MIT `LICENSE`, and component-specific `NOTICE` and `LICENSES.md` records; TRUST4's MIT software license must not be represented as licensing biological data.
+- Qualification corpora, oracle outputs, full source downloads, and rights-research captures remain outside the npm artifact.
+- All public surfaces must state research-only use and that cdr3po is not validated for clinical diagnosis or treatment.
+
+### Validation and Current State
+
+- Record-level archive comparisons, exact reference hashes, human coordinate-source equivalence, OAS corpus provenance, and two deterministic exploratory 300-query oracle runs informed the approved design. They remain design evidence rather than formal release qualification until reproduced by committed, locked tooling.
+- This change records architecture and governance only. It does not implement package adapters or qualification tooling, add biological data, contact rightsholders, publish an artifact, commit, push, or open a pull request.
+
+## November 24, 2026: Reference Publication Gate Tightened
+
+### Scope
+
+- Incorporated the independent rerun of the reference-rights audit without changing the exact-sidecar architecture or deferred-publication decision.
+- Added `docs/reference-publication-gate.md` as the canonical minimum acceptance checklist and controlled-handling matrix.
+- Corrected supporting audit/design evidence to use the authoritative archive comparison and separate C-record provenance rather than the superseded lineage index.
+
+### Release Controls
+
+- "Internal" now means local, self-hosted, or organization-controlled handling whose access, provider terms, logs, artifacts, retention, and backups cannot expose the exact sidecars beyond authorized personnel.
+- Public and private npm, `npm stage publish`, public Git or release assets, third-party CI artifacts, registries, mirrors, CDNs, hosted previews, static hosting, shared object storage, and unapproved file-transfer channels are blocked while the gate is open.
+- Written clarification must identify an authorized responder, exact raw hashes, historical and transformed scope, npm's platform role, public/private/commercial recipients, downstream redistribution, the live GENE-DB conflict, and required notices.
+- Clarification is necessary but cannot authorize components outside the responder's authority. Human coordinate-derived records and all 51 separately sourced mouse C records require express coverage or independent component rights closure.
+- Final approval binds the evidence and component map to the exact tarball and notices. Any clarification-driven packed-byte change invalidates the candidate and requires full requalification.
+
+### Evidence Corrections
+
+- The authoritative mouse comparison is 1,095 exact TRUST4 V/D/J tuples, zero TRUST4-only V/D/J tuples, 48 archive extras, and 51 separate C records.
+- Human C provenance is 31 of 33 exact same-commit tuples plus two strong trim/prefix inferences, not 33 unqualified exact matches.
+- `imgt-lineage-index.json` is retained only as superseded historical evidence because its generator used overbroad sequence normalization and an incorrect mouse C classifier; release findings use `comparison-summary.json`, `compare_trust_archives.py`, and `constant-provenance-summary.json`.
+- TRUST4's current MIT license remains software evidence, not a data sublicense; the release record must preserve its no-root-license, GPLv3, and later MIT chronology where relevant.
