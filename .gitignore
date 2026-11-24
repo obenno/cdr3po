@@ -16,6 +16,14 @@
 /data/
 /references/private/
 /tests/fixtures/private/
+/qualification/corpus/controlled-inputs/
+/qualification/corpus/controlled-output/
+/qualification/corpus/controlled-workspaces/
+/qualification/corpus/**/*.csv
+/qualification/corpus/**/*.csv.gz
+/qualification/corpus/**/*.fa
+/qualification/corpus/**/manifest.json
+!/qualification/corpus/sources.json
 
 # AOCI agent host integration (machine-bound; do not commit)
 opencode.json

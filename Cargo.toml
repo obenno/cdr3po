@@ -14,6 +14,13 @@ exclude = [
     "docs/adapted-baseline-review.md",
     "pixi.lock",
     "pixi.toml",
+    "qualification/corpus/controlled-inputs/**",
+    "qualification/corpus/controlled-output/**",
+    "qualification/corpus/controlled-workspaces/**",
+    "qualification/corpus/**/*.csv",
+    "qualification/corpus/**/*.csv.gz",
+    "qualification/corpus/**/*.fa",
+    "qualification/corpus/**/manifest.json",
     "tests/wasm_parity.mjs",
 ]
 

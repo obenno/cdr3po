@@ -175,4 +175,101 @@
 - All 112 Rust tests passed: 92 library tests, 9 annotation-contract tests, 5 CLI tests, and 6 native C/WASM ABI tests; the two binary unit-test targets contain no tests.
 - Native and WASM release builds passed. The WASM build emitted 80 inherited dead-code warnings from the native-only historical prototype surface; strict Clippy and warning cleanup remain outside this parity-sensitive change.
 - Exact native/WASM result parity, canonical whitespace equivalence, normalized-empty-query rejection, and the deliberate one-field mutant gate passed with digest `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
-- Reconfirmed the local integration source `integration/spec-1-cdr3po-1.0` at `ce8b55a6b1294a6a8aac0b54b9e29f055ca47fe1`, already an ancestor of this ticket branch. The GitHub remote currently advertises no branch refs, so there was no newer remote integration ref to merge.
+- The initial review validation was against integration commit `ce8b55a6b1294a6a8aac0b54b9e29f055ca47fe1`. Before completion, the latest integration tip `759437809bb4204042975bc1baf9df7e60b2e47b` (including ticket #11) was merged into this branch; the combined tree was then revalidated through the updated locked Pixi gate.
+
+## November 25, 2026: `qualification-natural-v1` Replay Contract
+
+### Scope
+
+- Replaced the exploratory scratch selector with committed deterministic replay
+  tooling in `qualification/corpus/replay.mjs` and pinned source/output contracts
+  in `qualification/corpus/sources.json` and `identity.json`.
+- Kept all complete OAS downloads, selected natural sequence rows, donor values,
+  row-level generated manifests, and oracle artifacts outside Git and npm.
+- Added repository-safe synthetic analogue tests at the replay CLI seam and
+  documented controlled acquisition/placement without automating downloads or
+  external redistribution.
+
+### Provenance and Selection Decisions
+
+- Human rows bind to Mor et al. 2021, DOI
+  `10.1371/journal.ppat.1009165`, BioProject `PRJNA670581`, and 15 exact
+  OAS paired files/runs `SRR12875348`–`SRR12875362`.
+- Mouse rows bind to Alsoussi et al. 2020, DOI
+  `10.4049/jimmunol.2000583`, BioProject `PRJNA624801`, and exact OAS paired
+  file/run `SRR11528762_paired.csv.gz` / `SRR11528762`.
+- OAS attribution and CC BY 4.0 notice travel with the corpus contract. The
+  modification notice records filtering, uppercase/whitespace normalization,
+  sequence-digest deduplication, the human donor cap, and deterministic order.
+- Eligible rows must be natural OAS BCR observations, have a nonempty normalized
+  `A/C/G/T/N` sequence, match heavy `H` or light `K`/`L`, and have
+  `productive=T`, `stop_codon=F`, `vj_in_frame=T`, and `rev_comp=F`.
+- Selection globally deduplicates by normalized-sequence SHA-256, sorts by
+  ASCII digest then source filename, one-based source data row, side, and source
+  ID, applies a cap of five human rows per donor per locus stratum, and takes
+  exactly 50 rows in each human/mouse IGH/IGK/IGL stratum.
+- Stable IDs are assigned in fixed stratum order as
+  `natural-v1-<organism>-<locus>-NNN`. The controlled manifest retains source
+  file, source row/ID, sequence digest, organism, locus, study, DOI, BioProject,
+  OAS attribution, filter evidence, exact source identities, and selection
+  implementation identity. Donor values and unrelated OAS metadata are omitted.
+
+### Canonical Identity and Release Status
+
+- The frozen corpus is 300 globally unique rows, exactly 50 per each of six
+  strata. The canonical FASTA SHA-256 identities are:
+  `human-igh` `2bee3e236d1a01f66b55b644a94c5da4ef37b4699896d34b17ae18973ddf56d1`,
+  `human-igk` `ece148f4cdb882143311d9ffe0c1f2695ddb256f98457cb7db83f0742a4bad82`,
+  `human-igl` `37f164ae9d3d50ba9100719dba692d42419b5f3f5dfbeeb9edff8e103058898d`,
+  `mouse-igh` `95b5811017138235ccf64cc116bd2eed573fdb026a7fca538b1fe29c4c1e00d7`,
+  `mouse-igk` `42295de0e6c113cd50a271b66065c018748d5b1f91683dc29f7d951a6ef027f1`,
+  and `mouse-igl` `3687165fbdfe59aa6f3129be001dd61e9b47eb850c9b8f86ae5f41587252b614`.
+- The canonical sanitized row-level manifest is 412,264 bytes with SHA-256
+  `43df2e16b59ca389c438fee5b122b200dfb5565194efd339b060a982adcaf5a3`.
+  It is retained only in controlled storage; `identity.json` tracks its digest,
+  count, strata, source-contract identity, implementation identity, and release
+  status without exposing rows.
+- Ordinary replay must verify `identity.json`; `--review-new-identity` is an
+  explicit review-only bypass for approved identity changes and is not a
+  qualification pass. Outputs are assembled in a sibling staging directory and
+  published atomically only after frozen-identity verification succeeds, so a
+  rejected replay leaves no partial output directory.
+- The selected corpus remains
+  `CONTROLLED_ONLY_PENDING_CORPUS_RELEASE_REVIEW`. Technical replay success and
+  internal qualification do not authorize committing or externally publishing
+  selected rows. This status is separate from the exact-reference Publication
+  Gate.
+
+### Validation Performed
+
+- `node --test tests/qualification_corpus_replay.test.mjs` passed 15 public
+  CLI tests covering every frozen filter, uppercase/whitespace normalization,
+  expected locus/orientation, global digest deduplication, human donor cap,
+  exact quotas, stable IDs/order, source hash and row-count drift, natural-source
+  enforcement, malformed rows, empty source IDs, nonempty-output rejection,
+  qualification-mode enforcement, donor-data omission, retained row-level audit
+  fields, the tracked 300-row/six-stratum contract, canonical identity drift
+  with cleanup, complete identity verification, and two-clean-workspace byte
+  determinism.
+- The final full controlled replay verified all 16 exact source hashes and row
+  counts, produced 300 rows, and ran twice in clean output directories against
+  the committed frozen identity with byte-identical FASTA and manifest files.
+- All six controlled FASTA outputs are byte-identical to the approved exploratory
+  candidate files. The committed replay intentionally produces a new canonical
+  sanitized manifest rather than retaining the exploratory donor-bearing
+  manifest.
+- `pixi run corpus-replay-test` is part of `pixi run validate`; the ordinary
+  repository validation path uses only generated synthetic analogues and does
+  not require or expose controlled inputs.
+
+### Important Limitations
+
+- The tool does not acquire OAS data and has no upload, registry, release,
+  preview, or redistribution action. Inputs must already exist in approved
+  controlled storage.
+- Row-level controlled outputs are required by later oracle work but remain
+  intentionally untracked until corpus-specific release review authorizes a
+  different status.
+- This work establishes corpus reproducibility only. It is not TRUST4 Oracle
+  Parity, Distribution Qualification, clinical validation, or publication
+  authorization.
