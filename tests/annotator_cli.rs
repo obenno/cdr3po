@@ -78,6 +78,35 @@ fn cli_still_accepts_explicit_trust4_port_engine() {
 }
 
 #[test]
+fn cli_ignores_query_whitespace_at_the_public_boundary() {
+    let reference_path = fixture_path("trust4_port_toy.fa");
+    let query_with_whitespace = format!("\u{feff}  {}\n{}\t\u{feff}", &QUERY[..40], &QUERY[40..]);
+    let canonical = run_annotator(&[QUERY, reference_path.to_str().expect("UTF-8 fixture path")]);
+    let normalized = run_annotator(&[
+        &query_with_whitespace,
+        reference_path.to_str().expect("UTF-8 fixture path"),
+    ]);
+
+    assert_eq!(normalized, canonical);
+}
+
+#[test]
+fn cli_rejects_a_query_empty_after_public_normalization() {
+    let reference_path = fixture_path("trust4_port_toy.fa");
+    let output = run_annotator_output(&[
+        "\u{feff} \n\t",
+        reference_path.to_str().expect("UTF-8 fixture path"),
+    ]);
+
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "annotation sequence is required\n"
+    );
+}
+
+#[test]
 fn cli_rejects_unknown_engines_without_emitting_a_result() {
     let reference_path = fixture_path("trust4_port_toy.fa");
     let output = run_annotator_output(&[

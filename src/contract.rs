@@ -103,7 +103,7 @@ impl AnnotationResult {
         query: &str,
         engine: AnnotationEngine,
     ) -> Result<(), AnnotationResultError> {
-        let normalized_query = normalize_dna(query);
+        let normalized_query = normalize_annotation_query(query);
 
         if self.engine != engine {
             return Err(AnnotationResultError::new(
@@ -331,15 +331,66 @@ impl Annotator {
     }
 
     pub fn annotate(&self, query: &str) -> Result<AnnotationResult, String> {
-        let annotation = annotate_trust4_port_sequence(query, &self.context);
+        let normalized_query = prepare_annotation_query(query)?;
+        let annotation = annotate_trust4_port_sequence(&normalized_query, &self.context);
         let result =
             crate::json_contract::trust4_port_annotation_to_result(&annotation, &self.context)?;
         result
-            .validate_for_query(query, AnnotationEngine::Trust4Port)
+            .validate_for_query(&normalized_query, AnnotationEngine::Trust4Port)
             .map_err(|error| error.to_string())?;
 
         Ok(result)
     }
+}
+
+pub(crate) fn normalize_annotation_query(query: &str) -> String {
+    normalize_dna(
+        &query
+            .chars()
+            .filter(|character| !is_ecmascript_whitespace(*character))
+            .collect::<String>(),
+    )
+}
+
+pub(crate) fn prepare_annotation_query(query: &str) -> Result<String, String> {
+    let normalized_query = normalize_annotation_query(query);
+    if normalized_query.is_empty() {
+        Err("annotation sequence is required".to_string())
+    } else {
+        Ok(normalized_query)
+    }
+}
+
+fn is_ecmascript_whitespace(character: char) -> bool {
+    // ECMAScript WhiteSpace + LineTerminator code points matched by JavaScript `\s`.
+    matches!(
+        character,
+        '\u{0009}'
+            | '\u{000a}'
+            | '\u{000b}'
+            | '\u{000c}'
+            | '\u{000d}'
+            | '\u{0020}'
+            | '\u{00a0}'
+            | '\u{1680}'
+            | '\u{2000}'
+            | '\u{2001}'
+            | '\u{2002}'
+            | '\u{2003}'
+            | '\u{2004}'
+            | '\u{2005}'
+            | '\u{2006}'
+            | '\u{2007}'
+            | '\u{2008}'
+            | '\u{2009}'
+            | '\u{200a}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202f}'
+            | '\u{205f}'
+            | '\u{3000}'
+            | '\u{feff}'
+    )
 }
 
 fn validate_gene_call(
