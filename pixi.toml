@@ -17,6 +17,7 @@ test = "cargo test --all-targets --locked"
 build = "cargo build --release --locked"
 wasm-build = "cargo build --lib --target wasm32-unknown-unknown --release --locked"
 wasm-parity = { cmd = "node tests/wasm_parity.mjs", depends-on = ["build", "wasm-build"] }
-validate = { depends-on = ["fmt", "check", "test", "build", "wasm-build", "wasm-parity"] }
+corpus-replay-test = "node --test tests/qualification_corpus_replay.test.mjs"
+validate = { depends-on = ["fmt", "check", "test", "corpus-replay-test", "build", "wasm-build", "wasm-parity"] }
 annotate = "cargo run --locked --bin cdr3po --"
 compare-trust4 = "cargo run --locked --bin compare-trust4 --"

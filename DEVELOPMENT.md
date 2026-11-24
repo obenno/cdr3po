@@ -129,3 +129,100 @@
 - Human C provenance is 31 of 33 exact same-commit tuples plus two strong trim/prefix inferences, not 33 unqualified exact matches.
 - `imgt-lineage-index.json` is retained only as superseded historical evidence because its generator used overbroad sequence normalization and an incorrect mouse C classifier; release findings use `comparison-summary.json`, `compare_trust_archives.py`, and `constant-provenance-summary.json`.
 - TRUST4's current MIT license remains software evidence, not a data sublicense; the release record must preserve its no-root-license, GPLv3, and later MIT chronology where relevant.
+
+## November 25, 2026: `qualification-natural-v1` Replay Contract
+
+### Scope
+
+- Replaced the exploratory scratch selector with committed deterministic replay
+  tooling in `qualification/corpus/replay.mjs` and pinned source/output contracts
+  in `qualification/corpus/sources.json` and `identity.json`.
+- Kept all complete OAS downloads, selected natural sequence rows, donor values,
+  row-level generated manifests, and oracle artifacts outside Git and npm.
+- Added repository-safe synthetic analogue tests at the replay CLI seam and
+  documented controlled acquisition/placement without automating downloads or
+  external redistribution.
+
+### Provenance and Selection Decisions
+
+- Human rows bind to Mor et al. 2021, DOI
+  `10.1371/journal.ppat.1009165`, BioProject `PRJNA670581`, and 15 exact
+  OAS paired files/runs `SRR12875348`–`SRR12875362`.
+- Mouse rows bind to Alsoussi et al. 2020, DOI
+  `10.4049/jimmunol.2000583`, BioProject `PRJNA624801`, and exact OAS paired
+  file/run `SRR11528762_paired.csv.gz` / `SRR11528762`.
+- OAS attribution and CC BY 4.0 notice travel with the corpus contract. The
+  modification notice records filtering, uppercase/whitespace normalization,
+  sequence-digest deduplication, the human donor cap, and deterministic order.
+- Eligible rows must be natural OAS BCR observations, have a nonempty normalized
+  `A/C/G/T/N` sequence, match heavy `H` or light `K`/`L`, and have
+  `productive=T`, `stop_codon=F`, `vj_in_frame=T`, and `rev_comp=F`.
+- Selection globally deduplicates by normalized-sequence SHA-256, sorts by
+  ASCII digest then source filename, one-based source data row, side, and source
+  ID, applies a cap of five human rows per donor per locus stratum, and takes
+  exactly 50 rows in each human/mouse IGH/IGK/IGL stratum.
+- Stable IDs are assigned in fixed stratum order as
+  `natural-v1-<organism>-<locus>-NNN`. The controlled manifest retains source
+  file, source row/ID, sequence digest, organism, locus, study, DOI, BioProject,
+  OAS attribution, filter evidence, exact source identities, and selection
+  implementation identity. Donor values and unrelated OAS metadata are omitted.
+
+### Canonical Identity and Release Status
+
+- The frozen corpus is 300 globally unique rows, exactly 50 per each of six
+  strata. The canonical FASTA SHA-256 identities are:
+  `human-igh` `2bee3e236d1a01f66b55b644a94c5da4ef37b4699896d34b17ae18973ddf56d1`,
+  `human-igk` `ece148f4cdb882143311d9ffe0c1f2695ddb256f98457cb7db83f0742a4bad82`,
+  `human-igl` `37f164ae9d3d50ba9100719dba692d42419b5f3f5dfbeeb9edff8e103058898d`,
+  `mouse-igh` `95b5811017138235ccf64cc116bd2eed573fdb026a7fca538b1fe29c4c1e00d7`,
+  `mouse-igk` `42295de0e6c113cd50a271b66065c018748d5b1f91683dc29f7d951a6ef027f1`,
+  and `mouse-igl` `3687165fbdfe59aa6f3129be001dd61e9b47eb850c9b8f86ae5f41587252b614`.
+- The canonical sanitized row-level manifest is 412,264 bytes with SHA-256
+  `43df2e16b59ca389c438fee5b122b200dfb5565194efd339b060a982adcaf5a3`.
+  It is retained only in controlled storage; `identity.json` tracks its digest,
+  count, strata, source-contract identity, implementation identity, and release
+  status without exposing rows.
+- Ordinary replay must verify `identity.json`; `--review-new-identity` is an
+  explicit review-only bypass for approved identity changes and is not a
+  qualification pass. Outputs are assembled in a sibling staging directory and
+  published atomically only after frozen-identity verification succeeds, so a
+  rejected replay leaves no partial output directory.
+- The selected corpus remains
+  `CONTROLLED_ONLY_PENDING_CORPUS_RELEASE_REVIEW`. Technical replay success and
+  internal qualification do not authorize committing or externally publishing
+  selected rows. This status is separate from the exact-reference Publication
+  Gate.
+
+### Validation Performed
+
+- `node --test tests/qualification_corpus_replay.test.mjs` passed 15 public
+  CLI tests covering every frozen filter, uppercase/whitespace normalization,
+  expected locus/orientation, global digest deduplication, human donor cap,
+  exact quotas, stable IDs/order, source hash and row-count drift, natural-source
+  enforcement, malformed rows, empty source IDs, nonempty-output rejection,
+  qualification-mode enforcement, donor-data omission, retained row-level audit
+  fields, the tracked 300-row/six-stratum contract, canonical identity drift
+  with cleanup, complete identity verification, and two-clean-workspace byte
+  determinism.
+- The final full controlled replay verified all 16 exact source hashes and row
+  counts, produced 300 rows, and ran twice in clean output directories against
+  the committed frozen identity with byte-identical FASTA and manifest files.
+- All six controlled FASTA outputs are byte-identical to the approved exploratory
+  candidate files. The committed replay intentionally produces a new canonical
+  sanitized manifest rather than retaining the exploratory donor-bearing
+  manifest.
+- `pixi run corpus-replay-test` is part of `pixi run validate`; the ordinary
+  repository validation path uses only generated synthetic analogues and does
+  not require or expose controlled inputs.
+
+### Important Limitations
+
+- The tool does not acquire OAS data and has no upload, registry, release,
+  preview, or redistribution action. Inputs must already exist in approved
+  controlled storage.
+- Row-level controlled outputs are required by later oracle work but remain
+  intentionally untracked until corpus-specific release review authorizes a
+  different status.
+- This work establishes corpus reproducibility only. It is not TRUST4 Oracle
+  Parity, Distribution Qualification, clinical validation, or publication
+  authorization.

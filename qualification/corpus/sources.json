@@ -1,0 +1,416 @@
+{
+  "attribution": {
+    "license": "CC BY 4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "modification_notice": "cdr3po selects records, removes sequence whitespace, uppercases nucleotide sequences, deduplicates by normalized-sequence SHA-256, applies the declared human donor cap, and orders rows deterministically. It does not alter selected nucleotide content beyond case and whitespace normalization.",
+    "oas_name": "Observed Antibody Space (OAS)",
+    "oas_url": "https://opig.stats.ox.ac.uk/webapps/oas/"
+  },
+  "corpus_id": "qualification-natural-v1",
+  "fixture": false,
+  "release_review": {
+    "publication_authorized": false,
+    "selected_rows": "CONTROLLED_ONLY_PENDING_CORPUS_RELEASE_REVIEW",
+    "tracking": "Selected natural rows, generated FASTA files, and the row-level canonical manifest remain outside Git and npm until a separate corpus release review authorizes tracking."
+  },
+  "schema": "cdr3po.qualification-corpus-sources/1",
+  "selection": {
+    "donor_cap": {
+      "applies_to": "human-per-locus-stratum",
+      "maximum": 5,
+      "metadata_field": "Subject"
+    },
+    "filters": [
+      "nonempty normalized nucleotide sequence over A/C/G/T/N",
+      "heavy side has locus H; light side has locus K or L",
+      "productive=T",
+      "stop_codon=F",
+      "vj_in_frame=T",
+      "rev_comp=F",
+      "uppercase and remove all sequence whitespace",
+      "deduplicate globally by normalized-sequence SHA-256",
+      "sort by sequence digest, source filename, one-based source data row, side, and source ID",
+      "apply the human donor cap independently in each locus stratum",
+      "take exactly 50 rows per stratum"
+    ],
+    "quota_per_stratum": 50,
+    "stratum_order": [
+      "human-IGH",
+      "human-IGK",
+      "human-IGL",
+      "mouse-IGH",
+      "mouse-IGK",
+      "mouse-IGL"
+    ]
+  },
+  "sources": [
+    {
+      "bytes": 4846385,
+      "donor_metadata": "required",
+      "expected_data_rows": 4393,
+      "filename": "SRR12875348_1_Paired_All.csv.gz",
+      "metadata_assertions": {
+        "Author": "Mor et al., 2021",
+        "Link": "https://doi.org/10.1371/journal.ppat.1009165",
+        "Run": "SRR12875348",
+        "Species": "human"
+      },
+      "oas_run": "SRR12875348",
+      "qualification_eligible": true,
+      "relative_path": "human/SRR12875348_1_Paired_All.csv.gz",
+      "sha256": "c5fa6ef2375b7778e93f2fe1fc71cc37ea119a96410a122de1893da68f149e4f",
+      "source_material": "natural-observed-bcr-oas",
+      "study": {
+        "bioproject": "PRJNA670581",
+        "citation": "Mor et al. 2021",
+        "doi": "10.1371/journal.ppat.1009165",
+        "organism": "human"
+      }
+    },
+    {
+      "bytes": 4684449,
+      "donor_metadata": "required",
+      "expected_data_rows": 4025,
+      "filename": "SRR12875349_1_Paired_All.csv.gz",
+      "metadata_assertions": {
+        "Author": "Mor et al., 2021",
+        "Link": "https://doi.org/10.1371/journal.ppat.1009165",
+        "Run": "SRR12875349",
+        "Species": "human"
+      },
+      "oas_run": "SRR12875349",
+      "qualification_eligible": true,
+      "relative_path": "human/SRR12875349_1_Paired_All.csv.gz",
+      "sha256": "ab9608f500be12e969238c40831666cc1f9f4a984320938e4773d39b89294423",
+      "source_material": "natural-observed-bcr-oas",
+      "study": {
+        "bioproject": "PRJNA670581",
+        "citation": "Mor et al. 2021",
+        "doi": "10.1371/journal.ppat.1009165",
+        "organism": "human"
+      }
+    },
+    {
+      "bytes": 3462565,
+      "donor_metadata": "required",
+      "expected_data_rows": 2946,
+      "filename": "SRR12875350_1_Paired_All.csv.gz",
+      "metadata_assertions": {
+        "Author": "Mor et al., 2021",
+        "Link": "https://doi.org/10.1371/journal.ppat.1009165",
+        "Run": "SRR12875350",
+        "Species": "human"
+      },
+      "oas_run": "SRR12875350",
+      "qualification_eligible": true,
+      "relative_path": "human/SRR12875350_1_Paired_All.csv.gz",
+      "sha256": "0358602b1e6ddbeda4dd6a14258eae515a92b30c5084e0089821448325c009b2",
+      "source_material": "natural-observed-bcr-oas",
+      "study": {
+        "bioproject": "PRJNA670581",
+        "citation": "Mor et al. 2021",
+        "doi": "10.1371/journal.ppat.1009165",
+        "organism": "human"
+      }
+    },
+    {
+      "bytes": 1774899,
+      "donor_metadata": "required",
+      "expected_data_rows": 1584,
+      "filename": "SRR12875351_1_Paired_All.csv.gz",
+      "metadata_assertions": {
+        "Author": "Mor et al., 2021",
+        "Link": "https://doi.org/10.1371/journal.ppat.1009165",
+        "Run": "SRR12875351",
+        "Species": "human"
+      },
+      "oas_run": "SRR12875351",
+      "qualification_eligible": true,
+      "relative_path": "human/SRR12875351_1_Paired_All.csv.gz",
+      "sha256": "e33c042676da59c25ec83f2a67f6d338428bef6141b9bfe523d7797764fbbea3",
+      "source_material": "natural-observed-bcr-oas",
+      "study": {
+        "bioproject": "PRJNA670581",
+        "citation": "Mor et al. 2021",
+        "doi": "10.1371/journal.ppat.1009165",
+        "organism": "human"
+      }
+    },
+    {
+      "bytes": 1915045,
+      "donor_metadata": "required",
+      "expected_data_rows": 1605,
+      "filename": "SRR12875352_1_Paired_All.csv.gz",
+      "metadata_assertions": {
+        "Author": "Mor et al., 2021",
+        "Link": "https://doi.org/10.1371/journal.ppat.1009165",
+        "Run": "SRR12875352",
+        "Species": "human"
+      },
+      "oas_run": "SRR12875352",
+      "qualification_eligible": true,
+      "relative_path": "human/SRR12875352_1_Paired_All.csv.gz",
+      "sha256": "39ae77f4622301d994c736a826ebbc64bb261565fc8a8bc40292998cab14a047",
+      "source_material": "natural-observed-bcr-oas",
+      "study": {
+        "bioproject": "PRJNA670581",
+        "citation": "Mor et al. 2021",
+        "doi": "10.1371/journal.ppat.1009165",
+        "organism": "human"
+      }
+    },
+    {
+      "bytes": 4203237,
+      "donor_metadata": "required",
+      "expected_data_rows": 3574,
+      "filename": "SRR12875353_1_Paired_All.csv.gz",
+      "metadata_assertions": {
+        "Author": "Mor et al., 2021",
+        "Link": "https://doi.org/10.1371/journal.ppat.1009165",
+        "Run": "SRR12875353",
+        "Species": "human"
+      },
+      "oas_run": "SRR12875353",
+      "qualification_eligible": true,
+      "relative_path": "human/SRR12875353_1_Paired_All.csv.gz",
+      "sha256": "2b47f465f444e3adbf56319bddad97133ee5b0437450bd79401b65388962ca5b",
+      "source_material": "natural-observed-bcr-oas",
+      "study": {
+        "bioproject": "PRJNA670581",
+        "citation": "Mor et al. 2021",
+        "doi": "10.1371/journal.ppat.1009165",
+        "organism": "human"
+      }
+    },
+    {
+      "bytes": 2364423,
+      "donor_metadata": "required",
+      "expected_data_rows": 2032,
+      "filename": "SRR12875354_1_Paired_All.csv.gz",
+      "metadata_assertions": {
+        "Author": "Mor et al., 2021",
+        "Link": "https://doi.org/10.1371/journal.ppat.1009165",
+        "Run": "SRR12875354",
+        "Species": "human"
+      },
+      "oas_run": "SRR12875354",
+      "qualification_eligible": true,
+      "relative_path": "human/SRR12875354_1_Paired_All.csv.gz",
+      "sha256": "34dee445f863a38122a20c368c699907d0caaf4cd90ca3a3ecc4e7849aa21688",
+      "source_material": "natural-observed-bcr-oas",
+      "study": {
+        "bioproject": "PRJNA670581",
+        "citation": "Mor et al. 2021",
+        "doi": "10.1371/journal.ppat.1009165",
+        "organism": "human"
+      }
+    },
+    {
+      "bytes": 2075814,
+      "donor_metadata": "required",
+      "expected_data_rows": 1812,
+      "filename": "SRR12875355_1_Paired_All.csv.gz",
+      "metadata_assertions": {
+        "Author": "Mor et al., 2021",
+        "Link": "https://doi.org/10.1371/journal.ppat.1009165",
+        "Run": "SRR12875355",
+        "Species": "human"
+      },
+      "oas_run": "SRR12875355",
+      "qualification_eligible": true,
+      "relative_path": "human/SRR12875355_1_Paired_All.csv.gz",
+      "sha256": "78bd46596fdd8ff44df883ff08b36156ea418674fc7ccd9925da154aa544aa5f",
+      "source_material": "natural-observed-bcr-oas",
+      "study": {
+        "bioproject": "PRJNA670581",
+        "citation": "Mor et al. 2021",
+        "doi": "10.1371/journal.ppat.1009165",
+        "organism": "human"
+      }
+    },
+    {
+      "bytes": 3557424,
+      "donor_metadata": "required",
+      "expected_data_rows": 3105,
+      "filename": "SRR12875356_1_Paired_All.csv.gz",
+      "metadata_assertions": {
+        "Author": "Mor et al., 2021",
+        "Link": "https://doi.org/10.1371/journal.ppat.1009165",
+        "Run": "SRR12875356",
+        "Species": "human"
+      },
+      "oas_run": "SRR12875356",
+      "qualification_eligible": true,
+      "relative_path": "human/SRR12875356_1_Paired_All.csv.gz",
+      "sha256": "2721ad01b2b1b596109c79f9c83c02d3e25dc90ddc1e9ee517a7c29be8777eb0",
+      "source_material": "natural-observed-bcr-oas",
+      "study": {
+        "bioproject": "PRJNA670581",
+        "citation": "Mor et al. 2021",
+        "doi": "10.1371/journal.ppat.1009165",
+        "organism": "human"
+      }
+    },
+    {
+      "bytes": 4576311,
+      "donor_metadata": "required",
+      "expected_data_rows": 3849,
+      "filename": "SRR12875357_1_Paired_All.csv.gz",
+      "metadata_assertions": {
+        "Author": "Mor et al., 2021",
+        "Link": "https://doi.org/10.1371/journal.ppat.1009165",
+        "Run": "SRR12875357",
+        "Species": "human"
+      },
+      "oas_run": "SRR12875357",
+      "qualification_eligible": true,
+      "relative_path": "human/SRR12875357_1_Paired_All.csv.gz",
+      "sha256": "d63a3deb34368334d52d230705949ea3632e9c0c551f04fbb2c3547239b3068e",
+      "source_material": "natural-observed-bcr-oas",
+      "study": {
+        "bioproject": "PRJNA670581",
+        "citation": "Mor et al. 2021",
+        "doi": "10.1371/journal.ppat.1009165",
+        "organism": "human"
+      }
+    },
+    {
+      "bytes": 4989472,
+      "donor_metadata": "required",
+      "expected_data_rows": 4232,
+      "filename": "SRR12875358_1_Paired_All.csv.gz",
+      "metadata_assertions": {
+        "Author": "Mor et al., 2021",
+        "Link": "https://doi.org/10.1371/journal.ppat.1009165",
+        "Run": "SRR12875358",
+        "Species": "human"
+      },
+      "oas_run": "SRR12875358",
+      "qualification_eligible": true,
+      "relative_path": "human/SRR12875358_1_Paired_All.csv.gz",
+      "sha256": "eabbd63c8489bda36c9f355478709a321535849c3427d7400136aac633443074",
+      "source_material": "natural-observed-bcr-oas",
+      "study": {
+        "bioproject": "PRJNA670581",
+        "citation": "Mor et al. 2021",
+        "doi": "10.1371/journal.ppat.1009165",
+        "organism": "human"
+      }
+    },
+    {
+      "bytes": 3862929,
+      "donor_metadata": "required",
+      "expected_data_rows": 3482,
+      "filename": "SRR12875359_1_Paired_All.csv.gz",
+      "metadata_assertions": {
+        "Author": "Mor et al., 2021",
+        "Link": "https://doi.org/10.1371/journal.ppat.1009165",
+        "Run": "SRR12875359",
+        "Species": "human"
+      },
+      "oas_run": "SRR12875359",
+      "qualification_eligible": true,
+      "relative_path": "human/SRR12875359_1_Paired_All.csv.gz",
+      "sha256": "06e563c5a1f7358e17ab88e97098b48188b85b3575cb3d5057c5de59dcaa3dd6",
+      "source_material": "natural-observed-bcr-oas",
+      "study": {
+        "bioproject": "PRJNA670581",
+        "citation": "Mor et al. 2021",
+        "doi": "10.1371/journal.ppat.1009165",
+        "organism": "human"
+      }
+    },
+    {
+      "bytes": 3772078,
+      "donor_metadata": "required",
+      "expected_data_rows": 3314,
+      "filename": "SRR12875360_1_Paired_All.csv.gz",
+      "metadata_assertions": {
+        "Author": "Mor et al., 2021",
+        "Link": "https://doi.org/10.1371/journal.ppat.1009165",
+        "Run": "SRR12875360",
+        "Species": "human"
+      },
+      "oas_run": "SRR12875360",
+      "qualification_eligible": true,
+      "relative_path": "human/SRR12875360_1_Paired_All.csv.gz",
+      "sha256": "dd5a7e45a208f4e358e6f2cc4c8dafb33ec1bff2ca352d46bcc2e0102a2113de",
+      "source_material": "natural-observed-bcr-oas",
+      "study": {
+        "bioproject": "PRJNA670581",
+        "citation": "Mor et al. 2021",
+        "doi": "10.1371/journal.ppat.1009165",
+        "organism": "human"
+      }
+    },
+    {
+      "bytes": 4864136,
+      "donor_metadata": "required",
+      "expected_data_rows": 4162,
+      "filename": "SRR12875361_1_Paired_All.csv.gz",
+      "metadata_assertions": {
+        "Author": "Mor et al., 2021",
+        "Link": "https://doi.org/10.1371/journal.ppat.1009165",
+        "Run": "SRR12875361",
+        "Species": "human"
+      },
+      "oas_run": "SRR12875361",
+      "qualification_eligible": true,
+      "relative_path": "human/SRR12875361_1_Paired_All.csv.gz",
+      "sha256": "8c9a289906f09d40877c088fb6edebc2b4f3848a9a3f2e7d5a740239edf23efe",
+      "source_material": "natural-observed-bcr-oas",
+      "study": {
+        "bioproject": "PRJNA670581",
+        "citation": "Mor et al. 2021",
+        "doi": "10.1371/journal.ppat.1009165",
+        "organism": "human"
+      }
+    },
+    {
+      "bytes": 3982452,
+      "donor_metadata": "required",
+      "expected_data_rows": 3340,
+      "filename": "SRR12875362_1_Paired_All.csv.gz",
+      "metadata_assertions": {
+        "Author": "Mor et al., 2021",
+        "Link": "https://doi.org/10.1371/journal.ppat.1009165",
+        "Run": "SRR12875362",
+        "Species": "human"
+      },
+      "oas_run": "SRR12875362",
+      "qualification_eligible": true,
+      "relative_path": "human/SRR12875362_1_Paired_All.csv.gz",
+      "sha256": "3cb3ec6cd0ea08f4c39adb4db995e84a7f19da5916c59982470fe5a251fbb240",
+      "source_material": "natural-observed-bcr-oas",
+      "study": {
+        "bioproject": "PRJNA670581",
+        "citation": "Mor et al. 2021",
+        "doi": "10.1371/journal.ppat.1009165",
+        "organism": "human"
+      }
+    },
+    {
+      "bytes": 5709487,
+      "donor_metadata": "none",
+      "expected_data_rows": 5646,
+      "filename": "SRR11528762_paired.csv.gz",
+      "metadata_assertions": {
+        "Author": "Alsoiussi et al., 2020",
+        "Link": "https://doi.org/10.4049/jimmunol.2000583",
+        "Run": "SRR11528762",
+        "Species": "mouse_C57BL/6"
+      },
+      "oas_run": "SRR11528762",
+      "qualification_eligible": true,
+      "relative_path": "mouse/SRR11528762_paired.csv.gz",
+      "sha256": "ce8ec49f9096530c0d1d31632cefb3cec62db375026e09331918814b605e3980",
+      "source_material": "natural-observed-bcr-oas",
+      "study": {
+        "bioproject": "PRJNA624801",
+        "citation": "Alsoussi et al. 2020",
+        "doi": "10.4049/jimmunol.2000583",
+        "organism": "mouse"
+      }
+    }
+  ]
+}
