@@ -24,6 +24,7 @@ pixi run test
 pixi run build
 pixi run wasm-build
 pixi run wasm-parity
+pixi run corpus-replay-test
 ```
 
 Run the native CLI with a query and combined V/D/J/C FASTA:
@@ -33,3 +34,18 @@ pixi run annotate "ATGC..." reference.fa
 ```
 
 The command emits the checked `AnnotationResult` JSON contract. See `TRUST4_PORT.md` for port and compatibility status.
+
+## Qualification Corpus Replay
+
+Deterministic replay tooling and the safe source/output identity contracts for
+`qualification-natural-v1` live in `qualification/corpus/`. The selected 300
+natural queries, complete OAS downloads, donor values, and row-level generated
+manifest remain in approved controlled storage and are intentionally absent
+from Git and npm pending a separate corpus release review. The tooling does not
+download, upload, publish, or otherwise redistribute source or selected data.
+
+See `qualification/corpus/README.md` for exact controlled input placement,
+hash-verified replay, attribution, release status, and deterministic validation.
+
+cdr3po is for research use only and is not validated for clinical diagnosis or
+treatment.

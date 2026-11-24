@@ -1,0 +1,50 @@
+{
+  "corpus_id": "qualification-natural-v1",
+  "files": {
+    "human-igh.fa": {
+      "bytes": 31013,
+      "sha256": "2bee3e236d1a01f66b55b644a94c5da4ef37b4699896d34b17ae18973ddf56d1"
+    },
+    "human-igk.fa": {
+      "bytes": 29414,
+      "sha256": "ece148f4cdb882143311d9ffe0c1f2695ddb256f98457cb7db83f0742a4bad82"
+    },
+    "human-igl.fa": {
+      "bytes": 33683,
+      "sha256": "37f164ae9d3d50ba9100719dba692d42419b5f3f5dfbeeb9edff8e103058898d"
+    },
+    "manifest.json": {
+      "bytes": 412264,
+      "sha256": "43df2e16b59ca389c438fee5b122b200dfb5565194efd339b060a982adcaf5a3"
+    },
+    "mouse-igh.fa": {
+      "bytes": 30998,
+      "sha256": "95b5811017138235ccf64cc116bd2eed573fdb026a7fca538b1fe29c4c1e00d7"
+    },
+    "mouse-igk.fa": {
+      "bytes": 27941,
+      "sha256": "42295de0e6c113cd50a271b66065c018748d5b1f91683dc29f7d951a6ef027f1"
+    },
+    "mouse-igl.fa": {
+      "bytes": 27798,
+      "sha256": "3687165fbdfe59aa6f3129be001dd61e9b47eb850c9b8f86ae5f41587252b614"
+    }
+  },
+  "records": 300,
+  "release_review": {
+    "publication_authorized": false,
+    "selected_rows": "CONTROLLED_ONLY_PENDING_CORPUS_RELEASE_REVIEW",
+    "tracking": "Selected natural rows, generated FASTA files, and the row-level canonical manifest remain outside Git and npm until a separate corpus release review authorizes tracking."
+  },
+  "schema": "cdr3po.qualification-corpus-identity/1",
+  "selection_implementation_sha256": "575efaf05c2879afc7fca859464fda9a384ecf42afbb64d00ec8d5db96700495",
+  "source_manifest_sha256": "a8952468325d0d876211f5155af94eb4025cc443500c8fb16a1e4fa71dbd8a2d",
+  "strata": {
+    "human-IGH": 50,
+    "human-IGK": 50,
+    "human-IGL": 50,
+    "mouse-IGH": 50,
+    "mouse-IGK": 50,
+    "mouse-IGL": 50
+  }
+}
