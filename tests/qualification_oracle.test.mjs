@@ -588,7 +588,7 @@ test("rejects malformed UTF-8 in AIRR and stderr", () => {
   }
 });
 
-test("runs twice through the public CLI and emits deterministic evidence", () => {
+test("runs twice through the public CLI and labels synthetic fixture evidence", () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-oracle-"));
   const fixture = buildFixture(workspace);
   const evidenceRoot = path.join(workspace, "evidence");
@@ -605,8 +605,9 @@ test("runs twice through the public CLI and emits deterministic evidence", () =>
   const manifest = JSON.parse(
     fs.readFileSync(path.join(evidenceRoot, "oracle-manifest.json"), "utf8"),
   );
-  assert.equal(manifest.schema, "cdr3po.trust4-oracle-evidence/1");
-  assert.equal(manifest.status, "DETERMINISTIC_ORACLE_EVIDENCE");
+  assert.equal(manifest.schema, "cdr3po.trust4-oracle-fixture-evidence/1");
+  assert.equal(manifest.status, "SYNTHETIC_FIXTURE_EVIDENCE");
+  assert.equal(manifest.fixture, true);
   assert.equal(manifest.totals.rows, 2);
   assert.equal(manifest.totals.runs, 2);
   assert.equal(manifest.determinism.byte_identical, true);
@@ -688,7 +689,7 @@ test("runs twice through the public CLI and emits deterministic evidence", () =>
   assert.deepEqual(aggregate1, aggregate2);
   assert.match(
     fs.readFileSync(path.join(evidenceRoot, "SUMMARY.md"), "utf8"),
-    /does \*\*not\*\* establish cdr3po TRUST4 Oracle Parity/i,
+    /synthetic fixture evidence.*does \*\*not\*\* establish cdr3po TRUST4 Oracle Parity/is,
   );
 });
 

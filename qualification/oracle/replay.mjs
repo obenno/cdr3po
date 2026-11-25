@@ -826,6 +826,7 @@ function compareBuffers(left, right, message) {
 
 function buildEvidence(args, contract, corpus, replay, contractMeasurement) {
   const runs = replay.runs;
+  const fixture = contract.fixture === true;
   const warningCounts = {};
   for (const row of runs[0].rows) {
     for (const warning of row.warnings) {
@@ -863,8 +864,11 @@ function buildEvidence(args, contract, corpus, replay, contractMeasurement) {
     replay: contract.replay,
     references: contract.references,
     rows,
-    schema: "cdr3po.trust4-oracle-evidence/1",
-    status: "DETERMINISTIC_ORACLE_EVIDENCE",
+    schema: fixture
+      ? "cdr3po.trust4-oracle-fixture-evidence/1"
+      : "cdr3po.trust4-oracle-evidence/1",
+    status: fixture ? "SYNTHETIC_FIXTURE_EVIDENCE" : "DETERMINISTIC_ORACLE_EVIDENCE",
+    ...(fixture ? { fixture: true } : {}),
     stderr_policy: {
       allowlists: contract.stderr_policy.allowlists,
       normalization: contract.stderr_policy.normalization,
@@ -880,6 +884,9 @@ function buildEvidence(args, contract, corpus, replay, contractMeasurement) {
 }
 
 function humanSummary(evidence) {
+  const fixtureNotice = evidence.fixture
+    ? "\n> **Synthetic fixture evidence only.** Production runtime, host, and source attestations are intentionally bypassed for generated test analogues. This output cannot be used as TRUST4 oracle evidence.\n"
+    : "";
   const warnings = Object.entries(evidence.stderr_policy.observed_warning_counts);
   const dependencies = evidence.oracle.environment.dependencies
     .map(
@@ -901,6 +908,7 @@ function humanSummary(evidence) {
   return `# TRUST4 v1.1.10 deterministic oracle evidence
 
 Status: **${evidence.status}**
+${fixtureNotice}
 
 ## Oracle source, build, and runtime
 

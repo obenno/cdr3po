@@ -328,7 +328,7 @@
 - Executed the formal replay against
   `/data/tmp/opencode/cdr3po-ticket11-final-controlled/run1` and retained the
   complete controlled evidence at
-  `/data/tmp/opencode/cdr3po-ticket12-formal-oracle-v4`.
+  `/data/tmp/opencode/cdr3po-ticket12-formal-oracle-v5`.
 - The replay ran 300 rows twice (600 isolated jobs) with zero process failures,
   malformed/missing/extra rows, unknown warnings, or identity drift.
 - Both runs have canonical deterministic evidence SHA-256
@@ -343,9 +343,9 @@
   warning, observed in the expected first position for all 150 mouse jobs in
   each run. Human jobs had only the two required progress lines.
 - Machine evidence `oracle-manifest.json` is 122,315 bytes with SHA-256
-  `903cc37b421ebcc7eec6f875fda5a9a2db1a13f2958df494b995128eac9030af`;
-  human evidence `SUMMARY.md` is 6,585 bytes with SHA-256
-  `7dc1350f9370503cc74de9635083c54ca6bde62ed38a890dbf7d3baaa3db3efc`.
+  `a7d705678ff65e324ccbd81795bc49c060be450181c1bff1d651bc76864afb82`;
+  human evidence `SUMMARY.md` is 6,586 bytes with SHA-256
+  `56992f29799be859759e5b17294c55f8709b34fe540fa10e5018cc8588030779`.
   The result indexes are byte-identical to the earlier pre-hardening run; this
   superseding evidence changes only the manifest/summary bindings.
 
@@ -358,6 +358,9 @@
   invocation pairing, environment isolation, replay runtime/source drift,
   malformed UTF-8, clean atomic staging, input identity drift, and deliberate
   AIRR/stderr nondeterminism.
+- Synthetic fixture contracts deliberately bypass production host/runtime
+  attestation, so their outputs use a separate fixture schema/status and an
+  explicit warning that they are not TRUST4 oracle evidence.
 - `pixi run validate` passed on November 25, 2026: formatting and all-target
   checks; 112 Rust tests; 15 controlled-corpus replay tests; fourteen oracle replay
   tests; locked release builds for native and `wasm32-unknown-unknown`; and
@@ -367,9 +370,11 @@
   `3c98d236a43afd68ac241bd9f5fc1a21f1dc95a3`, preserving ticket #2's public
   query-normalization and baseline-review changes. The complete validation gate
   above passed again on the combined tree. The merge did not change the oracle
-  contract or replay source; source SHA-256
-  `fd508811cac960f859a1c3c8ce3647b995e612d4315819583c7bafacdf3a514f`
-  still matches the controlled evidence, so no biological replay was affected.
+  contract or replay source at that point. A subsequent review fix separated
+  synthetic fixture evidence from production evidence and regenerated the full
+  controlled replay; replay source SHA-256
+  `439f44921d7aea3fcd26b99e68cfc430c9d2b1a7eb712ca3e529227afe991080`
+  now binds v5, whose biological result indexes remain byte-identical to v4.
 - `pixi run oracle-replay-test` is part of `pixi run validate`. Ordinary
   validation does not require or expose exact references, selected natural
   rows, TRUST4 builds, or controlled oracle output.

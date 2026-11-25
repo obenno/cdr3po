@@ -106,7 +106,9 @@ frozen field mapping, exactly-one-row enforcement, typed absence, canonical
 decimals, timestamp handling, warning allowlisting and order, exact invocation
 pairing, clean child environments, malformed UTF-8, replay runtime/source
 identity, controlled-root and symbolic-link enforcement, clean staging, input
-identity drift, and deliberate AIRR/stderr nondeterminism.
+identity drift, and deliberate AIRR/stderr nondeterminism. Fixture runs use a
+separate schema/status and carry an explicit synthetic-only warning; they cannot
+be mistaken for production oracle evidence.
 
 ## Claim and publication boundary
 
