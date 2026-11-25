@@ -40,7 +40,7 @@ const QUALIFICATION_CORPUS_IMPLEMENTATION_SHA256: &str =
     "575efaf05c2879afc7fca859464fda9a384ecf42afbb64d00ec8d5db96700495";
 const ORACLE_INVOCATION_ID: &str = "trust4-oracle-isolated-v1";
 const ORACLE_INVOCATION: &str =
-    "LC_ALL=C TZ=UTC annotator --fasta --noImpute --outputFormat 1 -t 1; one query per isolated job";
+    "LC_ALL=C TZ=UTC annotator -f {reference} -a {query} --fasta --noImpute --outputFormat 1 -t 1 -o {output_prefix}; one query per new job directory";
 const PROFILE_NOT_QUALIFIED: &str = "PROFILE_NOT_QUALIFIED";
 const ALGORITHM_BASELINE_MISMATCH: &str = "ALGORITHM_BASELINE_MISMATCH";
 const SCOPE_UNVERIFIED: &str = "SCOPE_UNVERIFIED";
@@ -457,6 +457,15 @@ pub struct QualificationCorpusDescriptor {
     pub manifest_sha256: &'static str,
     pub source_manifest_sha256: &'static str,
     pub selection_implementation_sha256: &'static str,
+    pub fasta_files: &'static [QualificationCorpusFileDescriptor],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QualificationCorpusFileDescriptor {
+    pub path: &'static str,
+    pub bytes: usize,
+    pub sha256: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -539,7 +548,41 @@ const CORPUS: QualificationCorpusDescriptor = QualificationCorpusDescriptor {
     manifest_sha256: QUALIFICATION_CORPUS_MANIFEST_SHA256,
     source_manifest_sha256: QUALIFICATION_CORPUS_SOURCE_MANIFEST_SHA256,
     selection_implementation_sha256: QUALIFICATION_CORPUS_IMPLEMENTATION_SHA256,
+    fasta_files: &QUALIFICATION_CORPUS_FASTA_FILES,
 };
+
+const QUALIFICATION_CORPUS_FASTA_FILES: [QualificationCorpusFileDescriptor; 6] = [
+    QualificationCorpusFileDescriptor {
+        path: "human-igh.fa",
+        bytes: 31_013,
+        sha256: "2bee3e236d1a01f66b55b644a94c5da4ef37b4699896d34b17ae18973ddf56d1",
+    },
+    QualificationCorpusFileDescriptor {
+        path: "human-igk.fa",
+        bytes: 29_414,
+        sha256: "ece148f4cdb882143311d9ffe0c1f2695ddb256f98457cb7db83f0742a4bad82",
+    },
+    QualificationCorpusFileDescriptor {
+        path: "human-igl.fa",
+        bytes: 33_683,
+        sha256: "37f164ae9d3d50ba9100719dba692d42419b5f3f5dfbeeb9edff8e103058898d",
+    },
+    QualificationCorpusFileDescriptor {
+        path: "mouse-igh.fa",
+        bytes: 30_998,
+        sha256: "95b5811017138235ccf64cc116bd2eed573fdb026a7fca538b1fe29c4c1e00d7",
+    },
+    QualificationCorpusFileDescriptor {
+        path: "mouse-igk.fa",
+        bytes: 27_941,
+        sha256: "42295de0e6c113cd50a271b66065c018748d5b1f91683dc29f7d951a6ef027f1",
+    },
+    QualificationCorpusFileDescriptor {
+        path: "mouse-igl.fa",
+        bytes: 27_798,
+        sha256: "3687165fbdfe59aa6f3129be001dd61e9b47eb850c9b8f86ae5f41587252b614",
+    },
+];
 
 const INVOCATION: OracleInvocationDescriptor = OracleInvocationDescriptor {
     id: ORACLE_INVOCATION_ID,
@@ -1272,12 +1315,12 @@ fn load_verified_pack(
         definition.reference_pack.compressed_bytes.to_string(),
         compressed_bytes.len().to_string(),
     )?;
+    validate_deterministic_gzip_header(compressed_bytes)?;
     verify_integrity(
         "compressed_sha256",
         definition.reference_pack.compressed_sha256.to_string(),
         sha256_hex(compressed_bytes),
     )?;
-    validate_deterministic_gzip_header(compressed_bytes)?;
     let raw = decode_single_gzip_member(compressed_bytes, limits.decompressed_reference_bytes)?;
     verify_integrity(
         "raw_bytes",

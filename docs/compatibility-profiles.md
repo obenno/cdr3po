@@ -12,7 +12,8 @@ The Rust library exposes immutable `CompatibilityProfileDescriptor` values for:
 
 Each descriptor binds the exact raw Reference Pack SHA-256, deterministic gzip
 transport identity, TRUST4 `v1.1.10` commit, `qualification-natural-v1` corpus
-identities, isolated oracle invocation, ordered 20-field comparator contract,
+source/selection/manifest identities plus all six FASTA byte/digest identities,
+isolated oracle invocation, ordered 20-field comparator contract,
 query-preparation policy, and `runtime-limits/1`. Both production descriptors
 remain `pending`; successful loading or annotation does not make them qualified.
 Following the ticket #5 reconciliation, implementation provenance and the

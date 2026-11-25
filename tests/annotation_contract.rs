@@ -16,6 +16,9 @@ use sha2::{Digest, Sha256};
 const QUERY: &str =
     "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
 
+const TRUST4_V110_J_ANCHOR_QUERY: &str =
+    "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTTTTTTTTTTTTTTTTTTTTTTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAATGGAGGTAAAGGTCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -125,7 +128,30 @@ fn profile_descriptors_bind_the_approved_compatibility_contract() {
         human.qualification_corpus.selection_implementation_sha256,
         "575efaf05c2879afc7fca859464fda9a384ecf42afbb64d00ec8d5db96700495"
     );
+    assert_eq!(human.qualification_corpus.fasta_files.len(), 6);
+    assert_eq!(
+        human.qualification_corpus.fasta_files[0].path,
+        "human-igh.fa"
+    );
+    assert_eq!(human.qualification_corpus.fasta_files[0].bytes, 31_013);
+    assert_eq!(
+        human.qualification_corpus.fasta_files[0].sha256,
+        "2bee3e236d1a01f66b55b644a94c5da4ef37b4699896d34b17ae18973ddf56d1"
+    );
+    assert_eq!(
+        human.qualification_corpus.fasta_files[5].path,
+        "mouse-igl.fa"
+    );
+    assert_eq!(human.qualification_corpus.fasta_files[5].bytes, 27_798);
+    assert_eq!(
+        human.qualification_corpus.fasta_files[5].sha256,
+        "3687165fbdfe59aa6f3129be001dd61e9b47eb850c9b8f86ae5f41587252b614"
+    );
     assert_eq!(human.invocation.id, "trust4-oracle-isolated-v1");
+    assert_eq!(
+        human.invocation.command,
+        "LC_ALL=C TZ=UTC annotator -f {reference} -a {query} --fasta --noImpute --outputFormat 1 -t 1 -o {output_prefix}; one query per new job directory"
+    );
     assert_eq!(human.compared_fields.len(), 20);
     assert_eq!(human.compared_fields[0], "sequence");
     assert_eq!(human.compared_fields[19], "complete_vdj");
@@ -158,6 +184,7 @@ fn verified_profile_annotation_returns_deterministic_annotation_2_provenance() {
     let second = annotate();
     assert_eq!(first, second);
     assert_eq!(first.schema(), "cdr3po.annotation/2");
+    assert_eq!(first.result(), &annotation_result());
     assert_eq!(first.result().airr.sequence, QUERY);
     assert_eq!(
         first.provenance().algorithm.source_baseline_version,
@@ -336,6 +363,20 @@ fn verified_pack_rejects_manifest_integrity_format_and_policy_mutations() {
   "raw":{"bytes":127,"records":3,"sha256":"bd63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"repository-test-bcr-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
             Cdr3poErrorCode::ReferenceManifestInvalid,
         ),
+        (
+            r#"{
+  "id":"repository-test-bcr@1","profile":"repository-test-bcr","species":{"name":"Synthetic repository fixture","taxon":0},"qualifiedLoci":["IGH","IGK","IGL"],"asset":"tests/fixtures/trust4_port_toy.fa.gz","compression":{"format":"gzip","deterministic":true},
+  "compressed":{"bytes":101,"sha256":"9db119d92b54221e8dddc5726645946debe82bb832ed349e04c5d9fcd663ad69"},
+  "raw":{"bytes":127,"records":3,"sha256":"ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"repository-test-bcr-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
+            Cdr3poErrorCode::ReferenceManifestInvalid,
+        ),
+        (
+            r#"{
+  "id":"repository-test-bcr@1","profile":"repository-test-bcr","species":{"name":"Synthetic repository fixture","taxon":0},"qualifiedLoci":["IGH","IGK","IGL"],"asset":"tests/fixtures/trust4_port_toy.fa.gz","compression":{"format":"gzip","deterministic":true},
+  "compressed":{"bytes":100,"sha256":"9db119d92b54221e8dddc5726645946debe82bb832ed349e04c5d9fcd663ad69"},
+  "raw":{"bytes":127,"records":3,"sha256":"ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"strict-custom-reference-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
+            Cdr3poErrorCode::ReferenceManifestInvalid,
+        ),
     ];
 
     for (json, code) in cases {
@@ -398,6 +439,10 @@ fn verified_pack_rejects_raw_byte_drift_under_an_existing_pack_id() {
 fn strict_custom_loader_rejects_fasta_syntax_alphabet_and_policy_violations() {
     let cases: &[(&[u8], Cdr3poErrorCode)] = &[
         (
+            b"\xef\xbb\xbf>IGHV-a*01\nACGT\n",
+            Cdr3poErrorCode::ReferenceFormatInvalid,
+        ),
+        (
             b"ACGT\n>IGHV-a*01\nACGT\n",
             Cdr3poErrorCode::ReferenceFormatInvalid,
         ),
@@ -426,6 +471,7 @@ fn strict_custom_loader_rejects_fasta_syntax_alphabet_and_policy_violations() {
             b">not-a-gene\nACGT\n",
             Cdr3poErrorCode::ReferenceFormatInvalid,
         ),
+        (b">IGHV-a*01\nACGT", Cdr3poErrorCode::ReferenceFormatInvalid),
     ];
 
     for (bytes, expected) in cases {
@@ -553,6 +599,19 @@ fn verified_pack_rejects_corrupt_trailing_and_multi_member_gzip() {
     let error = load(&corrupt).expect_err("corrupt gzip must fail");
     assert_eq!(error.code(), Cdr3poErrorCode::ReferenceDecompressionFailed);
 
+    let manifest = fixture_manifest();
+    for index in [3, 4] {
+        let mut non_deterministic = compressed.clone();
+        non_deterministic[index] ^= 1;
+        let error = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::verified_pack(&non_deterministic, &manifest),
+            profile: ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr),
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect_err("non-deterministic gzip header must fail");
+        assert_eq!(error.code(), Cdr3poErrorCode::ReferenceIntegrityMismatch);
+    }
+
     for mutated in [
         [compressed.as_slice(), b"trailing"].concat(),
         [compressed.as_slice(), compressed.as_slice()].concat(),
@@ -573,6 +632,36 @@ fn verified_pack_rejects_corrupt_trailing_and_multi_member_gzip() {
     let oversized = encoder.finish().expect("gzip should finish");
     let error = load(&oversized).expect_err("decompressed limit breach must fail");
     assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+}
+
+#[test]
+fn runtime_uses_the_v110_j_anchor_alignment_endpoint() {
+    let reference = fs::read_to_string(fixture_path("trust4_v110_j_anchor.fa"))
+        .expect("fixture should be readable");
+    let runtime = AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::custom(reference.as_bytes(), ReferenceEncoding::Fasta),
+        profile: ProfileSelection::Custom,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+    })
+    .expect("reference should load");
+
+    let result = runtime
+        .annotate(AnnotationRequest {
+            sequence: TRUST4_V110_J_ANCHOR_QUERY,
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .expect("query should annotate")
+        .into_result();
+
+    let junction = result
+        .junction
+        .expect("TRUST4 v1.1.10 should retain the aligned J endpoint");
+    assert_eq!(junction.query_start, Some(37));
+    assert_eq!(junction.query_end, Some(96));
+    assert_eq!(junction.sequence, TRUST4_V110_J_ANCHOR_QUERY[36..96]);
+    assert_eq!(junction.amino_acids, "CFFFFFFFKKKKKKKKKKKW");
+    assert_eq!(junction.productive, Some(true));
+    assert_eq!(result.airr.complete_vdj, "T");
 }
 
 #[test]

@@ -259,6 +259,8 @@ fn cli_profile_path_emits_typed_scope_errors_before_annotation() {
     fs::remove_dir_all(&directory).expect("temporary directory should be removed");
 
     assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.ends_with(b"\n"));
     let error: Value = serde_json::from_slice(&output.stderr).expect("typed error should be JSON");
     assert!(!output.stderr.ends_with(b"\n\n"));
     assert_eq!(error["schema"], "cdr3po.error/1");
@@ -368,6 +370,40 @@ fn cli_profile_path_rejects_mutated_manifest_and_pack_bytes_with_typed_errors() 
     assert!(!output.stderr.ends_with(b"\n\n"));
     let error: Value = serde_json::from_slice(&output.stderr).expect("typed error should parse");
     assert_eq!(error["code"], "REFERENCE_INTEGRITY_MISMATCH");
+}
+
+#[test]
+fn cli_profile_path_rejects_a_manifest_without_the_selected_pack() {
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after epoch")
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!("cdr3po-cli-profile-missing-{suffix}"));
+    fs::create_dir_all(&directory).expect("temporary directory should be created");
+    let manifest = directory.join("manifest.json");
+    fs::write(&manifest, fixture_manifest_json()).expect("manifest should be written");
+
+    let output = run_annotator_output(&[
+        "--profile",
+        "human-bcr",
+        "--reference-pack",
+        fixture_path("trust4_port_toy.fa.gz")
+            .to_str()
+            .expect("UTF-8 pack path"),
+        "--manifest",
+        manifest.to_str().expect("UTF-8 manifest path"),
+        QUERY,
+    ]);
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.ends_with(b"\n"));
+    assert!(!output.stderr.ends_with(b"\n\n"));
+    let error: Value = serde_json::from_slice(&output.stderr).expect("typed error should parse");
+    assert_eq!(error["schema"], "cdr3po.error/1");
+    assert_eq!(error["code"], "REFERENCE_PROFILE_MISMATCH");
+    assert_eq!(error["operation"], "reference.load");
 }
 
 #[test]

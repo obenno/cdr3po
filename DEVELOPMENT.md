@@ -82,7 +82,7 @@
 
 - `1.0.0` qualifies only natural forward/original-orientation human and mouse BCR queries for IGH, IGK, and IGL. TCR, other organisms, reverse-oriented queries, synthetic/reference-derived qualification quota rows, and custom references remain unqualified.
 - The compatibility baseline is TRUST4 `v1.1.10` commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c` with immutable `human-bcr@1` and `mouse-bcr@1` packs identified by exact raw bytes.
-- The current implementation remains source-aligned to TRUST4 `v1.1.9`; first release qualification is blocked until relevant `v1.1.10` paths are ported or reviewed evidence proves them behaviorally irrelevant.
+- At this design checkpoint, the implementation remained source-aligned to TRUST4 `v1.1.9`; first release qualification was blocked until relevant `v1.1.10` paths were ported or reviewed evidence proved them behaviorally irrelevant. The later issue #5 record below closes that source-review prerequisite without claiming qualification.
 - `qualification-natural-v1` contains 300 DOI-traceable natural queries, 50 per human/mouse IGH, IGK, and IGL stratum. All 20 declared AIRR fields must match without waivers on the Rust library, CLI, direct WASM, and worker WASM surfaces.
 - JavaScript consumers receive one ESM-only `@obenno/cdr3po` package. Its root is side-effect-free; direct annotation is synchronous after asynchronous initialization; worker annotation is asynchronous FIFO with bounded pending work; Rust owns reference decompression, integrity checks, parsing, profile checks, and annotation.
 - The exact package tarball is the release unit: build once with `npm pack`, qualify and stage those bytes, and never rebuild during promotion. Any package, source, toolchain, reference, corpus, or generated-output change invalidates qualification.
@@ -275,6 +275,174 @@
 - This work establishes corpus reproducibility only. It is not TRUST4 Oracle
   Parity, Distribution Qualification, clinical validation, or publication
   authorization.
+
+## November 25, 2026: Deterministic TRUST4 `v1.1.10` Oracle Evidence
+
+### Scope
+
+- Added `qualification/oracle/contract.json` and `replay.mjs` as the locked,
+  repository-safe contract and public CLI for the standalone TRUST4 oracle.
+- Bound formal execution to TRUST4 `v1.1.10` commit
+  `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`, the Bioconda
+  `trust4-1.1.10-h5814d7d_0` package, Pixi lock, executable SHA-256
+  `cb4618bb6287b98731a3e20e0a8f2c277bf06a8735dea9908893dfb6fb76df10`,
+  package/build receipts, compiler and flags, linked libraries, and the
+  controlled Ubuntu 26.04.1/glibc 2.43 host identity.
+- Bound references to raw `human-bcr@1` SHA-256
+  `f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2`
+  and `mouse-bcr@1` SHA-256
+  `76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2`,
+  and bound the query input to ticket #11's canonical
+  `qualification-natural-v1` manifest SHA-256
+  `43df2e16b59ca389c438fee5b122b200dfb5565194efd339b060a982adcaf5a3`.
+
+### Oracle Contract and Safety Rules
+
+- Each row runs in a new job directory through an absolute, hash-checked
+  executable with `LC_ALL=C`, `TZ=UTC`, `--fasta`, `--noImpute`,
+  `--outputFormat 1`, `-t 1`, and an isolated output prefix. The child process
+  receives only the two pinned environment variables; caller variables are not
+  inherited.
+- The contract also freezes the Node runtime executable/version, replay-source
+  bytes, explicit Pixi project-root layout, and the approved controlled
+  evidence-root boundary. The CLI rejects
+  destinations outside that boundary, including symbolic-link escapes, before
+  writing query or result bytes, and verifies the executing Node/script bytes
+  rather than copying unverified contract claims into evidence.
+- Every job must produce exactly the pinned 21-column AIRR header and one result
+  row as valid UTF-8. `sequence_id` is retained as stable row identity; the
+  remaining 20 fields form the frozen comparator mapping.
+- Empty AIRR fields map to typed `null`. `v_identity` and `j_identity` are
+  parsed as plain nonnegative decimals and serialized without leading or
+  trailing zero ambiguity; no floating conversion or tolerance is used.
+- Stderr normalization converts line endings and removes exactly one pinned
+  leading TRUST4 timestamp from every nonempty line. Line content and order are
+  otherwise retained. The final two lines must be the start/finish progress
+  lines; preceding lines must match the commit/reference-specific allowlist.
+- Output is assembled in a sibling staging directory and atomically published
+  only after two complete runs in separate empty run directories agree on every
+  per-row raw AIRR, canonical command record, canonical comparator, normalized
+  stderr, and aggregate/index identity. Both runs build their own canonical
+  evidence identity before literal byte comparison.
+
+### Formal Controlled Replay
+
+- Executed the formal replay against
+  `/data/tmp/opencode/cdr3po-ticket11-final-controlled/run1` and retained the
+  complete controlled evidence at
+  `/data/tmp/opencode/cdr3po-ticket12-formal-oracle-v11`.
+- The replay ran 300 rows twice (600 isolated jobs) with zero process failures,
+  malformed/missing/extra rows, unknown warnings, or identity drift.
+- Both runs have canonical deterministic evidence SHA-256
+  `d7960ff3fc26672f7af8cfd87408d27a01c33b7cde3476ab20e386d3c00833c3`.
+  The canonical comparator aggregate is
+  `8021bedd8192affa4d8fffb51a8ef3e33d0484b39d2fee56abcca1a69d5843a7`,
+  the canonical per-job command index is
+  `381a934c57328a0613016d0a2362b4e8a66010b4648f9825bdaab36e8b063348`,
+  the per-row AIRR/comparator/stderr index is
+  `831eb47712dd131a679353cd16db74ed8d8b4eb824863bde923014cea5009693`,
+  and the normalized-stderr index is
+  `689fbb2056fd95ab07d35f183336d9e16357c6b9026f7423a1342e8d998fcf50`.
+- The only warning payload was the pinned mouse-reference IMGT additional-gap
+  warning, observed in the expected first position for all 150 mouse jobs in
+  each run. Human jobs had only the two required progress lines.
+- Machine evidence `oracle-manifest.json` is 151,028 bytes with SHA-256
+  `ff054ca220e374b4197443366c270991cd97942e3571e2719605568e5b50f5dc`;
+  human evidence `SUMMARY.md` is 7,457 bytes with SHA-256
+  `ca3592a609d2f2d4f6f9a0388bc8bb17fea38f4f32bbccb0fea20a448de373d5`.
+  Replay source SHA-256
+  `741adb1cf4e9e2eed3774f57e5a0e66c92afdee4a6a763ff1ccda1e4d246480b`
+  and contract SHA-256
+  `ded3adf054cdf7c8d21b61309d4de4569c7e16f140bce33ba27c3306726c6009`
+  bind v11. The AIRR/comparator/stderr biological result indexes remain
+  byte-identical to v5; v11 additionally binds the explicit environment layout,
+  simplified canonical command records, fatal corpus FASTA decoding, and the
+  documented machine-readable 16 MiB (16,777,216-byte) per-stream child-output
+  safety cap. The machine manifest and human summary also enumerate all six
+  corpus FASTA byte identities directly.
+
+### Repository-safe Validation and Limitations
+
+- Added `tests/qualification_oracle.test.mjs` at the public CLI seam with fifteen
+  generated-synthetic tests covering the frozen contract, one-row validation,
+  typed absence, canonical decimals, timestamp-only normalization, warning
+  allowlist/order, controlled-root and symbolic-link enforcement, exact
+  invocation pairing, environment isolation, replay runtime/source drift,
+  malformed AIRR/stderr/corpus FASTA UTF-8, clean atomic staging, input identity
+  drift, and deliberate AIRR/stderr nondeterminism.
+- Synthetic fixture contracts deliberately bypass production host/runtime
+  attestation, so their outputs use a separate fixture schema/status and an
+  explicit warning that they are not TRUST4 oracle evidence.
+- `pixi run validate` passed on November 25, 2026: formatting and all-target
+  checks; 112 Rust tests; 15 controlled-corpus replay tests; the then-current 14
+  oracle replay tests; locked release builds for native and
+  `wasm32-unknown-unknown`; and
+  native/WASM parity with result SHA-256
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+- During implementation, merged integration tip
+  `3c98d236a43afd68ac241bd9f5fc1a21f1dc95a3`, preserving ticket #2's public
+  query-normalization and baseline-review changes. A subsequent independent
+  review fix separated synthetic fixture evidence from production evidence and
+  regenerated controlled replay v5; replay source SHA-256
+  `439f44921d7aea3fcd26b99e68cfc430c9d2b1a7eb712ca3e529227afe991080`
+  bound v5, whose biological result indexes remained byte-identical to v4.
+- Before final landing, merged the required latest integration tip
+  `4ccc62f8c91db43ae631077d62b53e3ccaabf1e5` (ticket #3 and accepted ADR 0005)
+  as merge commit `c8ade6435491906d68879c58a30cf57a8b6e5e47`. Conflict resolution retained
+  both architecture and oracle validation tasks and records; the ADR,
+  architecture contract test, oracle replay source, oracle contract, and oracle
+  test bodies were byte-preserved from their respective parents.
+- The combined post-merge `pixi run validate` passed formatting and all-target
+  checks; 112 Rust tests; 3 architecture contract tests; 15 controlled-corpus
+  replay tests; the then-current 14 oracle replay tests; locked native and WASM
+  release builds; and native/WASM parity SHA-256
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+  Ticket #3 changed no oracle source, contract, or biological implementation,
+  so no replay was needed solely for that merge. The later independent-review
+  hardening did change the replay and contract bytes, so the full controlled
+  oracle was rerun from the exact final replay bytes as v8 and supersedes v5-v7.
+- A final Standards review reported four low-severity maintainability seams:
+  repeated controlled-file writes, nonfatal corpus FASTA decoding, redundant
+  command-record path placeholders, and an undocumented process-output cap.
+  The replay now centralizes mode-0600 writes, decodes corpus FASTA fatally,
+  records only canonical command semantics, and names/documents the 16 MiB cap.
+  The exact changed replay/contract bytes required controlled replay v11, which
+  supersedes v8-v10 without changing AIRR/comparator/stderr biological indexes.
+- Final post-review `pixi run validate` passed on the v11-bound tree: formatting
+  and all-target checks; 112 Rust tests; 3 architecture contract tests; 15
+  controlled-corpus replay tests; 15 oracle replay tests; locked native and WASM
+  release builds; and native/WASM parity SHA-256
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+- Before finalizing, merged exact integration tip
+  `37a02cad59f6d03772164a95a79537e1d79d41dc` (ticket #4 Annotation Runtime
+  migration). Conflict resolution retained both runtime and oracle validation
+  tasks. The merge changed no byte in `qualification/oracle/replay.mjs` or
+  `qualification/oracle/contract.json`; their v11 SHA-256 values remain
+  `741adb1cf4e9e2eed3774f57e5a0e66c92afdee4a6a763ff1ccda1e4d246480b`
+  and
+  `ded3adf054cdf7c8d21b61309d4de4569c7e16f140bce33ba27c3306726c6009`,
+  exactly matching the controlled v11 manifest. Because the upstream TRUST4
+  replay executable, references, corpus, invocation, replay source, and contract
+  were unchanged, v11 remains the exact controlled evidence and no redundant
+  600-job rerun was required solely for the downstream cdr3po runtime merge.
+- The combined post-ticket-#4 `pixi run validate` passed formatting and
+  all-target checks; 116 Rust tests; 3 ADR architecture tests; 3 runtime
+  architecture tests; 15 controlled-corpus replay tests; 15 oracle replay tests;
+  locked native and WASM release builds; and unchanged native/WASM parity
+  SHA-256
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+- `pixi run oracle-replay-test` is part of `pixi run validate`. Ordinary
+  validation does not require or expose exact references, selected natural
+  rows, TRUST4 builds, or controlled oracle output.
+- The full controlled source/builds, exact references, selected corpus rows,
+  one-query FASTAs, AIRR output, comparator output, and stderr remain outside
+  Git and npm. The tracked contract and documentation contain only identities,
+  rules, safe synthetic fixtures, and aggregate execution metadata.
+- This establishes deterministic upstream oracle evidence only. It is not yet
+  cdr3po TRUST4 Oracle Parity, Cross-target Conformance, Distribution
+  Qualification, clinical validation, or publication/redistribution
+  authorization. The exact-reference Publication Gate and separate corpus
+  release review remain open.
 
 ## November 25, 2026: Deep Annotation Runtime Architecture
 
@@ -551,3 +719,111 @@
 - No exact historical sidecar, selected qualification row, oracle output, or
   publication-rights evidence was added. The Publication Gate and controlled-
   data exclusions remain unchanged.
+- The post-merge profile descriptor was reconciled with the merged oracle
+  contract: it now binds the exact `-f`/`-a`/`-o` isolated invocation and all six
+  controlled corpus FASTA byte/digest identities, not only the aggregate
+  source/selection/manifest identities. Cargo package exclusions mirror the
+  oracle controlled-evidence guards in `.gitignore`.
+- Final combined validation passed on the reconciled tree: `pixi run validate`
+  covered formatting, all-target/all-feature checks, 137 Rust tests (90
+  library/comparator, 27 annotation-contract, 13 CLI, and 7 low-level ABI), 3
+  ADR architecture tests, 3 runtime architecture tests, 15 controlled-corpus
+  replay tests, 15 repository-safe oracle replay tests, locked native and WASM
+  release builds, and exact native/WASM parity SHA-256
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+  Separate no-default-feature and all-feature `cargo check`/`cargo test` runs,
+  `wasm-tools 1.239.0 validate`, and `git diff --check` also passed. The final
+  51-file crate inventory contains the repository-safe oracle contract and tests
+  but none of the guarded controlled/generated oracle evidence.
+- Independent standards/spec/test-quality review found no issue #6 spec gap.
+  Focused follow-up tests now cover deterministic gzip-header rejection,
+  manifest compressed-length and FASTA-policy drift, BOM/final-LF FASTA rules,
+  selected-profile absence in the CLI manifest, and exact verified-vs-legacy
+  result parity. Low-severity parsing/helper refactors remain nonblocking.
+
+## November 25, 2026: TRUST4 `v1.1.10` Annotation Reconciliation
+
+### Scope
+
+- Reconciled the private Annotation Runtime implementation from exact TRUST4
+  `v1.1.9` commit `40373e451152750c8bd4371bc6458685223f1800` to exact
+  `v1.1.10` commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`.
+- Reviewed the complete seven-file upstream diff, including shared helpers,
+  shell/build effects, and post-annotation report scripts; no upstream source,
+  exact reference, controlled corpus row, or oracle output was added to Git.
+
+### Delta Classification and Decisions
+
+- Ported the one active default-invocation annotation change: the J-side CDR3
+  endpoint alignment now starts at the last real alignment operation and checks
+  only the next two operations for a nearby indel, matching upstream commit
+  `c9ee63bd161cf9cc64fdfb697c8a65dacc682bac`.
+- Classified the `SeqSet::InputRefFa` additional-gap series as already
+  equivalent for the approved human/mouse BCR profiles. Descriptor-based
+  coordinate relocation is gated by non-null `--imgtAdditionalGap`, which the
+  approved isolated oracle invocation omits. The ungated shifted-Y and
+  motif-shift safeguards were checked by loading the exact approved pack bytes
+  through pinned `v1.1.9` and `v1.1.10`: human meaningful V/J metadata was
+  identical; mouse differed only by recovering CDR1/CDR2 for `IGHV6S4*01`,
+  whose CDR3 anchor remains absent in both revisions and therefore cannot reach
+  the qualified CDR3/junction path. Explicit additional-gap handling remains
+  unsupported rather than implicitly claimed.
+- Classified `ReadFormatter.hpp` initialization as pre-annotation read
+  extraction/assembly behavior absent from cdr3po's assembled singleton-query
+  runtime. Classified the wrapper version, Code of Conduct, and three Perl
+  report-script naming changes as outside the Rust standalone annotation and
+  AIRR output call stack. `Makefile`, `Annotator.cpp`, and `AlignAlgo.hpp` are
+  unchanged between the pinned revisions.
+
+### TDD and Evidence
+
+- Added a repository-safe synthetic public-`AnnotationRuntime` regression for
+  the J-anchor fix. The pinned `v1.1.9` annotator omits the junction for that
+  fixture; pinned `v1.1.10` returns query coordinates `37..96`, amino acids
+  `CFFFFFFFKKKKKKKKKKKW`, productive `T`, and complete VDJ `T`.
+- The regression failed against the inherited Rust behavior before the two-line
+  implementation change and passed afterward. Fixture and query SHA-256 values
+  and synthetic provenance are recorded in `tests/fixtures/README.md`.
+
+### Claim Boundary
+
+- The implementation provenance is now TRUST4 `v1.1.10`. This source-bound
+  reconciliation is not a broad biological parity or release-qualification
+  claim. Controlled issue #12 evidence may qualify declared contracts only
+  under its pinned identities; its queries, exact references, and generated
+  outputs remain outside Git and ordinary repository-safe validation.
+
+### Integration and Validation
+
+- Committed the isolated reconciliation as
+  `dbf4dee476479f0ca8a403628d0bceb2281374f1`, then merged exact integration tip
+  `f440465c8b674a9c48d33b046bd673a1ea336ac3` as
+  `d3eebf86481649c9c882b90a9e60c31c1f5d6fb2`. The merge was conflict-free and
+  preserves ticket #12's deterministic upstream-oracle contract and
+  repository-safe tests alongside the issue #5 runtime change.
+- Pre-merge and post-merge `pixi run validate` passed. The final combined gate
+  passed formatting, all-target checks, all 117 Rust tests (90
+  library/comparator, 13 annotation-contract, 7 CLI, and 7 low-level ABI), 3
+  ADR architecture tests, 3 runtime architecture tests, 15 controlled-corpus
+  replay tests, 15 repository-safe oracle replay tests, locked native and
+  `wasm32-unknown-unknown` release builds, and exact native/WASM parity at
+  SHA-256 `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+- The parity script rejected its deliberate one-field result mutant. The oracle
+  replay suite rejected deliberate between-run AIRR and stderr mutants, and the
+  focused public-runtime J-anchor regression passed on the combined tree.
+- Explicit `wasm-tools 1.239.0 validate
+  target/wasm32-unknown-unknown/release/cdr3po.wasm` passed. `git diff --check`
+  passed, and the final tree contains no tracked exact reference, selected
+  natural query, one-query FASTA, AIRR, comparator, stderr, or generated oracle
+  output.
+
+### Remaining Qualification Risks
+
+- No controlled cdr3po-versus-TRUST4 comparison was claimed or run by this
+  source-reconciliation ticket. Ticket #12 supplies deterministic upstream
+  oracle evidence only; formal TRUST4 Oracle Parity still requires comparing
+  cdr3po against that pinned evidence across every declared target surface.
+- Explicit `--imgtAdditionalGap` behavior remains unsupported and unqualified.
+  The high-level Direct and Worker WASM package surfaces also remain future
+  work, and exact-reference publication remains blocked by the Publication
+  Gate.
