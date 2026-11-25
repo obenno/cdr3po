@@ -1,0 +1,72 @@
+{
+  "package": {
+    "license": "SEE LICENSE IN LICENSES.md",
+    "name": "@obenno/cdr3po",
+    "publicationStatus": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+    "researchOnly": true,
+    "useLimitation": "not-validated-for-clinical-diagnosis-or-treatment",
+    "version": "0.1.0"
+  },
+  "controlledPaths": [
+    "references/human-bcr@1.fa.gz",
+    "references/mouse-bcr@1.fa.gz"
+  ],
+  "paths": [
+    "LICENSE",
+    "LICENSES.md",
+    "NOTICE",
+    "README.md",
+    "docs/direct-annotator.md",
+    "docs/reference-packs.md",
+    "npm/dist/build-info.json",
+    "npm/dist/cdr3po.wasm",
+    "npm/dist/contracts.d.ts",
+    "npm/dist/contracts.js",
+    "npm/dist/direct.d.ts",
+    "npm/dist/direct.js",
+    "npm/dist/errors.d.ts",
+    "npm/dist/errors.js",
+    "npm/dist/index.d.ts",
+    "npm/dist/index.js",
+    "npm/dist/metadata.d.ts",
+    "npm/dist/metadata.js",
+    "package.json",
+    "references/human-bcr@1.fa.gz",
+    "references/manifest.json",
+    "references/mouse-bcr@1.fa.gz"
+  ],
+  "requireAllDigests": true,
+  "schema": "cdr3po.package-inventory/1",
+  "stagingPaths": [
+    "qualification/reference-packs/packed-inventory.json",
+    "scripts/check-package-inventory.mjs",
+    "scripts/check-package-types.mjs"
+  ],
+  "sha256": {
+    "LICENSE": "cff2ab5f9a6d57496be2d43fda878c0cf5e8071ff1503e5a16d4b5c5ba113b97",
+    "LICENSES.md": "0a347fa09b6a16177899b186046d79e694a652b4ca8a14ebb4cbf1ec2e23869e",
+    "NOTICE": "f8c8025f1d09fcfe8c2996c04c91ea3ed685497b56d490f860fa1e5d2380b733",
+    "README.md": "b7927358bab542ab628d2bec51113c53b71b3e5baaf0657c14568be9c3c7b4e8",
+    "docs/direct-annotator.md": "298e2a54f223e28231a3ff3fb7539f0586d43f8127e398d225d0763fa534304b",
+    "docs/reference-packs.md": "03b160cec068be8abde6f1f6abcf402bfe4e9713ef07bc69c0a0769b0f39da5b",
+    "npm/dist/build-info.json": "79ee8b592e9a54fa4b773260503ef927d74de2e2cfaa9723c920a0cf88b71fa8",
+    "npm/dist/cdr3po.wasm": "02765424e3954a9c0c6900fe7e6aaac6573f595a4391741407036713cf1e9c58",
+    "npm/dist/contracts.d.ts": "b0e0e673f03f94393cca4fe77892fd30204c84743f06293a4129cf8fa342ef3a",
+    "npm/dist/contracts.js": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881",
+    "npm/dist/direct.d.ts": "04f07981608df07d147800a0d9e81f75863c9d43aa33f275c323c5531d079240",
+    "npm/dist/direct.js": "262f179023ed859066f3712085883747408205cc50c726b3929a8bb29973cb1d",
+    "npm/dist/errors.d.ts": "883cd2261f8b1cc0cdead031e0455efc601b13f8ba63a350fe3ab6670af93d4b",
+    "npm/dist/errors.js": "0abdb879b88064fbf9a65fd754a9560664041a55cc7e3fd751a893b8a8a6c681",
+    "npm/dist/index.d.ts": "82cbcc04034421840a6b7d7e40b02ac0cac455f2ea4aeabd56bc12fb6d7cfe3d",
+    "npm/dist/index.js": "8c2ba6cf70eb386d375152370d55c5616bd273441dd2739846c83963befe8e5f",
+    "npm/dist/metadata.d.ts": "2edbf74f11ac313e34dac29109a8209ab2d5b2c2af7fa7e300a75aa0a09550e0",
+    "npm/dist/metadata.js": "104ecb5c35507d16a1e9f33355fd1a0fa7690ba8d75b1347b2b1717119422cee",
+    "package.json": "e3c9ba25534b2ee4cccaff4d970b35f9dc9ffd0e9b0943c5ec915abd32d7aa11",
+    "qualification/reference-packs/packed-inventory.json": "3c44a17d209f200ef16c2ae1c53ff99e5cf3b3957db4951fb35935033a09029b",
+    "references/human-bcr@1.fa.gz": "81ec9f11362b52a24d74e79fc57e087014fe162eb5cf69132b4e174ecbcb7327",
+    "references/manifest.json": "ac8e41a9f0019dc78dff2f7242846c768406a814872af1adc75a60dc82edb585",
+    "references/mouse-bcr@1.fa.gz": "f26e3ee7c4e61ace9962aa4a6803e006f6b51eda5a4b776ee7f6c5ce52c00a75",
+    "scripts/check-package-inventory.mjs": "f4e4f7250ef340319c1b533583fe40f89786b516976327b77204881b4e45f9f8",
+    "scripts/check-package-types.mjs": "38d5e12eab96a1fe16a190ecb0947cd57465d983728663dfd08c3dccf86b9c6b"
+  }
+}

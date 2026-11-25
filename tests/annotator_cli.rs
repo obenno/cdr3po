@@ -202,7 +202,10 @@ fn typed_error(output: &Output) -> Value {
 fn fixture_manifest_json() -> String {
     r#"{
   "schema": "cdr3po.reference-manifest/1",
+  "package": {"name":"@obenno/cdr3po","version":"0.1.0"},
   "packageVersion": "0.1.0",
+  "publication": {"status":"PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION","researchOnly":true},
+  "notices": ["LICENSE","LICENSES.md","NOTICE","README.md"],
   "packs": [{
     "id": "repository-test-bcr@1",
     "profile": "repository-test-bcr",

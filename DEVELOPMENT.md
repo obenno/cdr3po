@@ -1001,3 +1001,175 @@
 - Exact Reference Pack publication remains blocked by the existing Publication
   Gate. `LICENSES.md` separates software licenses from unresolved biological-
   data rights; the MIT software license does not relicense reference data.
+
+## November 25, 2026: Exact Reference Packs Under Controlled Internal Staging
+
+### Scope
+
+- Added deterministic controlled ingestion for the immutable `human-bcr@1` and
+  `mouse-bcr@1` raw TRUST4 references. The production contract accepts inputs
+  and outputs only under `/data/tmp/opencode`, validates raw byte length, FASTA
+  record count, and SHA-256 before writing, and creates GNU `gzip -n -9`
+  transports through an atomic sibling staging directory.
+- Added canonical `cdr3po.reference-manifest/1` metadata, package/publication
+  parsing through the Rust contract, built-in Direct profile asset defaults,
+  controlled package assembly, exact inventory and digest contracts, exact-
+  profile Direct smoke tooling, and packed npm/Bun smoke support.
+- Updated package metadata, declarations, README, component notices, and
+  controlled-operation documentation. The package remains research-only, not
+  validated for clinical diagnosis or treatment, and licensed as `SEE LICENSE
+  IN LICENSES.md`.
+
+### Frozen Reference and Transport Identities
+
+| Pack | Raw bytes | Records | Raw SHA-256 | Gzip bytes | Gzip SHA-256 |
+|---|---:|---:|---|---:|---|
+| `human-bcr@1` | 346,201 | 1,069 | `f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2` | 35,931 | `81ec9f11362b52a24d74e79fc57e087014fe162eb5cf69132b4e174ecbcb7327` |
+| `mouse-bcr@1` | 369,194 | 1,146 | `76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2` | 39,860 | `f26e3ee7c4e61ace9962aa4a6803e006f6b51eda5a4b776ee7f6c5ce52c00a75` |
+
+- Raw digest is Reference Pack Identity; gzip digest is a separately required
+  transport identity. Equivalent decompression with different gzip bytes is
+  rejected. The approved header is method 8, flags 0, mtime 0, XFL 2, OS 3.
+- Preparation verifies decompression is byte-for-byte identical to the raw
+  input and reruns the approved raw length, record-count, and digest checks.
+- The first controlled reproduction receipt was retained at
+  `/data/tmp/opencode/cdr3po-ticket9-working-assets/ingestion-receipt.json`;
+  receipt and exact sidecars remain outside Git and package-source worktrees.
+
+### Canonical Manifest and Rights Boundaries
+
+- `references/manifest.json` is the tracked canonical UTF-8/LF recursively
+  sorted-key source. Its SHA-256 is
+  `ac8e41a9f0019dc78dff2f7242846c768406a814872af1adc75a60dc82edb585`.
+- The manifest records exact package/pack identities, scope, TRUST4 `v1.1.10`
+  commit and file commits, `qualification-natural-v1`, required notices, and
+  `PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION`.
+- IMGT-derived V/D/J, human coordinate-derived C, and mouse C remain separate
+  component-rights entries. Empty rights evidence means closure is pending; it
+  does not imply authorization or that one authority governs a complete file.
+- Rust parses the complete package/publication/notice shape but deliberately
+  keeps rights policy outside biological loading and Annotation Provenance.
+
+### Controlled Assembly and Inventory Rules
+
+- `scripts/stage-controlled-package.mjs` copies only paths declared by
+  `qualification/reference-packs/package-inventory.json`, verifies every pinned
+  file digest, sources exact sidecars only from the controlled asset root,
+  rejects unsafe or symlink-escaping paths, and writes a metadata-only receipt.
+- The staged package root and receipt must remain under `/data/tmp/opencode`.
+  Exact raw/gzip files, intermediates, receipts, smoke workspaces, and tarballs
+  are ignored and prohibited from Git or external systems.
+- Every script that replaces or cleans a caller-selected directory first rejects
+  overlaps with controlled inputs, the staged package, query roots, receipts, or
+  candidate tarballs. This prevents a mistaken output/workspace argument from
+  deleting the evidence it is meant to test.
+- The inventory gate runs `npm pack --dry-run --json --ignore-scripts`, requires
+  the exact allowlist, verifies package metadata and all pinned file digests,
+  checks required notices/manifest content, and rejects corpus, oracle, query,
+  source-download, rights-research, and other uncontrolled artifacts. It can
+  also unpack and verify the single final tarball without rebuilding.
+- The current controlled pre-pack root is
+  `/data/tmp/opencode/cdr3po-ticket9-package-root`. Its package allowlist
+  contains 22 approved files; three separately pinned staging-only helpers are
+  present for lifecycle checks and excluded from the tarball. It passed dry-run
+  inventory before final integration. This root is disposable and must be
+  rebuilt after any tracked package-byte change.
+
+### Direct Initialization and Smoke Behavior
+
+- Direct defaults resolve `npm/dist/cdr3po.wasm` and package-root
+  `references/human-bcr@1.fa.gz` or `references/mouse-bcr@1.fa.gz` through the
+  existing `locateAsset("wasm" | ReferencePackId)` seam. JavaScript transports
+  bytes only; Rust owns deterministic gzip verification, raw identity, strict
+  FASTA validation, profile binding, limits, context construction, annotation,
+  and provenance.
+- Public tests prove each built-in profile requests the correct asset and uses
+  the same relocation seam. Controlled smoke tests initialize and annotate one
+  hash-verified natural IGH query for each profile through both default and
+  relocated assets without printing sequence content.
+- Packed-consumer tooling extends the existing clean npm and Bun installation
+  checks to the exact human/mouse profiles. Those checks run only against the
+  one final controlled `.tgz`; no pack/rebuild is permitted between consumers.
+- `prepack` is intentionally non-mutating: it checks declarations and the
+  controlled inventory but never runs the package build inside the staged root.
+  This preserves the staged bytes and allows the single final `npm pack` to run
+  with lifecycle scripts enabled without requiring Rust or TypeScript source in
+  the candidate workspace. Because `tsc` is supplied by the pinned Pixi
+  environment rather than the host PATH, the final pack command must run through
+  that environment.
+- The controlled stage includes three digest-pinned lifecycle-check helpers
+  (`scripts/check-package-types.mjs`, `scripts/check-package-inventory.mjs`, and
+  `qualification/reference-packs/packed-inventory.json`) as staging-only files.
+  They are required for enabled `prepack` checks and are excluded from the npm
+  tarball by the exact package allowlist; the packed contract remains the source
+  of truth for tarball bytes while the stage contract governs both packed and
+  staging-only inputs.
+
+### Validation and Exclusions
+
+- Focused ingestion, manifest, package inventory/staging, destructive-path
+  overlap guards, tar-entry safety, Rust manifest/profile, and Direct public-
+  seam tests passed. The focused reference/package suites contain 20 passing
+  Node tests.
+- `pixi run validate` passed on November 25, 2026 after the final safety review:
+  formatting, all-target/all-feature Rust check and tests, architecture/runtime
+  contracts, corpus/oracle replay contracts, 20 reference/package tests, native
+  and WASM builds/parity/lifecycle, package declarations, 20 Direct package
+  tests, and the software-only source-worktree inventory gate. The final retained
+  validation log is `/data/tmp/opencode/cdr3po-ticket9-validate-final-3.log`
+  (SHA-256 `8d90e8ba4de72c185f3449423cea127afe5107c306a4c53f465884869b8b271d`).
+- A rebuilt controlled stage then passed its 22-file exact dry-run inventory,
+  enabled non-mutating `prepack` in the pinned Pixi environment, and default and
+  relocated exact-profile Direct smoke. Remote refs were refreshed; integration
+  remains at `4c24afcafea6d2dadbae215cac8f9f50524912e6`, and ticket #8 still has only
+  dirty uncommitted work, so there is no available Worker change to merge into
+  this candidate.
+- The single non-dry-run `npm pack --json` created controlled candidate
+  `/data/tmp/opencode/cdr3po-ticket9-candidate/obenno-cdr3po-0.1.0.tgz`:
+  307,299 bytes, 22 packed files, 729,246 unpacked bytes, SHA-256
+  `d5b5b32ac9c36f5d9b6c9a5c0549a7e9534f14b46adb68056f5c842f90670719`,
+  npm SHA-1 `cc1fc53c19a67afd632eaa17cc73ba1eafb792f0`, and integrity
+  `sha512-kTScWABrqNMt0F08FPY2TWHpg7BVvodQuibYiTfCemMb7qZUgrK5hqSFU2f06mGXkzftZamhp8+uDtUAn65v5Q==`.
+  The pack JSON is retained at
+  `/data/tmp/opencode/cdr3po-ticket9-npm-pack.json` with SHA-256
+  `d8be143dfccb35bbcfd66dde175d37fbd460396d275c4c9183ed5068d4afc78d`.
+- The exact tarball passed pre-extraction entry safety, unpacked exact inventory,
+  all packed-file digest and notice checks, and clean npm and Bun 1.4.0
+  installs. Both consumers exercised inert root import, custom Direct lifecycle,
+  and default and relocated Human/Mouse exact-profile initialization and safe
+  annotation against pinned controlled query identities without rebuilding.
+- The final stage receipt is
+  `/data/tmp/opencode/cdr3po-ticket9-stage-receipt-final-check.json` (SHA-256
+  `20572592aec727edcaf525a3a1070ca5a9444dd480351686e5d8de2ba8b911c7`),
+  and the final dry-run report is
+  `/data/tmp/opencode/cdr3po-ticket9-pack-dry-run-final-check.json` (SHA-256
+  `b292b405c052252b9dbd591e99c965276a98a500d79a562cb29bf78d2f4376dc`).
+- Qualification rows, oracle output, source downloads, rights-research captures,
+  raw references, and publication evidence remain outside npm. Technical
+  initialization and annotation do not establish TRUST4 Oracle Parity,
+  Compatibility-qualified Results, Distribution Qualification, or publication
+  authority.
+- No upload, `npm stage publish`, public/private npm action, hosted artifact,
+  issue attachment, release, deployed preview, or other external distribution is
+  authorized. The Publication Gate and separate Component Rights Closure remain
+  open.
+
+### Files to Check for Future Changes
+
+- `qualification/reference-packs/prepare.mjs`
+- `qualification/reference-packs/contract.json`
+- `qualification/reference-packs/package-inventory.json`
+- `qualification/reference-packs/packed-inventory.json`
+- `references/manifest.json`
+- `scripts/stage-controlled-package.mjs`
+- `scripts/check-package-inventory.mjs`
+- `scripts/smoke-exact-profiles.mjs`
+- `scripts/smoke-packed-consumer.mjs`
+- `npm/src/direct.ts`
+- `npm/src/metadata.ts`
+- `docs/reference-packs.md`
+- `LICENSES.md` and `NOTICE`
+
+Any change to source, dependency, toolchain, WASM, declarations, reference,
+compression, manifest, notice, metadata, inventory, or candidate bytes
+invalidates the candidate and every dependent validation result.

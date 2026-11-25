@@ -69,13 +69,41 @@ fn fixture_manifest() -> ReferencePackManifestEntry {
 fn top_level_manifest_requires_schema_version_packs_and_unique_pack_ids() {
     for json in [
         r#"{"schema":"cdr3po.reference-manifest/0","packageVersion":"0.1.0","packs":[]}"#,
-        r#"{"schema":"cdr3po.reference-manifest/1","packageVersion":"","packs":[{"id":"x","profile":"x","species":{"name":"x","taxon":0},"qualifiedLoci":[],"asset":"x","compression":{"format":"gzip","deterministic":true},"compressed":{"bytes":1,"sha256":"x"},"raw":{"bytes":1,"records":1,"sha256":"x"},"fastaPolicy":"x","upstream":{"project":"x","tag":"x","commit":"x","fileCommit":"x","path":"x"},"rightsDecision":"x","rightsEvidenceIds":[],"componentRights":[],"licenseEntries":[],"qualificationCorpus":"x","researchOnly":true}]}"#,
-        r#"{"schema":"cdr3po.reference-manifest/1","packageVersion":"0.1.0","packs":[{"id":"x","profile":"x","species":{"name":"x","taxon":0},"qualifiedLoci":[],"asset":"x","compression":{"format":"gzip","deterministic":true},"compressed":{"bytes":1,"sha256":"x"},"raw":{"bytes":1,"records":1,"sha256":"x"},"fastaPolicy":"x","upstream":{"project":"x","tag":"x","commit":"x","fileCommit":"x","path":"x"},"rightsDecision":"x","rightsEvidenceIds":[],"componentRights":[],"licenseEntries":[],"qualificationCorpus":"x","researchOnly":true},{"id":"x","profile":"y","species":{"name":"y","taxon":0},"qualifiedLoci":[],"asset":"y","compression":{"format":"gzip","deterministic":true},"compressed":{"bytes":1,"sha256":"y"},"raw":{"bytes":1,"records":1,"sha256":"y"},"fastaPolicy":"y","upstream":{"project":"y","tag":"y","commit":"y","fileCommit":"y","path":"y"},"rightsDecision":"y","rightsEvidenceIds":[],"componentRights":[],"licenseEntries":[],"qualificationCorpus":"y","researchOnly":true}]}"#,
+        r#"{"schema":"cdr3po.reference-manifest/1","package":{"name":"x","version":""},"packageVersion":"","publication":{"status":"x","researchOnly":true},"notices":["NOTICE"],"packs":[{"id":"x","profile":"x","species":{"name":"x","taxon":0},"qualifiedLoci":[],"asset":"x","compression":{"format":"gzip","deterministic":true},"compressed":{"bytes":1,"sha256":"x"},"raw":{"bytes":1,"records":1,"sha256":"x"},"fastaPolicy":"x","upstream":{"project":"x","tag":"x","commit":"x","fileCommit":"x","path":"x"},"rightsDecision":"x","rightsEvidenceIds":[],"componentRights":[],"licenseEntries":[],"qualificationCorpus":"x","researchOnly":true}]}"#,
+        r#"{"schema":"cdr3po.reference-manifest/1","package":{"name":"x","version":"0.1.0"},"packageVersion":"0.1.0","publication":{"status":"x","researchOnly":true},"notices":["NOTICE"],"packs":[{"id":"x","profile":"x","species":{"name":"x","taxon":0},"qualifiedLoci":[],"asset":"x","compression":{"format":"gzip","deterministic":true},"compressed":{"bytes":1,"sha256":"x"},"raw":{"bytes":1,"records":1,"sha256":"x"},"fastaPolicy":"x","upstream":{"project":"x","tag":"x","commit":"x","fileCommit":"x","path":"x"},"rightsDecision":"x","rightsEvidenceIds":[],"componentRights":[],"licenseEntries":[],"qualificationCorpus":"x","researchOnly":true},{"id":"x","profile":"y","species":{"name":"y","taxon":0},"qualifiedLoci":[],"asset":"y","compression":{"format":"gzip","deterministic":true},"compressed":{"bytes":1,"sha256":"y"},"raw":{"bytes":1,"records":1,"sha256":"y"},"fastaPolicy":"y","upstream":{"project":"y","tag":"y","commit":"y","fileCommit":"y","path":"y"},"rightsDecision":"y","rightsEvidenceIds":[],"componentRights":[],"licenseEntries":[],"qualificationCorpus":"y","researchOnly":true}]}"#,
     ] {
         let error = cdr3po::ReferencePackManifest::from_json(json)
             .expect_err("invalid top-level manifest must fail");
         assert_eq!(error.code(), Cdr3poErrorCode::ReferenceManifestInvalid);
     }
+}
+
+#[test]
+fn canonical_package_manifest_parses_package_publication_and_notice_metadata() {
+    let bytes = fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("references")
+            .join("manifest.json"),
+    )
+    .expect("tracked canonical manifest source should be readable");
+    let manifest = cdr3po::ReferencePackManifest::from_bytes(&bytes)
+        .expect("canonical package manifest should parse through the public runtime contract");
+
+    assert_eq!(manifest.package.name, "@obenno/cdr3po");
+    assert_eq!(manifest.package.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(manifest.package_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        manifest.publication.status,
+        "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION"
+    );
+    assert!(manifest.publication.research_only);
+    assert_eq!(
+        manifest.notices,
+        ["LICENSE", "LICENSES.md", "NOTICE", "README.md"]
+    );
+    assert_eq!(manifest.packs.len(), 2);
+    assert_eq!(manifest.packs[0].notices, manifest.notices);
+    assert_eq!(manifest.packs[1].notices, manifest.notices);
 }
 
 #[test]
@@ -187,6 +215,11 @@ fn profile_descriptors_bind_the_approved_compatibility_contract() {
     assert_eq!(human.compared_fields.len(), 20);
     assert_eq!(human.compared_fields[0], "sequence");
     assert_eq!(human.compared_fields[19], "complete_vdj");
+    assert!(human.research_only);
+    assert_eq!(
+        human.use_limitation,
+        "not-validated-for-clinical-diagnosis-or-treatment"
+    );
 
     let mouse = compatibility_profile(ProfileId::MouseBcr);
     assert_eq!(mouse.organism, Organism::Mouse);

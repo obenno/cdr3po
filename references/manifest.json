@@ -1,0 +1,142 @@
+{
+  "notices": [
+    "LICENSE",
+    "LICENSES.md",
+    "NOTICE",
+    "README.md"
+  ],
+  "package": {
+    "name": "@obenno/cdr3po",
+    "version": "0.1.0"
+  },
+  "packageVersion": "0.1.0",
+  "packs": [
+    {
+      "asset": "references/human-bcr@1.fa.gz",
+      "componentRights": [
+        {
+          "component": "human-coordinate-derived-c",
+          "status": "PENDING_COMPONENT_RIGHTS_CLOSURE"
+        },
+        {
+          "component": "imgt-derived-vdj",
+          "status": "PENDING_WRITTEN_REDISTRIBUTION_CLARIFICATION"
+        }
+      ],
+      "compressed": {
+        "bytes": 35931,
+        "sha256": "81ec9f11362b52a24d74e79fc57e087014fe162eb5cf69132b4e174ecbcb7327"
+      },
+      "compression": {
+        "deterministic": true,
+        "format": "gzip"
+      },
+      "fastaPolicy": "trust4-human-imgt-c-fasta/1",
+      "id": "human-bcr@1",
+      "licenseEntries": [
+        "adapted-trust4-software-mit",
+        "cdr3po-software-mit",
+        "human-coordinate-derived-c-rights-pending",
+        "imgt-derived-vdj-rights-pending"
+      ],
+      "notices": [
+        "LICENSE",
+        "LICENSES.md",
+        "NOTICE",
+        "README.md"
+      ],
+      "profile": "human-bcr",
+      "qualificationCorpus": "qualification-natural-v1",
+      "qualifiedLoci": [
+        "IGH",
+        "IGK",
+        "IGL"
+      ],
+      "raw": {
+        "bytes": 346201,
+        "records": 1069,
+        "sha256": "f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2"
+      },
+      "researchOnly": true,
+      "rightsDecision": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+      "rightsEvidenceIds": [],
+      "species": {
+        "name": "Homo sapiens",
+        "taxon": 9606
+      },
+      "upstream": {
+        "commit": "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c",
+        "fileCommit": "3ba7cac983ca110eb06d6759085e990440886a09",
+        "path": "human_IMGT+C.fa",
+        "project": "TRUST4",
+        "tag": "v1.1.10"
+      }
+    },
+    {
+      "asset": "references/mouse-bcr@1.fa.gz",
+      "componentRights": [
+        {
+          "component": "imgt-derived-vdj",
+          "status": "PENDING_WRITTEN_REDISTRIBUTION_CLARIFICATION"
+        },
+        {
+          "component": "mouse-c",
+          "status": "PENDING_COMPONENT_RIGHTS_CLOSURE"
+        }
+      ],
+      "compressed": {
+        "bytes": 39860,
+        "sha256": "f26e3ee7c4e61ace9962aa4a6803e006f6b51eda5a4b776ee7f6c5ce52c00a75"
+      },
+      "compression": {
+        "deterministic": true,
+        "format": "gzip"
+      },
+      "fastaPolicy": "trust4-mouse-imgt-c-fasta/1",
+      "id": "mouse-bcr@1",
+      "licenseEntries": [
+        "adapted-trust4-software-mit",
+        "cdr3po-software-mit",
+        "imgt-derived-vdj-rights-pending",
+        "mouse-c-rights-pending"
+      ],
+      "notices": [
+        "LICENSE",
+        "LICENSES.md",
+        "NOTICE",
+        "README.md"
+      ],
+      "profile": "mouse-bcr",
+      "qualificationCorpus": "qualification-natural-v1",
+      "qualifiedLoci": [
+        "IGH",
+        "IGK",
+        "IGL"
+      ],
+      "raw": {
+        "bytes": 369194,
+        "records": 1146,
+        "sha256": "76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2"
+      },
+      "researchOnly": true,
+      "rightsDecision": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+      "rightsEvidenceIds": [],
+      "species": {
+        "name": "Mus musculus",
+        "taxon": 10090
+      },
+      "upstream": {
+        "commit": "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c",
+        "fileCommit": "cfc3f59a1969a329a075f116e422140ba8436653",
+        "path": "mouse/mouse_IMGT+C.fa",
+        "project": "TRUST4",
+        "tag": "v1.1.10"
+      }
+    }
+  ],
+  "publication": {
+    "researchOnly": true,
+    "status": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION"
+  },
+  "schema": "cdr3po.reference-manifest/1"
+}
