@@ -1,7 +1,11 @@
 use std::fs;
 use std::path::PathBuf;
 
-use cdr3po::{AnnotationEngine, AnnotationResult, AnnotationResultErrorCode, Annotator};
+use cdr3po::{
+    AnnotationEngine, AnnotationRequest, AnnotationResult, AnnotationResultErrorCode,
+    AnnotationRuntime, Annotator, Cdr3poErrorCode, Cdr3poOperation, ProfileId, ProfileSelection,
+    QueryScopeEvidence, ReferenceEncoding, ReferenceInput, RuntimeConfig, RuntimeLimitPolicyId,
+};
 
 const QUERY: &str =
     "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
@@ -19,6 +23,107 @@ fn annotation_result() -> AnnotationResult {
     let annotator = Annotator::from_combined_fasta(&reference).expect("reference should load");
 
     annotator.annotate(QUERY).expect("query should annotate")
+}
+
+#[test]
+fn runtime_loads_a_custom_reference_and_returns_a_checked_singleton_record() {
+    let reference =
+        fs::read(fixture_path("trust4_port_toy.fa")).expect("fixture should be readable");
+    let runtime = AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
+        profile: ProfileSelection::Custom,
+        limits: RuntimeLimitPolicyId::LegacyUnbounded,
+    })
+    .expect("reference should load through the runtime");
+
+    let record = runtime
+        .annotate(AnnotationRequest {
+            sequence: QUERY,
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .expect("query should annotate through the runtime");
+
+    assert_eq!(record.result().engine, AnnotationEngine::Trust4Port);
+    assert_eq!(record.result().airr.sequence, QUERY);
+    record
+        .result()
+        .validate_for_query(QUERY, AnnotationEngine::Trust4Port)
+        .expect("runtime output should satisfy the checked result contract");
+}
+
+#[test]
+fn runtime_reuses_one_retained_reference_without_cross_query_state() {
+    let reference =
+        fs::read(fixture_path("trust4_port_toy.fa")).expect("fixture should be readable");
+    let runtime = AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
+        profile: ProfileSelection::Custom,
+        limits: RuntimeLimitPolicyId::LegacyUnbounded,
+    })
+    .expect("reference should load through the runtime");
+    let annotate = |sequence| {
+        runtime
+            .annotate(AnnotationRequest {
+                sequence,
+                scope: QueryScopeEvidence::Unspecified,
+            })
+            .expect("query should annotate")
+            .into_result()
+    };
+
+    let first = annotate(QUERY);
+    let unrelated = annotate("ATGC");
+    let repeated = annotate(QUERY);
+
+    assert_eq!(repeated, first);
+    assert_ne!(unrelated.airr.sequence, first.airr.sequence);
+}
+
+#[test]
+fn runtime_reports_typed_construction_and_annotation_failures() {
+    let invalid_utf8 = [0xff];
+    let error = AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::custom(&invalid_utf8, ReferenceEncoding::Fasta),
+        profile: ProfileSelection::Custom,
+        limits: RuntimeLimitPolicyId::LegacyUnbounded,
+    })
+    .expect_err("invalid UTF-8 must fail construction");
+    assert_eq!(error.code(), Cdr3poErrorCode::ReferenceFormatInvalid);
+    assert_eq!(error.operation(), Cdr3poOperation::ReferenceLoad);
+    let value: serde_json::Value =
+        serde_json::from_str(&error.to_json().expect("typed error should serialize"))
+            .expect("typed error JSON should parse");
+    assert_eq!(value["schema"], "cdr3po.error/1");
+    assert_eq!(value["code"], "REFERENCE_FORMAT_INVALID");
+    assert_eq!(value["operation"], "reference.load");
+    assert_eq!(value["details"], serde_json::json!({}));
+
+    let reference =
+        fs::read(fixture_path("trust4_port_toy.fa")).expect("fixture should be readable");
+    let error = AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
+        profile: ProfileSelection::BuiltIn(ProfileId::HumanBcr),
+        limits: RuntimeLimitPolicyId::LegacyUnbounded,
+    })
+    .expect_err("legacy custom references cannot bind a built-in profile");
+    assert_eq!(error.code(), Cdr3poErrorCode::ReferenceProfileMismatch);
+    assert_eq!(error.operation(), Cdr3poOperation::ReferenceLoad);
+
+    let runtime = AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
+        profile: ProfileSelection::Custom,
+        limits: RuntimeLimitPolicyId::LegacyUnbounded,
+    })
+    .expect("reference should load through the runtime");
+    let error = runtime
+        .annotate(AnnotationRequest {
+            sequence: "\u{feff} \n\t",
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .expect_err("an empty prepared query must fail");
+    assert_eq!(error.code(), Cdr3poErrorCode::QueryRequired);
+    assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+    assert_eq!(error.message(), "annotation sequence is required");
 }
 
 #[test]

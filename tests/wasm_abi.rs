@@ -114,3 +114,47 @@ fn wasm_allocator_round_trips_owned_memory() {
 fn wasm_allocator_rejects_zero_length_allocations() {
     assert!(cdr3po::wasm::cdr3po_alloc(0).is_null());
 }
+
+#[test]
+fn wasm_abi_repeated_calls_match_the_retained_runtime_result() {
+    let reference = CString::new(REFERENCE).expect("reference should not contain NUL");
+    let engine = CString::new("trust4-port").expect("engine should not contain NUL");
+    let call = |sequence: &str| {
+        let query = CString::new(sequence).expect("query should not contain NUL");
+        let pointer = unsafe {
+            cdr3po::wasm::cdr3po_annotate_json(query.as_ptr(), reference.as_ptr(), engine.as_ptr())
+        };
+        assert!(!pointer.is_null());
+        let json = unsafe { CStr::from_ptr(pointer) }
+            .to_str()
+            .expect("WASM result should be UTF-8")
+            .to_string();
+        unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
+        json
+    };
+
+    let first = call(QUERY);
+    let _unrelated = call("ATGC");
+    let repeated = call(QUERY);
+    let runtime = cdr3po::AnnotationRuntime::load(cdr3po::RuntimeConfig {
+        reference: cdr3po::ReferenceInput::custom(
+            REFERENCE.as_bytes(),
+            cdr3po::ReferenceEncoding::Fasta,
+        ),
+        profile: cdr3po::ProfileSelection::Custom,
+        limits: cdr3po::RuntimeLimitPolicyId::LegacyUnbounded,
+    })
+    .expect("reference should load");
+    let expected = runtime
+        .annotate(cdr3po::AnnotationRequest {
+            sequence: QUERY,
+            scope: cdr3po::QueryScopeEvidence::Unspecified,
+        })
+        .expect("query should annotate")
+        .result()
+        .to_json()
+        .expect("result should serialize");
+
+    assert_eq!(repeated, first);
+    assert_eq!(first, expected);
+}

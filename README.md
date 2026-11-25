@@ -4,11 +4,29 @@ cdr3po is a product-neutral Rust reimplementation of the TRUST4 standalone V(D)J
 
 ## Current Interfaces
 
-- A typed Rust library centered on `Annotator::from_combined_fasta()` and `Annotator::annotate()`.
+- A deep typed Rust `AnnotationRuntime` with one atomic `load()` operation and
+  one retained singleton `annotate()` operation. The first tracer accepts the
+  legacy custom FASTA path and returns the existing checked result projection.
+- The pre-runtime `Annotator::from_combined_fasta()` / `annotate()` interface
+  remains as a temporary compatibility adapter over `AnnotationRuntime`.
 - A checked `AnnotationResult` JSON contract with 1-based inclusive coordinates.
 - The `cdr3po` native CLI.
 - A neutral low-level WASM C ABI using `cdr3po_alloc`, `cdr3po_dealloc`, `cdr3po_annotate_json`, and `cdr3po_free_string`.
 - The `compare-trust4` diagnostic and strict singleton comparison CLI.
+
+`AnnotationRuntime` owns query preparation, legacy custom-reference parsing,
+retained TRUST4 context construction, singleton annotation, result assembly,
+and result checking. The CLI, comparator, JSON serialization path, and low-level
+WASM adapter now delegate through that module rather than constructing their own
+annotation contexts. The TRUST4 implementation, permissive parser/database
+types, and raw result-conversion helpers are private implementation details.
+
+The exported configuration types reserve the approved seams for verified
+Reference Packs, Compatibility Profiles, target-independent Runtime Limit
+Policies, query scope evidence, and typed errors. This migration does **not**
+implement the exact built-in packs, choose numeric limits, tighten FASTA rules,
+change inherited IUPAC behavior, add `cdr3po.annotation/2` provenance, or claim
+qualification; those remain dedicated follow-up work.
 
 The high-level ESM package for npm and Bun is not implemented yet. The low-level WASM ABI exists to support that adapter; browser applications should not integrate directly with its allocator functions as their long-term interface.
 
@@ -25,6 +43,7 @@ pixi run build
 pixi run wasm-build
 pixi run wasm-parity
 pixi run architecture-contract-test
+pixi run runtime-architecture-test
 pixi run corpus-replay-test
 ```
 

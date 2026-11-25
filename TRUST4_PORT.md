@@ -25,7 +25,10 @@ Annotator.cpp::main
 -> SeqSet::AnnotationToAirrAlign
 ```
 
-The historical assignment-first prototype used this call stack and now remains available only through `compare-trust4 --engine prototype` diagnostics:
+The historical assignment-first prototype used this call stack and now remains
+crate-private inside the Annotation Runtime implementation. It is reachable only
+through `compare-trust4 --engine prototype` diagnostics while the TRUST4
+`v1.1.10` reconciliation work still needs historical comparison evidence:
 
 ```text
 compare_trust4::prototype_comparable_result / print_prototype_diagnostics
@@ -38,7 +41,11 @@ compare_trust4::prototype_comparable_result / print_prototype_diagnostics
 -> best_d_call
 ```
 
-The active CLI, low-level WASM adapter, and default comparison path now use the overlap-first TRUST4 annotation-step port. A high-level browser package is still future work.
+The typed Rust library, active CLI, low-level WASM adapter, strict singleton
+comparator, and default diagnostic comparison path now enter the overlap-first
+TRUST4 annotation-step port through the retained Annotation Runtime. Diagnostic
+batch tie-breaking remains private comparator evidence behavior rather than a
+consumer annotation mode. A high-level browser package is still future work.
 
 | Step | TRUST4 functions | Active Rust functions | Port status |
 | --- | --- | --- | --- |
@@ -52,7 +59,14 @@ The active CLI, low-level WASM adapter, and default comparison path now use the 
 | D assignment | `SeqSet::AnnotateReadDGene`, `AlignAlgo::LocalAlignment`, `IsBetterGeneMatch` | `trust4::seq_set::annotate_read_d_gene` | Active through the default TRUST4-port path. |
 | AIRR output | `AnnotationToAirrString`, `AnnotationToAirrAlign`, `GetGeneOverlapAlignment`, `GetGeneAlignmentAirrCigar`, `DnaToAa` | `annotation_to_airr_string`, `annotation_to_airr_align`, `get_gene_overlap_alignment`, `get_gene_alignment_airr_cigar`, `dna_to_aa` | Ported and exposed through the default `trust4-port` CLI/WASM path. |
 
-Direct oracle mode is available through `compare-trust4`, which defaults to `trust4-port`. This diagnostic path runs `trust4::seq_set::annotate_read` through the reusable `trust4::port` wrapper, lets TRUST4-style internal strand handling set `rev_comp`, applies source-aligned batch `AnnotationTieBreak` weighting for equal primary/secondary gene calls, renders the ported AIRR fields, and compares both selected gene/CDR3 output and documented AIRR columns against the TRUST4 oracle. Single-query CLI mode is available through `cdr3po`, which also defaults to `trust4-port`.
+Direct oracle mode is available through `compare-trust4`, which defaults to
+`trust4-port`. Its strict singleton mode calls the public retained Annotation
+Runtime once per expected query and compares the checked result contract. The
+diagnostic mode may additionally ask the runtime's crate-private evidence seam
+for source-aligned batch `AnnotationTieBreak` output and raw overlap details; it
+does not expose an alternate consumer engine. Single-query CLI mode is available
+through `cdr3po`, which also defaults to `trust4-port` and delegates to the same
+runtime.
 
 ## Ported Functions
 

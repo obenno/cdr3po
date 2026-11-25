@@ -5,15 +5,13 @@ use std::env;
 use std::fs;
 
 use crate::trust4::port::{
-    annotate_trust4_port_sequence, annotate_trust4_port_sequences, build_trust4_port_context,
     trust4_port_annotation_to_airr_result, trust4_port_annotation_to_calls, Trust4PortAirrResult,
     Trust4PortAnnotationResult, Trust4PortContext,
 };
 use crate::trust4::seq_set::{get_gene_type, GeneType, Overlap, SeqWrapper};
 use crate::{
-    annotate_sequence, diagnose_sequence, normalize_dna,
-    parse_combined_fasta_segments_with_annotations, AnnotationOptions, GermlineDatabase,
-    JunctionAnnotation, SegmentAssignment,
+    AnnotationRequest, AnnotationRuntime, JunctionAnnotation, ProfileSelection, QueryScopeEvidence,
+    ReferenceEncoding, ReferenceInput, RuntimeConfig, RuntimeLimitPolicyId, SegmentAssignment,
 };
 
 #[derive(Debug)]
@@ -160,22 +158,7 @@ fn run() -> Result<(), String> {
 
     let reference_text = fs::read_to_string(&args.reference_path)
         .map_err(|error| format!("failed to read combined V/D/J/C FASTA: {error}"))?;
-    let (segments, reference_annotations) =
-        parse_combined_fasta_segments_with_annotations(&reference_text)?;
-    let database = GermlineDatabase::new_with_reference_annotations(
-        segments.clone(),
-        reference_annotations.clone(),
-    )?;
-    let options = AnnotationOptions::default();
-    let trust4_port = if args.engine == Engine::Trust4Port {
-        Some(build_trust4_port_context(
-            &database,
-            &reference_annotations,
-            &options,
-        ))
-    } else {
-        None
-    };
+    let runtime = load_runtime(&reference_text)?;
 
     if let Some(sequence_id) = args.sequence_id.as_ref() {
         let row_index = rows
@@ -183,20 +166,23 @@ fn run() -> Result<(), String> {
             .position(|row| row.sequence_id == *sequence_id)
             .ok_or_else(|| format!("TRUST4 AIRR TSV does not contain sequence_id {sequence_id}"))?;
         let row = &rows[row_index];
-        match (args.engine, trust4_port.as_ref()) {
-            (Engine::Prototype, _) => print_prototype_diagnostics(row, &database, &options),
-            (Engine::Trust4Port, Some(context)) => {
-                let annotations = trust4_port_annotations(&rows, context);
-                print_trust4_port_diagnostics(row, context, &annotations[row_index])?;
+        match args.engine {
+            Engine::Prototype => print_prototype_diagnostics(row, &runtime)?,
+            Engine::Trust4Port => {
+                let annotations = trust4_port_annotations(&rows, &runtime)?;
+                print_trust4_port_diagnostics(
+                    row,
+                    runtime.diagnostic_context(),
+                    &annotations[row_index],
+                )?;
             }
-            (Engine::Trust4Port, None) => unreachable!("trust4-port context is built above"),
         }
         return Ok(());
     }
 
-    let trust4_port_annotations = trust4_port
-        .as_ref()
-        .map(|context| trust4_port_annotations(&rows, context));
+    let trust4_port_annotations = (args.engine == Engine::Trust4Port)
+        .then(|| trust4_port_annotations(&rows, &runtime))
+        .transpose()?;
     let mut rev_comp = Counter::default();
     let mut v_call = Counter::default();
     let mut d_call = Counter::default();
@@ -215,11 +201,9 @@ fn run() -> Result<(), String> {
 
     for (row_index, row) in rows.iter().enumerate() {
         let result = match args.engine {
-            Engine::Prototype => prototype_comparable_result(&row.sequence, &database, &options),
+            Engine::Prototype => prototype_comparable_result(&row.sequence, &runtime)?,
             Engine::Trust4Port => {
-                let context = trust4_port
-                    .as_ref()
-                    .expect("trust4-port context is built above");
+                let context = runtime.diagnostic_context();
                 let annotation = &trust4_port_annotations
                     .as_ref()
                     .expect("trust4-port annotations are built above")[row_index];
@@ -227,9 +211,8 @@ fn run() -> Result<(), String> {
             }
         };
 
-        if let (Engine::Trust4Port, Some(context), Some(counters)) =
-            (args.engine, trust4_port.as_ref(), airr_counters.as_mut())
-        {
+        if let (Engine::Trust4Port, Some(counters)) = (args.engine, airr_counters.as_mut()) {
+            let context = runtime.diagnostic_context();
             let annotation = &trust4_port_annotations
                 .as_ref()
                 .expect("trust4-port annotations are built above")[row_index];
@@ -459,6 +442,15 @@ fn engine_name(engine: Engine) -> &'static str {
     }
 }
 
+fn load_runtime(reference_text: &str) -> Result<AnnotationRuntime, String> {
+    AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::custom(reference_text.as_bytes(), ReferenceEncoding::Fasta),
+        profile: ProfileSelection::Custom,
+        limits: RuntimeLimitPolicyId::LegacyUnbounded,
+    })
+    .map_err(|error| error.to_string())
+}
+
 fn run_singleton_comparison(
     rows: &[OracleRow],
     queries: &[ExpectedQuery],
@@ -468,19 +460,17 @@ fn run_singleton_comparison(
 
     let reference_text = fs::read_to_string(reference_path)
         .map_err(|error| format!("failed to read combined V/D/J/C FASTA: {error}"))?;
-    let (segments, reference_annotations) =
-        parse_combined_fasta_segments_with_annotations(&reference_text)?;
-    let database =
-        GermlineDatabase::new_with_reference_annotations(segments, reference_annotations.clone())?;
-    let options = AnnotationOptions::default();
-    let context = build_trust4_port_context(&database, &reference_annotations, &options);
-    let annotations = annotate_singleton_queries(queries, &context);
     let mut mismatches = Vec::new();
+    let runtime = load_runtime(&reference_text)?;
 
-    for (row, annotation) in rows.iter().zip(&annotations) {
-        let calls = trust4_port_annotation_to_calls(annotation, &context);
-        let airr = trust4_port_annotation_to_airr_result(annotation, &context)?;
-        compare_singleton_fields(row, &calls, &airr, &mut mismatches);
+    for (row, query) in rows.iter().zip(queries) {
+        let record = runtime
+            .annotate(AnnotationRequest {
+                sequence: &query.sequence,
+                scope: QueryScopeEvidence::Unspecified,
+            })
+            .map_err(|error| error.to_string())?;
+        compare_singleton_result(row, record.result(), &mut mismatches);
     }
 
     println!("Mode\tsingleton");
@@ -494,15 +484,7 @@ fn run_singleton_comparison(
     comparison_failure("singleton TRUST4", &mismatches)
 }
 
-fn annotate_singleton_queries(
-    queries: &[ExpectedQuery],
-    context: &Trust4PortContext,
-) -> Vec<Trust4PortAnnotationResult> {
-    map_singleton_queries(queries, |sequence| {
-        annotate_trust4_port_sequence(sequence, context)
-    })
-}
-
+#[cfg(test)]
 fn map_singleton_queries<T, F>(queries: &[ExpectedQuery], mut annotate: F) -> Vec<T>
 where
     F: FnMut(&str) -> T,
@@ -513,6 +495,160 @@ where
         .collect()
 }
 
+fn compare_singleton_result(
+    row: &OracleRow,
+    result: &crate::AnnotationResult,
+    mismatches: &mut Vec<Mismatch>,
+) {
+    compare_value(
+        row,
+        "sequence",
+        &row.sequence,
+        &result.airr.sequence,
+        mismatches,
+    );
+    compare_value(row, "rev_comp", &row.rev_comp, &result.rev_comp, mismatches);
+    compare_value(
+        row,
+        "v_call",
+        &row.v_call,
+        result
+            .v_call
+            .as_ref()
+            .map(|call| call.id.as_str())
+            .unwrap_or(""),
+        mismatches,
+    );
+    compare_value(
+        row,
+        "d_call",
+        &row.d_call,
+        result
+            .d_call
+            .as_ref()
+            .map(|call| call.id.as_str())
+            .unwrap_or(""),
+        mismatches,
+    );
+    compare_value(
+        row,
+        "j_call",
+        &row.j_call,
+        result
+            .j_call
+            .as_ref()
+            .map(|call| call.id.as_str())
+            .unwrap_or(""),
+        mismatches,
+    );
+    compare_value(
+        row,
+        "c_call",
+        &row.c_call,
+        result
+            .c_call
+            .as_ref()
+            .map(|call| call.id.as_str())
+            .unwrap_or(""),
+        mismatches,
+    );
+    compare_value(
+        row,
+        "v_cigar",
+        &row.v_cigar,
+        &result.airr.v_cigar,
+        mismatches,
+    );
+    compare_value(
+        row,
+        "d_cigar",
+        &row.d_cigar,
+        &result.airr.d_cigar,
+        mismatches,
+    );
+    compare_value(
+        row,
+        "j_cigar",
+        &row.j_cigar,
+        &result.airr.j_cigar,
+        mismatches,
+    );
+    compare_value(
+        row,
+        "c_cigar",
+        &row.c_cigar,
+        &result.airr.c_cigar,
+        mismatches,
+    );
+    compare_value(
+        row,
+        "sequence_alignment",
+        &row.sequence_alignment,
+        &result.airr.sequence_alignment,
+        mismatches,
+    );
+    compare_value(
+        row,
+        "germline_alignment",
+        &row.germline_alignment,
+        &result.airr.germline_alignment,
+        mismatches,
+    );
+    compare_value(row, "cdr1", &row.cdr1, &result.airr.cdr1, mismatches);
+    compare_value(row, "cdr2", &row.cdr2, &result.airr.cdr2, mismatches);
+    compare_value(
+        row,
+        "junction",
+        &row.junction,
+        result
+            .junction
+            .as_ref()
+            .map(|junction| junction.sequence.as_str())
+            .unwrap_or(""),
+        mismatches,
+    );
+    compare_value(
+        row,
+        "junction_aa",
+        &row.junction_aa,
+        result
+            .junction
+            .as_ref()
+            .map(|junction| junction.amino_acids.as_str())
+            .unwrap_or(""),
+        mismatches,
+    );
+    let productive = result
+        .junction
+        .as_ref()
+        .and_then(|junction| junction.productive)
+        .map(|productive| if productive { "T" } else { "F" })
+        .unwrap_or("");
+    compare_value(row, "productive", &row.productive, productive, mismatches);
+    compare_value(
+        row,
+        "v_identity",
+        &row.v_identity,
+        &result.airr.v_identity,
+        mismatches,
+    );
+    compare_value(
+        row,
+        "j_identity",
+        &row.j_identity,
+        &result.airr.j_identity,
+        mismatches,
+    );
+    compare_value(
+        row,
+        "complete_vdj",
+        &row.complete_vdj,
+        &result.airr.complete_vdj,
+        mismatches,
+    );
+}
+
+#[cfg(test)]
 fn compare_singleton_fields(
     row: &OracleRow,
     calls: &crate::trust4::port::Trust4PortCallResult,
@@ -622,7 +758,7 @@ fn validate_expected_row_order(
             ));
         }
 
-        let expected_sequence = normalize_dna(&query.sequence);
+        let expected_sequence = crate::runtime::normalize_annotation_query(&query.sequence);
         if row.sequence != expected_sequence {
             return Err(format!(
                 "singleton TRUST4 sequence mismatch at row {} for sequence_id {}",
@@ -706,19 +842,22 @@ fn parse_expected_queries(input: &str) -> Result<Vec<ExpectedQuery>, String> {
 
 fn trust4_port_annotations(
     rows: &[OracleRow],
-    context: &Trust4PortContext,
-) -> Vec<Trust4PortAnnotationResult> {
+    runtime: &AnnotationRuntime,
+) -> Result<Vec<Trust4PortAnnotationResult>, String> {
     let sequences: Vec<String> = rows.iter().map(|row| row.sequence.clone()).collect();
-    annotate_trust4_port_sequences(&sequences, context)
+    runtime
+        .diagnostic_batch(&sequences)
+        .map_err(|error| error.to_string())
 }
 
 fn prototype_comparable_result(
     sequence: &str,
-    database: &GermlineDatabase,
-    options: &AnnotationOptions,
-) -> ComparableResult {
-    let result = annotate_sequence(sequence, database, options);
-    ComparableResult {
+    runtime: &AnnotationRuntime,
+) -> Result<ComparableResult, String> {
+    let result = runtime
+        .prototype_annotation(sequence)
+        .map_err(|error| error.to_string())?;
+    Ok(ComparableResult {
         rev_comp: if result.rev_comp { "T" } else { "F" }.to_string(),
         v_call: assignment_id(&result.v_call).to_string(),
         d_call: assignment_id(&result.d_call).to_string(),
@@ -739,7 +878,7 @@ fn prototype_comparable_result(
             .as_ref()
             .map(|junction| if junction.productive { "T" } else { "F" }.to_string())
             .unwrap_or_default(),
-    }
+    })
 }
 
 fn trust4_port_comparable_result(
@@ -759,12 +898,10 @@ fn trust4_port_comparable_result(
     }
 }
 
-fn print_prototype_diagnostics(
-    row: &OracleRow,
-    database: &GermlineDatabase,
-    options: &AnnotationOptions,
-) {
-    let diagnostics = diagnose_sequence(&row.sequence, database, options);
+fn print_prototype_diagnostics(row: &OracleRow, runtime: &AnnotationRuntime) -> Result<(), String> {
+    let diagnostics = runtime
+        .prototype_diagnostics(&row.sequence)
+        .map_err(|error| error.to_string())?;
 
     print_oracle_diagnostics(row, engine_name(Engine::Prototype));
     println!("Rust Selected");
@@ -785,6 +922,7 @@ fn print_prototype_diagnostics(
     print_candidates("Top V Candidates", &diagnostics.v_candidates);
     print_candidates("Top J Candidates", &diagnostics.j_candidates);
     print_candidates("Top D Candidates", &diagnostics.d_candidates);
+    Ok(())
 }
 
 fn print_trust4_port_diagnostics(

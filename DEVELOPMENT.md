@@ -378,3 +378,82 @@
 - No annotation implementation, exact sidecar byte, compressed asset, reference
   manifest rights value, qualification result, publication action, or rights-
   clearance decision is introduced by this architecture change.
+
+## November 25, 2026: Annotation Runtime Migration Tracer
+
+### Scope
+
+- Introduced the approved retained `AnnotationRuntime` interface with atomic
+  `RuntimeConfig` construction and singleton `AnnotationRequest` annotation.
+- Routed the typed Rust library, native CLI, checked JSON serialization path,
+  strict singleton comparator, diagnostic comparator, and low-level WASM C ABI
+  through the runtime while preserving the exact `cdr3po.annotation/1` output.
+- Applied the expand–migrate–contract sequence: the runtime first coexisted with
+  inherited construction, adapters moved one seam at a time, and obsolete
+  `json_contract` segment/database/context conversion paths were deleted only
+  after no caller remained.
+
+### Key Decisions
+
+- The runtime exclusively owns legacy custom-reference interpretation, retained
+  TRUST4 context construction, canonical ECMAScript-whitespace query
+  preparation, singleton annotation, Rust result assembly, and Contract
+  Validation. Adapters own only file or pointer transport, process behavior,
+  comparator evidence parsing, and serialization calls.
+- The first tracer reserves typed `ReferenceInput`, `ProfileSelection`,
+  `RuntimeLimitPolicyId`, `QueryScopeEvidence`, `AnnotationRecord`, and
+  `Cdr3poError` shapes without pretending later work is complete. Only the
+  crate-private permissive custom FASTA path and public `LegacyUnbounded` policy
+  placeholder are usable; a custom reference paired with a built-in profile
+  fails closed.
+- The existing `Annotator` remains as a documented compatibility adapter over
+  `AnnotationRuntime`; it no longer constructs or calls TRUST4 directly. The
+  exact legacy JSON shape and user-visible CLI/WASM string errors remain stable.
+- The consumer CLI continues accepting the inherited split V/D/J form by
+  passing raw file bytes and explicit legacy segment kinds through a private
+  native adapter to one runtime-owned loader; no parser or biological
+  classification decision remains in the binary/process adapter.
+- Strict comparator mode now consumes checked runtime results. Diagnostic batch
+  tie-breaking and overlap detail remain crate-private evidence seams. The
+  assignment-first prototype remains private only because #5 still needs it for
+  `v1.1.10` reconciliation diagnostics; it is not a public runtime engine and
+  should be deleted when that evidence need ends.
+
+### Removed and Retained Paths
+
+- Removed `src/json_contract.rs`, public segment/database JSON constructors,
+  direct adapter context construction, and public TRUST4/parser/database
+  exports. TRUST4 ports, permissive parsers, germline types, options, and raw
+  conversion helpers are now private implementation details.
+- Retained the one-shot low-level pointer ABI and its allocation/string ownership
+  contract for compatibility. It now constructs and invokes the runtime inside
+  the call; replacement by an opaque retained-runtime handle remains #7/#17.
+- Retained the legacy `AnnotationEngine::Trust4Port` selector only where needed
+  to preserve current Rust/CLI/WASM contracts. No second consumer engine was
+  introduced.
+
+### Finding Boundaries
+
+- #15 remains responsible for strict exact-byte FASTA validation. This tracer
+  deliberately preserves the permissive custom parser and marks it legacy.
+- #16 remains responsible for numeric, checked, target-independent limits. This
+  tracer reserves the policy seam but does not invent ceilings.
+- #17 remains responsible for retained WASM handles, lifecycle encapsulation,
+  memory-growth handling, and package-level leak/stress qualification. Existing
+  allocation and returned-string ownership are unchanged.
+- #18 receives focused public-seam coverage for runtime construction, retained
+  repeated annotation, typed failures, split/combined CLI equivalence, and
+  low-level ABI/runtime equivalence; broader negative and mutation matrices stay
+  in that issue.
+- #19 remains responsible for the final IUPAC alphabet. The runtime preserves
+  the legacy whitespace-removal then non-ATCG-to-`N` policy under the explicit
+  `legacy-query-preparation/1` identity.
+
+### Validation Performed
+
+- Added public-seam tests for custom runtime load, checked singleton output,
+  repeated A/B/A annotation isolation, typed invalid-reference/profile/query
+  failures, split/combined CLI equivalence, and repeated low-level ABI equality
+  with the retained runtime result.
+- Validation results are recorded after the final integration-branch merge and
+  full pinned gate below.
