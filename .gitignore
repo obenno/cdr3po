@@ -3,6 +3,8 @@
 /pkg/
 /node_modules/
 /coverage/
+/npm/dist/
+/package-candidates/
 /.pixi
 *.log
 *.wasm

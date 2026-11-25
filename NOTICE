@@ -1,6 +1,12 @@
 cdr3po contains Rust code derived from and aligned with portions of TRUST4's
 standalone annotation implementation.
 
+cdr3po, including its JavaScript/TypeScript and WebAssembly package adapter, is
+for research use only and is not validated for clinical diagnosis or treatment.
+The issue-#7 package tracer does not include exact historical biological
+reference sidecars. Detailed component rights and exclusions are recorded in
+LICENSES.md. Project and upstream names do not imply endorsement.
+
 The initial cdr3po Rust adaptation was migrated from AbStitcher's
 `packages/annotator-rs` implementation at Git commit
 `71105c308ebff1a711f6b348ee6fe9dee29a4ec0`. That implementation targeted

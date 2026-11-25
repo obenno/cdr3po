@@ -1,0 +1,40 @@
+{
+  "name": "@obenno/cdr3po",
+  "version": "0.1.0",
+  "description": "Research-only native and WebAssembly V(D)J annotation engine aligned with the TRUST4 standalone path.",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22",
+    "bun": ">=1.4"
+  },
+  "license": "SEE LICENSE IN LICENSES.md",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/obenno/cdr3po.git"
+  },
+  "exports": {
+    ".": {
+      "types": "./npm/dist/index.d.ts",
+      "import": "./npm/dist/index.js"
+    },
+    "./direct": {
+      "types": "./npm/dist/direct.d.ts",
+      "import": "./npm/dist/direct.js"
+    }
+  },
+  "files": [
+    "npm/dist/**",
+    "docs/direct-annotator.md",
+    "LICENSES.md",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build:package": "node scripts/build-package.mjs",
+    "check:package-inventory": "node scripts/check-package-inventory.mjs",
+    "smoke:packed-consumer": "node scripts/smoke-packed-consumer.mjs",
+    "test:package": "node --test tests/direct_package.test.mjs",
+    "test:package-types": "node scripts/check-package-types.mjs",
+    "prepack": "npm run build:package && npm run test:package-types && npm run check:package-inventory"
+  }
+}
