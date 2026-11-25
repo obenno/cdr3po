@@ -33,6 +33,16 @@ test('root import is metadata-only and side-effect-free', async () => {
     assert.equal(rootModule.VERSION, '0.1.0');
     assert.equal(rootModule.COMPATIBILITY_PROFILES.length, 2);
     assert.equal(rootModule.REFERENCE_PACKS.length, 2);
+    assert.equal(rootModule.PACKAGE_METADATA.license, 'SEE LICENSE IN LICENSES.md');
+    assert.equal(
+      rootModule.PACKAGE_METADATA.useLimitation,
+      'not-validated-for-clinical-diagnosis-or-treatment',
+    );
+    assert.equal(rootModule.COMPATIBILITY_PROFILES[0].researchOnly, true);
+    assert.equal(
+      rootModule.COMPATIBILITY_PROFILES[0].useLimitation,
+      'not-validated-for-clinical-diagnosis-or-treatment',
+    );
     assert.equal(instantiations, 0);
     assert.equal(fetches, 0);
   } finally {
@@ -61,6 +71,9 @@ test('root metadata descriptors match the Rust-generated WASM projection', async
   assert.equal(metadata.packageName, rootModule.PACKAGE_NAME);
   assert.equal(metadata.version, rootModule.VERSION);
   assert.equal(metadata.researchOnly, rootModule.RESEARCH_ONLY);
+  assert.equal(metadata.license, rootModule.PACKAGE_METADATA.license);
+  assert.equal(metadata.useLimitation, rootModule.PACKAGE_METADATA.useLimitation);
+  assert.equal(metadata.publicationStatus, rootModule.PUBLICATION_STATUS);
   assert.deepEqual(metadata.comparedFields, rootModule.COMPARED_FIELDS);
   assert.deepEqual(metadata.compatibilityProfiles, rootModule.COMPATIBILITY_PROFILES);
   assert.deepEqual(metadata.runtimeLimits, rootModule.RUNTIME_LIMITS);
@@ -152,6 +165,16 @@ test('Direct internal manifest metadata is deeply immutable', async () => {
     TypeError,
   );
   assert.deepEqual(INTERNAL_REFERENCE_MANIFEST, baseline);
+});
+
+test('Direct internal manifest exactly matches the tracked canonical package manifest', async () => {
+  const { INTERNAL_REFERENCE_MANIFEST } = await import(metadataEntry);
+  const tracked = JSON.parse(await readFile(resolve(root, 'references/manifest.json'), 'utf8'));
+  assert.deepEqual(INTERNAL_REFERENCE_MANIFEST, tracked);
+  assert.equal(
+    INTERNAL_REFERENCE_MANIFEST.publication.status,
+    'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+  );
 });
 
 test('root metadata stays stable across repeated and distinct importers', async () => {
@@ -275,6 +298,27 @@ test('relative string asset locations resolve against the direct module', async 
   });
   assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/2');
   annotator.dispose();
+});
+
+test('built-in profile initialization requests the matching Reference Pack through locateAsset', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  for (const [profile, pack] of [
+    ['human-bcr', 'human-bcr@1'],
+    ['mouse-bcr', 'mouse-bcr@1'],
+  ]) {
+    const seen = [];
+    await assert.rejects(
+      createDirectAnnotator({
+        reference: { kind: 'profile', profile },
+        locateAsset(asset) {
+          seen.push(asset);
+          return asset === 'wasm' ? wasmUrl : new URL(`file:///definitely/missing/${asset}.fa.gz`);
+        },
+      }),
+      (error) => error?.code === 'ASSET_LOAD_FAILED' && error?.details?.asset === pack,
+    );
+    assert.deepEqual(seen, ['wasm', pack]);
+  }
 });
 
 test('direct annotator returns stable typed initialization and query failures', async () => {

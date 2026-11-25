@@ -9,6 +9,11 @@
     "bun": ">=1.4"
   },
   "license": "SEE LICENSE IN LICENSES.md",
+  "cdr3po": {
+    "researchOnly": true,
+    "useLimitation": "not-validated-for-clinical-diagnosis-or-treatment",
+    "publicationStatus": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/obenno/cdr3po.git"
@@ -29,7 +34,9 @@
   },
   "files": [
     "npm/dist/**",
+    "references/**",
     "docs/direct-annotator.md",
+    "docs/reference-packs.md",
     "docs/worker-annotator.md",
     "LICENSES.md",
     "NOTICE"
@@ -37,9 +44,11 @@
   "scripts": {
     "build:package": "node scripts/build-package.mjs",
     "check:package-inventory": "node scripts/check-package-inventory.mjs",
+    "stage:controlled-package": "node scripts/stage-controlled-package.mjs",
+    "test:reference-packs": "node --test tests/reference_pack_ingestion.test.mjs tests/package_inventory.test.mjs",
     "smoke:packed-consumer": "node scripts/smoke-packed-consumer.mjs",
     "test:package": "node --test tests/direct_package.test.mjs tests/worker_package.test.mjs",
     "test:package-types": "node scripts/check-package-types.mjs",
-    "prepack": "npm run build:package && npm run test:package-types && npm run check:package-inventory"
+    "prepack": "npm run test:package-types && node scripts/check-package-inventory.mjs --contract qualification/reference-packs/packed-inventory.json"
   }
 }

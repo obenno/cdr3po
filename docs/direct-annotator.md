@@ -27,11 +27,36 @@ import {
 import { createDirectAnnotator } from "@obenno/cdr3po/direct";
 ```
 
-## Custom-reference tracer
+## Built-in exact profiles
 
-Issue #7 intentionally ships without the exact historical Reference Pack
-sidecars. Supply repository-safe or otherwise authorized FASTA/gzip bytes as a
-custom reference:
+The controlled package candidate contains `human-bcr@1` and `mouse-bcr@1`.
+Select them by profile; Rust performs the Reference Pack integrity and profile
+checks before the factory resolves:
+
+```js
+const annotator = await createDirectAnnotator({
+  reference: { kind: "profile", profile: "human-bcr" },
+});
+
+try {
+  const record = annotator.annotate({
+    sequence: query,
+    scope: { kind: "known", organism: "human", locus: "IGH" },
+  });
+  console.log(record.provenance.reference.packId); // human-bcr@1
+} finally {
+  annotator.dispose();
+}
+```
+
+Built-in profile initialization and internal qualification do not authorize
+external distribution. The exact package remains under the Publication Gate,
+and profile qualification state remains explicit until complete evidence passes.
+
+## Custom references
+
+Supply repository-safe or otherwise authorized FASTA/gzip bytes as a custom
+reference when a built-in profile is not appropriate:
 
 ```js
 const referenceBytes = await fetch("/authorized-reference.fa").then((response) => {
@@ -81,7 +106,7 @@ custom reference cannot inherit `human-bcr` or `mouse-bcr` qualification.
 Direct annotation runs on the caller's thread. Use it only when synchronous work
 is acceptable. For asynchronous FIFO work off the UI thread, use
 [`@obenno/cdr3po/worker`](worker-annotator.md), which owns one Direct Annotator
-inside a browser module worker.
+inside a browser module worker and uses the same exact profiles and asset seam.
 
 ## Asset resolution
 
@@ -93,7 +118,9 @@ type LocateAsset = (
 ) => string | URL | Promise<string | URL>;
 ```
 
-The default `"wasm"` location is package-relative to the Direct ESM module.
+The default `"wasm"` location is package-relative to the Direct ESM module; the
+default Reference Pack locations resolve from that module to package-root
+`references/*.fa.gz`.
 String locations may be absolute or relative; relative strings resolve against
 that module URL. `URL` values are used as supplied. A bundler or static host may
 relocate assets explicitly:
@@ -109,10 +136,11 @@ const annotator = await createDirectAnnotator({
 ```
 
 `file:` assets are supported in Node.js and Bun. Browsers use `fetch`, so the
-host must serve `cdr3po.wasm` with a successful response and CSP/network policy
-that permits the request. This tracer does not bundle profile sidecars; selecting
-a built-in profile therefore requires an explicitly authorized relocated asset
-and remains subject to the Publication Gate.
+host must serve `cdr3po.wasm` and Reference Pack assets with successful binary
+responses and CSP/network policy that permits the requests. The default
+Reference Pack locations are package-relative; a controlled consumer may
+relocate both exact sidecars through the same seam. All exact sidecar use remains
+subject to the Publication Gate.
 
 ## Errors
 

@@ -9,6 +9,8 @@ assert.ok(packageRootInput, 'installed package root is required');
 assert.ok(fixtureInput, 'fixture path is required');
 const packageRoot = resolve(packageRootInput);
 const fixturePath = resolve(fixtureInput);
+const exactProfileInput = process.argv[4];
+const exactProfile = exactProfileInput === undefined ? null : JSON.parse(exactProfileInput);
 const chromePath = process.env.CHROME_PATH ?? '/usr/bin/google-chrome';
 const packagedDist = await stat(resolve(packageRoot, 'npm/dist/worker.js')).then(
   () => 'npm/dist/',
@@ -20,6 +22,12 @@ const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
     if (url.pathname === '/') return serveHtml(response);
     if (url.pathname === '/fixture.fa') return serveFile(response, fixturePath);
+    if (url.pathname.startsWith('/query/')) {
+      if (exactProfile === null || url.pathname !== `/query/${exactProfile.queryFile}`) {
+        return response.writeHead(404).end('not found');
+      }
+      return serveFile(response, resolve(exactProfile.queryRoot, exactProfile.queryFile));
+    }
     if (url.pathname.startsWith('/package/')) {
       const relative = url.pathname.slice('/package/'.length);
       const file = resolve(packageRoot, relative);
@@ -127,7 +135,7 @@ async function waitForPageTarget(debuggerUrl, pageUrl) {
 }
 
 async function waitForBrowserStatus(page) {
-  const deadline = Date.now() + 20_000;
+  const deadline = Date.now() + 45_000;
   let lastState = { status: null, result: null };
   while (Date.now() < deadline) {
     const evaluated = await page.call('Runtime.evaluate', {
@@ -190,6 +198,47 @@ function serveHtml(response) {
     'content-security-policy':
       "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'",
   });
+  const profileSource = exactProfile === null
+    ? ''
+    : `
+  const profileQueryText = await fetch('/query/${exactProfile.queryFile}').then((response) => response.text());
+  const profileQueryLines = profileQueryText.split(/\\r?\\n/);
+  const profileQueryParts = [];
+  let profileQueryStarted = false;
+  for (const line of profileQueryLines) {
+    if (line.startsWith('>')) {
+      if (profileQueryStarted) break;
+      profileQueryStarted = true;
+    } else if (profileQueryStarted && line.length > 0) {
+      profileQueryParts.push(line.trim());
+    }
+  }
+  const profileQuery = profileQueryParts.join('');
+  const profileAssets = [];
+  const profileAnnotator = await createWorkerAnnotator({
+    reference: { kind: 'profile', profile: ${JSON.stringify(exactProfile.profile)} },
+    locateAsset(asset) {
+      profileAssets.push(asset);
+      const path = asset === 'wasm'
+        ? '/package/${packagedDist}cdr3po.wasm'
+        : '/package/references/' + asset + '.fa.gz';
+      return new URL(path, location.href);
+    },
+  });
+  const profileRecord = await profileAnnotator.annotate({
+    sequence: profileQuery,
+    scope: { kind: 'known', organism: ${JSON.stringify(exactProfile.organism)}, locus: 'IGH' },
+  });
+  if (profileRecord.provenance.reference.packId !== ${JSON.stringify(exactProfile.pack)}) {
+    throw new Error('wrong profile pack');
+  }
+  if (profileRecord.provenance.qualification.reason !== 'PROFILE_NOT_QUALIFIED') {
+    throw new Error('wrong profile qualification');
+  }
+  if (JSON.stringify(profileAssets) !== JSON.stringify(['wasm', ${JSON.stringify(exactProfile.pack)}])) {
+    throw new Error('wrong profile assets');
+  }
+  profileAnnotator.dispose();`;
   response.end(`<!doctype html>
 <html data-status="running">
 <body><pre id="result">running</pre>
@@ -204,6 +253,7 @@ try {
   const record = await annotator.annotate('ATGC');
   if (record.schema !== 'cdr3po.annotation/2') throw new Error('wrong record schema');
   annotator.dispose();
+  ${profileSource}
   document.documentElement.dataset.status = 'passed';
   document.querySelector('#result').textContent = 'passed';
 } catch (error) {

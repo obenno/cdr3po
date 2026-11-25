@@ -122,19 +122,14 @@ export async function createWorkerAnnotator(
   const onMessageError = (): void => {
     terminate(protocolError("worker response could not be deserialized"));
   };
-  const onClose = (): void => {
-    terminate(state === "initializing" ? startError() : terminatedError(), true, false);
-  };
   worker.addEventListener("message", onMessage);
   worker.addEventListener("error", onError);
   worker.addEventListener("messageerror", onMessageError);
-  worker.addEventListener("close", onClose);
 
   function detach(): void {
     worker.removeEventListener("message", onMessage);
     worker.removeEventListener("error", onError);
     worker.removeEventListener("messageerror", onMessageError);
-    worker.removeEventListener("close", onClose);
   }
 
   function terminate(error: Cdr3poError, rejectPending = true, terminateWorker = true): void {
@@ -147,6 +142,7 @@ export async function createWorkerAnnotator(
     if (terminateWorker) worker.terminate();
     if (wasInitializing) rejectStartup(error);
     if (rejectPending) rejectAll(pending, error);
+    postedIds.length = 0;
   }
 
   try {
@@ -193,12 +189,66 @@ export async function createWorkerAnnotator(
       detach();
       worker.terminate();
       rejectAll(pending, disposalFailure);
+      postedIds.length = 0;
     }
   });
 }
 
 function validateOptions(options: CreateWorkerAnnotatorOptions): void {
   if (typeof options !== "object" || options === null || !("reference" in options)) throw startError();
+  const reference = options.reference as unknown;
+  if (typeof reference !== "object" || reference === null || !("kind" in reference)) throw startError();
+  if (reference.kind === "profile") {
+    if (!("profile" in reference) || profileDescriptor(reference.profile as never) === undefined) {
+      throw profileError("profile", "profile" in reference ? reference.profile : undefined);
+    }
+    return;
+  }
+  if (reference.kind !== "custom") throw startError();
+  if (!("bytes" in reference) || !isBufferSource(reference.bytes)) {
+    throw initializationFieldError("reference.bytes", "custom reference bytes must be a BufferSource");
+  }
+  try {
+    void reference.bytes.byteLength;
+    if (ArrayBuffer.isView(reference.bytes)) void reference.bytes.buffer.byteLength;
+  } catch {
+    throw initializationFieldError("reference.bytes", "custom reference bytes must be attached");
+  }
+  if (
+    "encoding" in reference &&
+    reference.encoding !== undefined &&
+    reference.encoding !== "fasta" &&
+    reference.encoding !== "gzip"
+  ) {
+    throw new Cdr3poError({
+      code: "REFERENCE_FORMAT_INVALID",
+      operation: "reference.load",
+      message: "reference encoding is unsupported",
+      details: Object.freeze({ field: "encoding", value: reference.encoding })
+    });
+  }
+}
+
+function isBufferSource(value: unknown): value is BufferSource {
+  return value instanceof ArrayBuffer || ArrayBuffer.isView(value);
+}
+
+function initializationFieldError(field: string, message: string): Cdr3poError {
+  return new Cdr3poError({
+    code: "INITIALIZATION_FAILED",
+    operation: "worker.start",
+    message,
+    details: Object.freeze({ field })
+  });
+}
+
+function profileError(field: string, value: unknown): Cdr3poError {
+  return new Cdr3poError({
+    code: "PROFILE_UNSUPPORTED",
+    operation: "reference.load",
+    message: "compatibility profile is unsupported",
+    details: Object.freeze({ field, value })
+  });
 }
 
 function validateMaxPending(value: number): number {
@@ -239,10 +289,14 @@ function workerReference(reference: CreateDirectAnnotatorOptions["reference"]): 
 }
 
 function copyBufferSource(source: BufferSource): Uint8Array<ArrayBuffer> {
-  if (source instanceof ArrayBuffer) return new Uint8Array(source.slice(0));
-  const copy = new Uint8Array(source.byteLength);
-  copy.set(new Uint8Array(source.buffer, source.byteOffset, source.byteLength));
-  return copy;
+  try {
+    if (source instanceof ArrayBuffer) return new Uint8Array(source.slice(0));
+    const copy = new Uint8Array(source.byteLength);
+    copy.set(new Uint8Array(source.buffer, source.byteOffset, source.byteLength));
+    return copy;
+  } catch {
+    throw initializationFieldError("reference.bytes", "custom reference bytes must be attached");
+  }
 }
 
 function isHostResponse(value: unknown): value is WorkerHostResponse {
@@ -255,138 +309,17 @@ function isHostResponse(value: unknown): value is WorkerHostResponse {
   if (!("id" in value)) return false;
   const id = value.id;
   if (id !== null && (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0)) return false;
-  if (value.type === "result") return value.id !== null && "record" in value && isAnnotationRecord(value.record);
-  return value.type === "error" && "error" in value && isCdr3poErrorEnvelope(value.error);
-}
-
-function isAnnotationRecord(value: unknown): value is AnnotationRecord {
-  return (
-    isRecord(value) &&
-    value.schema === "cdr3po.annotation/2" &&
-    isAnnotationResult(value.result) &&
-    isAnnotationProvenance(value.provenance)
-  );
-}
-
-function isAnnotationResult(value: unknown): boolean {
-  if (!isRecord(value)) return false;
-  if (value.engine !== "trust4-port" || !isNonnegativeSafeInteger(value.queryLength)) return false;
-  if (value.revComp !== "T" && value.revComp !== "F" && value.revComp !== "") return false;
-  for (const field of ["vCall", "dCall", "jCall", "cCall"] as const) {
-    if (value[field] !== null && !isGeneCall(value[field])) return false;
+  if (value.type === "result") {
+    return (
+      value.id !== null &&
+      "record" in value &&
+      typeof value.record === "object" &&
+      value.record !== null &&
+      "schema" in value.record &&
+      value.record.schema === "cdr3po.annotation/2"
+    );
   }
-  return (
-    (value.junction === null || isJunction(value.junction)) &&
-    isAirrFields(value.airr) &&
-    Array.isArray(value.warnings) &&
-    value.warnings.every((warning) => typeof warning === "string")
-  );
-}
-
-function isGeneCall(value: unknown): boolean {
-  return (
-    isRecord(value) &&
-    typeof value.id === "string" &&
-    isPositiveSafeInteger(value.queryStart) &&
-    isPositiveSafeInteger(value.queryEnd) &&
-    isPositiveSafeInteger(value.referenceStart) &&
-    isPositiveSafeInteger(value.referenceEnd)
-  );
-}
-
-function isJunction(value: unknown): boolean {
-  return (
-    isRecord(value) &&
-    typeof value.sequence === "string" &&
-    typeof value.aminoAcids === "string" &&
-    (typeof value.productive === "boolean" || value.productive === null) &&
-    (value.queryStart === null || isPositiveSafeInteger(value.queryStart)) &&
-    (value.queryEnd === null || isPositiveSafeInteger(value.queryEnd))
-  );
-}
-
-function isAirrFields(value: unknown): boolean {
-  if (!isRecord(value)) return false;
-  return [
-    "sequence",
-    "vCigar",
-    "dCigar",
-    "jCigar",
-    "cCigar",
-    "sequenceAlignment",
-    "germlineAlignment",
-    "cdr1",
-    "cdr2",
-    "vIdentity",
-    "jIdentity",
-    "completeVdj"
-  ].every((field) => typeof value[field] === "string");
-}
-
-function isAnnotationProvenance(value: unknown): boolean {
-  return (
-    isRecord(value) &&
-    value.schema === "cdr3po.annotation-provenance/1" &&
-    typeof value.cdr3poVersion === "string" &&
-    isAlgorithmProvenance(value.algorithm) &&
-    typeof value.queryPreparationPolicy === "string" &&
-    typeof value.runtimeLimitPolicy === "string" &&
-    (value.compatibilityProfile === null || isCompatibilityProfileProvenance(value.compatibilityProfile)) &&
-    isReferenceProvenance(value.reference) &&
-    (value.trust4Baseline === null || isTrust4BaselineProvenance(value.trust4Baseline)) &&
-    isQualificationProvenance(value.qualification)
-  );
-}
-
-function isAlgorithmProvenance(value: unknown): boolean {
-  return (
-    isRecord(value) &&
-    typeof value.id === "string" &&
-    typeof value.sourceBaselineVersion === "string" &&
-    typeof value.sourceBaselineCommit === "string"
-  );
-}
-
-function isCompatibilityProfileProvenance(value: unknown): boolean {
-  return (
-    isRecord(value) &&
-    (value.id === "human-bcr" || value.id === "mouse-bcr") &&
-    isNonnegativeSafeInteger(value.revision)
-  );
-}
-
-function isReferenceProvenance(value: unknown): boolean {
-  return (
-    isRecord(value) &&
-    (value.kind === "pack" || value.kind === "custom") &&
-    (value.packId === null || value.packId === "human-bcr@1" || value.packId === "mouse-bcr@1") &&
-    typeof value.rawSha256 === "string"
-  );
-}
-
-function isTrust4BaselineProvenance(value: unknown): boolean {
-  return isRecord(value) && typeof value.version === "string" && typeof value.commit === "string";
-}
-
-function isQualificationProvenance(value: unknown): boolean {
-  return (
-    isRecord(value) &&
-    (value.status === "qualified" || value.status === "unqualified") &&
-    (value.evidenceId === null || typeof value.evidenceId === "string") &&
-    (value.reason === null || typeof value.reason === "string")
-  );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isNonnegativeSafeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function isPositiveSafeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+  return value.type === "error" && "error" in value && isCdr3poErrorEnvelope(value.error);
 }
 
 function rejectAll(pending: Map<number, PendingRequest>, error: Cdr3poError): void {
@@ -436,11 +369,11 @@ function protocolError(message: string): Cdr3poError {
   });
 }
 
-function terminatedError(): Cdr3poError {
+function terminatedError(message = "worker annotator terminated unexpectedly"): Cdr3poError {
   return new Cdr3poError({
     code: "WORKER_TERMINATED",
     operation: "worker.lifecycle",
-    message: "worker annotator terminated unexpectedly",
+    message,
     details: Object.freeze({})
   });
 }

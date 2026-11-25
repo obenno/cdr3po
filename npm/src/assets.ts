@@ -10,9 +10,9 @@ export function defaultLocateAsset(asset: AssetId): URL {
     case "wasm":
       return new URL("./cdr3po.wasm", import.meta.url);
     case "human-bcr@1":
-      return new URL("./references/human-bcr@1.fa.gz", import.meta.url);
+      return new URL("../../references/human-bcr@1.fa.gz", import.meta.url);
     case "mouse-bcr@1":
-      return new URL("./references/mouse-bcr@1.fa.gz", import.meta.url);
+      return new URL("../../references/mouse-bcr@1.fa.gz", import.meta.url);
   }
 }
 

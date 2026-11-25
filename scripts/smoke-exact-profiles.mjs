@@ -1,0 +1,270 @@
+#!/usr/bin/env node
+
+import assert from 'node:assert/strict';
+import { Worker as NodeWorker } from 'node:worker_threads';
+import { copyFile, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const QUERY_ROOT_SHA256 = Object.freeze({
+  'human-igh.fa': '2bee3e236d1a01f66b55b644a94c5da4ef37b4699896d34b17ae18973ddf56d1',
+  'mouse-igh.fa': '95b5811017138235ccf64cc116bd2eed573fdb026a7fca538b1fe29c4c1e00d7',
+});
+
+const [packageRootInput, queryRootInput, workspaceInput] = process.argv.slice(2);
+assert.ok(packageRootInput, 'controlled package root is required');
+assert.ok(queryRootInput, 'controlled query root is required');
+assert.ok(workspaceInput, 'controlled smoke workspace is required');
+
+const packageRoot = resolve(packageRootInput);
+const queryRoot = resolve(queryRootInput);
+const workspace = resolve(workspaceInput);
+await requireControlledPath(packageRoot, 'package root');
+await requireControlledPath(queryRoot, 'query root');
+await requireControlledPath(workspace, 'smoke workspace');
+assertDisjointPaths(workspace, packageRoot, 'smoke workspace must not overlap package root');
+assertDisjointPaths(workspace, queryRoot, 'smoke workspace must not overlap query root');
+
+const directUrl = pathToFileURL(resolve(packageRoot, 'npm/dist/direct.js'));
+const { createDirectAnnotator } = await import(`${directUrl.href}?exact-smoke=${Date.now()}`);
+const workerUrl = pathToFileURL(resolve(packageRoot, 'npm/dist/worker.js'));
+const { createWorkerAnnotator } = await import(`${workerUrl.href}?exact-smoke=${Date.now()}`);
+const profiles = [
+  {
+    profile: 'human-bcr',
+    pack: 'human-bcr@1',
+    queryPath: resolve(queryRoot, 'human-igh.fa'),
+    querySha256: QUERY_ROOT_SHA256['human-igh.fa'],
+    organism: 'human',
+    rawSha256: 'f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2',
+  },
+  {
+    profile: 'mouse-bcr',
+    pack: 'mouse-bcr@1',
+    queryPath: resolve(queryRoot, 'mouse-igh.fa'),
+    querySha256: QUERY_ROOT_SHA256['mouse-igh.fa'],
+    organism: 'mouse',
+    rawSha256: '76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2',
+  },
+];
+
+await rm(workspace, { recursive: true, force: true });
+await mkdir(workspace, { recursive: true, mode: 0o700 });
+try {
+  const relocated = resolve(workspace, 'relocated');
+  await mkdir(relocated, { recursive: true, mode: 0o700 });
+  await copyFile(resolve(packageRoot, 'npm/dist/cdr3po.wasm'), resolve(relocated, 'cdr3po.wasm'));
+  for (const profile of profiles) {
+    await copyFile(
+      resolve(packageRoot, `references/${profile.pack}.fa.gz`),
+      resolve(relocated, `${profile.pack}.fa.gz`),
+    );
+  }
+
+  for (const profile of profiles) {
+    const query = await firstFastaSequence(profile.queryPath, profile.querySha256);
+    await exerciseProfile(createDirectAnnotator, profile, query);
+    const seen = [];
+    await exerciseProfile(createDirectAnnotator, profile, query, (asset) => {
+      seen.push(asset);
+      const filename = asset === 'wasm' ? 'cdr3po.wasm' : `${asset}.fa.gz`;
+      return pathToFileURL(resolve(relocated, filename));
+    });
+    assert.deepEqual(seen, ['wasm', profile.pack]);
+    await withBrowserWorker(workspace, async () => {
+      const direct = await createDirectAnnotator({
+        reference: { kind: 'profile', profile: profile.profile },
+      });
+      const defaultWorker = await createWorkerAnnotator({
+        reference: { kind: 'profile', profile: profile.profile },
+      });
+      const workerSeen = [];
+      const relocatedWorker = await createWorkerAnnotator({
+        reference: { kind: 'profile', profile: profile.profile },
+        locateAsset(asset) {
+          workerSeen.push(asset);
+          return asset === 'wasm'
+            ? pathToFileURL(resolve(packageRoot, 'npm/dist/cdr3po.wasm'))
+            : pathToFileURL(resolve(packageRoot, `references/${asset}.fa.gz`));
+        },
+      });
+      try {
+        const request = {
+          sequence: query,
+          scope: { kind: 'known', organism: profile.organism, locus: 'IGH' },
+        };
+        const directRecord = direct.annotate(request);
+        assert.deepEqual(await defaultWorker.annotate(request), directRecord);
+        assert.deepEqual(await relocatedWorker.annotate(request), directRecord);
+        assert.deepEqual(workerSeen, ['wasm', profile.pack]);
+      } finally {
+        relocatedWorker.dispose();
+        defaultWorker.dispose();
+        direct.dispose();
+      }
+    });
+  }
+} finally {
+  await rm(workspace, { recursive: true, force: true });
+}
+
+console.log('controlled exact-profile Direct/Worker smoke passed');
+
+async function exerciseProfile(createDirectAnnotator, profile, query, locateAsset) {
+  const annotator = await createDirectAnnotator({
+    reference: { kind: 'profile', profile: profile.profile },
+    ...(locateAsset === undefined ? {} : { locateAsset }),
+  });
+  try {
+    const record = annotator.annotate({
+      sequence: query,
+      scope: { kind: 'known', organism: profile.organism, locus: 'IGH' },
+    });
+    assert.equal(record.schema, 'cdr3po.annotation/2');
+    assert.equal(record.result.airr.sequence, query);
+    assert.equal(record.provenance.compatibilityProfile.id, profile.profile);
+    assert.equal(record.provenance.reference.packId, profile.pack);
+    assert.equal(record.provenance.reference.rawSha256, profile.rawSha256);
+    assert.equal(record.provenance.qualification.status, 'unqualified');
+    assert.equal(record.provenance.qualification.reason, 'PROFILE_NOT_QUALIFIED');
+  } finally {
+    annotator.dispose();
+  }
+}
+
+async function firstFastaSequence(path, expectedSha256) {
+  const bytes = await readFile(path);
+  assert.equal(await sha256(bytes), expectedSha256, `${path} SHA-256 mismatch`);
+  const text = bytes.toString('utf8');
+  let seenHeader = false;
+  const sequence = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith('>')) {
+      if (seenHeader) break;
+      seenHeader = true;
+    } else if (seenHeader && line.length > 0) {
+      sequence.push(line.trim());
+    }
+  }
+  const value = sequence.join('');
+  assert.ok(value.length > 0, `${path} has no FASTA sequence`);
+  return value;
+}
+
+async function sha256(bytes) {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Buffer.from(digest).toString('hex');
+}
+
+async function withBrowserWorker(workspace, run) {
+  const harness = resolve(workspace, 'worker-harness.mjs');
+  await writeFile(
+    harness,
+    `import { parentPort, workerData } from 'node:worker_threads';
+if (parentPort === null) throw new Error('worker harness requires a parent port');
+const listeners = new Set();
+const queued = [];
+globalThis.addEventListener = (type, listener) => {
+  if (type !== 'message') return;
+  listeners.add(listener);
+  while (queued.length > 0) listener({ data: queued.shift() });
+};
+globalThis.removeEventListener = (type, listener) => {
+  if (type === 'message') listeners.delete(listener);
+};
+globalThis.postMessage = (message, transfer = []) => parentPort.postMessage(message, transfer);
+globalThis.close = () => process.exit(0);
+parentPort.on('message', (message) => {
+  if (listeners.size === 0) queued.push(message);
+  else for (const listener of listeners) listener({ data: message });
+});
+await import(workerData.moduleUrl);
+`,
+    'utf8',
+  );
+  class NodeBrowserWorker {
+    #worker;
+    #listeners = new Map();
+
+    constructor(moduleUrl) {
+      this.#worker = new NodeWorker(pathToFileURL(harness), {
+        type: 'module',
+        workerData: { moduleUrl: String(moduleUrl) },
+      });
+      this.#worker.on('message', (data) => this.#emit('message', { data }));
+      this.#worker.on('messageerror', (error) => this.#emit('messageerror', { data: error }));
+      this.#worker.on('error', (error) =>
+        this.#emit('error', { error, message: error.message, preventDefault() {} }),
+      );
+      this.#worker.on('exit', (code) => this.#emit('close', { code }));
+    }
+
+    addEventListener(type, listener) {
+      const listeners = this.#listeners.get(type) ?? new Set();
+      listeners.add(listener);
+      this.#listeners.set(type, listeners);
+    }
+
+    removeEventListener(type, listener) {
+      this.#listeners.get(type)?.delete(listener);
+    }
+
+    postMessage(message, transfer = []) {
+      this.#worker.postMessage(message, transfer);
+    }
+
+    terminate() {
+      void this.#worker.terminate();
+    }
+
+    #emit(type, event) {
+      for (const listener of this.#listeners.get(type) ?? []) listener(event);
+    }
+  }
+  const original = globalThis.Worker;
+  globalThis.Worker = NodeBrowserWorker;
+  try {
+    await run();
+  } finally {
+    if (original === undefined) delete globalThis.Worker;
+    else globalThis.Worker = original;
+  }
+}
+
+async function requireControlledPath(path, label) {
+  const approvedRoot = await realpath('/data/tmp/opencode');
+  const candidate = resolve(path);
+  const existingAncestor = await nearestExistingAncestor(candidate);
+  const canonical = resolve(await realpath(existingAncestor), relative(existingAncestor, candidate));
+  const relation = relative(approvedRoot, canonical);
+  assert.ok(
+    relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
+    `${label} must be under ${approvedRoot}`,
+  );
+}
+
+async function nearestExistingAncestor(path) {
+  let current = path;
+  for (;;) {
+    try {
+      await stat(current);
+      return current;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+      const parent = dirname(current);
+      if (parent === current) throw error;
+      current = parent;
+    }
+  }
+}
+
+function assertDisjointPaths(first, second, message) {
+  const relation = relative(resolve(first), resolve(second));
+  const reverse = relative(resolve(second), resolve(first));
+  assert.ok(
+    relation !== '' &&
+      !(!relation.startsWith('..') && !isAbsolute(relation)) &&
+      !(!reverse.startsWith('..') && !isAbsolute(reverse)),
+    message,
+  );
+}

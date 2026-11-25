@@ -168,6 +168,20 @@ pub struct ComponentRightsDescriptor {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ReferenceManifestPackageDescriptor {
+    pub name: String,
+    pub version: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ReferenceManifestPublicationDescriptor {
+    pub status: String,
+    pub research_only: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ReferencePackManifestEntry {
     pub id: String,
     pub profile: String,
@@ -183,6 +197,8 @@ pub struct ReferencePackManifestEntry {
     pub rights_evidence_ids: Vec<String>,
     pub component_rights: Vec<ComponentRightsDescriptor>,
     pub license_entries: Vec<String>,
+    #[serde(default)]
+    pub notices: Vec<String>,
     pub qualification_corpus: String,
     pub research_only: bool,
 }
@@ -212,7 +228,10 @@ impl ReferencePackManifestEntry {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ReferencePackManifest {
     pub schema: String,
+    pub package: ReferenceManifestPackageDescriptor,
     pub package_version: String,
+    pub publication: ReferenceManifestPublicationDescriptor,
+    pub notices: Vec<String>,
     pub packs: Vec<ReferencePackManifestEntry>,
 }
 
@@ -262,6 +281,21 @@ impl ReferencePackManifest {
                 "reference manifest package version is required",
                 Cdr3poErrorDetails::Manifest {
                     field: "packageVersion".to_string(),
+                },
+            ));
+        }
+        if manifest.package.name.trim().is_empty()
+            || manifest.package.version.trim().is_empty()
+            || manifest.package.version != manifest.package_version
+            || manifest.publication.status.trim().is_empty()
+            || manifest.notices.is_empty()
+        {
+            return Err(Cdr3poError::new(
+                Cdr3poErrorCode::ReferenceManifestInvalid,
+                Cdr3poOperation::ReferenceLoad,
+                "reference manifest package metadata is invalid",
+                Cdr3poErrorDetails::Manifest {
+                    field: "package".to_string(),
                 },
             ));
         }
@@ -518,6 +552,8 @@ pub struct CompatibilityProfileDescriptor {
     pub runtime_limit_policy: &'static str,
     pub qualification_state: &'static str,
     pub qualification_evidence_id: Option<&'static str>,
+    pub research_only: bool,
+    pub use_limitation: &'static str,
 }
 
 const BCR_LOCI: [ReceptorLocus; 3] = [ReceptorLocus::Igh, ReceptorLocus::Igk, ReceptorLocus::Igl];
@@ -646,6 +682,8 @@ const HUMAN_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescri
     runtime_limit_policy: RUNTIME_LIMIT_POLICY_ID,
     qualification_state: "pending",
     qualification_evidence_id: None,
+    research_only: true,
+    use_limitation: "not-validated-for-clinical-diagnosis-or-treatment",
 };
 
 const MOUSE_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescriptor {
@@ -666,6 +704,8 @@ const MOUSE_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescri
     runtime_limit_policy: RUNTIME_LIMIT_POLICY_ID,
     qualification_state: "pending",
     qualification_evidence_id: None,
+    research_only: true,
+    use_limitation: "not-validated-for-clinical-diagnosis-or-treatment",
 };
 
 const PUBLIC_PROFILES: [CompatibilityProfileDescriptor; 2] = [HUMAN_PROFILE, MOUSE_PROFILE];
@@ -689,6 +729,8 @@ const REPOSITORY_TEST_PROFILE: CompatibilityProfileDescriptor = CompatibilityPro
     runtime_limit_policy: RUNTIME_LIMIT_POLICY_ID,
     qualification_state: "fixture-only",
     qualification_evidence_id: None,
+    research_only: true,
+    use_limitation: "not-validated-for-clinical-diagnosis-or-treatment",
 };
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

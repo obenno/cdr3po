@@ -47,6 +47,13 @@ strictly FIFO and return complete `cdr3po.annotation/2` records equivalent to
 the Direct Annotator. Custom-reference provenance remains unqualified with
 reason `CUSTOM_REFERENCE`.
 
+The controlled package candidate also supports built-in `human-bcr` and
+`mouse-bcr` profiles. The Worker host resolves both `wasm` and the selected
+Reference Pack exactly once through the caller's `locateAsset`, then the
+worker-owned Direct Annotator performs the same Rust verification and returns
+the same pending/unqualified profile provenance as Direct. Successful local
+initialization does not clear the Publication Gate.
+
 ## Capacity and lifecycle
 
 - `maxPending` defaults to 64 and may be a positive safe integer no greater than
@@ -59,9 +66,16 @@ reason `CUSTOM_REFERENCE`.
   worker and rejects every accepted-unsettled request with the same
   `ANNOTATOR_DISPOSED` envelope.
 - Future annotation calls reject deterministically with `ANNOTATOR_DISPOSED`.
+- Worker initialization has a 30-second startup deadline. If module startup or
+  Direct initialization does not complete in that interval, creation rejects
+  with `WORKER_START_FAILED` and the worker is terminated.
 - Startup, malformed protocol, duplicate/unknown/out-of-order response, worker
   error, and terminal runtime failures settle all affected promises. A failed
   worker is never recovered or reused; create a new annotator explicitly.
+- Browsers report uncaught worker failures through the standard `error` event;
+  those failures reject accepted work with `WORKER_TERMINATED`. Explicit
+  disposal is the deterministic cancellation path. The adapter deliberately
+  imposes no wall-clock annotation deadline because host speed varies.
 
 Always dispose during host teardown. Worker termination is immediate, so
 accepted work is not allowed to finish after disposal.
@@ -74,7 +88,9 @@ startup. The worker receives those fixed absolute locations and passes them to
 the Direct Annotator; it does not call host policy or create a second resolution
 path.
 
-Default assets are package-relative. A browser build or static host must:
+Default assets are package-relative: `cdr3po.wasm` is emitted beside the module
+graph and exact Reference Packs are under package-root `references/`. A browser
+build or static host must:
 
 1. preserve or bundle the emitted ESM worker module graph;
 2. serve `cdr3po.wasm` and any authorized Reference Pack assets from reachable
@@ -95,8 +111,9 @@ preserves Direct `code`, `operation`, `message`, and safe structured `details`.
 Additional transport codes are `WORKER_START_FAILED`, `WORKER_PROTOCOL_ERROR`,
 `WORKER_TERMINATED`, and `WORKER_CAPACITY_EXCEEDED`.
 
-The current tracer includes no exact historical `human-bcr@1` or `mouse-bcr@1`
-sidecars. Use only authorized references. Local package construction and tests
-do not clear the Publication Gate or establish TRUST4 Oracle Parity,
+Exact `human-bcr@1` and `mouse-bcr@1` sidecars exist only in the controlled local
+candidate and must not be uploaded or externally distributed. Use only
+authorized references. Local package construction and tests do not clear the
+Publication Gate or establish TRUST4 Oracle Parity,
 Distribution Qualification, clinical validation, or authorization to upload or
 redistribute exact reference bytes.

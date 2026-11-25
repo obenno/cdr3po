@@ -36,14 +36,18 @@ type RuntimeLimitDescriptors = DeepReadonly<{
 type PackageMetadata = DeepReadonly<{
   name: typeof PACKAGE_NAME;
   version: typeof VERSION;
+  license: "SEE LICENSE IN LICENSES.md";
   researchOnly: typeof RESEARCH_ONLY;
   publicationStatus: typeof PUBLICATION_STATUS;
+  useLimitation: typeof USE_LIMITATION;
 }>;
 
 export const PACKAGE_NAME = "@obenno/cdr3po" as const;
 export const VERSION = "0.1.0" as const;
 export const RESEARCH_ONLY = true as const;
-export const PUBLICATION_STATUS = "deferred" as const;
+export const PUBLICATION_STATUS =
+  "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION" as const;
+export const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment" as const;
 
 export const COMPARED_FIELDS = deepFreeze([
   "sequence",
@@ -124,6 +128,8 @@ export interface CompatibilityProfileDescriptor {
   readonly runtimeLimitPolicy: string;
   readonly qualificationState: string;
   readonly qualificationEvidenceId: string | null;
+  readonly researchOnly: true;
+  readonly useLimitation: typeof USE_LIMITATION;
 }
 
 const HUMAN_PACK: ReferencePackDescriptor = deepFreeze({
@@ -197,7 +203,9 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
     queryPreparationPolicy: "legacy-query-preparation/1",
     runtimeLimitPolicy: "runtime-limits/1",
     qualificationState: "pending",
-    qualificationEvidenceId: null
+    qualificationEvidenceId: null,
+    researchOnly: true,
+    useLimitation: USE_LIMITATION
   },
   {
     schema: "cdr3po.compatibility-profile/1",
@@ -213,15 +221,19 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
     queryPreparationPolicy: "legacy-query-preparation/1",
     runtimeLimitPolicy: "runtime-limits/1",
     qualificationState: "pending",
-    qualificationEvidenceId: null
+    qualificationEvidenceId: null,
+    researchOnly: true,
+    useLimitation: USE_LIMITATION
   }
 ]);
 
 export const PACKAGE_METADATA: PackageMetadata = deepFreeze({
   name: PACKAGE_NAME,
   version: VERSION,
+  license: "SEE LICENSE IN LICENSES.md",
   researchOnly: RESEARCH_ONLY,
-  publicationStatus: PUBLICATION_STATUS
+  publicationStatus: PUBLICATION_STATUS,
+  useLimitation: USE_LIMITATION
 });
 
 export interface ReferenceManifestEntry {
@@ -245,9 +257,24 @@ export interface ReferenceManifestEntry {
   readonly rightsEvidenceIds: readonly string[];
   readonly componentRights: readonly { readonly component: string; readonly status: string }[];
   readonly licenseEntries: readonly string[];
+  readonly notices: readonly string[];
   readonly qualificationCorpus: string;
   readonly researchOnly: true;
 }
+
+export interface ReferenceManifest {
+  readonly schema: "cdr3po.reference-manifest/1";
+  readonly package: { readonly name: typeof PACKAGE_NAME; readonly version: typeof VERSION };
+  readonly packageVersion: typeof VERSION;
+  readonly publication: {
+    readonly status: typeof PUBLICATION_STATUS;
+    readonly researchOnly: true;
+  };
+  readonly notices: readonly string[];
+  readonly packs: readonly ReferenceManifestEntry[];
+}
+
+const PACKAGE_NOTICES = deepFreeze(["LICENSE", "LICENSES.md", "NOTICE", "README.md"] as const);
 
 function manifestEntry(
   profile: CompatibilityProfileDescriptor,
@@ -271,30 +298,43 @@ function manifestEntry(
       fileCommit: pack.upstreamFileCommit,
       path: pack.upstreamPath
     },
-    rightsDecision: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+    rightsDecision: PUBLICATION_STATUS,
     rightsEvidenceIds: [],
     componentRights: componentRights.map((entry) => ({ ...entry })),
-    licenseEntries: ["cdr3po-software-mit", "trust4-software-mit", "reference-data-rights-pending"],
+    licenseEntries:
+      profile.id === "human-bcr"
+        ? [
+            "adapted-trust4-software-mit",
+            "cdr3po-software-mit",
+            "human-coordinate-derived-c-rights-pending",
+            "imgt-derived-vdj-rights-pending"
+          ]
+        : [
+            "adapted-trust4-software-mit",
+            "cdr3po-software-mit",
+            "imgt-derived-vdj-rights-pending",
+            "mouse-c-rights-pending"
+          ],
+    notices: PACKAGE_NOTICES,
     qualificationCorpus: profile.qualificationCorpus.id,
     researchOnly: true as const
   });
 }
 
-export const INTERNAL_REFERENCE_MANIFEST: DeepReadonly<{
-  schema: "cdr3po.reference-manifest/1";
-  packageVersion: typeof VERSION;
-  packs: ReferenceManifestEntry[];
-}> = deepFreeze({
+export const INTERNAL_REFERENCE_MANIFEST: DeepReadonly<ReferenceManifest> = deepFreeze({
   schema: "cdr3po.reference-manifest/1" as const,
+  package: { name: PACKAGE_NAME, version: VERSION },
   packageVersion: VERSION,
+  publication: { status: PUBLICATION_STATUS, researchOnly: true as const },
+  notices: PACKAGE_NOTICES,
   packs: [
     manifestEntry(COMPATIBILITY_PROFILES[0], [
-      { component: "imgt-derived-vdj", status: "PENDING_WRITTEN_REDISTRIBUTION_CLARIFICATION" },
-      { component: "human-coordinate-derived-c", status: "PENDING_COMPONENT_RIGHTS_CLOSURE" }
+      { component: "human-coordinate-derived-c", status: "PENDING_COMPONENT_RIGHTS_CLOSURE" },
+      { component: "imgt-derived-vdj", status: "PENDING_WRITTEN_REDISTRIBUTION_CLARIFICATION" }
     ]),
     manifestEntry(COMPATIBILITY_PROFILES[1], [
       { component: "imgt-derived-vdj", status: "PENDING_WRITTEN_REDISTRIBUTION_CLARIFICATION" },
-      { component: "separately-sourced-mouse-c", status: "PENDING_COMPONENT_RIGHTS_CLOSURE" }
+      { component: "mouse-c", status: "PENDING_COMPONENT_RIGHTS_CLOSURE" }
     ])
   ]
 });

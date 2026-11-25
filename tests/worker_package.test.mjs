@@ -158,6 +158,43 @@ test('worker maxPending is a positive bounded safe integer', async () => {
   });
 });
 
+test('worker validates malformed references with stable typed errors', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const detached = new ArrayBuffer(4);
+    structuredClone(detached, { transfer: [detached] });
+    const cases = [
+      {
+        options: { reference: {} },
+        expected: (error) => error?.code === 'WORKER_START_FAILED',
+      },
+      {
+        options: { reference: { kind: 'custom' } },
+        expected: (error) =>
+          error?.code === 'INITIALIZATION_FAILED' && error?.details?.field === 'reference.bytes',
+      },
+      {
+        options: { reference: { kind: 'custom', bytes: fixture, encoding: 'zip' } },
+        expected: (error) =>
+          error?.code === 'REFERENCE_FORMAT_INVALID' && error?.details?.value === 'zip',
+      },
+      {
+        options: { reference: { kind: 'profile', profile: 'rat-bcr' } },
+        expected: (error) =>
+          error?.code === 'PROFILE_UNSUPPORTED' && error?.details?.value === 'rat-bcr',
+      },
+      {
+        options: { reference: { kind: 'custom', bytes: detached } },
+        expected: (error) =>
+          error?.code === 'INITIALIZATION_FAILED' && error?.details?.field === 'reference.bytes',
+      },
+    ];
+    for (const scenario of cases) {
+      await assert.rejects(createWorkerAnnotator(scenario.options), scenario.expected);
+    }
+  });
+});
+
 test('worker copies custom reference views without transferring or detaching caller storage', async () => {
   await withBrowserWorker(NodeBrowserWorker, async () => {
     const { createWorkerAnnotator } = await import(workerEntry);
@@ -373,17 +410,33 @@ test('worker rejects malformed result/error envelopes and message deserializatio
   const { createWorkerAnnotator } = await import(workerEntry);
   const scenarios = [
     {
-      name: 'malformed result',
+      name: 'missing result record',
       respond(worker, message) {
         worker.emitMessage({
           schema: 'cdr3po.worker/1',
           type: 'result',
           id: message.id,
-          record: { schema: 'cdr3po.annotation/2' },
         });
       },
       expected: 'WORKER_PROTOCOL_ERROR',
     },
+    ...[
+      ['null result record', null],
+      ['undefined result record', undefined],
+      ['primitive result record', 'not-an-annotation'],
+      ['wrong-schema result record', { schema: 'cdr3po.annotation/1' }],
+    ].map(([name, record]) => ({
+      name,
+      respond(worker, message) {
+        worker.emitMessage({
+          schema: 'cdr3po.worker/1',
+          type: 'result',
+          id: message.id,
+          record,
+        });
+      },
+      expected: 'WORKER_PROTOCOL_ERROR',
+    })),
     {
       name: 'malformed error',
       respond(worker, message) {
@@ -513,7 +566,10 @@ test('worker rejects out-of-order, duplicate, and unknown reply ids without hang
             return;
           }
           if (message.type !== 'annotate') return;
-          const record = fakeRecord(String(message.request?.sequence ?? message.request));
+          const record = {
+            schema: 'cdr3po.annotation/2',
+            trusted: String(message.request?.sequence ?? message.request),
+          };
           if (scenario === 'out-of-order') {
             if (message.id === 1) this.first = { message, record };
             else this.emitMessage({ schema: 'cdr3po.worker/1', type: 'result', id: message.id, record });
@@ -562,7 +618,10 @@ test('worker rejects a synchronous forged reply before the request post is accep
             schema: 'cdr3po.worker/1',
             type: 'result',
             id: message.id,
-            record: fakeRecord(String(message.request?.sequence ?? message.request)),
+            record: {
+              schema: 'cdr3po.annotation/2',
+              trusted: String(message.request?.sequence ?? message.request),
+            },
           });
           return;
         }
@@ -706,14 +765,6 @@ async function withBrowserWorker(WorkerClass, run) {
     if (original === undefined) delete globalThis.Worker;
     else globalThis.Worker = original;
   }
-}
-
-function fakeRecord(sequence) {
-  return {
-    schema: 'cdr3po.annotation/2',
-    result: { airr: { sequence } },
-    provenance: {},
-  };
 }
 
 async function promiseState(promise) {
