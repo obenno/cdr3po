@@ -1,0 +1,130 @@
+# Direct Annotator
+
+`@obenno/cdr3po/direct` is the in-process WebAssembly adapter for singleton V(D)J
+annotation. Its factory is asynchronous; after successful initialization,
+`annotate()` is synchronous and reuses one Rust-owned Annotation Runtime.
+
+This package is for research use only and is not validated for clinical
+diagnosis or treatment.
+
+## Install and import
+
+The package is ESM-only. The root import is descriptor/type-only and does not
+load WebAssembly, references, the network, or a worker.
+
+```js
+import {
+  COMPATIBILITY_PROFILES,
+  REFERENCE_PACKS,
+  Cdr3poError,
+} from "@obenno/cdr3po";
+import { createDirectAnnotator } from "@obenno/cdr3po/direct";
+```
+
+## Custom-reference tracer
+
+Issue #7 intentionally ships without the exact historical Reference Pack
+sidecars. Supply repository-safe or otherwise authorized FASTA/gzip bytes as a
+custom reference:
+
+```js
+const referenceBytes = await fetch("/authorized-reference.fa").then((response) => {
+  if (!response.ok) throw new Error("reference fetch failed");
+  return response.arrayBuffer();
+});
+
+const annotator = await createDirectAnnotator({
+  reference: {
+    kind: "custom",
+    bytes: referenceBytes,
+    encoding: "fasta",
+  },
+});
+
+try {
+  const record = annotator.annotate({
+    sequence: "ATGC...",
+    scope: { kind: "unspecified" },
+  });
+  console.log(record.result, record.provenance);
+} finally {
+  annotator.dispose();
+}
+```
+
+Custom-reference records are deterministic `cdr3po.annotation/2` envelopes, but
+their provenance is always `unqualified` with reason `CUSTOM_REFERENCE`. A
+custom reference cannot inherit `human-bcr` or `mouse-bcr` qualification.
+
+## Lifecycle
+
+- `createDirectAnnotator()` resolves assets, instantiates WebAssembly, transfers
+  reference bytes, and creates one retained Rust runtime before resolving.
+- `annotate(request | sequence)` is synchronous after creation. It performs no
+  filesystem or network I/O and returns one checked `cdr3po.annotation/2`
+  record.
+- `dispose()` is synchronous and idempotent.
+- Calling `annotate()` after disposal throws `Cdr3poError` with code
+  `ANNOTATOR_DISPOSED` without touching WebAssembly memory.
+- A failed factory exposes no partial annotator and releases temporary
+  allocations/results.
+- An unexpected WASM exception or `RUNTIME_TERMINATED` result permanently
+  terminates that annotator. The adapter performs best-effort retained-runtime
+  cleanup, returns `RUNTIME_TERMINATED`, and never reuses the instance.
+
+Direct annotation runs on the caller's thread. Use it only when synchronous work
+is acceptable. A Worker Annotator is intentionally outside issue #7.
+
+## Asset resolution
+
+`locateAsset` is the only public relocation seam:
+
+```ts
+type LocateAsset = (
+  asset: "wasm" | "human-bcr@1" | "mouse-bcr@1",
+) => string | URL | Promise<string | URL>;
+```
+
+The default `"wasm"` location is package-relative to the Direct ESM module.
+String locations may be absolute or relative; relative strings resolve against
+that module URL. `URL` values are used as supplied. A bundler or static host may
+relocate assets explicitly:
+
+```js
+const annotator = await createDirectAnnotator({
+  reference: { kind: "custom", bytes: referenceBytes },
+  locateAsset(asset) {
+    if (asset === "wasm") return new URL("/assets/cdr3po.wasm", location.href);
+    return new URL(`/assets/${asset}.fa.gz`, location.href);
+  },
+});
+```
+
+`file:` assets are supported in Node.js and Bun. Browsers use `fetch`, so the
+host must serve `cdr3po.wasm` with a successful response and CSP/network policy
+that permits the request. This tracer does not bundle profile sidecars; selecting
+a built-in profile therefore requires an explicitly authorized relocated asset
+and remains subject to the Publication Gate.
+
+## Errors
+
+Failures throw `Cdr3poError`, which has stable `schema`, `code`, `operation`,
+`message`, and safe deterministic `details`. Branch on `code`, not message text:
+
+```js
+try {
+  annotator.annotate("");
+} catch (error) {
+  if (error instanceof Cdr3poError && error.code === "QUERY_REQUIRED") {
+    // Ask the caller for a nonempty sequence.
+  } else {
+    throw error;
+  }
+}
+```
+
+The closed code set covers asset loading and initialization, reference loading
+and integrity, profile/scope mismatch, malformed/empty/oversized queries,
+annotation/allocation/contract failures, terminated runtimes, and disposed annotators.
+Error details exclude query/reference content, private paths, arbitrary causes,
+debug output, and stack traces.

@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM"],
+    "rootDir": "npm/src",
+    "outDir": "npm/dist",
+    "strict": true,
+    "declaration": true,
+    "emitDeclarationOnly": false,
+    "verbatimModuleSyntax": true,
+    "noEmitOnError": true,
+    "skipLibCheck": false
+  },
+  "include": ["npm/src/**/*.ts"]
+}

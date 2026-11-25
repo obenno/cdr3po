@@ -845,3 +845,78 @@
   The high-level Direct and Worker WASM package surfaces also remain future
   work, and exact-reference publication remains blocked by the Publication
   Gate.
+
+## November 25, 2026: Installable Direct Annotator Tracer
+
+### Scope
+
+- Added the first ESM-only `@obenno/cdr3po` package tracer with explicit root
+  and `./direct` exports, generated JavaScript and declarations, a packaged
+  `cdr3po.wasm`, package notices, and local packed-consumer tooling.
+- Added an opaque retained-runtime WASM handle ABI over `AnnotationRuntime` so
+  one strict custom reference is loaded once and reused for synchronous
+  singleton `cdr3po.annotation/2` calls.
+- Kept this slice repository-safe: the package includes no exact historical
+  Reference Pack sidecar, controlled qualification row, oracle output, upstream
+  download, or rights-research capture. Worker implementation remains outside
+  this ticket.
+
+### Interface and Lifecycle Decisions
+
+- The package root exports metadata, Compatibility Profile and Reference Pack
+  descriptors, result/provenance types, and the stable typed error model. It
+  performs no WebAssembly instantiation, asset access, network request, or
+  worker creation on import.
+- `createDirectAnnotator()` is asynchronous because it resolves and loads
+  `cdr3po.wasm`, instantiates the module, transfers reference bytes, and creates
+  a fully loaded retained runtime before resolving. `annotate()` is synchronous
+  afterward; `dispose()` is synchronous and idempotent; subsequent annotation
+  fails with `ANNOTATOR_DISPOSED` before touching WASM.
+- `locateAsset("wasm" | ReferencePackId)` is the sole relocation seam and
+  accepts an absolute or module-relative string, `URL`, or promise. Defaults are
+  package-relative. `file:` loading uses Node/Bun filesystem transport; non-file
+  locations use `fetch`.
+- Caller-provided custom FASTA/gzip bytes use the same Rust-owned strict bounded
+  loader, receive an exact raw SHA-256 in provenance, and remain unqualified
+  with reason `CUSTOM_REFERENCE`. Built-in descriptors remain inspectable but
+  exact profile assets are absent from this tracer.
+- Raw allocation, pointer, retained-handle, and returned-string ownership stays
+  behind the Direct adapter. The adapter reacquires `memory.buffer` after every
+  call that may grow memory and frees each successful input allocation and
+  returned result exactly once on success and typed-failure paths.
+- Retained handles are monotonic for an instantiated module and are not rebound
+  after disposal, preventing a stale numeric handle from reaching a later
+  runtime. A hidden dispose-all transport operation supports terminal cleanup of
+  an instance without entering the ordinary consumer interface. Unexpected WASM
+  exceptions and `RUNTIME_TERMINATED` envelopes latch the Direct Annotator into
+  a terminal state, run best-effort instance cleanup, and prevent any reuse.
+
+### Packaging and Validation Rules
+
+- Cargo, Pixi, and npm versions remain `0.1.0`; TypeScript `5.9.3` is pinned in
+  the Pixi environment. The build rejects Cargo/npm version drift, emits actual
+  ESM plus declarations, and copies the release WASM bytes into `npm/dist`.
+- Pre-pack validation uses `npm pack --dry-run --json --ignore-scripts` and
+  requires an exact software-only inventory. The single final local tarball is
+  created only after the stable tree, integration sync, full validation,
+  independent review, and AOCI maintenance. That exact `.tgz` is then installed
+  into clean npm and Bun consumers without rebuilding.
+- Packed-consumer smoke coverage exercises inert root import, default and
+  relocated WASM loading, safe custom-reference annotation, deterministic
+  repeated calls, typed query/asset failures, and idempotent disposal through
+  the installed package exports.
+- Compiled-WASM lifecycle coverage includes malformed UTF-8, empty queries,
+  deterministic allocation failure, repeated success/error allocation and free
+  cycles, stale-handle rejection, repeated construction/disposal, dispose-all
+  cleanup, memory growth/view reacquisition, and a 2,000-call bounded linear-
+  memory stress gate.
+
+### Claim Boundary
+
+- This tracer proves the package and Direct lifecycle against repository-safe
+  custom-reference fixtures. It does not claim formal TRUST4 Oracle Parity,
+  Distribution Qualification, profile qualification, clinical validation, or
+  authorization to upload any package externally.
+- Exact Reference Pack publication remains blocked by the existing Publication
+  Gate. `LICENSES.md` separates software licenses from unresolved biological-
+  data rights; the MIT software license does not relicense reference data.

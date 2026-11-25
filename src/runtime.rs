@@ -812,6 +812,7 @@ pub enum Cdr3poErrorCode {
     AnnotationFailed,
     ResultContractViolation,
     ResourceLimitExceeded,
+    RuntimeTerminated,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -820,6 +821,8 @@ pub enum Cdr3poOperation {
     ReferenceLoad,
     #[serde(rename = "annotation.annotate")]
     Annotation,
+    #[serde(rename = "runtime.lifecycle")]
+    RuntimeLifecycle,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -918,6 +921,47 @@ impl Cdr3poError {
             Cdr3poErrorDetails::Manifest {
                 field: field.to_string(),
             },
+        )
+    }
+
+    pub(crate) fn query_invalid(field: &str, message: &str) -> Self {
+        Self::new(
+            Cdr3poErrorCode::QueryInvalid,
+            Cdr3poOperation::Annotation,
+            message,
+            Cdr3poErrorDetails::Manifest {
+                field: field.to_string(),
+            },
+        )
+    }
+
+    pub(crate) fn reference_format_invalid(field: &str, message: &str) -> Self {
+        Self::new(
+            Cdr3poErrorCode::ReferenceFormatInvalid,
+            Cdr3poOperation::ReferenceLoad,
+            message,
+            Cdr3poErrorDetails::Format {
+                line: 1,
+                field: field.to_string(),
+            },
+        )
+    }
+
+    pub(crate) fn profile_unsupported(profile: ProfileId) -> Self {
+        Self::new(
+            Cdr3poErrorCode::ProfileUnsupported,
+            Cdr3poOperation::ReferenceLoad,
+            "compatibility profile is not available in this build",
+            Cdr3poErrorDetails::Profile { profile },
+        )
+    }
+
+    pub(crate) fn runtime_terminated() -> Self {
+        Self::new(
+            Cdr3poErrorCode::RuntimeTerminated,
+            Cdr3poOperation::RuntimeLifecycle,
+            "annotation runtime is not available",
+            Cdr3poErrorDetails::Empty {},
         )
     }
 }

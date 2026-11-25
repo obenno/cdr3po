@@ -1,11 +1,64 @@
 use std::alloc::{alloc, dealloc, Layout};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
 use crate::{
-    AnnotationEngine, AnnotationRequest, AnnotationRuntime, ProfileSelection, QueryScopeEvidence,
-    ReferenceEncoding, ReferenceInput, RuntimeConfig, RuntimeLimitPolicyId,
+    compatibility_profiles, runtime_limits_v1, AnnotationEngine, AnnotationRequest,
+    AnnotationRuntime, Cdr3poError, Organism, ProfileId, ProfileSelection, QueryScopeEvidence,
+    ReceptorLocus, ReferenceEncoding, ReferenceInput, ReferencePackManifestEntry, RuntimeConfig,
+    RuntimeLimitPolicyId, COMPARED_FIELDS, LEGACY_QUERY_PREPARATION_POLICY_ID,
+    RUNTIME_LIMIT_POLICY_ID, STRICT_CUSTOM_FASTA_POLICY_ID,
 };
+
+thread_local! {
+    static RUNTIMES: RefCell<RuntimeRegistry> = RefCell::new(RuntimeRegistry::default());
+}
+
+struct RuntimeRegistry {
+    next_handle: u32,
+    runtimes: BTreeMap<u32, AnnotationRuntime>,
+}
+
+impl Default for RuntimeRegistry {
+    fn default() -> Self {
+        Self {
+            next_handle: 0,
+            runtimes: BTreeMap::new(),
+        }
+    }
+}
+
+impl RuntimeRegistry {
+    fn insert(&mut self, runtime: AnnotationRuntime) -> Result<u32, Cdr3poError> {
+        let handle = self
+            .next_handle
+            .checked_add(1)
+            .ok_or_else(Cdr3poError::runtime_terminated)?;
+        self.next_handle = handle;
+        self.runtimes.insert(handle, runtime);
+        Ok(handle)
+    }
+
+    fn get(&self, handle: u32) -> Option<&AnnotationRuntime> {
+        self.runtimes.get(&handle)
+    }
+
+    fn dispose(&mut self, handle: u32) -> bool {
+        self.runtimes.remove(&handle).is_some()
+    }
+
+    fn live_count(&self) -> u32 {
+        u32::try_from(self.runtimes.len()).unwrap_or(u32::MAX)
+    }
+
+    fn dispose_all(&mut self) -> u32 {
+        let count = self.live_count();
+        self.runtimes.clear();
+        count
+    }
+}
 
 #[no_mangle]
 /// Allocates `length` bytes for a foreign caller.
@@ -75,6 +128,164 @@ pub unsafe extern "C" fn cdr3po_free_string(value: *mut c_char) {
     drop(CString::from_raw(value));
 }
 
+#[no_mangle]
+/// Creates one retained custom-reference runtime and returns an owned JSON envelope.
+///
+/// `encoding` is `0` for FASTA and `1` for gzip. The returned string must be
+/// released exactly once with [`cdr3po_free_string`].
+///
+/// # Safety
+///
+/// `reference` must point to `reference_length` readable bytes for the duration
+/// of the call. Ordinary consumers use the high-level JavaScript adapter rather
+/// than this transport interface.
+pub unsafe extern "C" fn cdr3po_runtime_create_custom(
+    reference: *const u8,
+    reference_length: usize,
+    encoding: u32,
+) -> *mut c_char {
+    let result = (|| {
+        let reference = read_bytes(reference, reference_length, "reference")?;
+        let encoding = parse_reference_encoding(encoding)?;
+        let runtime = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(reference, encoding),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })?;
+        let handle = RUNTIMES.with(|runtimes| runtimes.borrow_mut().insert(runtime))?;
+        Ok(runtime_handle_json(handle))
+    })();
+
+    owned_json(result)
+}
+
+#[no_mangle]
+/// Creates one retained verified-pack runtime and returns an owned JSON envelope.
+///
+/// `profile` is `1` for Human BCR and `2` for Mouse BCR. `manifest_entry`
+/// contains one UTF-8 `cdr3po.reference-manifest/1` pack entry projection.
+///
+/// # Safety
+///
+/// Both pointers must address their declared readable byte lengths for the
+/// duration of the call.
+pub unsafe extern "C" fn cdr3po_runtime_create_verified(
+    compressed_reference: *const u8,
+    compressed_reference_length: usize,
+    manifest_entry: *const u8,
+    manifest_entry_length: usize,
+    profile: u32,
+) -> *mut c_char {
+    let result = (|| {
+        let compressed_reference = read_bytes(
+            compressed_reference,
+            compressed_reference_length,
+            "compressed reference",
+        )?;
+        let manifest_entry = read_utf8_bytes(
+            manifest_entry,
+            manifest_entry_length,
+            "manifest entry",
+            Cdr3poError::reference_manifest_invalid,
+        )?;
+        let profile = parse_profile(profile)?;
+        let manifest_entry = ReferencePackManifestEntry::from_json(manifest_entry)?;
+        let runtime = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::verified_pack(compressed_reference, &manifest_entry),
+            profile: ProfileSelection::BuiltIn(profile),
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })?;
+        let handle = RUNTIMES.with(|runtimes| runtimes.borrow_mut().insert(runtime))?;
+        Ok(runtime_handle_json(handle))
+    })();
+
+    owned_json(result)
+}
+
+#[no_mangle]
+/// Annotates one query through a retained runtime and returns annotation/2 or error/1 JSON.
+///
+/// `organism` and `locus` are both zero for unspecified scope. Known scope uses
+/// organism `1` (human) or `2` (mouse) and locus `1` through `7` for
+/// IGH/IGK/IGL/TRA/TRB/TRD/TRG.
+///
+/// # Safety
+///
+/// `query` must point to `query_length` readable bytes for the duration of the
+/// call. The returned string must be freed exactly once.
+pub unsafe extern "C" fn cdr3po_runtime_annotate_json(
+    handle: u32,
+    query: *const u8,
+    query_length: usize,
+    organism: u32,
+    locus: u32,
+) -> *mut c_char {
+    let result = (|| {
+        let query = read_utf8_bytes(query, query_length, "query", Cdr3poError::query_invalid)?;
+        let scope = parse_scope(organism, locus)?;
+        RUNTIMES.with(|runtimes| {
+            let runtimes = runtimes.borrow();
+            let runtime = runtimes
+                .get(handle)
+                .ok_or_else(Cdr3poError::runtime_terminated)?;
+            runtime
+                .annotate(AnnotationRequest {
+                    sequence: query,
+                    scope,
+                })
+                .and_then(|record| {
+                    record
+                        .to_json()
+                        .map_err(|_| Cdr3poError::runtime_terminated())
+                })
+        })
+    })();
+
+    owned_json(result)
+}
+
+#[no_mangle]
+/// Drops a retained runtime. Returns `1` when a live handle was dropped and `0`
+/// when the handle was already absent.
+pub extern "C" fn cdr3po_runtime_dispose(handle: u32) -> u32 {
+    u32::from(RUNTIMES.with(|runtimes| runtimes.borrow_mut().dispose(handle)))
+}
+
+#[no_mangle]
+#[doc(hidden)]
+pub extern "C" fn cdr3po_runtime_dispose_all() -> u32 {
+    RUNTIMES.with(|runtimes| runtimes.borrow_mut().dispose_all())
+}
+
+#[no_mangle]
+#[doc(hidden)]
+pub extern "C" fn cdr3po_runtime_live_count() -> u32 {
+    RUNTIMES.with(|runtimes| runtimes.borrow().live_count())
+}
+
+#[no_mangle]
+#[doc(hidden)]
+pub extern "C" fn cdr3po_package_metadata_json() -> *mut c_char {
+    let metadata = serde_json::json!({
+        "packageName": "@obenno/cdr3po",
+        "version": env!("CARGO_PKG_VERSION"),
+        "researchOnly": true,
+        "compatibilityProfiles": compatibility_profiles(),
+        "runtimeLimits": runtime_limits_v1(),
+        "comparedFields": COMPARED_FIELDS,
+        "policies": {
+            "queryPreparation": LEGACY_QUERY_PREPARATION_POLICY_ID,
+            "runtimeLimits": RUNTIME_LIMIT_POLICY_ID,
+            "strictCustomFasta": STRICT_CUSTOM_FASTA_POLICY_ID,
+        },
+    });
+    into_raw_c_string(
+        serde_json::to_string_pretty(&metadata)
+            .map(|json| format!("{json}\n"))
+            .unwrap_or_else(|_| "{}\n".to_string()),
+    )
+}
+
 fn annotate_json_from_raw(
     query: *const c_char,
     reference_fasta: *const c_char,
@@ -99,6 +310,105 @@ fn annotate_json_from_raw(
         .result()
         .to_json()
         .map_err(|error| error.to_string())
+}
+
+unsafe fn read_bytes<'a>(
+    value: *const u8,
+    length: usize,
+    name: &str,
+) -> Result<&'a [u8], Cdr3poError> {
+    if length == 0 {
+        return Ok(&[]);
+    }
+    if value.is_null() {
+        return Err(Cdr3poError::reference_format_invalid(
+            name,
+            "reference bytes are required",
+        ));
+    }
+    Ok(std::slice::from_raw_parts(value, length))
+}
+
+unsafe fn read_utf8_bytes<'a>(
+    value: *const u8,
+    length: usize,
+    field: &str,
+    error: fn(&str, &str) -> Cdr3poError,
+) -> Result<&'a str, Cdr3poError> {
+    if length == 0 {
+        return Ok("");
+    }
+    if value.is_null() {
+        return Err(error(field, "input bytes are required"));
+    }
+    std::str::from_utf8(std::slice::from_raw_parts(value, length))
+        .map_err(|_| error(field, "input is not valid UTF-8"))
+}
+
+fn parse_reference_encoding(value: u32) -> Result<ReferenceEncoding, Cdr3poError> {
+    match value {
+        0 => Ok(ReferenceEncoding::Fasta),
+        1 => Ok(ReferenceEncoding::Gzip),
+        _ => Err(Cdr3poError::reference_format_invalid(
+            "encoding",
+            "reference encoding is unsupported",
+        )),
+    }
+}
+
+fn parse_profile(value: u32) -> Result<ProfileId, Cdr3poError> {
+    match value {
+        1 => Ok(ProfileId::HumanBcr),
+        2 => Ok(ProfileId::MouseBcr),
+        _ => Err(Cdr3poError::profile_unsupported(ProfileId::HumanBcr)),
+    }
+}
+
+fn parse_scope(organism: u32, locus: u32) -> Result<QueryScopeEvidence, Cdr3poError> {
+    if organism == 0 && locus == 0 {
+        return Ok(QueryScopeEvidence::Unspecified);
+    }
+    let organism = match organism {
+        1 => Organism::Human,
+        2 => Organism::Mouse,
+        _ => {
+            return Err(Cdr3poError::query_invalid(
+                "scope.organism",
+                "query scope organism is unsupported",
+            ))
+        }
+    };
+    let locus = match locus {
+        1 => ReceptorLocus::Igh,
+        2 => ReceptorLocus::Igk,
+        3 => ReceptorLocus::Igl,
+        4 => ReceptorLocus::Tra,
+        5 => ReceptorLocus::Trb,
+        6 => ReceptorLocus::Trd,
+        7 => ReceptorLocus::Trg,
+        _ => {
+            return Err(Cdr3poError::query_invalid(
+                "scope.locus",
+                "query scope locus is unsupported",
+            ))
+        }
+    };
+    Ok(QueryScopeEvidence::Known { organism, locus })
+}
+
+fn runtime_handle_json(handle: u32) -> String {
+    format!("{{\n  \"schema\": \"cdr3po.runtime-handle/1\",\n  \"handle\": {handle}\n}}\n")
+}
+
+fn owned_json(result: Result<String, Cdr3poError>) -> *mut c_char {
+    match result {
+        Ok(json) => into_raw_c_string(json),
+        Err(error) => into_raw_c_string(
+            error
+                .to_json()
+                .unwrap_or_else(|_| "{\"schema\":\"cdr3po.error/1\",\"code\":\"RUNTIME_TERMINATED\",\"operation\":\"runtime.lifecycle\",\"message\":\"annotation runtime is not available\",\"details\":{}}\n".to_string()),
+        ),
+    }
 }
 
 unsafe fn read_c_string(value: *const c_char, name: &str) -> Result<String, String> {

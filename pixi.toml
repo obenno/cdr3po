@@ -6,6 +6,7 @@ channels = ["conda-forge"]
 platforms = ["linux-64"]
 
 [dependencies]
+typescript = "5.9.*"
 nodejs = "24.*"
 rust = "1.98.*"
 rust-std-wasm32-unknown-unknown = "1.98.*"
@@ -17,10 +18,15 @@ test = "cargo test --all-targets --all-features --locked"
 build = "cargo build --release --locked"
 wasm-build = "cargo build --lib --target wasm32-unknown-unknown --release --locked"
 wasm-parity = { cmd = "node tests/wasm_parity.mjs", depends-on = ["build", "wasm-build"] }
+package-build = { cmd = "npm run build:package", depends-on = ["wasm-build"] }
+package-types = { cmd = "npm run test:package-types", depends-on = ["package-build"] }
+package-test = { cmd = "npm run test:package", depends-on = ["package-build"] }
+package-inventory = { cmd = "npm run check:package-inventory", depends-on = ["package-build", "package-types", "package-test"] }
+wasm-runtime-lifecycle = { cmd = "node --test tests/wasm_runtime_lifecycle.mjs", depends-on = ["wasm-build"] }
 corpus-replay-test = "node --test tests/qualification_corpus_replay.test.mjs"
 oracle-replay-test = "node --test tests/qualification_oracle.test.mjs"
 architecture-contract-test = "node --test tests/architecture_contract.test.mjs"
 runtime-architecture-test = "node --test tests/runtime_architecture.test.mjs"
-validate = { depends-on = ["fmt", "check", "test", "architecture-contract-test", "runtime-architecture-test", "corpus-replay-test", "oracle-replay-test", "build", "wasm-build", "wasm-parity"] }
+validate = { depends-on = ["fmt", "check", "test", "architecture-contract-test", "runtime-architecture-test", "corpus-replay-test", "oracle-replay-test", "build", "wasm-build", "wasm-parity", "wasm-runtime-lifecycle", "package-inventory"] }
 annotate = "cargo run --locked --bin cdr3po --"
 compare-trust4 = "cargo run --locked --bin compare-trust4 --"
