@@ -1,11 +1,17 @@
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 
 use cdr3po::{
-    AnnotationEngine, AnnotationRequest, AnnotationResult, AnnotationResultErrorCode,
-    AnnotationRuntime, Annotator, Cdr3poErrorCode, Cdr3poOperation, ProfileId, ProfileSelection,
-    QueryScopeEvidence, ReferenceEncoding, ReferenceInput, RuntimeConfig, RuntimeLimitPolicyId,
+    compatibility_profile, AnnotationEngine, AnnotationRequest, AnnotationResult,
+    AnnotationResultErrorCode, AnnotationRuntime, Annotator, Cdr3poErrorCode, Cdr3poOperation,
+    Organism, ProfileId, ProfileSelection, QualificationStatus, QueryScopeEvidence, ReceptorLocus,
+    ReferenceEncoding, ReferenceInput, ReferencePackManifestEntry, RuntimeConfig,
+    RuntimeLimitPolicyId,
 };
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use sha2::{Digest, Sha256};
 
 const QUERY: &str =
     "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
@@ -28,6 +34,639 @@ fn annotation_result() -> AnnotationResult {
     annotator.annotate(QUERY).expect("query should annotate")
 }
 
+fn fixture_manifest() -> ReferencePackManifestEntry {
+    ReferencePackManifestEntry::from_json(
+        r#"{
+  "id": "repository-test-bcr@1",
+  "profile": "repository-test-bcr",
+  "species": {"name":"Synthetic repository fixture","taxon":0},
+  "qualifiedLoci": ["IGH","IGK","IGL"],
+  "asset": "tests/fixtures/trust4_port_toy.fa.gz",
+  "compression": {"format":"gzip","deterministic":true},
+  "compressed": {
+    "bytes": 100,
+    "sha256": "9db119d92b54221e8dddc5726645946debe82bb832ed349e04c5d9fcd663ad69"
+  },
+  "raw": {
+    "bytes": 127,
+    "records": 3,
+    "sha256": "ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"
+  },
+  "fastaPolicy": "repository-test-bcr-fasta/1",
+  "upstream": {"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},
+  "rightsDecision": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+  "rightsEvidenceIds": [],
+  "componentRights": [{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],
+  "licenseEntries": ["cdr3po-software-mit"],
+  "qualificationCorpus": "qualification-natural-v1",
+  "researchOnly": true
+}"#,
+    )
+    .expect("fixture manifest should parse")
+}
+
+#[test]
+fn top_level_manifest_requires_schema_version_packs_and_unique_pack_ids() {
+    for json in [
+        r#"{"schema":"cdr3po.reference-manifest/0","packageVersion":"0.1.0","packs":[]}"#,
+        r#"{"schema":"cdr3po.reference-manifest/1","packageVersion":"","packs":[{"id":"x","profile":"x","species":{"name":"x","taxon":0},"qualifiedLoci":[],"asset":"x","compression":{"format":"gzip","deterministic":true},"compressed":{"bytes":1,"sha256":"x"},"raw":{"bytes":1,"records":1,"sha256":"x"},"fastaPolicy":"x","upstream":{"project":"x","tag":"x","commit":"x","fileCommit":"x","path":"x"},"rightsDecision":"x","rightsEvidenceIds":[],"componentRights":[],"licenseEntries":[],"qualificationCorpus":"x","researchOnly":true}]}"#,
+        r#"{"schema":"cdr3po.reference-manifest/1","packageVersion":"0.1.0","packs":[{"id":"x","profile":"x","species":{"name":"x","taxon":0},"qualifiedLoci":[],"asset":"x","compression":{"format":"gzip","deterministic":true},"compressed":{"bytes":1,"sha256":"x"},"raw":{"bytes":1,"records":1,"sha256":"x"},"fastaPolicy":"x","upstream":{"project":"x","tag":"x","commit":"x","fileCommit":"x","path":"x"},"rightsDecision":"x","rightsEvidenceIds":[],"componentRights":[],"licenseEntries":[],"qualificationCorpus":"x","researchOnly":true},{"id":"x","profile":"y","species":{"name":"y","taxon":0},"qualifiedLoci":[],"asset":"y","compression":{"format":"gzip","deterministic":true},"compressed":{"bytes":1,"sha256":"y"},"raw":{"bytes":1,"records":1,"sha256":"y"},"fastaPolicy":"y","upstream":{"project":"y","tag":"y","commit":"y","fileCommit":"y","path":"y"},"rightsDecision":"y","rightsEvidenceIds":[],"componentRights":[],"licenseEntries":[],"qualificationCorpus":"y","researchOnly":true}]}"#,
+    ] {
+        let error = cdr3po::ReferencePackManifest::from_json(json)
+            .expect_err("invalid top-level manifest must fail");
+        assert_eq!(error.code(), Cdr3poErrorCode::ReferenceManifestInvalid);
+    }
+}
+
+#[test]
+fn top_level_manifest_enforces_the_runtime_input_ceiling_before_json_parsing() {
+    let limit = cdr3po::runtime_limits_v1().reference_manifest_bytes;
+    let oversized = vec![0xff; limit + 1];
+    let error = cdr3po::ReferencePackManifest::from_bytes(&oversized)
+        .expect_err("manifest over the runtime ceiling must fail before UTF-8 or JSON parsing");
+    assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+    assert_eq!(error.operation(), Cdr3poOperation::ReferenceLoad);
+    let value: serde_json::Value =
+        serde_json::from_str(&error.to_json().expect("typed error should serialize"))
+            .expect("typed error JSON should parse");
+    assert_eq!(value["schema"], "cdr3po.error/1");
+    assert_eq!(value["details"]["policy"], "runtime-limits/1");
+    assert_eq!(value["details"]["resource"], "reference_manifest_bytes");
+    assert_eq!(value["details"]["actual"], limit + 1);
+    assert_eq!(value["details"]["limit"], limit);
+
+    let oversized_entry = " ".repeat(limit + 1);
+    let error = ReferencePackManifestEntry::from_json(&oversized_entry)
+        .expect_err("manifest entry over the runtime ceiling must fail before JSON parsing");
+    assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+
+    let error = cdr3po::ReferencePackManifest::from_bytes(&[0xff])
+        .expect_err("manifest UTF-8 validation must use the typed contract");
+    assert_eq!(error.code(), Cdr3poErrorCode::ReferenceManifestInvalid);
+    assert_eq!(error.operation(), Cdr3poOperation::ReferenceLoad);
+    let value: serde_json::Value =
+        serde_json::from_str(&error.to_json().expect("typed error should serialize"))
+            .expect("typed error JSON should parse");
+    assert_eq!(value["details"]["field"], "utf8");
+}
+
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(bytes).expect("payload should compress");
+    encoder.finish().expect("gzip should finish")
+}
+
+fn verified_fixture_runtime() -> AnnotationRuntime {
+    let compressed =
+        fs::read(fixture_path("trust4_port_toy.fa.gz")).expect("fixture should be readable");
+    let manifest = fixture_manifest();
+    AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::verified_pack(&compressed, &manifest),
+        profile: ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr),
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+    })
+    .expect("verified fixture should load")
+}
+
+#[test]
+fn profile_descriptors_bind_the_approved_compatibility_contract() {
+    let human = compatibility_profile(ProfileId::HumanBcr);
+    assert_eq!(human.id, ProfileId::HumanBcr);
+    assert_eq!(human.organism, Organism::Human);
+    assert_eq!(
+        human.loci,
+        &[ReceptorLocus::Igh, ReceptorLocus::Igk, ReceptorLocus::Igl]
+    );
+    assert_eq!(human.reference_pack.id, "human-bcr@1");
+    assert_eq!(
+        human.reference_pack.raw_sha256,
+        "f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2"
+    );
+    assert_eq!(human.trust4_baseline.version, "v1.1.10");
+    assert_eq!(
+        human.trust4_baseline.commit,
+        "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c"
+    );
+    assert_eq!(human.qualification_corpus.id, "qualification-natural-v1");
+    assert_eq!(
+        human.qualification_corpus.manifest_sha256,
+        "43df2e16b59ca389c438fee5b122b200dfb5565194efd339b060a982adcaf5a3"
+    );
+    assert_eq!(
+        human.qualification_corpus.source_manifest_sha256,
+        "a8952468325d0d876211f5155af94eb4025cc443500c8fb16a1e4fa71dbd8a2d"
+    );
+    assert_eq!(
+        human.qualification_corpus.selection_implementation_sha256,
+        "575efaf05c2879afc7fca859464fda9a384ecf42afbb64d00ec8d5db96700495"
+    );
+    assert_eq!(human.qualification_corpus.fasta_files.len(), 6);
+    assert_eq!(
+        human.qualification_corpus.fasta_files[0].path,
+        "human-igh.fa"
+    );
+    assert_eq!(human.qualification_corpus.fasta_files[0].bytes, 31_013);
+    assert_eq!(
+        human.qualification_corpus.fasta_files[0].sha256,
+        "2bee3e236d1a01f66b55b644a94c5da4ef37b4699896d34b17ae18973ddf56d1"
+    );
+    assert_eq!(
+        human.qualification_corpus.fasta_files[5].path,
+        "mouse-igl.fa"
+    );
+    assert_eq!(human.qualification_corpus.fasta_files[5].bytes, 27_798);
+    assert_eq!(
+        human.qualification_corpus.fasta_files[5].sha256,
+        "3687165fbdfe59aa6f3129be001dd61e9b47eb850c9b8f86ae5f41587252b614"
+    );
+    assert_eq!(human.invocation.id, "trust4-oracle-isolated-v1");
+    assert_eq!(
+        human.invocation.command,
+        "LC_ALL=C TZ=UTC annotator -f {reference} -a {query} --fasta --noImpute --outputFormat 1 -t 1 -o {output_prefix}; one query per new job directory"
+    );
+    assert_eq!(human.compared_fields.len(), 20);
+    assert_eq!(human.compared_fields[0], "sequence");
+    assert_eq!(human.compared_fields[19], "complete_vdj");
+
+    let mouse = compatibility_profile(ProfileId::MouseBcr);
+    assert_eq!(mouse.organism, Organism::Mouse);
+    assert_eq!(mouse.reference_pack.id, "mouse-bcr@1");
+    assert_eq!(
+        mouse.reference_pack.raw_sha256,
+        "76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2"
+    );
+}
+
+#[test]
+fn verified_profile_annotation_returns_deterministic_annotation_2_provenance() {
+    let runtime = verified_fixture_runtime();
+    let annotate = || {
+        runtime
+            .annotate(AnnotationRequest {
+                sequence: QUERY,
+                scope: QueryScopeEvidence::Known {
+                    organism: Organism::Human,
+                    locus: ReceptorLocus::Igh,
+                },
+            })
+            .expect("fixture query should annotate")
+    };
+
+    let first = annotate();
+    let second = annotate();
+    assert_eq!(first, second);
+    assert_eq!(first.schema(), "cdr3po.annotation/2");
+    assert_eq!(first.result(), &annotation_result());
+    assert_eq!(first.result().airr.sequence, QUERY);
+    assert_eq!(
+        first.provenance().algorithm.source_baseline_version,
+        "v1.1.10"
+    );
+    assert_eq!(
+        first.provenance().algorithm.source_baseline_commit,
+        "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c"
+    );
+    assert_eq!(
+        first.provenance().reference.raw_sha256,
+        fixture_manifest().raw.sha256
+    );
+    assert_eq!(
+        first.provenance().reference.pack_id.as_deref(),
+        Some("repository-test-bcr@1")
+    );
+    assert_eq!(
+        first.provenance().qualification.status,
+        QualificationStatus::Unqualified
+    );
+    assert_eq!(
+        first.provenance().qualification.reason.as_deref(),
+        Some("PROFILE_NOT_QUALIFIED")
+    );
+
+    let json = first.to_json().expect("record should serialize");
+    let value: serde_json::Value = serde_json::from_str(&json).expect("record JSON should parse");
+    assert_eq!(value["schema"], "cdr3po.annotation/2");
+    assert_eq!(value["result"]["engine"], "trust4-port");
+    assert_eq!(
+        value["provenance"]["schema"],
+        "cdr3po.annotation-provenance/1"
+    );
+    assert_eq!(
+        value["provenance"]["qualification"]["status"],
+        "unqualified"
+    );
+}
+
+#[test]
+fn runtime_manifest_parses_rights_metadata_without_using_it_as_loading_policy() {
+    let compressed =
+        fs::read(fixture_path("trust4_port_toy.fa.gz")).expect("fixture should be readable");
+    let mut manifest = fixture_manifest();
+    manifest.rights_decision = "TEST_ONLY_DIFFERENT_RELEASE_DECISION".to_string();
+    manifest.rights_evidence_ids = vec!["test-evidence-id".to_string()];
+    manifest.component_rights.clear();
+    manifest.license_entries.clear();
+    manifest.research_only = false;
+
+    AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::verified_pack(&compressed, &manifest),
+        profile: ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr),
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+    })
+    .expect("publication-rights values must not control biological loading");
+}
+
+#[test]
+fn prepared_query_limit_counts_only_normalized_non_whitespace_bytes() {
+    let runtime = verified_fixture_runtime();
+    let limit = cdr3po::runtime_limits_v1().query_bytes;
+    let formatted = format!("{}{}", " \n\t\u{feff}".repeat(limit + 1), "A".repeat(limit));
+    let record = runtime
+        .annotate(AnnotationRequest {
+            sequence: &formatted,
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .expect("discarded ECMAScript whitespace must not consume the prepared-byte budget");
+    assert_eq!(record.result().query_length, limit);
+
+    let over = format!("{}A", formatted);
+    let error = runtime
+        .annotate(AnnotationRequest {
+            sequence: &over,
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .expect_err("one additional prepared base must exceed the limit");
+    assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+}
+
+#[test]
+fn repository_test_profile_stays_out_of_the_public_descriptor_list() {
+    assert_eq!(cdr3po::compatibility_profiles().len(), 2);
+}
+
+#[test]
+fn profile_scope_uses_caller_evidence_and_fails_known_mismatches() {
+    let runtime = verified_fixture_runtime();
+    for scope in [
+        QueryScopeEvidence::Known {
+            organism: Organism::Mouse,
+            locus: ReceptorLocus::Igh,
+        },
+        QueryScopeEvidence::Known {
+            organism: Organism::Human,
+            locus: ReceptorLocus::Tra,
+        },
+    ] {
+        let error = runtime
+            .annotate(AnnotationRequest {
+                sequence: QUERY,
+                scope,
+            })
+            .expect_err("known out-of-profile scope must fail");
+        assert_eq!(error.code(), Cdr3poErrorCode::ProfileScopeMismatch);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+    }
+
+    let record = runtime
+        .annotate(AnnotationRequest {
+            sequence: QUERY,
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .expect("unspecified scope may annotate without qualification");
+    assert_eq!(
+        record.provenance().qualification.reason.as_deref(),
+        Some("SCOPE_UNVERIFIED")
+    );
+}
+
+#[test]
+fn custom_reference_is_strict_hash_identified_and_unqualified() {
+    let reference =
+        fs::read(fixture_path("trust4_port_toy.fa")).expect("fixture should be readable");
+    let runtime = AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
+        profile: ProfileSelection::Custom,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+    })
+    .expect("strict custom reference should load");
+    let record = runtime
+        .annotate(AnnotationRequest {
+            sequence: QUERY,
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .expect("custom reference should annotate");
+
+    assert_eq!(record.provenance().compatibility_profile, None);
+    assert_eq!(record.provenance().reference.kind.as_str(), "custom");
+    assert_eq!(
+        record.provenance().reference.raw_sha256,
+        "ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"
+    );
+    assert_eq!(
+        record.provenance().qualification.reason.as_deref(),
+        Some("CUSTOM_REFERENCE")
+    );
+}
+
+#[test]
+fn verified_pack_rejects_manifest_integrity_format_and_policy_mutations() {
+    let compressed =
+        fs::read(fixture_path("trust4_port_toy.fa.gz")).expect("fixture should be readable");
+
+    let cases = [
+        (
+            r#"{
+  "id":"repository-test-bcr@1","profile":"repository-test-bcr","species":{"name":"Synthetic repository fixture","taxon":0},"qualifiedLoci":["IGH","IGK","IGL"],"asset":"tests/fixtures/trust4_port_toy.fa.gz","compression":{"format":"gzip","deterministic":true},
+  "compressed":{"bytes":100,"sha256":"0db119d92b54221e8dddc5726645946debe82bb832ed349e04c5d9fcd663ad69"},
+  "raw":{"bytes":127,"records":3,"sha256":"ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"repository-test-bcr-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
+            Cdr3poErrorCode::ReferenceManifestInvalid,
+        ),
+        (
+            r#"{
+  "id":"repository-test-bcr@1","profile":"repository-test-bcr","species":{"name":"Synthetic repository fixture","taxon":0},"qualifiedLoci":["IGH","IGK","IGL"],"asset":"tests/fixtures/trust4_port_toy.fa.gz","compression":{"format":"gzip","deterministic":true},
+  "compressed":{"bytes":100,"sha256":"9db119d92b54221e8dddc5726645946debe82bb832ed349e04c5d9fcd663ad69"},
+  "raw":{"bytes":127,"records":4,"sha256":"ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"repository-test-bcr-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
+            Cdr3poErrorCode::ReferenceManifestInvalid,
+        ),
+        (
+            r#"{
+  "id":"repository-test-bcr@1","profile":"repository-test-bcr","species":{"name":"Synthetic repository fixture","taxon":0},"qualifiedLoci":["IGH","IGK","IGL"],"asset":"tests/fixtures/trust4_port_toy.fa.gz","compression":{"format":"gzip","deterministic":true},
+  "compressed":{"bytes":100,"sha256":"9db119d92b54221e8dddc5726645946debe82bb832ed349e04c5d9fcd663ad69"},
+  "raw":{"bytes":127,"records":3,"sha256":"bd63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"repository-test-bcr-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
+            Cdr3poErrorCode::ReferenceManifestInvalid,
+        ),
+        (
+            r#"{
+  "id":"repository-test-bcr@1","profile":"repository-test-bcr","species":{"name":"Synthetic repository fixture","taxon":0},"qualifiedLoci":["IGH","IGK","IGL"],"asset":"tests/fixtures/trust4_port_toy.fa.gz","compression":{"format":"gzip","deterministic":true},
+  "compressed":{"bytes":101,"sha256":"9db119d92b54221e8dddc5726645946debe82bb832ed349e04c5d9fcd663ad69"},
+  "raw":{"bytes":127,"records":3,"sha256":"ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"repository-test-bcr-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
+            Cdr3poErrorCode::ReferenceManifestInvalid,
+        ),
+        (
+            r#"{
+  "id":"repository-test-bcr@1","profile":"repository-test-bcr","species":{"name":"Synthetic repository fixture","taxon":0},"qualifiedLoci":["IGH","IGK","IGL"],"asset":"tests/fixtures/trust4_port_toy.fa.gz","compression":{"format":"gzip","deterministic":true},
+  "compressed":{"bytes":100,"sha256":"9db119d92b54221e8dddc5726645946debe82bb832ed349e04c5d9fcd663ad69"},
+  "raw":{"bytes":127,"records":3,"sha256":"ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"strict-custom-reference-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
+            Cdr3poErrorCode::ReferenceManifestInvalid,
+        ),
+    ];
+
+    for (json, code) in cases {
+        let manifest = ReferencePackManifestEntry::from_json(json).expect("manifest should parse");
+        let error = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::verified_pack(&compressed, &manifest),
+            profile: ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr),
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect_err("mutated manifest must fail");
+        assert_eq!(error.code(), code);
+    }
+
+    let manifest = fixture_manifest();
+    let mut truncated = compressed.clone();
+    truncated.pop();
+    let error = AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::verified_pack(&truncated, &manifest),
+        profile: ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr),
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+    })
+    .expect_err("truncated transport must fail");
+    assert_eq!(error.code(), Cdr3poErrorCode::ReferenceIntegrityMismatch);
+
+    let wrong_profile = AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::verified_pack(&compressed, &manifest),
+        profile: ProfileSelection::BuiltIn(ProfileId::HumanBcr),
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+    })
+    .expect_err("wrong profile/pack binding must fail");
+    assert_eq!(
+        wrong_profile.code(),
+        Cdr3poErrorCode::ReferenceProfileMismatch
+    );
+}
+
+#[test]
+fn verified_pack_rejects_raw_byte_drift_under_an_existing_pack_id() {
+    let mut raw = fs::read(fixture_path("trust4_port_toy.fa")).expect("fixture should be readable");
+    let position = raw
+        .iter()
+        .position(|byte| *byte == b'A')
+        .expect("fixture should contain A");
+    raw[position] = b'C';
+    let drifted = gzip(&raw);
+    let mut manifest = fixture_manifest();
+    manifest.compressed.bytes = drifted.len();
+    manifest.compressed.sha256 = format!("{:x}", Sha256::digest(&drifted));
+
+    let error = AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::verified_pack(&drifted, &manifest),
+        profile: ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr),
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+    })
+    .expect_err("raw-byte drift must not retain an existing pack identity");
+    assert_eq!(error.code(), Cdr3poErrorCode::ReferenceManifestInvalid);
+}
+
+#[test]
+fn strict_custom_loader_rejects_fasta_syntax_alphabet_and_policy_violations() {
+    let cases: &[(&[u8], Cdr3poErrorCode)] = &[
+        (
+            b"\xef\xbb\xbf>IGHV-a*01\nACGT\n",
+            Cdr3poErrorCode::ReferenceFormatInvalid,
+        ),
+        (
+            b"ACGT\n>IGHV-a*01\nACGT\n",
+            Cdr3poErrorCode::ReferenceFormatInvalid,
+        ),
+        (b">\nACGT\n", Cdr3poErrorCode::ReferenceFormatInvalid),
+        (
+            b">IGHV-a*01\n>IGHJ-a*01\nACGT\n",
+            Cdr3poErrorCode::ReferenceFormatInvalid,
+        ),
+        (
+            b">IGHV-a*01\nACGTZ\n",
+            Cdr3poErrorCode::ReferenceFormatInvalid,
+        ),
+        (
+            b">IGHV-a*01\r\nACGT\r\n",
+            Cdr3poErrorCode::ReferenceFormatInvalid,
+        ),
+        (
+            b">IGHV-a*01\nACGT\n>IGHV-a*01\nACGA\n",
+            Cdr3poErrorCode::ReferenceFormatInvalid,
+        ),
+        (
+            b">#comment\nACGT\n",
+            Cdr3poErrorCode::ReferenceFormatInvalid,
+        ),
+        (
+            b">not-a-gene\nACGT\n",
+            Cdr3poErrorCode::ReferenceFormatInvalid,
+        ),
+        (b">IGHV-a*01\nACGT", Cdr3poErrorCode::ReferenceFormatInvalid),
+    ];
+
+    for (bytes, expected) in cases {
+        let error = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(bytes, ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect_err("invalid strict FASTA must fail");
+        assert_eq!(error.code(), *expected);
+    }
+}
+
+#[test]
+fn runtime_limits_fail_before_unbounded_reference_or_query_work() {
+    assert_eq!(cdr3po::runtime_limits_v1().reference_manifest_bytes, 65_536);
+    let oversized_compressed =
+        vec![0u8; cdr3po::runtime_limits_v1().compressed_reference_bytes + 1];
+    let manifest = fixture_manifest();
+    let error = AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::verified_pack(&oversized_compressed, &manifest),
+        profile: ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr),
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+    })
+    .expect_err("compressed input over the ceiling must fail first");
+    assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+
+    let runtime = verified_fixture_runtime();
+    let oversized_query = "A".repeat(cdr3po::runtime_limits_v1().query_bytes + 1);
+    let error = runtime
+        .annotate(AnnotationRequest {
+            sequence: &oversized_query,
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .expect_err("query over the ceiling must fail before annotation");
+    assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+}
+
+#[test]
+fn strict_reference_limits_accept_boundaries_and_reject_each_just_over_boundary() {
+    let limits = cdr3po::runtime_limits_v1();
+    let load = |bytes: &[u8]| {
+        AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(bytes, ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+    };
+
+    let header_at_limit = format!(">IGHV{}*01\nACGT\n", "A".repeat(limits.header_bytes - 7));
+    load(header_at_limit.as_bytes()).expect("header at the ceiling should load");
+    let header_over = format!(">IGHV{}*01\nACGT\n", "A".repeat(limits.header_bytes - 6));
+    let error = load(header_over.as_bytes()).expect_err("header over the ceiling must fail");
+    assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+
+    let sequence_at_limit = format!(
+        ">IGHV-a*01\n{}\n",
+        "A".repeat(limits.reference_record_bases)
+    );
+    load(sequence_at_limit.as_bytes()).expect("record at the ceiling should load");
+    let sequence_over = format!(
+        ">IGHV-a*01\n{}\n",
+        "A".repeat(limits.reference_record_bases + 1)
+    );
+    let error = load(sequence_over.as_bytes()).expect_err("record over the ceiling must fail");
+    assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+
+    let records_at_limit = (0..limits.reference_records)
+        .map(|index| format!(">IGHV{index}*01\nA\n"))
+        .collect::<String>();
+    load(records_at_limit.as_bytes()).expect("record count at the ceiling should load");
+    let records_over = format!(
+        "{records_at_limit}>IGHV{}*01\nA\n",
+        limits.reference_records
+    );
+    let error = load(records_over.as_bytes()).expect_err("record count over the ceiling must fail");
+    assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+
+    let full_records = limits.total_reference_bases / limits.reference_record_bases;
+    let remainder = limits.total_reference_bases % limits.reference_record_bases;
+    let mut total_at_limit = (0..full_records)
+        .map(|index| {
+            format!(
+                ">IGHV-total-{index}*01\n{}\n",
+                "A".repeat(limits.reference_record_bases)
+            )
+        })
+        .collect::<String>();
+    if remainder > 0 {
+        total_at_limit.push_str(&format!(
+            ">IGHV-total-{full_records}*01\n{}\n",
+            "A".repeat(remainder)
+        ));
+    }
+    load(total_at_limit.as_bytes()).expect("total bases at the ceiling should load");
+    total_at_limit.push_str(&format!(">IGHV-total-over*01\n{}\n", "A"));
+    let error =
+        load(total_at_limit.as_bytes()).expect_err("total bases over the ceiling must fail");
+    assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+
+    let runtime = verified_fixture_runtime();
+    let query_at_limit = "A".repeat(limits.query_bytes);
+    runtime
+        .annotate(AnnotationRequest {
+            sequence: &query_at_limit,
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .expect("query at the ceiling should annotate");
+}
+
+#[test]
+fn verified_pack_rejects_corrupt_trailing_and_multi_member_gzip() {
+    let compressed =
+        fs::read(fixture_path("trust4_port_toy.fa.gz")).expect("fixture should be readable");
+    let load = |bytes: &[u8]| {
+        AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(bytes, ReferenceEncoding::Gzip),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+    };
+
+    let mut corrupt = compressed.clone();
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 1;
+    let error = load(&corrupt).expect_err("corrupt gzip must fail");
+    assert_eq!(error.code(), Cdr3poErrorCode::ReferenceDecompressionFailed);
+
+    let manifest = fixture_manifest();
+    for index in [3, 4] {
+        let mut non_deterministic = compressed.clone();
+        non_deterministic[index] ^= 1;
+        let error = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::verified_pack(&non_deterministic, &manifest),
+            profile: ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr),
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect_err("non-deterministic gzip header must fail");
+        assert_eq!(error.code(), Cdr3poErrorCode::ReferenceIntegrityMismatch);
+    }
+
+    for mutated in [
+        [compressed.as_slice(), b"trailing"].concat(),
+        [compressed.as_slice(), compressed.as_slice()].concat(),
+    ] {
+        let error = load(&mutated).expect_err("trailing data and multiple members must fail");
+        assert_eq!(error.code(), Cdr3poErrorCode::ReferenceDecompressionFailed);
+    }
+
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    encoder
+        .write_all(&vec![
+            b'A';
+            cdr3po::runtime_limits_v1()
+                .decompressed_reference_bytes
+                + 1
+        ])
+        .expect("oversized payload should compress");
+    let oversized = encoder.finish().expect("gzip should finish");
+    let error = load(&oversized).expect_err("decompressed limit breach must fail");
+    assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+}
+
 #[test]
 fn runtime_uses_the_v110_j_anchor_alignment_endpoint() {
     let reference = fs::read_to_string(fixture_path("trust4_v110_j_anchor.fa"))
@@ -35,7 +674,7 @@ fn runtime_uses_the_v110_j_anchor_alignment_endpoint() {
     let runtime = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(reference.as_bytes(), ReferenceEncoding::Fasta),
         profile: ProfileSelection::Custom,
-        limits: RuntimeLimitPolicyId::LegacyUnbounded,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
     })
     .expect("reference should load");
 
@@ -65,7 +704,7 @@ fn runtime_loads_a_custom_reference_and_returns_a_checked_singleton_record() {
     let runtime = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
         profile: ProfileSelection::Custom,
-        limits: RuntimeLimitPolicyId::LegacyUnbounded,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
     })
     .expect("reference should load through the runtime");
 
@@ -91,7 +730,7 @@ fn runtime_reuses_one_retained_reference_without_cross_query_state() {
     let runtime = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
         profile: ProfileSelection::Custom,
-        limits: RuntimeLimitPolicyId::LegacyUnbounded,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
     })
     .expect("reference should load through the runtime");
     let annotate = |sequence| {
@@ -118,7 +757,7 @@ fn runtime_reports_typed_construction_and_annotation_failures() {
     let error = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(&invalid_utf8, ReferenceEncoding::Fasta),
         profile: ProfileSelection::Custom,
-        limits: RuntimeLimitPolicyId::LegacyUnbounded,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
     })
     .expect_err("invalid UTF-8 must fail construction");
     assert_eq!(error.code(), Cdr3poErrorCode::ReferenceFormatInvalid);
@@ -129,14 +768,15 @@ fn runtime_reports_typed_construction_and_annotation_failures() {
     assert_eq!(value["schema"], "cdr3po.error/1");
     assert_eq!(value["code"], "REFERENCE_FORMAT_INVALID");
     assert_eq!(value["operation"], "reference.load");
-    assert_eq!(value["details"], serde_json::json!({}));
+    assert_eq!(value["details"]["line"], 1);
+    assert_eq!(value["details"]["field"], "utf8");
 
     let reference =
         fs::read(fixture_path("trust4_port_toy.fa")).expect("fixture should be readable");
     let error = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
         profile: ProfileSelection::BuiltIn(ProfileId::HumanBcr),
-        limits: RuntimeLimitPolicyId::LegacyUnbounded,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
     })
     .expect_err("legacy custom references cannot bind a built-in profile");
     assert_eq!(error.code(), Cdr3poErrorCode::ReferenceProfileMismatch);
@@ -145,7 +785,7 @@ fn runtime_reports_typed_construction_and_annotation_failures() {
     let runtime = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
         profile: ProfileSelection::Custom,
-        limits: RuntimeLimitPolicyId::LegacyUnbounded,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
     })
     .expect("reference should load through the runtime");
     let error = runtime

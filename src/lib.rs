@@ -11,10 +11,18 @@ pub use contract::{
 pub mod runtime;
 
 pub use runtime::{
-    AnnotationRecord, AnnotationRequest, AnnotationRuntime, Cdr3poError, Cdr3poErrorCode,
-    Cdr3poErrorDetails, Cdr3poOperation, Organism, ProfileId, ProfileSelection, QueryScopeEvidence,
-    ReceptorLocus, ReferenceEncoding, ReferenceInput, RuntimeConfig, RuntimeLimitPolicyId,
-    LEGACY_QUERY_PREPARATION_POLICY_ID,
+    compatibility_profile, compatibility_profiles, runtime_limits_v1, AlgorithmProvenance,
+    AnnotationProvenance, AnnotationRecord, AnnotationRequest, AnnotationRuntime, ByteDigest,
+    Cdr3poError, Cdr3poErrorCode, Cdr3poErrorDetails, Cdr3poOperation,
+    CompatibilityProfileDescriptor, CompatibilityProfileProvenance, ComponentRightsDescriptor,
+    CompressionDescriptor, OracleInvocationDescriptor, Organism, ProfileId, ProfileSelection,
+    QualificationCorpusDescriptor, QualificationCorpusFileDescriptor, QualificationProvenance,
+    QualificationStatus, QueryScopeEvidence, RawReferenceDigest, ReceptorLocus, ReferenceEncoding,
+    ReferenceInput, ReferencePackDescriptor, ReferencePackManifest, ReferencePackManifestEntry,
+    ReferenceProvenance, ReferenceProvenanceKind, RuntimeConfig, RuntimeLimitPolicy,
+    RuntimeLimitPolicyId, SpeciesDescriptor, Trust4BaselineDescriptor, Trust4BaselineProvenance,
+    UpstreamReferenceDescriptor, COMPARED_FIELDS, LEGACY_QUERY_PREPARATION_POLICY_ID,
+    RUNTIME_LIMIT_POLICY_ID, STRICT_CUSTOM_FASTA_POLICY_ID,
 };
 
 mod trust4;
@@ -472,11 +480,12 @@ pub(crate) fn parse_fasta_segments(
 
 #[cfg(test)]
 fn parse_combined_fasta_segments(input: &str) -> Result<Vec<GermlineSegment>, String> {
-    parse_combined_fasta_segments_with_annotations(input).map(|(segments, _)| segments)
+    parse_combined_fasta_segments_with_annotations(input, Some(0)).map(|(segments, _)| segments)
 }
 
 pub(crate) fn parse_combined_fasta_segments_with_annotations(
     input: &str,
+    expected_ignored_records: Option<usize>,
 ) -> Result<
     (
         Vec<GermlineSegment>,
@@ -488,6 +497,7 @@ pub(crate) fn parse_combined_fasta_segments_with_annotations(
     let mut reference_annotations = HashMap::new();
     let mut current_id: Option<String> = None;
     let mut current_sequence = String::new();
+    let mut ignored_records = 0usize;
 
     for line in input.lines() {
         let trimmed = line.trim();
@@ -498,12 +508,14 @@ pub(crate) fn parse_combined_fasta_segments_with_annotations(
 
         if let Some(id) = trimmed.strip_prefix('>') {
             if let Some(previous_id) = current_id.replace(fasta_record_id(id)) {
-                push_combined_fasta_record(
+                if !push_combined_fasta_record(
                     &previous_id,
                     &current_sequence,
                     &mut segments,
                     &mut reference_annotations,
-                );
+                ) {
+                    ignored_records += 1;
+                }
                 current_sequence.clear();
             }
         } else {
@@ -512,12 +524,22 @@ pub(crate) fn parse_combined_fasta_segments_with_annotations(
     }
 
     if let Some(id) = current_id {
-        push_combined_fasta_record(
+        if !push_combined_fasta_record(
             &id,
             &current_sequence,
             &mut segments,
             &mut reference_annotations,
-        );
+        ) {
+            ignored_records += 1;
+        }
+    }
+
+    if let Some(expected_ignored_records) = expected_ignored_records {
+        if ignored_records != expected_ignored_records {
+            return Err(format!(
+                "combined FASTA ignored {ignored_records} records; expected {expected_ignored_records}"
+            ));
+        }
     }
 
     if segments.is_empty() {
@@ -532,7 +554,7 @@ fn push_combined_fasta_record(
     raw_sequence: &str,
     segments: &mut Vec<GermlineSegment>,
     reference_annotations: &mut HashMap<String, GermlineReferenceAnnotation>,
-) {
+) -> bool {
     if let Some(kind) = infer_gene_segment_kind(id) {
         let normalized_sequence = normalize_germline_sequence(raw_sequence);
         let annotation =
@@ -547,6 +569,9 @@ fn push_combined_fasta_record(
             kind,
             sequence: normalized_sequence,
         });
+        true
+    } else {
+        false
     }
 }
 
@@ -2975,9 +3000,11 @@ mod tests {
         raw_v.push_str(&"A".repeat(312 - raw_v.len()));
         raw_v.push_str("TGT");
 
-        let (_, annotations) =
-            parse_combined_fasta_segments_with_annotations(&format!(">IGHV-gapped*01\n{raw_v}\n"))
-                .expect("combined FASTA should parse");
+        let (_, annotations) = parse_combined_fasta_segments_with_annotations(
+            &format!(">IGHV-gapped*01\n{raw_v}\n"),
+            Some(0),
+        )
+        .expect("combined FASTA should parse");
         let annotation = annotations
             .get("IGHV-gapped*01")
             .expect("V annotation should exist");

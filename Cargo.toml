@@ -22,6 +22,22 @@ exclude = [
     "qualification/corpus/**/*.csv.gz",
     "qualification/corpus/**/*.fa",
     "qualification/corpus/**/manifest.json",
+    "qualification/oracle/controlled-inputs/**",
+    "qualification/oracle/controlled-output/**",
+    "qualification/oracle/controlled-workspaces/**",
+    "qualification/oracle/**/airr.raw.tsv",
+    "qualification/oracle/**/stderr.raw.log",
+    "qualification/oracle/**/query.fa",
+    "qualification/oracle/**/comparator.json",
+    "qualification/oracle/**/oracle-manifest.json",
+    "qualification/oracle/**/aggregate.jsonl",
+    "qualification/oracle/**/rows.sha256.tsv",
+    "qualification/oracle/**/stderr.sha256.tsv",
+    "qualification/oracle/**/stderr.normalized.txt",
+    "qualification/oracle/**/command.json",
+    "qualification/oracle/**/run.json",
+    "qualification/oracle/**/deterministic-identity.json",
+    "qualification/oracle/**/runs/**",
     "tests/wasm_parity.mjs",
     "tests/runtime_architecture.test.mjs",
     "tests/architecture_contract.test.mjs",
@@ -32,6 +48,10 @@ name = "cdr3po"
 path = "src/lib.rs"
 crate-type = ["rlib", "cdylib"]
 
+[features]
+default = []
+repository-test-profile = []
+
 [[bin]]
 name = "cdr3po"
 path = "src/main.rs"
@@ -40,9 +60,21 @@ path = "src/main.rs"
 name = "compare-trust4"
 path = "src/bin/compare-trust4.rs"
 
+[[test]]
+name = "annotation_contract"
+path = "tests/annotation_contract.rs"
+required-features = ["repository-test-profile"]
+
+[[test]]
+name = "annotator_cli"
+path = "tests/annotator_cli.rs"
+required-features = ["repository-test-profile"]
+
 [dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 
 [dev-dependencies]
 serde_json = "1"

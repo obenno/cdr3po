@@ -142,7 +142,7 @@ fn wasm_abi_repeated_calls_match_the_retained_runtime_result() {
             cdr3po::ReferenceEncoding::Fasta,
         ),
         profile: cdr3po::ProfileSelection::Custom,
-        limits: cdr3po::RuntimeLimitPolicyId::LegacyUnbounded,
+        limits: cdr3po::RuntimeLimitPolicyId::RuntimeLimitsV1,
     })
     .expect("reference should load");
     let expected = runtime

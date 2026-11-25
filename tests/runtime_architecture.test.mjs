@@ -51,7 +51,10 @@ test('obsolete public bypass modules and exports stay contracted', async () => {
 });
 
 test('runtime keeps later profile, limit, and typed-failure seams explicit', async () => {
-  const runtime = await source('src/runtime.rs');
+  const [runtime, manifest] = await Promise.all([
+    source('src/runtime.rs'),
+    source('Cargo.toml'),
+  ]);
 
   for (const contract of [
     'pub struct AnnotationRuntime',
@@ -67,7 +70,8 @@ test('runtime keeps later profile, limit, and typed-failure seams explicit', asy
     assert.match(runtime, new RegExp(contract));
   }
   assert.match(runtime, /legacy-query-preparation\/1/);
-  assert.match(runtime, /struct LegacyCustomReference/);
   assert.doesNotMatch(runtime, /pub (?:struct|enum) LegacyCustomReference/);
-  assert.match(runtime, /LegacyUnbounded/);
+  assert.doesNotMatch(runtime, /pub enum RuntimeLimitPolicyId[^]*LegacyUnbounded/);
+  assert.match(runtime, /#\[cfg\(feature = "repository-test-profile"\)\][^]*RepositoryTestBcr/);
+  assert.match(manifest, /\[features\][^]*default = \[\][^]*repository-test-profile = \[\]/);
 });
