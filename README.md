@@ -24,6 +24,7 @@ pixi run test
 pixi run build
 pixi run wasm-build
 pixi run wasm-parity
+pixi run architecture-contract-test
 pixi run corpus-replay-test
 ```
 

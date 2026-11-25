@@ -26,6 +26,26 @@ _Avoid_: Test fixtures, example sequences
 
 ## Compatibility Scope
 
+**Annotation Runtime**:
+The retained, immutable Rust module that exclusively loads one reference context, prepares singleton queries, annotates them, checks results, and assigns provenance through one native/WASM implementation.
+_Avoid_: TRUST4 wrapper, adapter engine, annotation service
+
+**Annotation Record**:
+The versioned serialized envelope containing one checked annotation result and its deterministic Annotation Provenance.
+_Avoid_: Raw TRUST4 output, unversioned result JSON
+
+**Query Preparation Policy**:
+A versioned definition of removable formatting, accepted nucleotide symbols, case handling, unsupported-symbol behavior, and the canonical query passed to annotation.
+_Avoid_: Adapter normalization, incidental cleanup
+
+**Query Scope Evidence**:
+Provenance-bound organism and receptor-locus information supplied with a query to establish whether it is inside a Compatibility Profile; it is not inferred from a best hit.
+_Avoid_: Best-hit organism inference, profile guess
+
+**Runtime Limit Policy**:
+The versioned target-independent ceilings and checked-arithmetic rules applied to reference loading, retained context construction, and singleton annotation before public input reaches parity-sensitive allocation code.
+_Avoid_: Worker queue capacity, host memory availability
+
 **Compatibility-qualified Scope**:
 The exact organisms, immune-receptor loci, reference identities, invocation, corpus, and compared fields for which TRUST4 oracle parity has been demonstrated.
 _Avoid_: Anything the engine can parse, general organism support
@@ -43,7 +63,7 @@ The immutable content identity of a reference pack, determined from its exact un
 _Avoid_: Package version, gzip filename
 
 **Compatibility Profile**:
-A named compatibility-qualified scope that binds one organism and receptor scope to an exact TRUST4 baseline, reference pack, oracle corpus, invocation, and compared-field set.
+A named immutable compatibility scope that binds one organism and receptor scope to an exact TRUST4 baseline, reference pack, query and limit policies, oracle corpus, invocation, and compared-field set. Its qualification state remains explicit until the bound evidence passes.
 _Avoid_: Runtime mode, inferred organism
 
 **Human BCR Profile**:
@@ -55,7 +75,7 @@ The first-release compatibility profile for mouse IGH, IGK, and IGL annotation a
 _Avoid_: Universal mouse support, mouse TCR support
 
 **Annotation Provenance**:
-The versioned identity attached to a result that records the cdr3po engine, algorithm, compatibility profile, reference digest, TRUST4 baseline, and qualification status.
+A deterministic versioned identity returned with a result that records the actual cdr3po algorithm and source baseline, Query Preparation Policy, Runtime Limit Policy, Compatibility Profile or custom status, reference digest, and qualification state.
 _Avoid_: Process log, package version alone
 
 **Compatibility-qualified Result**:

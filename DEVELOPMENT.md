@@ -275,3 +275,106 @@
 - This work establishes corpus reproducibility only. It is not TRUST4 Oracle
   Parity, Distribution Qualification, clinical validation, or publication
   authorization.
+
+## November 25, 2026: Deep Annotation Runtime Architecture
+
+### Scope
+
+- Accepted ADR 0005, which places all query preparation, verified Reference Pack
+  loading, target-independent limits, retained TRUST4 context construction,
+  annotation, checked result creation, deterministic Annotation Provenance, and
+  typed core failures behind one deep Rust Annotation Runtime.
+- Defined deliberate Rust library, CLI, comparator, low-level WASM, Direct
+  Annotator, Worker Annotator, qualification, and publication-governance seams.
+- Defined an expand–migrate–contract sequence for #4 through #8 that preserves
+  current public behavior during migration and removes inherited bypasses only
+  after every caller has moved.
+
+### Key Decisions
+
+- The final execution interface has one atomic `load` operation and one
+  singleton `annotate` operation. Reference, profile, request, record, and error
+  types cross that seam; parsing, normalization, context building, and raw
+  TRUST4 output do not.
+- The current exact-root result shape remains the legacy
+  `cdr3po.annotation/1` contract. Provenance is introduced through an explicit
+  `cdr3po.annotation/2` envelope rather than silently adding fields to the
+  existing JSON.
+- Verified packs and custom references share one Rust-owned bounded loader, but
+  only immutable built-in descriptors may bind a Compatibility Profile. Custom
+  references receive a raw SHA-256 identity and remain unqualified.
+- Query organism/locus scope is supplied as Query Scope Evidence; organism is
+  never inferred from a best hit. Known mismatch fails with
+  `PROFILE_SCOPE_MISMATCH`, while insufficient evidence produces an explicitly
+  unqualified record.
+- One serializable `cdr3po.error/1` model spans Rust, CLI rendering, low-level
+  WASM, Direct, and Worker adapters. Stable codes/details—not free-form message
+  matching—are the machine contract.
+- Qualification remains an external evidence producer. Publication rights,
+  notices, controlled retention, approval, and upload policy remain outside the
+  runtime and continue to be governed by the Publication Gate.
+
+### Findings #15–#19
+
+- #15 strict FASTA validation occurs against exact raw bytes before any
+  normalization, classification loss, or source-aligned preprocessing. The
+  exact pack alphabet/line-ending/duplicate policies must be derived from the
+  controlled bytes during #6 rather than guessed here.
+- #16 owns numeric `runtime-limits/1` values, but ADR 0005 fixes all required
+  limit keys, enforcement order, checked conversions, target independence, and
+  `RESOURCE_LIMIT_EXCEEDED` behavior. Public batch size is one; Worker pending
+  capacity is a separate adapter rule with default 64.
+- #17 requires an internal retained-runtime WASM handle, exact allocation
+  cleanup, refreshed memory views after growth, terminal trap behavior, and
+  packed Direct/Worker lifecycle qualification. Raw pointers remain absent from
+  the ordinary consumer interface.
+- #18 retains separate repository-safe contract/mutation tests, compiled
+  target/lifecycle tests, and controlled oracle qualification. Each deliberate
+  mutant must independently fail through a declared public seam.
+- #19 owns the final IUPAC alphabet. Migration keeps the current ECMAScript
+  whitespace and non-ATCG-to-`N` behavior under a legacy Query Preparation
+  Policy until oracle evidence supports a new versioned policy.
+
+### Deletion and Migration Rules
+
+- `json_contract`, public TRUST4/parser/database exports, segment/database JSON
+  construction, the one-shot pointer ABI, and the single-variant consumer engine
+  selector are shallow or bypassing surfaces to replace, not wrap permanently.
+- The assignment-first prototype remains private only while comparator or
+  TRUST4 `v1.1.10` reconciliation work requires it; delete it instead of making
+  it another public engine.
+- A crate-private legacy custom-reference path may preserve existing behavior
+  while #4 migrates callers, but it can never produce a verified or
+  Compatibility-qualified result.
+
+### Validation and Limitations
+
+- Architecture review cross-checked ADR 0005 against every #3 acceptance
+  criterion, the approved product records, ADRs 0001–0004, and baseline-review
+  findings #15–#19.
+- Added a repository-safe architecture contract test to the pinned validation
+  workflow. It fails if ADR 0005 loses any accepted seam or the explicit
+  Deferred Publication boundary; it does not couple tests to implementation
+  decomposition that later tickets have not built yet.
+- Excluded the internal architecture ADR and its repository-only contract test
+  from the published Rust crate, matching the existing treatment of development
+  and baseline-review records.
+- Merged the latest local integration tip
+  `3c98d236a43afd68ac241bd9f5fc1a21f1dc95a3` before final validation; the
+  architecture branch was already based on that commit, so the merge was a
+  no-op with no conflicts.
+- Final `pixi run validate` passed formatting, all-target checks, all 112 Rust
+  tests, all 3 architecture contract tests, all 15 repository-safe corpus replay
+  tests, optimized native and `wasm32-unknown-unknown` library builds, and exact
+  native/WASM parity at SHA-256
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+  The WASM build retained the 80 documented inherited dead-code warnings from
+  the native-only historical prototype; no parity-sensitive lint rewrite was
+  performed.
+- Local Markdown links passed, `git diff --check` passed, and `cargo package
+  --locked --allow-dirty --no-verify --list` confirmed that ADR 0005 and its
+  repository-only test remain absent from the 43-file Rust crate inventory.
+- AOCI maintenance and alignment are completed after the final stable tree.
+- No annotation implementation, exact sidecar byte, compressed asset, reference
+  manifest rights value, qualification result, publication action, or rights-
+  clearance decision is introduced by this architecture change.
