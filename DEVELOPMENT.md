@@ -359,8 +359,22 @@
 - Excluded the internal architecture ADR and its repository-only contract test
   from the published Rust crate, matching the existing treatment of development
   and baseline-review records.
-- Repository formatting, links, Rust/native/WASM validation, and AOCI alignment
-  are recorded with the implementing commit after final integration merge.
+- Merged the latest local integration tip
+  `3c98d236a43afd68ac241bd9f5fc1a21f1dc95a3` before final validation; the
+  architecture branch was already based on that commit, so the merge was a
+  no-op with no conflicts.
+- Final `pixi run validate` passed formatting, all-target checks, all 112 Rust
+  tests, all 3 architecture contract tests, all 15 repository-safe corpus replay
+  tests, optimized native and `wasm32-unknown-unknown` library builds, and exact
+  native/WASM parity at SHA-256
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+  The WASM build retained the 80 documented inherited dead-code warnings from
+  the native-only historical prototype; no parity-sensitive lint rewrite was
+  performed.
+- Local Markdown links passed, `git diff --check` passed, and `cargo package
+  --locked --allow-dirty --no-verify --list` confirmed that ADR 0005 and its
+  repository-only test remain absent from the 43-file Rust crate inventory.
+- AOCI maintenance and alignment are completed after the final stable tree.
 - No annotation implementation, exact sidecar byte, compressed asset, reference
   manifest rights value, qualification result, publication action, or rights-
   clearance decision is introduced by this architecture change.
