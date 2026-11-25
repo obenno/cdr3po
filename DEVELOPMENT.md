@@ -330,7 +330,7 @@
 - Executed the formal replay against
   `/data/tmp/opencode/cdr3po-ticket11-final-controlled/run1` and retained the
   complete controlled evidence at
-  `/data/tmp/opencode/cdr3po-ticket12-formal-oracle-v10`.
+  `/data/tmp/opencode/cdr3po-ticket12-formal-oracle-v11`.
 - The replay ran 300 rows twice (600 isolated jobs) with zero process failures,
   malformed/missing/extra rows, unknown warnings, or identity drift.
 - Both runs have canonical deterministic evidence SHA-256
@@ -346,19 +346,20 @@
 - The only warning payload was the pinned mouse-reference IMGT additional-gap
   warning, observed in the expected first position for all 150 mouse jobs in
   each run. Human jobs had only the two required progress lines.
-- Machine evidence `oracle-manifest.json` is 150,155 bytes with SHA-256
-  `67423fc206767303d75be1180742a4277e86e0c5e97ce59790362bccc1cf40d2`;
-  human evidence `SUMMARY.md` is 6,814 bytes with SHA-256
-  `e871b5d761d3e1ec711bdd0dc4729ba07c115cf2610dc285664ca19521060078`.
+- Machine evidence `oracle-manifest.json` is 151,028 bytes with SHA-256
+  `ff054ca220e374b4197443366c270991cd97942e3571e2719605568e5b50f5dc`;
+  human evidence `SUMMARY.md` is 7,457 bytes with SHA-256
+  `ca3592a609d2f2d4f6f9a0388bc8bb17fea38f4f32bbccb0fea20a448de373d5`.
   Replay source SHA-256
-  `423a95f4d8c706c94cfca8d946c34ac94bba44a7d6bdef689bfd8013a892ab6a`
+  `741adb1cf4e9e2eed3774f57e5a0e66c92afdee4a6a763ff1ccda1e4d246480b`
   and contract SHA-256
-  `6ed87f853e54e4b78eb0cfcde85bea69a3094d76c8cc501fd21cd346de160042`
-  bind v10. The AIRR/comparator/stderr biological result indexes remain
-  byte-identical to v5; v10 additionally binds the explicit environment layout,
+  `ded3adf054cdf7c8d21b61309d4de4569c7e16f140bce33ba27c3306726c6009`
+  bind v11. The AIRR/comparator/stderr biological result indexes remain
+  byte-identical to v5; v11 additionally binds the explicit environment layout,
   simplified canonical command records, fatal corpus FASTA decoding, and the
   documented machine-readable 16 MiB (16,777,216-byte) per-stream child-output
-  safety cap.
+  safety cap. The machine manifest and human summary also enumerate all six
+  corpus FASTA byte identities directly.
 
 ### Repository-safe Validation and Limitations
 
@@ -373,8 +374,9 @@
   attestation, so their outputs use a separate fixture schema/status and an
   explicit warning that they are not TRUST4 oracle evidence.
 - `pixi run validate` passed on November 25, 2026: formatting and all-target
-  checks; 112 Rust tests; 15 controlled-corpus replay tests; fourteen oracle replay
-  tests; locked release builds for native and `wasm32-unknown-unknown`; and
+  checks; 112 Rust tests; 15 controlled-corpus replay tests; the then-current 14
+  oracle replay tests; locked release builds for native and
+  `wasm32-unknown-unknown`; and
   native/WASM parity with result SHA-256
   `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
 - During implementation, merged integration tip
@@ -392,8 +394,8 @@
   test bodies were byte-preserved from their respective parents.
 - The combined post-merge `pixi run validate` passed formatting and all-target
   checks; 112 Rust tests; 3 architecture contract tests; 15 controlled-corpus
-  replay tests; 14 oracle replay tests; locked native and WASM release builds;
-  and native/WASM parity SHA-256
+  replay tests; the then-current 14 oracle replay tests; locked native and WASM
+  release builds; and native/WASM parity SHA-256
   `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
   Ticket #3 changed no oracle source, contract, or biological implementation,
   so no replay was needed solely for that merge. The later independent-review
@@ -404,9 +406,9 @@
   command-record path placeholders, and an undocumented process-output cap.
   The replay now centralizes mode-0600 writes, decodes corpus FASTA fatally,
   records only canonical command semantics, and names/documents the 16 MiB cap.
-  The exact changed replay/contract bytes required controlled replay v10, which
-  supersedes v8/v9 without changing AIRR/comparator/stderr biological indexes.
-- Final post-review `pixi run validate` passed on the v10-bound tree: formatting
+  The exact changed replay/contract bytes required controlled replay v11, which
+  supersedes v8-v10 without changing AIRR/comparator/stderr biological indexes.
+- Final post-review `pixi run validate` passed on the v11-bound tree: formatting
   and all-target checks; 112 Rust tests; 3 architecture contract tests; 15
   controlled-corpus replay tests; 15 oracle replay tests; locked native and WASM
   release builds; and native/WASM parity SHA-256

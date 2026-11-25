@@ -94,12 +94,14 @@ runs/
 └── run-2/...
 ```
 
-The machine manifest records every stable row ID plus canonical AIRR,
-comparator, command, and normalized-stderr digests. Full AIRR, comparator,
-stderr, command, and one-query FASTA evidence remains in the controlled job
-directories. Raw stderr is retained; normalized stderr changes only line endings
-and one pinned leading TRUST4 timestamp per line. Empty stderr lines are not
-normalized away: they are unknown, unallowlisted text and fail the replay.
+The machine manifest records every corpus FASTA byte identity and every stable
+row ID plus canonical AIRR, comparator, command, and normalized-stderr digests.
+The human summary renders the same corpus FASTA identities. Full AIRR,
+comparator, stderr, command, and one-query FASTA evidence remains in the
+controlled job directories. Raw stderr is retained; normalized stderr changes
+only line endings and one pinned leading TRUST4 timestamp per line. Empty stderr
+lines are not normalized away: they are unknown, unallowlisted text and fail the
+replay.
 The machine manifest records the replay runtime executable/version and exact
 `replay.mjs` byte identity so a generator change cannot inherit earlier
 evidence identity.

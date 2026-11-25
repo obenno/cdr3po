@@ -865,6 +865,7 @@ function buildEvidence(args, contract, corpus, replay, contractMeasurement) {
   return {
     comparator: contract.comparator,
     corpus: {
+      files: contract.corpus.files,
       id: contract.corpus.id,
       identity: contract.corpus.identity,
       manifest: contract.corpus.manifest,
@@ -922,6 +923,12 @@ function humanSummary(evidence) {
   const buildInputs = evidence.oracle.source.build.inputs
     .map((input) => `| \`${input.path}\` | \`${input.sha256}\` |`)
     .join("\n");
+  const corpusFiles = Object.entries(evidence.corpus.files)
+    .map(
+      ([file, identity]) =>
+        `| \`${file}\` | ${identity.bytes} | \`${identity.sha256}\` |`,
+    )
+    .join("\n");
   const warningSummary = warnings.length
     ? warnings
         .map(([line, count]) => {
@@ -969,6 +976,12 @@ ${dependencies}
 - Corpus: \`${evidence.corpus.id}\`, ${evidence.corpus.records} rows across ${Object.keys(evidence.corpus.strata).length} strata
 - Corpus manifest: ${evidence.corpus.manifest.bytes} bytes, SHA-256 \`${evidence.corpus.manifest.sha256}\`
 - Frozen corpus identity: ${evidence.corpus.identity.bytes} bytes, SHA-256 \`${evidence.corpus.identity.sha256}\`
+
+### Corpus FASTA files
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+${corpusFiles}
 
 ## Invocation and comparator
 

@@ -653,6 +653,10 @@ test("runs twice through the public CLI and labels synthetic fixture evidence", 
   assert.equal(manifest.determinism.byte_identical, true);
   assert.equal(manifest.execution_limits.output_max_bytes_per_stream, 16 * 1024 * 1024);
   assert.equal(manifest.rows.length, 2);
+  assert.deepEqual(manifest.corpus.files, {
+    "human-igh.fa": measurement(path.join(fixture.corpus, "human-igh.fa")),
+    "mouse-igh.fa": measurement(path.join(fixture.corpus, "mouse-igh.fa")),
+  });
   assert.deepEqual(
     manifest.rows.map((row) => row.id),
     fixture.rows.map((row) => row.id),
