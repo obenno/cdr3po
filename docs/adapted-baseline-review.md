@@ -18,21 +18,21 @@ the evidence boundary in `TRUST4_PORT.md`.
 
 | cdr3po area | Pinned AbStitcher source | Classification |
 | --- | --- | --- |
-| `src/trust4/align_algo.rs` | same path | Byte-identical. |
-| `src/trust4/port.rs` | same path | Byte-identical. |
-| `src/trust4/mod.rs` | same path | Byte-identical. |
-| `src/trust4/seq_set.rs` | same path | Source is identical except for the `annotate_read` status comment, which changed from “unwired” to active; executable behavior is unchanged. |
-| `src/lib.rs` | same path | Inherited reference parsing, normalization, and assignment-first prototype; cdr3po intentionally added the typed contract export, hid prototype types/functions, and moved comparator access behind a native-only bridge. |
-| `src/compare_trust4.rs` plus `src/bin/compare-trust4.rs` | upstream `src/bin/compare-trust4.rs` | Comparator body is source-equivalent after module extraction and crate-path normalization; cdr3po keeps only process exit handling in the binary. |
-| `src/main.rs` | same path | Intentional crate/binary rename and typed engine-error conversion; argument and annotation flow otherwise retained. |
-| `src/json_contract.rs` | same path | Intentionally replaced hand-built JSON with the Rust-owned checked `AnnotationResult`; segment/database entry points remain as inherited construction paths. |
-| `src/wasm.rs` | same path | Intentional ABI rename plus explicit allocator layout, zero-length rejection, and documented unsafe ownership contracts. |
+| `src/trust4/align_algo.rs` | `packages/annotator-rs/src/trust4/align_algo.rs` | Byte-identical. |
+| `src/trust4/port.rs` | `packages/annotator-rs/src/trust4/port.rs` | Byte-identical. |
+| `src/trust4/mod.rs` | `packages/annotator-rs/src/trust4/mod.rs` | Byte-identical. |
+| `src/trust4/seq_set.rs` | `packages/annotator-rs/src/trust4/seq_set.rs` | Source is identical except for the `annotate_read` status comment, which changed from “unwired” to active; executable behavior is unchanged. |
+| `src/lib.rs` | `packages/annotator-rs/src/lib.rs` | Inherited reference parsing, normalization, and assignment-first prototype; cdr3po intentionally added the typed contract export, hid prototype types/functions, and moved comparator access behind a native-only bridge. |
+| `src/compare_trust4.rs` plus `src/bin/compare-trust4.rs` | `packages/annotator-rs/src/bin/compare-trust4.rs` | Comparator body is source-equivalent after module extraction and crate-path normalization; cdr3po keeps only process exit handling in the binary. |
+| `src/main.rs` | `packages/annotator-rs/src/main.rs` | Intentional crate/binary rename and typed engine-error conversion; argument and annotation flow otherwise retained. |
+| `src/json_contract.rs` | `packages/annotator-rs/src/json_contract.rs` | Intentionally replaced hand-built JSON with the Rust-owned checked `AnnotationResult`; segment/database entry points remain as inherited construction paths. |
+| `src/wasm.rs` | `packages/annotator-rs/src/wasm.rs` | Intentional ABI rename plus explicit allocator layout, zero-length rejection, and documented unsafe ownership contracts. |
 | `src/contract.rs` | no upstream Rust counterpart | cdr3po-specific typed result, validation, JSON round trip, retained `Annotator`, and canonical public query normalization. It adapts validation responsibilities that previously lived in AbStitcher’s TypeScript boundary. |
-| `tests/annotator_cli.rs` | same path | Inherited positive CLI tests plus cdr3po contract/error and normalization coverage. |
+| `tests/annotator_cli.rs` | `packages/annotator-rs/tests/annotator_cli.rs` | Inherited positive CLI tests plus cdr3po contract/error and normalization coverage. |
 | `tests/annotation_contract.rs` | no upstream Rust counterpart | cdr3po-specific public Rust contract tests. |
 | `tests/wasm_abi.rs` | no upstream Rust counterpart | cdr3po-specific native exercise of the C/WASM ownership ABI. |
 | `tests/wasm_parity.mjs` | no equivalent in `annotator-rs` | cdr3po-specific compiled native/WASM exact-result and deliberate-mutant check. |
-| `tests/fixtures/trust4_port_toy.fa` | same path | Byte-identical repository-safe synthetic fixture. |
+| `tests/fixtures/trust4_port_toy.fa` | `packages/annotator-rs/tests/fixtures/trust4_port_toy.fa` | Byte-identical repository-safe synthetic fixture. |
 | `Cargo.toml`, `pixi.toml`, `Cargo.lock` | upstream Cargo package plus cdr3po build setup | Intentional product-neutral rename, Rust-owned serde contract, comparator binary, package exclusions, pinned native/WASM toolchain, and validation tasks. |
 | `README.md`, `TRUST4_PORT.md`, `NOTICE` | adapted upstream docs and provenance | Intentional cdr3po scope, status, interface, and attribution records. |
 

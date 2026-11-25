@@ -29,7 +29,8 @@
     "artifacts",
     "vendor",
     "logs",
-    "run"
+    "run",
+    ".pixi"
   ],
   "exclude_files": [
     "*.backup.*",

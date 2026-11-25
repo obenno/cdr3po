@@ -176,6 +176,8 @@
 - Native and WASM release builds passed. The WASM build emitted 80 inherited dead-code warnings from the native-only historical prototype surface; strict Clippy and warning cleanup remain outside this parity-sensitive change.
 - Exact native/WASM result parity, canonical whitespace equivalence, normalized-empty-query rejection, and the deliberate one-field mutant gate passed with digest `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
 - The initial review validation was against integration commit `ce8b55a6b1294a6a8aac0b54b9e29f055ca47fe1`. Before completion, the latest integration tip `759437809bb4204042975bc1baf9df7e60b2e47b` (including ticket #11) was merged into this branch; the combined tree was then revalidated through the updated locked Pixi gate.
+- Final post-merge `pixi run validate` passed in the locked environment on the combined tree: all 112 Rust tests and all 15 repository-safe corpus replay tests passed, optimized native and `wasm32-unknown-unknown` library builds completed, and native/WASM parity retained digest `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`. One earlier post-merge attempt reached the release build after all tests passed but stopped on host `ENOSPC`; rerunning the unchanged tree after space was available completed successfully.
+- Added root-local `.pixi` to AOCI's tracked `exclude_root_dirs` so the ignored Pixi toolchain remains outside Safe Inventory; this prevents case-colliding sysroot headers from blocking scope evaluation. With `.pixi` restored, AOCI scope activation, maintenance, verification, and pre-commit checks completed with governance aligned.
 
 ## November 25, 2026: `qualification-natural-v1` Replay Contract
 
