@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import test from 'node:test';
+
+const root = resolve(import.meta.dirname, '..');
+
+async function source(path) {
+  return readFile(resolve(root, path), 'utf8');
+}
+
+test('adapters delegate through AnnotationRuntime', async () => {
+  const [library, cli, wasm, comparator] = await Promise.all([
+    source('src/contract.rs'),
+    source('src/cli.rs'),
+    source('src/wasm.rs'),
+    source('src/compare_trust4.rs'),
+  ]);
+
+  for (const [name, text] of Object.entries({ library, cli, wasm, comparator })) {
+    assert.match(text, /AnnotationRuntime/, `${name} must use the runtime seam`);
+    assert.doesNotMatch(
+      text,
+      /build_trust4_port_context|parse_combined_fasta_segments_with_annotations|trust4_port_annotation_to_result/,
+      `${name} must not rebuild or convert the biological context`,
+    );
+  }
+});
+
+test('obsolete public bypass modules and exports stay contracted', async () => {
+  const library = await source('src/lib.rs');
+
+  assert.doesNotMatch(library, /pub mod trust4\s*;/);
+  assert.doesNotMatch(library, /pub mod json_contract\s*;/);
+  for (const name of [
+    'GermlineDatabase',
+    'GermlineSegment',
+    'GermlineReferenceAnnotation',
+    'AnnotationOptions',
+  ]) {
+    assert.doesNotMatch(library, new RegExp(`pub struct ${name}\\b`));
+  }
+  for (const name of [
+    'parse_fasta_segments',
+    'parse_combined_fasta_segments',
+    'parse_combined_fasta_segments_with_annotations',
+    'normalize_dna',
+  ]) {
+    assert.doesNotMatch(library, new RegExp(`pub fn ${name}\\b`));
+  }
+});
+
+test('runtime keeps later profile, limit, and typed-failure seams explicit', async () => {
+  const runtime = await source('src/runtime.rs');
+
+  for (const contract of [
+    'pub struct AnnotationRuntime',
+    'pub struct RuntimeConfig',
+    'pub enum ReferenceInput',
+    'pub enum ProfileSelection',
+    'pub enum RuntimeLimitPolicyId',
+    'pub struct AnnotationRequest',
+    'pub enum QueryScopeEvidence',
+    'pub struct AnnotationRecord',
+    'pub struct Cdr3poError',
+  ]) {
+    assert.match(runtime, new RegExp(contract));
+  }
+  assert.match(runtime, /legacy-query-preparation\/1/);
+  assert.match(runtime, /struct LegacyCustomReference/);
+  assert.doesNotMatch(runtime, /pub (?:struct|enum) LegacyCustomReference/);
+  assert.match(runtime, /LegacyUnbounded/);
+});

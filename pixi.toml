@@ -20,6 +20,7 @@ wasm-parity = { cmd = "node tests/wasm_parity.mjs", depends-on = ["build", "wasm
 corpus-replay-test = "node --test tests/qualification_corpus_replay.test.mjs"
 oracle-replay-test = "node --test tests/qualification_oracle.test.mjs"
 architecture-contract-test = "node --test tests/architecture_contract.test.mjs"
-validate = { depends-on = ["fmt", "check", "test", "architecture-contract-test", "corpus-replay-test", "oracle-replay-test", "build", "wasm-build", "wasm-parity"] }
+runtime-architecture-test = "node --test tests/runtime_architecture.test.mjs"
+validate = { depends-on = ["fmt", "check", "test", "architecture-contract-test", "runtime-architecture-test", "corpus-replay-test", "oracle-replay-test", "build", "wasm-build", "wasm-parity"] }
 annotate = "cargo run --locked --bin cdr3po --"
 compare-trust4 = "cargo run --locked --bin compare-trust4 --"
