@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
+import { lstat, mkdir, readFile, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 
@@ -28,19 +28,25 @@ async function prepare({ contractPath, inputs, outputPath }) {
   const contract = JSON.parse(await readFile(contractPath, 'utf8'));
   assert.equal(contract.schema, 'cdr3po.reference-ingestion-contract/1', 'unsupported ingestion contract');
   assert.ok(Array.isArray(contract.packs) && contract.packs.length > 0, 'ingestion contract has no packs');
-  await requireControlledPath(outputPath, 'output');
+  for (const pack of contract.packs) assertSafeRelativePath(pack.output, 'pack output');
+  const staging = resolve(dirname(outputPath), `.${basename(outputPath)}.staging-${process.pid}`);
+  validateOutputLayout(contract.packs, staging);
+  await requireControlledMutationPath(outputPath, 'output');
+  await requireControlledMutationPath(staging, 'temporary staging');
+  await assertDisjointPaths(outputPath, contractPath, 'output must not overlap ingestion contract');
+  await assertDisjointPaths(staging, outputPath, 'temporary staging must not overlap output');
+  await assertDisjointPaths(staging, contractPath, 'temporary staging must not overlap ingestion contract');
   for (const [id, inputPath] of inputs) {
-    assertDisjointPaths(outputPath, inputPath, `output must not overlap ${id} input`);
+    await assertDisjointPaths(outputPath, inputPath, `output must not overlap ${id} input`);
+    await assertDisjointPaths(staging, inputPath, `temporary staging must not overlap ${id} input`);
   }
 
-  const staging = resolve(dirname(outputPath), `.${basename(outputPath)}.staging-${process.pid}`);
   await rm(staging, { recursive: true, force: true });
   await mkdir(staging, { recursive: true, mode: 0o700 });
 
   try {
     const receipts = [];
     for (const pack of contract.packs) {
-      assertSafeRelativePath(pack.output, 'pack output');
       const inputPath = inputs.get(pack.id);
       assert.ok(inputPath, `missing controlled input for ${pack.id}`);
       if (contract.controlledOnly) await requireControlledPath(inputPath, `${pack.id} input`);
@@ -121,24 +127,33 @@ function sha256(bytes) {
 
 async function requireControlledPath(path, label) {
   const approvedRoot = await realpath('/data/tmp/opencode');
-  const candidate = resolve(path);
-  const existingAncestor = await nearestExistingAncestor(candidate);
-  const canonical = resolve(await realpath(existingAncestor), relative(existingAncestor, candidate));
-  const relation = relative(approvedRoot, canonical);
-  assert.ok(relation !== '' && !relation.startsWith('..') && !isAbsolute(relation), `${label} must be under ${approvedRoot}`);
+  const lexical = resolve(path);
+  const canonical = await canonicalCandidate(path);
+  for (const candidate of [lexical, canonical]) {
+    const relation = relative(approvedRoot, candidate);
+    assert.ok(
+      relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
+      `${label} must be under ${approvedRoot}`,
+    );
+  }
 }
 
-async function nearestExistingAncestor(path) {
-  let current = path;
-  for (;;) {
+async function requireControlledMutationPath(path, label) {
+  await requireControlledPath(path, label);
+  await assertNoSymlinkComponents(await realpath('/data/tmp/opencode'), resolve(path), label);
+}
+
+async function assertNoSymlinkComponents(base, path, label) {
+  const relation = relative(base, path);
+  let current = base;
+  for (const part of relation.split(sep).filter(Boolean)) {
+    current = resolve(current, part);
     try {
-      await stat(current);
-      return current;
+      const metadata = await lstat(current);
+      assert.ok(!metadata.isSymbolicLink(), `${label} must not contain symbolic links`);
     } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-      const parent = dirname(current);
-      if (parent === current) throw error;
-      current = parent;
+      if (error?.code === 'ENOENT') return;
+      throw error;
     }
   }
 }
@@ -173,15 +188,76 @@ function requiredValue(argv, index, option) {
   return value;
 }
 
-function assertDisjointPaths(first, second, message) {
-  const relation = relative(resolve(first), resolve(second));
-  const reverse = relative(resolve(second), resolve(first));
+async function assertDisjointPaths(first, second, message) {
+  const [resolvedFirst, resolvedSecond] = await Promise.all([
+    canonicalCandidate(first),
+    canonicalCandidate(second),
+  ]);
+  for (const firstIdentity of new Set([resolve(first), resolvedFirst])) {
+    for (const secondIdentity of new Set([resolve(second), resolvedSecond])) {
+      assertDisjointIdentityPair(firstIdentity, secondIdentity, message);
+    }
+  }
+}
+
+function assertDisjointIdentityPair(first, second, message) {
+  const relation = relative(first, second);
+  const reverse = relative(second, first);
   assert.ok(
     relation !== '' &&
       !(!relation.startsWith('..') && !isAbsolute(relation)) &&
       !(!reverse.startsWith('..') && !isAbsolute(reverse)),
     message,
   );
+}
+
+function validateOutputLayout(packs, staging) {
+  const outputs = packs.map((pack) => ({ id: pack.id, path: resolve(staging, pack.output) }));
+  const receipt = resolve(staging, 'ingestion-receipt.json');
+  for (const output of outputs) {
+    assertDisjointIdentityPair(
+      output.path,
+      receipt,
+      `${output.id} output must not overlap ingestion receipt`,
+    );
+  }
+  for (let first = 0; first < outputs.length; first += 1) {
+    for (let second = first + 1; second < outputs.length; second += 1) {
+      assertDisjointIdentityPair(
+        outputs[first].path,
+        outputs[second].path,
+        `${outputs[first].id} output must not overlap ${outputs[second].id} output`,
+      );
+    }
+  }
+}
+
+async function canonicalCandidate(path) {
+  let pending = resolve(path);
+  for (let symlinks = 0; symlinks < 40; symlinks += 1) {
+    const root = parse(pending).root;
+    const parts = pending.slice(root.length).split(sep).filter(Boolean);
+    let current = root;
+    let redirected = false;
+    for (let index = 0; index < parts.length; index += 1) {
+      const candidate = resolve(current, parts[index]);
+      let metadata;
+      try {
+        metadata = await lstat(candidate);
+      } catch (error) {
+        if (error?.code === 'ENOENT') return resolve(current, ...parts.slice(index));
+        throw error;
+      }
+      if (metadata.isSymbolicLink()) {
+        pending = resolve(dirname(candidate), await readlink(candidate), ...parts.slice(index + 1));
+        redirected = true;
+        break;
+      }
+      current = candidate;
+    }
+    if (!redirected) return current;
+  }
+  throw new Error(`too many symbolic links while resolving ${path}`);
 }
 
 function assertSafeRelativePath(path, label) {

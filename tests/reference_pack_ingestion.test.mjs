@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { access, chmod, lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { basename, dirname, resolve } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -12,6 +13,7 @@ const root = resolve(import.meta.dirname, '..');
 const prepareScript = resolve(root, 'qualification/reference-packs/prepare.mjs');
 const manifestScript = resolve(root, 'qualification/reference-packs/write-manifest.mjs');
 const fixturePath = resolve(root, 'tests/fixtures/trust4_port_toy.fa');
+const FIXED_CHILD_PID = 424_242;
 
 test('reference-pack ingestion rejects raw identity drift before writing output', async () => {
   const workspace = await controlledWorkspace('raw-drift');
@@ -74,6 +76,98 @@ test('reference-pack ingestion rejects contract output paths that escape staging
     await assert.rejects(access(escaped));
   } finally {
     await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('reference-pack ingestion validates every output path before reading any controlled input', async () => {
+  const workspace = await controlledWorkspace('output-preflight');
+  try {
+    const fixture = await readFile(fixturePath);
+    const unreadable = resolve(workspace, 'unreadable.fa');
+    const second = resolve(workspace, 'second.fa');
+    const output = resolve(workspace, 'output');
+    const contract = resolve(workspace, 'contract.json');
+    await writeFile(unreadable, fixture, { mode: 0o000 });
+    await writeFile(second, fixture);
+    const preflightContract = repositoryFixtureContract();
+    preflightContract.packs.push({
+      ...structuredClone(preflightContract.packs[0]),
+      id: 'repository-test-bcr@2',
+      output: '../escaped-second.fa.gz',
+    });
+    await writeFile(contract, `${JSON.stringify(preflightContract, null, 2)}\n`);
+
+    await assert.rejects(
+      execFileAsync(process.execPath, [
+        prepareScript,
+        '--contract',
+        contract,
+        '--input',
+        `repository-test-bcr@1=${unreadable}`,
+        '--input',
+        `repository-test-bcr@2=${second}`,
+        '--output',
+        output,
+      ]),
+      (error) => {
+        assert.match(error.stderr, /pack output must be a safe relative path/);
+        return true;
+      },
+    );
+    await assert.rejects(stat(output));
+  } finally {
+    await chmod(resolve(workspace, 'unreadable.fa'), 0o600).catch(() => {});
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('reference-pack ingestion reserves its receipt and requires pairwise-disjoint pack outputs', async () => {
+  for (const layout of ['receipt', 'duplicate', 'normalized', 'ancestor']) {
+    const workspace = await controlledWorkspace(`output-layout-${layout}`);
+    try {
+      const output = resolve(workspace, 'output');
+      const staging = resolve(dirname(output), `.${basename(output)}.staging-${FIXED_CHILD_PID}`);
+      const fixedPidHook = resolve(workspace, 'fixed-pid.mjs');
+      const contractPath = resolve(workspace, 'contract.json');
+      const contract = repositoryFixtureContract();
+      if (layout === 'receipt') {
+        contract.packs[0].output = 'ingestion-receipt.json';
+      } else {
+        contract.packs.push({
+          ...structuredClone(contract.packs[0]),
+          id: 'repository-test-bcr@2',
+          output: layout === 'duplicate'
+            ? contract.packs[0].output
+            : layout === 'normalized'
+              ? `./${contract.packs[0].output}`
+              : `${contract.packs[0].output}/nested.fa.gz`,
+        });
+      }
+      await mkdir(staging, { recursive: true });
+      const sentinel = resolve(staging, 'sentinel.txt');
+      await writeFile(sentinel, `${layout} sentinel\n`);
+      await writeFile(contractPath, `${JSON.stringify(contract, null, 2)}\n`);
+      await writeFile(fixedPidHook, `Object.defineProperty(process, 'pid', { value: ${FIXED_CHILD_PID} });\n`);
+
+      await assert.rejects(
+        execFileAsync(
+          process.execPath,
+          ['--import', pathToFileURL(fixedPidHook).href, prepareScript, '--contract', contractPath, '--output', output],
+          { cwd: root },
+        ),
+        (error) => {
+          assert.match(
+            error.stderr,
+            layout === 'receipt' ? /output must not overlap ingestion receipt/ : /output must not overlap .* output/,
+          );
+          return true;
+        },
+        layout,
+      );
+      assert.equal(await readFile(sentinel, 'utf8'), `${layout} sentinel\n`);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
   }
 });
 
@@ -145,13 +239,185 @@ test('reference-pack ingestion refuses an output that overlaps a controlled inpu
         { cwd: root },
       ),
       (error) => {
-        assert.match(error.stderr, /output must not overlap repository-test-bcr@1 input/);
+        assert.match(error.stderr, /output must not overlap repository-test-bcr@1 input|output must not contain symbolic links/);
         return true;
       },
     );
     assert.deepEqual(await readFile(input), raw, 'the controlled input must remain untouched');
   } finally {
     await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('reference-pack ingestion refuses an output that contains its ingestion contract', async () => {
+  const workspace = await controlledWorkspace('output-contract-overlap');
+  try {
+    const output = resolve(workspace, 'output');
+    const contract = resolve(output, 'contract.json');
+    const input = resolve(workspace, 'input.fa');
+    await mkdir(output, { recursive: true });
+    await writeFile(input, await readFile(fixturePath));
+    const contractBytes = `${JSON.stringify(repositoryFixtureContract(), null, 2)}\n`;
+    await writeFile(contract, contractBytes);
+
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [prepareScript, '--contract', contract, '--input', `repository-test-bcr@1=${input}`, '--output', output],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /output must not overlap ingestion contract/);
+        return true;
+      },
+    );
+    assert.equal(await readFile(contract, 'utf8'), contractBytes);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('reference-pack ingestion refuses canonical output overlap through a symlinked parent', async () => {
+  const workspace = await controlledWorkspace('canonical-output-overlap');
+  try {
+    const protectedRoot = resolve(workspace, 'protected');
+    const alias = resolve(workspace, 'alias');
+    const input = resolve(protectedRoot, 'input.fa');
+    const sentinel = resolve(protectedRoot, 'sentinel.txt');
+    const contract = resolve(workspace, 'contract.json');
+    await mkdir(protectedRoot, { recursive: true });
+    await writeFile(input, await readFile(fixturePath));
+    await writeFile(sentinel, 'controlled input sentinel\n');
+    await symlink(workspace, alias, 'dir');
+    await writeFile(contract, `${JSON.stringify(repositoryFixtureContract(), null, 2)}\n`);
+
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [
+          prepareScript,
+          '--contract', contract,
+          '--input', `repository-test-bcr@1=${input}`,
+          '--output', resolve(alias, 'protected'),
+        ],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(
+          error.stderr,
+          /output must not overlap repository-test-bcr@1 input|output must not contain symbolic links/,
+        );
+        return true;
+      },
+    );
+    assert.equal(await readFile(sentinel, 'utf8'), 'controlled input sentinel\n');
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('reference-pack ingestion protects every input from its derived staging cleanup', async () => {
+  for (const protectedPath of ['output', 'input', 'contract']) {
+    const workspace = await controlledWorkspace(`derived-staging-${protectedPath}`);
+    try {
+      const output = resolve(workspace, 'output');
+      const staging = resolve(dirname(output), `.${basename(output)}.staging-${FIXED_CHILD_PID}`);
+      let input = resolve(workspace, 'input.fa');
+      let contract = resolve(workspace, 'contract.json');
+      const fixedPidHook = resolve(workspace, 'fixed-pid.mjs');
+      if (protectedPath === 'input') input = resolve(staging, 'input.fa');
+      if (protectedPath === 'contract') contract = resolve(staging, 'contract.json');
+      await mkdir(staging, { recursive: true });
+      await mkdir(dirname(input), { recursive: true });
+      await mkdir(dirname(contract), { recursive: true });
+      await writeFile(input, await readFile(fixturePath));
+      await writeFile(contract, `${JSON.stringify(repositoryFixtureContract(), null, 2)}\n`);
+      const sentinel = resolve(staging, 'sentinel.txt');
+      await writeFile(sentinel, `${protectedPath} sentinel\n`);
+      await writeFile(
+        fixedPidHook,
+        `Object.defineProperty(process, 'pid', { value: ${FIXED_CHILD_PID} });\n`,
+      );
+      if (protectedPath === 'output') await symlink(staging, output, 'dir');
+
+      await assert.rejects(
+        execFileAsync(
+          process.execPath,
+          [
+            '--import', pathToFileURL(fixedPidHook).href,
+            prepareScript,
+            '--contract', contract,
+            '--input', `repository-test-bcr@1=${input}`,
+            '--output', output,
+          ],
+          { cwd: root },
+        ),
+        (error) => {
+          assert.match(error.stderr, /temporary staging must not overlap|output must not contain symbolic links/);
+          return true;
+        },
+        protectedPath,
+      );
+      assert.equal(await readFile(sentinel, 'utf8'), `${protectedPath} sentinel\n`);
+      assert.deepEqual(await readFile(input), await readFile(fixturePath));
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  }
+});
+
+test('reference-pack ingestion rejects existing and dangling output or staging symlink leaves', async () => {
+  for (const targetKind of ['output', 'staging']) {
+    for (const targetState of ['existing', 'dangling']) {
+      const workspace = await controlledWorkspace(`mutation-leaf-${targetKind}-${targetState}`);
+      try {
+        const output = resolve(workspace, 'output');
+        const staging = resolve(dirname(output), `.${basename(output)}.staging-${FIXED_CHILD_PID}`);
+        const mutationPath = targetKind === 'output' ? output : staging;
+        const target = resolve(workspace, `${targetKind}-target`);
+        const input = resolve(workspace, 'input.fa');
+        const contractPath = resolve(workspace, 'contract.json');
+        const fixedPidHook = resolve(workspace, 'fixed-pid.mjs');
+        await writeFile(input, await readFile(fixturePath));
+        await writeFile(contractPath, `${JSON.stringify(repositoryFixtureContract(), null, 2)}\n`);
+        await writeFile(fixedPidHook, `Object.defineProperty(process, 'pid', { value: ${FIXED_CHILD_PID} });\n`);
+        if (targetState === 'existing') {
+          await mkdir(target, { recursive: true });
+          await writeFile(resolve(target, 'sentinel.txt'), `${targetKind} target sentinel\n`);
+        }
+        await symlink(target, mutationPath, 'dir');
+
+        await assert.rejects(
+          execFileAsync(
+            process.execPath,
+            [
+              '--import', pathToFileURL(fixedPidHook).href,
+              prepareScript,
+              '--contract', contractPath,
+              '--input', `repository-test-bcr@1=${input}`,
+              '--output', output,
+            ],
+            { cwd: root },
+          ),
+          (error) => {
+            assert.match(error.stderr, /must not contain symbolic links/);
+            return true;
+          },
+          `${targetKind}-${targetState}`,
+        );
+        assert.equal((await lstat(mutationPath)).isSymbolicLink(), true);
+        if (targetState === 'existing') {
+          assert.equal(
+            await readFile(resolve(target, 'sentinel.txt'), 'utf8'),
+            `${targetKind} target sentinel\n`,
+          );
+        } else {
+          await assert.rejects(lstat(target), (error) => error?.code === 'ENOENT');
+        }
+      } finally {
+        await rm(workspace, { recursive: true, force: true });
+      }
+    }
   }
 });
 
@@ -246,6 +512,53 @@ test('reference manifest writer emits canonical blocked component-specific metad
     );
   } finally {
     await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('reference manifest writer rejects uncontrolled and symlinked output paths', async () => {
+  for (const pathKind of ['existing-leaf', 'dangling-leaf', 'parent', 'external']) {
+    const workspace = await controlledWorkspace(`manifest-path-${pathKind}`);
+    const external = resolve('/data/tmp', `cdr3po-manifest-${process.pid}-${Date.now()}.json`);
+    try {
+      const target = resolve(workspace, 'target');
+      let output;
+      if (pathKind === 'external') {
+        output = external;
+      } else if (pathKind === 'parent') {
+        await mkdir(target, { recursive: true });
+        const alias = resolve(workspace, 'alias');
+        await symlink(target, alias, 'dir');
+        output = resolve(alias, 'manifest.json');
+      } else {
+        output = resolve(workspace, 'manifest-link.json');
+        if (pathKind === 'existing-leaf') await writeFile(target, 'manifest target sentinel\n');
+        await symlink(target, output, 'file');
+      }
+
+      await assert.rejects(
+        execFileAsync(process.execPath, [manifestScript, '--output', output], { cwd: root }),
+        (error) => {
+          assert.match(
+            error.stderr,
+            pathKind === 'external'
+              ? /manifest output must be under \/data\/tmp\/opencode/
+              : /manifest output must not contain symbolic links/,
+          );
+          return true;
+        },
+        pathKind,
+      );
+      if (pathKind === 'existing-leaf') {
+        assert.equal(await readFile(target, 'utf8'), 'manifest target sentinel\n');
+      } else if (pathKind === 'dangling-leaf' || pathKind === 'parent') {
+        await assert.rejects(readFile(resolve(target, 'manifest.json')), (error) => error?.code === 'ENOENT');
+      } else {
+        await assert.rejects(readFile(external), (error) => error?.code === 'ENOENT');
+      }
+    } finally {
+      await rm(external, { force: true });
+      await rm(workspace, { recursive: true, force: true });
+    }
   }
 });
 

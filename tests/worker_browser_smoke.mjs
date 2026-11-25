@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { readFile, rm, stat } from 'node:fs/promises';
-import { extname, resolve } from 'node:path';
+import { lstat, readFile, readlink, realpath, rm, stat } from 'node:fs/promises';
+import { dirname, extname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 
 const [packageRootInput, fixtureInput] = process.argv.slice(2);
 assert.ok(packageRootInput, 'installed package root is required');
@@ -12,6 +12,14 @@ const fixturePath = resolve(fixtureInput);
 const exactProfileInput = process.argv[4];
 const exactProfile = exactProfileInput === undefined ? null : JSON.parse(exactProfileInput);
 const chromePath = process.env.CHROME_PATH ?? '/usr/bin/google-chrome';
+const profile = process.env.CDR3PO_CHROME_PROFILE ?? `/data/tmp/opencode/cdr3po-ticket8-chrome-${process.pid}`;
+await requireControlledMutationPath(profile, 'Chrome profile');
+await assertDisjointPaths(profile, packageRoot, 'Chrome profile must not overlap package root');
+await assertDisjointPaths(profile, fixturePath, 'Chrome profile must not overlap fixture');
+if (exactProfile !== null) {
+  await assertDisjointPaths(profile, exactProfile.queryRoot, 'Chrome profile must not overlap exact query root');
+}
+await rm(profile, { recursive: true, force: true });
 const packagedDist = await stat(resolve(packageRoot, 'npm/dist/worker.js')).then(
   () => 'npm/dist/',
   () => '',
@@ -44,7 +52,6 @@ await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen
 const address = server.address();
 assert.equal(typeof address, 'object');
 const pageUrl = `http://127.0.0.1:${address.port}/`;
-const profile = `/data/tmp/opencode/cdr3po-ticket8-chrome-${process.pid}`;
 const child = spawn(
   chromePath,
   [
@@ -261,4 +268,80 @@ try {
   document.querySelector('#result').textContent = String(error?.stack ?? error);
 }
 </script></body></html>`);
+}
+
+async function requireControlledMutationPath(path, label) {
+  const approvedRoot = await realpath('/data/tmp/opencode');
+  const lexical = resolve(path);
+  const canonical = await canonicalCandidate(path);
+  for (const candidate of [lexical, canonical]) {
+    const relation = relative(approvedRoot, candidate);
+    assert.ok(
+      relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
+      `${label} must be under ${approvedRoot}`,
+    );
+  }
+  await assertNoSymlinkComponents(approvedRoot, lexical, label);
+}
+
+async function assertNoSymlinkComponents(base, path, label) {
+  const relation = relative(base, path);
+  let current = base;
+  for (const part of relation.split(sep).filter(Boolean)) {
+    current = resolve(current, part);
+    try {
+      const metadata = await lstat(current);
+      assert.ok(!metadata.isSymbolicLink(), `${label} must not contain symbolic links`);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return;
+      throw error;
+    }
+  }
+}
+
+async function assertDisjointPaths(first, second, message) {
+  const [resolvedFirst, resolvedSecond] = await Promise.all([
+    canonicalCandidate(first),
+    canonicalCandidate(second),
+  ]);
+  for (const firstIdentity of new Set([resolve(first), resolvedFirst])) {
+    for (const secondIdentity of new Set([resolve(second), resolvedSecond])) {
+      const relation = relative(firstIdentity, secondIdentity);
+      const reverse = relative(secondIdentity, firstIdentity);
+      assert.ok(
+        relation !== '' &&
+          !(!relation.startsWith('..') && !isAbsolute(relation)) &&
+          !(!reverse.startsWith('..') && !isAbsolute(reverse)),
+        message,
+      );
+    }
+  }
+}
+
+async function canonicalCandidate(path) {
+  let pending = resolve(path);
+  for (let symlinks = 0; symlinks < 40; symlinks += 1) {
+    const root = parse(pending).root;
+    const parts = pending.slice(root.length).split(sep).filter(Boolean);
+    let current = root;
+    let redirected = false;
+    for (let index = 0; index < parts.length; index += 1) {
+      const candidate = resolve(current, parts[index]);
+      let metadata;
+      try {
+        metadata = await lstat(candidate);
+      } catch (error) {
+        if (error?.code === 'ENOENT') return resolve(current, ...parts.slice(index));
+        throw error;
+      }
+      if (metadata.isSymbolicLink()) {
+        pending = resolve(dirname(candidate), await readlink(candidate), ...parts.slice(index + 1));
+        redirected = true;
+        break;
+      }
+      current = candidate;
+    }
+    if (!redirected) return current;
+  }
+  throw new Error(`too many symbolic links while resolving ${path}`);
 }

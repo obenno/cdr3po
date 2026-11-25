@@ -541,7 +541,11 @@ function validateReferenceSource(reference: unknown): asserts reference is Direc
   if (typeof reference !== "object" || reference === null || !("kind" in reference)) {
     throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is invalid");
   }
-  if (reference.kind === "profile") return;
+  if (reference.kind === "profile") {
+    const profile = "profile" in reference ? reference.profile : undefined;
+    if (profileDescriptor(profile as ProfileId) === undefined) throw profileUnsupportedError(profile);
+    return;
+  }
   if (reference.kind !== "custom") {
     throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is invalid");
   }
@@ -549,10 +553,13 @@ function validateReferenceSource(reference: unknown): asserts reference is Direc
     throw referenceBytesError("custom reference bytes must be a BufferSource");
   }
   try {
-    void reference.bytes.byteLength;
-    if (ArrayBuffer.isView(reference.bytes)) void reference.bytes.buffer.byteLength;
+    if (reference.bytes instanceof ArrayBuffer) reference.bytes.slice(0, 0);
+    else reference.bytes.buffer.slice(0, 0);
   } catch {
     throw referenceBytesError("custom reference bytes must be attached");
+  }
+  if ("encoding" in reference && reference.encoding !== undefined) {
+    referenceEncodingCode(reference.encoding as ReferenceEncoding);
   }
 }
 

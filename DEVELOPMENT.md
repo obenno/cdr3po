@@ -1366,10 +1366,12 @@ invalidates the candidate and every dependent validation result.
   compatibility harness remains npm/Node-only.
 - Focused tests now cover malformed Worker options and isolate reply-correlation
   mutants from record-shape validation. Direct now applies the same typed custom
-  reference byte checks, including detached buffers, before loading WASM. Real
-  Chrome module-worker smoke against the installed npm and Bun package trees
-  covers custom references plus Human and Mouse exact profiles through the
-  browser-standard lifecycle.
+  reference byte checks, including detached buffers, before loading WASM. For
+  the subsequently invalidated first combined candidate, six real Chrome
+  module-worker runs against the installed npm and Bun package trees covered
+  custom references plus Human and Mouse exact profiles through the
+  browser-standard lifecycle; the default Pixi Chrome command remains the
+  source-tree custom-reference smoke only.
 - The clean installed-tarball consumer now also asserts deterministic FIFO,
   default capacity 64, typed startup failure, and recovery-free terminal
   protocol failure through the packed `worker` export in both npm and Bun
@@ -1383,10 +1385,10 @@ invalidates the candidate and every dependent validation result.
   52 files with npm, exact-reference, controlled-package, and candidate assets
   excluded.
 
-### Post-Qualification Standards Review
+### Post-Candidate Standards Review
 
 - The final independent standards review found two genuine blockers after the
-  first combined candidate had been qualified. The controlled ingestion tool
+  first combined candidate had passed the then-current candidate checks. The controlled ingestion tool
   accepted contract `output` values that could escape its sibling staging root,
   and Direct could expose raw JavaScript buffer errors where Worker returned a
   typed `Cdr3poError` for the same malformed custom-reference options.
@@ -1401,3 +1403,64 @@ invalidates the candidate and every dependent validation result.
   and all evidence derived from it are invalid. A replacement candidate must be
   built once and fully requalified after these source changes; its identity and
   evidence are recorded only after that process completes.
+- Final source rereview also required literal Direct/Worker equivalence for
+  malformed reference-option envelopes and failure precedence. Direct now
+  validates unsupported profiles, encodings, malformed custom bytes, and
+  detached storage before resolving any asset; Worker preflight returns the
+  identical `code`, `operation`, `message`, and safe `details` for those shared
+  options. Worker-only construction, timeout, protocol, and lifecycle failures
+  retain their distinct Worker operations and codes.
+- The same rereview tightened fail-closed ordering: all ingestion-contract pack
+  output paths are now validated before staging creation or access to any
+  controlled input, and a missing top-level Worker `reference` option exactly
+  matches Direct before asset resolution. Multi-pack and full-options-envelope
+  regressions bind both rules.
+- Destructive controlled-path guards now compare both lexical and fully resolved
+  candidate identities. Symlinked parent aliases can no
+  longer bypass input/output, asset/stage, receipt/stage, package/workspace,
+  query/workspace, or tarball/workspace disjointness before `rm` or `rename`.
+  Regression fixtures preserve sentinels while proving each alias is rejected.
+- The final freeze review found one further derived-path gap: the requested
+  output was guarded, but the predictable sibling `.<name>.staging-$PID` path
+  was recursively removed without proving it disjoint from caller-controlled
+  inputs. Ingestion now protects output, contract, and each raw input from that
+  temporary path; controlled package staging likewise protects output, source,
+  assets, inventory contract, and receipt. The final output replacement also
+  rejects a contract located within the directory it would remove. Fixed-PID
+  and direct-overlap regressions prove every protected sentinel or contract
+  survives the rejected operation.
+- A final review then closed the write-side equivalent: the staging receipt is
+  canonically and bidirectionally disjoint from the final output, source root,
+  controlled asset root, and inventory contract before any package promotion or
+  receipt write. Symlink-parent regressions prove none of those protected bytes
+  can be overwritten and that an output nested under the receipt path is also
+  rejected.
+- Candidate resolution follows existing or dangling symlink leaves component by
+  component instead of falling back to a lexical parent when the target is
+  absent. Destructive or write targets additionally reject symlink leaves,
+  because `rm` removes the link while later `mkdir`, `rename`, or `writeFile`
+  would mutate its lexical location. This closes controlled-root and overlap
+  bypasses for all ingestion, staging, exact-profile, packed-consumer, report,
+  and inventory-workspace paths. The inventory checker preflights its report and
+  derived `.inventory-$PID` workspace against the package root, contract,
+  report, and tarball before any write or recursive removal.
+- Ingestion also reserves `ingestion-receipt.json` and proves every declared
+  pack output pairwise disjoint after normalization. Duplicate, equivalent,
+  ancestor, or receipt-colliding paths fail before staging cleanup or controlled
+  input access.
+- A subsequent whole-tree mutation review found three paths outside the initial
+  packaging-focused set: canonical manifest output, Chrome's temporary profile,
+  and the fixed `npm/dist` rebuild target. All three now require the same
+  lexical/resolved containment and reject every symlink component below their
+  trusted root before writing, recursive cleanup, browser startup, or TypeScript
+  invocation. Existing, dangling, and parent-link regressions prove protected
+  targets remain unchanged and that the browser/compiler processes never start
+  for rejected paths.
+- The resulting final source gate passed with 41 reference/inventory tests, 41
+  Direct/Worker package tests, the unchanged native/WASM parity digest
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`,
+  retained-runtime lifecycle checks, declarations, the 29-file software-only
+  inventory, and source-tree Chrome Worker smoke. `wasm-tools 1.239.0 validate`
+  accepted the release WASM; `cargo package --allow-dirty --list` remained 52
+  files with npm, exact-reference, controlled-package, and candidate assets
+  excluded.

@@ -166,7 +166,8 @@ test('worker validates malformed references with stable typed errors', async () 
     const cases = [
       {
         options: { reference: {} },
-        expected: (error) => error?.code === 'WORKER_START_FAILED',
+        expected: (error) =>
+          error?.code === 'INITIALIZATION_FAILED' && error?.operation === 'runtime.initialize',
       },
       {
         options: { reference: { kind: 'custom' } },
@@ -192,6 +193,79 @@ test('worker validates malformed references with stable typed errors', async () 
     for (const scenario of cases) {
       await assert.rejects(createWorkerAnnotator(scenario.options), scenario.expected);
     }
+  });
+});
+
+test('worker reference-option failures exactly match Direct before asset resolution', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createDirectAnnotator } = await import(directEntry);
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const detached = new ArrayBuffer(4);
+    structuredClone(detached, { transfer: [detached] });
+    const references = [
+      {},
+      { kind: 'unknown' },
+      { kind: 'custom' },
+      { kind: 'custom', bytes: detached },
+      { kind: 'custom', bytes: fixture, encoding: 'zip' },
+      { kind: 'profile', profile: 'rat-bcr' },
+    ];
+
+    for (const reference of references) {
+      let directAssetCalls = 0;
+      let workerAssetCalls = 0;
+      const directError = await rejectionOf(
+        createDirectAnnotator({
+          reference,
+          locateAsset: () => {
+            directAssetCalls += 1;
+            return wasmUrl;
+          },
+        }),
+      );
+      const workerError = await rejectionOf(
+        createWorkerAnnotator({
+          reference,
+          locateAsset: () => {
+            workerAssetCalls += 1;
+            return wasmUrl;
+          },
+        }),
+      );
+
+      assert.deepEqual(workerError.toJSON(), directError.toJSON());
+      assert.equal(directAssetCalls, 0);
+      assert.equal(workerAssetCalls, 0);
+    }
+  });
+});
+
+test('worker missing reference exactly matches Direct before asset resolution', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createDirectAnnotator } = await import(directEntry);
+    const { createWorkerAnnotator } = await import(workerEntry);
+    let directAssetCalls = 0;
+    let workerAssetCalls = 0;
+    const directError = await rejectionOf(
+      createDirectAnnotator({
+        locateAsset: () => {
+          directAssetCalls += 1;
+          return wasmUrl;
+        },
+      }),
+    );
+    const workerError = await rejectionOf(
+      createWorkerAnnotator({
+        locateAsset: () => {
+          workerAssetCalls += 1;
+          return wasmUrl;
+        },
+      }),
+    );
+
+    assert.deepEqual(workerError.toJSON(), directError.toJSON());
+    assert.equal(directAssetCalls, 0);
+    assert.equal(workerAssetCalls, 0);
   });
 });
 
@@ -671,6 +745,15 @@ test('worker repeated construction, annotation, and disposal leave no unresolved
     }
   });
 });
+
+async function rejectionOf(promise) {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  assert.fail('expected promise to reject');
+}
 
 class NodeBrowserWorker {
   #worker;

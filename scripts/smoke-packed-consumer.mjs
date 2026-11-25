@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { lstat, mkdir, readFile, readlink, realpath, rm, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -16,11 +16,11 @@ const tarball = resolve(tarballInput);
 const workspace = resolve(workspaceInput);
 const exactQueryRoot = optionalArgument(extraArguments, '--exact-query-root');
 await requireControlledPath(tarball, 'tarball');
-await requireControlledPath(workspace, 'consumer workspace');
+await requireControlledMutationPath(workspace, 'consumer workspace');
 if (exactQueryRoot !== undefined) await requireControlledPath(resolve(exactQueryRoot), 'exact query root');
-assertPathOutside(workspace, tarball, 'consumer workspace must not overlap tarball');
+await assertDisjointPaths(workspace, tarball, 'consumer workspace must not overlap tarball');
 if (exactQueryRoot !== undefined) {
-  assertDisjointPaths(workspace, resolve(exactQueryRoot), 'consumer workspace must not overlap exact query root');
+  await assertDisjointPaths(workspace, resolve(exactQueryRoot), 'consumer workspace must not overlap exact query root');
 }
 await rm(workspace, { recursive: true, force: true });
 await mkdir(workspace, { recursive: true });
@@ -65,47 +65,87 @@ function optionalArgument(arguments_, option) {
 }
 
 async function requireControlledPath(path, label) {
-  const { realpath, stat } = await import('node:fs/promises');
   const approvedRoot = await realpath('/data/tmp/opencode');
-  const candidate = resolve(path);
-  const existingAncestor = await nearestExistingAncestor(candidate, stat);
-  const canonical = resolve(await realpath(existingAncestor), relative(existingAncestor, candidate));
-  const relation = relative(approvedRoot, canonical);
-  assert.ok(
-    relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
-    `${label} must be under ${approvedRoot}`,
-  );
+  const lexical = resolve(path);
+  const canonical = await canonicalCandidate(path);
+  for (const candidate of [lexical, canonical]) {
+    const relation = relative(approvedRoot, candidate);
+    assert.ok(
+      relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
+      `${label} must be under ${approvedRoot}`,
+    );
+  }
 }
 
-async function nearestExistingAncestor(path, stat) {
-  let current = path;
-  for (;;) {
+async function requireControlledMutationPath(path, label) {
+  await requireControlledPath(path, label);
+  await assertNoSymlinkComponents(await realpath('/data/tmp/opencode'), resolve(path), label);
+}
+
+async function assertNoSymlinkComponents(base, path, label) {
+  const relation = relative(base, path);
+  let current = base;
+  for (const part of relation.split(sep).filter(Boolean)) {
+    current = resolve(current, part);
     try {
-      await stat(current);
-      return current;
+      const metadata = await lstat(current);
+      assert.ok(!metadata.isSymbolicLink(), `${label} must not contain symbolic links`);
     } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-      const parent = dirname(current);
-      if (parent === current) throw error;
-      current = parent;
+      if (error?.code === 'ENOENT') return;
+      throw error;
     }
   }
 }
 
-function assertPathOutside(parent, path, message) {
-  const relation = relative(resolve(parent), resolve(path));
-  assert.ok(relation.startsWith('..') || isAbsolute(relation), message);
+async function assertDisjointPaths(first, second, message) {
+  const [resolvedFirst, resolvedSecond] = await Promise.all([
+    canonicalCandidate(first),
+    canonicalCandidate(second),
+  ]);
+  for (const firstIdentity of new Set([resolve(first), resolvedFirst])) {
+    for (const secondIdentity of new Set([resolve(second), resolvedSecond])) {
+      assertDisjointIdentityPair(firstIdentity, secondIdentity, message);
+    }
+  }
 }
 
-function assertDisjointPaths(first, second, message) {
-  const relation = relative(resolve(first), resolve(second));
-  const reverse = relative(resolve(second), resolve(first));
+function assertDisjointIdentityPair(first, second, message) {
+  const relation = relative(first, second);
+  const reverse = relative(second, first);
   assert.ok(
     relation !== '' &&
       !(!relation.startsWith('..') && !isAbsolute(relation)) &&
       !(!reverse.startsWith('..') && !isAbsolute(reverse)),
     message,
   );
+}
+
+async function canonicalCandidate(path) {
+  let pending = resolve(path);
+  for (let symlinks = 0; symlinks < 40; symlinks += 1) {
+    const root = parse(pending).root;
+    const parts = pending.slice(root.length).split(sep).filter(Boolean);
+    let current = root;
+    let redirected = false;
+    for (let index = 0; index < parts.length; index += 1) {
+      const candidate = resolve(current, parts[index]);
+      let metadata;
+      try {
+        metadata = await lstat(candidate);
+      } catch (error) {
+        if (error?.code === 'ENOENT') return resolve(current, ...parts.slice(index));
+        throw error;
+      }
+      if (metadata.isSymbolicLink()) {
+        pending = resolve(dirname(candidate), await readlink(candidate), ...parts.slice(index + 1));
+        redirected = true;
+        break;
+      }
+      current = candidate;
+    }
+    if (!redirected) return current;
+  }
+  throw new Error(`too many symbolic links while resolving ${path}`);
 }
 
 function consumerSource() {

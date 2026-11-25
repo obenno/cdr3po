@@ -2,8 +2,8 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
+import { copyFile, lstat, mkdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 
 try {
   const options = parseArguments(process.argv.slice(2));
@@ -17,17 +17,31 @@ async function stageControlledPackage({ sourceRoot, assetsRoot, contractPath, ou
   await requireDirectory(sourceRoot, 'source root');
   await requireDirectory(assetsRoot, 'controlled assets root');
   await requireControlledPath(assetsRoot, 'controlled assets root');
-  await requireControlledPath(outputPath, 'staged package output');
-  await requireControlledPath(receiptPath, 'staging receipt');
-  assertDisjointPaths(outputPath, sourceRoot, 'staged package output must not overlap source root');
-  assertDisjointPaths(outputPath, assetsRoot, 'staged package output must not overlap controlled assets root');
-  assertNotWithin(receiptPath, outputPath, 'staging receipt must remain outside staged package output');
+  await requireControlledMutationPath(outputPath, 'staged package output');
+  await requireControlledMutationPath(receiptPath, 'staging receipt');
+  const staging = resolve(dirname(outputPath), `.${basename(outputPath)}.staging-${process.pid}`);
+  await requireControlledMutationPath(staging, 'temporary staging');
+  await assertDisjointPaths(outputPath, sourceRoot, 'staged package output must not overlap source root');
+  await assertDisjointPaths(outputPath, assetsRoot, 'staged package output must not overlap controlled assets root');
+  await assertDisjointPaths(outputPath, contractPath, 'staged package output must not overlap inventory contract');
+  await assertDisjointPaths(
+    outputPath,
+    receiptPath,
+    'staging receipt must remain disjoint from staged package output',
+  );
+  await assertDisjointPaths(receiptPath, sourceRoot, 'staging receipt must not overlap source root');
+  await assertDisjointPaths(receiptPath, assetsRoot, 'staging receipt must not overlap controlled assets root');
+  await assertDisjointPaths(receiptPath, contractPath, 'staging receipt must not overlap inventory contract');
+  await assertDisjointPaths(staging, outputPath, 'temporary staging must not overlap staged package output');
+  await assertDisjointPaths(staging, sourceRoot, 'temporary staging must not overlap source root');
+  await assertDisjointPaths(staging, assetsRoot, 'temporary staging must not overlap controlled assets root');
+  await assertDisjointPaths(staging, contractPath, 'temporary staging must not overlap inventory contract');
+  await assertDisjointPaths(staging, receiptPath, 'temporary staging must not overlap staging receipt');
   const contract = JSON.parse(await readFile(contractPath, 'utf8'));
   validateContract(contract);
   const controlledPaths = new Set(contract.controlledPaths ?? []);
   const stagingPaths = contract.stagingPaths ?? [];
   const copiedPaths = [...contract.paths, ...stagingPaths];
-  const staging = resolve(dirname(outputPath), `.${basename(outputPath)}.staging-${process.pid}`);
   await rm(staging, { recursive: true, force: true });
   await mkdir(staging, { recursive: true, mode: 0o700 });
 
@@ -147,27 +161,33 @@ async function requireContainedFile(root, path, inventoryPath) {
 
 async function requireControlledPath(path, label) {
   const approvedRoot = await realpath('/data/tmp/opencode');
-  const candidate = resolve(path);
-  const existingAncestor = await nearestExistingAncestor(candidate);
-  const canonical = resolve(await realpath(existingAncestor), relative(existingAncestor, candidate));
-  const relation = relative(approvedRoot, canonical);
-  assert.ok(
-    relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
-    `${label} must be under ${approvedRoot}`,
-  );
+  const lexical = resolve(path);
+  const canonical = await canonicalCandidate(path);
+  for (const candidate of [lexical, canonical]) {
+    const relation = relative(approvedRoot, candidate);
+    assert.ok(
+      relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
+      `${label} must be under ${approvedRoot}`,
+    );
+  }
 }
 
-async function nearestExistingAncestor(path) {
-  let current = path;
-  for (;;) {
+async function requireControlledMutationPath(path, label) {
+  await requireControlledPath(path, label);
+  await assertNoSymlinkComponents(await realpath('/data/tmp/opencode'), resolve(path), label);
+}
+
+async function assertNoSymlinkComponents(base, path, label) {
+  const relation = relative(base, path);
+  let current = base;
+  for (const part of relation.split(sep).filter(Boolean)) {
+    current = resolve(current, part);
     try {
-      await stat(current);
-      return current;
+      const metadata = await lstat(current);
+      assert.ok(!metadata.isSymbolicLink(), `${label} must not contain symbolic links`);
     } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-      const parent = dirname(current);
-      if (parent === current) throw error;
-      current = parent;
+      if (error?.code === 'ENOENT') return;
+      throw error;
     }
   }
 }
@@ -210,9 +230,21 @@ function requiredValue(argv, index, option) {
   return value;
 }
 
-function assertDisjointPaths(first, second, message) {
-  const relation = relative(resolve(first), resolve(second));
-  const reverse = relative(resolve(second), resolve(first));
+async function assertDisjointPaths(first, second, message) {
+  const [resolvedFirst, resolvedSecond] = await Promise.all([
+    canonicalCandidate(first),
+    canonicalCandidate(second),
+  ]);
+  for (const firstIdentity of new Set([resolve(first), resolvedFirst])) {
+    for (const secondIdentity of new Set([resolve(second), resolvedSecond])) {
+      assertDisjointIdentityPair(firstIdentity, secondIdentity, message);
+    }
+  }
+}
+
+function assertDisjointIdentityPair(first, second, message) {
+  const relation = relative(first, second);
+  const reverse = relative(second, first);
   assert.ok(
     relation !== '' &&
       !(!relation.startsWith('..') && !isAbsolute(relation)) &&
@@ -221,7 +253,30 @@ function assertDisjointPaths(first, second, message) {
   );
 }
 
-function assertNotWithin(path, parent, message) {
-  const relation = relative(resolve(parent), resolve(path));
-  assert.ok(relation !== '' && (relation.startsWith('..') || isAbsolute(relation)), message);
+async function canonicalCandidate(path) {
+  let pending = resolve(path);
+  for (let symlinks = 0; symlinks < 40; symlinks += 1) {
+    const root = parse(pending).root;
+    const parts = pending.slice(root.length).split(sep).filter(Boolean);
+    let current = root;
+    let redirected = false;
+    for (let index = 0; index < parts.length; index += 1) {
+      const candidate = resolve(current, parts[index]);
+      let metadata;
+      try {
+        metadata = await lstat(candidate);
+      } catch (error) {
+        if (error?.code === 'ENOENT') return resolve(current, ...parts.slice(index));
+        throw error;
+      }
+      if (metadata.isSymbolicLink()) {
+        pending = resolve(dirname(candidate), await readlink(candidate), ...parts.slice(index + 1));
+        redirected = true;
+        break;
+      }
+      current = candidate;
+    }
+    if (!redirected) return current;
+  }
+  throw new Error(`too many symbolic links while resolving ${path}`);
 }

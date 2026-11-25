@@ -91,8 +91,8 @@ custom reference cannot inherit `human-bcr` or `mouse-bcr` qualification.
 
 - `createDirectAnnotator()` resolves assets, instantiates WebAssembly, transfers
   reference bytes, and creates one retained Rust runtime before resolving.
-- Malformed or detached custom-reference `BufferSource` values fail with typed
-  `INITIALIZATION_FAILED` details for `reference.bytes`.
+- Malformed or detached custom-reference `BufferSource` values fail before asset
+  resolution with typed `INITIALIZATION_FAILED` details for `reference.bytes`.
 - `annotate(request | sequence)` is synchronous after creation. It performs no
   filesystem or network I/O and returns one checked `cdr3po.annotation/2`
   record.

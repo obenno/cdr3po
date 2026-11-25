@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, readFileSync, realpath, rm, stat, writeFile } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { lstat, mkdir, readFile, readFileSync, readlink, realpath, rm, stat, writeFile } from 'node:fs';
+import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 const mkdirAsync = promisify(mkdir);
 const readFileAsync = promisify(readFile);
+const lstatAsync = promisify(lstat);
+const readlinkAsync = promisify(readlink);
+const realpathAsync = promisify(realpath);
 const rmAsync = promisify(rm);
+const statAsync = promisify(stat);
 const writeFileAsync = promisify(writeFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -17,6 +21,7 @@ try {
   const options = parseArguments(process.argv.slice(2));
   const packageRoot = options.packageRoot ?? root;
   await requirePackageRoot(packageRoot);
+  const inventoryWorkspace = await preflightPaths(options, packageRoot);
   const contract = options.contractPath
     ? JSON.parse(await readFileAsync(options.contractPath, 'utf8'))
     : defaultContract();
@@ -28,6 +33,9 @@ try {
     const actual = sha256(await readFileAsync(resolve(packageRoot, path)));
     assert.equal(actual, expected, `${path} SHA-256 mismatch`);
   }
+  if (options.tarballPath) {
+    await verifyUnpackedTarball(options.tarballPath, contract, inventoryWorkspace);
+  }
   if (options.reportPath) {
     await mkdirAsync(dirname(options.reportPath), { recursive: true });
     await writeFileAsync(
@@ -35,10 +43,6 @@ try {
       `${JSON.stringify({ schema: 'cdr3po.npm-pack-report/1', npm: report }, null, 2)}\n`,
       { mode: 0o600 },
     );
-  }
-  if (options.tarballPath) {
-    await requireControlledPath(options.tarballPath, 'tarball');
-    await verifyUnpackedTarball(options.tarballPath, contract);
   }
   console.log(`package inventory passed: ${report.entryCount} files, ${report.unpackedSize} bytes`);
 } catch (error) {
@@ -66,8 +70,7 @@ function verifyReport(report, contract) {
   for (const path of files) assertSafePath(path);
 }
 
-async function verifyUnpackedTarball(tarballPath, contract) {
-  const workspace = resolve(dirname(tarballPath), `.inventory-${process.pid}`);
+async function verifyUnpackedTarball(tarballPath, contract, workspace) {
   await rmAsync(workspace, { recursive: true, force: true });
   await mkdirAsync(workspace, { recursive: true, mode: 0o700 });
   try {
@@ -298,36 +301,118 @@ function required(value, option) {
 }
 
 async function requireControlledPath(path, label) {
-  const realpathAsync = promisify(realpath);
-  const statAsync = promisify(stat);
   const approvedRoot = await realpathAsync('/data/tmp/opencode');
-  const candidate = resolve(path);
-  const existingAncestor = await nearestExistingAncestor(candidate, statAsync);
-  const canonical = resolve(await realpathAsync(existingAncestor), relative(existingAncestor, candidate));
-  const relation = relative(approvedRoot, canonical);
-  assert.ok(
-    relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
-    `${label} must be under ${approvedRoot}`,
-  );
+  const lexical = resolve(path);
+  const canonical = await canonicalCandidate(path);
+  for (const candidate of [lexical, canonical]) {
+    const relation = relative(approvedRoot, candidate);
+    assert.ok(
+      relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
+      `${label} must be under ${approvedRoot}`,
+    );
+  }
+}
+
+async function requireControlledMutationPath(path, label) {
+  await requireControlledPath(path, label);
+  await assertNoSymlinkComponents(await realpathAsync('/data/tmp/opencode'), resolve(path), label);
+}
+
+async function assertNoSymlinkComponents(base, path, label) {
+  const relation = relative(base, path);
+  let current = base;
+  for (const part of relation.split(sep).filter(Boolean)) {
+    current = resolve(current, part);
+    try {
+      const metadata = await lstatAsync(current);
+      assert.ok(!metadata.isSymbolicLink(), `${label} must not contain symbolic links`);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return;
+      throw error;
+    }
+  }
 }
 
 async function requirePackageRoot(path) {
-  const statAsync = promisify(stat);
   const metadata = await statAsync(path);
   assert.ok(metadata.isDirectory(), 'package root must be a directory');
 }
 
-async function nearestExistingAncestor(path, stat) {
-  let current = path;
-  for (;;) {
-    try {
-      await stat(current);
-      return current;
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-      const parent = dirname(current);
-      if (parent === current) throw error;
-      current = parent;
+async function preflightPaths(options, packageRoot) {
+  const { contractPath, reportPath, tarballPath } = options;
+  if (reportPath) {
+    await requireControlledMutationPath(reportPath, 'inventory report');
+    await assertDisjointPaths(reportPath, packageRoot, 'inventory report must not overlap package root');
+    if (contractPath) {
+      await assertDisjointPaths(reportPath, contractPath, 'inventory report must not overlap inventory contract');
+    }
+    if (tarballPath) {
+      await assertDisjointPaths(reportPath, tarballPath, 'inventory report must not overlap tarball');
     }
   }
+  if (!tarballPath) return undefined;
+
+  await requireControlledPath(tarballPath, 'tarball');
+  const workspace = resolve(dirname(tarballPath), `.inventory-${process.pid}`);
+  await requireControlledMutationPath(workspace, 'inventory workspace');
+  await assertDisjointPaths(workspace, packageRoot, 'inventory workspace must not overlap package root');
+  if (contractPath) {
+    await assertDisjointPaths(workspace, contractPath, 'inventory workspace must not overlap inventory contract');
+  }
+  if (reportPath) {
+    await assertDisjointPaths(workspace, reportPath, 'inventory workspace must not overlap inventory report');
+  }
+  await assertDisjointPaths(workspace, tarballPath, 'inventory workspace must not overlap tarball');
+  return workspace;
+}
+
+async function assertDisjointPaths(first, second, message) {
+  const [resolvedFirst, resolvedSecond] = await Promise.all([
+    canonicalCandidate(first),
+    canonicalCandidate(second),
+  ]);
+  for (const firstIdentity of new Set([resolve(first), resolvedFirst])) {
+    for (const secondIdentity of new Set([resolve(second), resolvedSecond])) {
+      assertDisjointIdentityPair(firstIdentity, secondIdentity, message);
+    }
+  }
+}
+
+function assertDisjointIdentityPair(first, second, message) {
+  const relation = relative(first, second);
+  const reverse = relative(second, first);
+  assert.ok(
+    relation !== '' &&
+      !(!relation.startsWith('..') && !isAbsolute(relation)) &&
+      !(!reverse.startsWith('..') && !isAbsolute(reverse)),
+    message,
+  );
+}
+
+async function canonicalCandidate(path) {
+  let pending = resolve(path);
+  for (let symlinks = 0; symlinks < 40; symlinks += 1) {
+    const root = parse(pending).root;
+    const parts = pending.slice(root.length).split(sep).filter(Boolean);
+    let current = root;
+    let redirected = false;
+    for (let index = 0; index < parts.length; index += 1) {
+      const candidate = resolve(current, parts[index]);
+      let metadata;
+      try {
+        metadata = await lstatAsync(candidate);
+      } catch (error) {
+        if (error?.code === 'ENOENT') return resolve(current, ...parts.slice(index));
+        throw error;
+      }
+      if (metadata.isSymbolicLink()) {
+        pending = resolve(dirname(candidate), await readlinkAsync(candidate), ...parts.slice(index + 1));
+        redirected = true;
+        break;
+      }
+      current = candidate;
+    }
+    if (!redirected) return current;
+  }
+  throw new Error(`too many symbolic links while resolving ${path}`);
 }

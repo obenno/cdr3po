@@ -195,22 +195,26 @@ export async function createWorkerAnnotator(
 }
 
 function validateOptions(options: CreateWorkerAnnotatorOptions): void {
-  if (typeof options !== "object" || options === null || !("reference" in options)) throw startError();
+  if (typeof options !== "object" || options === null || !("reference" in options)) {
+    throw referenceRequiredError();
+  }
   const reference = options.reference as unknown;
-  if (typeof reference !== "object" || reference === null || !("kind" in reference)) throw startError();
+  if (typeof reference !== "object" || reference === null || !("kind" in reference)) {
+    throw referenceConfigurationError();
+  }
   if (reference.kind === "profile") {
     if (!("profile" in reference) || profileDescriptor(reference.profile as never) === undefined) {
       throw profileError("profile", "profile" in reference ? reference.profile : undefined);
     }
     return;
   }
-  if (reference.kind !== "custom") throw startError();
+  if (reference.kind !== "custom") throw referenceConfigurationError();
   if (!("bytes" in reference) || !isBufferSource(reference.bytes)) {
     throw initializationFieldError("reference.bytes", "custom reference bytes must be a BufferSource");
   }
   try {
-    void reference.bytes.byteLength;
-    if (ArrayBuffer.isView(reference.bytes)) void reference.bytes.buffer.byteLength;
+    if (reference.bytes instanceof ArrayBuffer) reference.bytes.slice(0, 0);
+    else reference.bytes.buffer.slice(0, 0);
   } catch {
     throw initializationFieldError("reference.bytes", "custom reference bytes must be attached");
   }
@@ -236,9 +240,27 @@ function isBufferSource(value: unknown): value is BufferSource {
 function initializationFieldError(field: string, message: string): Cdr3poError {
   return new Cdr3poError({
     code: "INITIALIZATION_FAILED",
-    operation: "worker.start",
+    operation: "runtime.initialize",
     message,
     details: Object.freeze({ field })
+  });
+}
+
+function referenceConfigurationError(): Cdr3poError {
+  return new Cdr3poError({
+    code: "INITIALIZATION_FAILED",
+    operation: "runtime.initialize",
+    message: "direct annotator reference configuration is invalid",
+    details: Object.freeze({})
+  });
+}
+
+function referenceRequiredError(): Cdr3poError {
+  return new Cdr3poError({
+    code: "INITIALIZATION_FAILED",
+    operation: "runtime.initialize",
+    message: "direct annotator reference configuration is required",
+    details: Object.freeze({})
   });
 }
 

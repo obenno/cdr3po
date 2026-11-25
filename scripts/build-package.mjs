@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, readFile, readlink, realpath, rm, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
+import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -17,6 +17,7 @@ const pixiVersion = pixiToml.match(/^version = "([^"]+)"$/m)?.[1];
 
 assert.equal(packageJson.version, cargoVersion, 'Cargo and npm versions must remain in lockstep');
 assert.equal(packageJson.version, pixiVersion, 'Pixi and npm versions must remain in lockstep');
+await requireContainedMutationPath(dist, root, 'package dist');
 
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
@@ -29,3 +30,64 @@ await writeFile(
 );
 
 console.log(`built ${dist}`);
+
+async function requireContainedMutationPath(path, parent, label) {
+  const lexicalParent = resolve(parent);
+  const canonicalParent = await realpath(parent);
+  const lexical = resolve(path);
+  const canonical = await canonicalCandidate(path);
+  for (const [candidate, candidateParent] of [
+    [lexical, lexicalParent],
+    [canonical, canonicalParent],
+  ]) {
+    const relation = relative(candidateParent, candidate);
+    assert.ok(
+      relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
+      `${label} must remain within package root`,
+    );
+  }
+  await assertNoSymlinkComponents(lexicalParent, lexical, label);
+}
+
+async function assertNoSymlinkComponents(base, path, label) {
+  const relation = relative(base, path);
+  let current = base;
+  for (const part of relation.split(sep).filter(Boolean)) {
+    current = resolve(current, part);
+    try {
+      const metadata = await lstat(current);
+      assert.ok(!metadata.isSymbolicLink(), `${label} must not contain symbolic links`);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return;
+      throw error;
+    }
+  }
+}
+
+async function canonicalCandidate(path) {
+  let pending = resolve(path);
+  for (let symlinks = 0; symlinks < 40; symlinks += 1) {
+    const root = parse(pending).root;
+    const parts = pending.slice(root.length).split(sep).filter(Boolean);
+    let current = root;
+    let redirected = false;
+    for (let index = 0; index < parts.length; index += 1) {
+      const candidate = resolve(current, parts[index]);
+      let metadata;
+      try {
+        metadata = await lstat(candidate);
+      } catch (error) {
+        if (error?.code === 'ENOENT') return resolve(current, ...parts.slice(index));
+        throw error;
+      }
+      if (metadata.isSymbolicLink()) {
+        pending = resolve(dirname(candidate), await readlink(candidate), ...parts.slice(index + 1));
+        redirected = true;
+        break;
+      }
+      current = candidate;
+    }
+    if (!redirected) return current;
+  }
+  throw new Error(`too many symbolic links while resolving ${path}`);
+}
