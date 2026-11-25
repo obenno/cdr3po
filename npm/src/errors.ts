@@ -1,4 +1,4 @@
-export const CDR3PO_ERROR_CODES = [
+export const CDR3PO_ERROR_CODES = Object.freeze([
   "QUERY_REQUIRED",
   "QUERY_INVALID",
   "RESOURCE_LIMIT_EXCEEDED",
@@ -20,7 +20,7 @@ export const CDR3PO_ERROR_CODES = [
   "WORKER_START_FAILED",
   "WORKER_PROTOCOL_ERROR",
   "WORKER_TERMINATED"
-] as const;
+] as const);
 
 export type Cdr3poErrorCode = (typeof CDR3PO_ERROR_CODES)[number];
 
@@ -42,8 +42,6 @@ export interface Cdr3poErrorEnvelope {
   readonly message: string;
   readonly details: Readonly<Record<string, unknown>>;
 }
-
-const KNOWN_CODES = new Set<string>(CDR3PO_ERROR_CODES);
 
 export class Cdr3poError extends Error implements Cdr3poErrorEnvelope {
   readonly schema = "cdr3po.error/1" as const;
@@ -85,7 +83,7 @@ export function errorFromEnvelope(
     value.schema === "cdr3po.error/1" &&
     "code" in value &&
     typeof value.code === "string" &&
-    KNOWN_CODES.has(value.code) &&
+    CDR3PO_ERROR_CODES.includes(value.code as Cdr3poErrorCode) &&
     "operation" in value &&
     typeof value.operation === "string" &&
     "message" in value &&

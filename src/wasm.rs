@@ -349,8 +349,9 @@ fn parse_reference_encoding(value: u32) -> Result<ReferenceEncoding, Cdr3poError
     match value {
         0 => Ok(ReferenceEncoding::Fasta),
         1 => Ok(ReferenceEncoding::Gzip),
-        _ => Err(Cdr3poError::reference_format_invalid(
+        _ => Err(Cdr3poError::reference_wire_invalid(
             "encoding",
+            value,
             "reference encoding is unsupported",
         )),
     }
@@ -360,7 +361,7 @@ fn parse_profile(value: u32) -> Result<ProfileId, Cdr3poError> {
     match value {
         1 => Ok(ProfileId::HumanBcr),
         2 => Ok(ProfileId::MouseBcr),
-        _ => Err(Cdr3poError::profile_unsupported(ProfileId::HumanBcr)),
+        _ => Err(Cdr3poError::profile_wire_unsupported(value)),
     }
 }
 
@@ -372,8 +373,9 @@ fn parse_scope(organism: u32, locus: u32) -> Result<QueryScopeEvidence, Cdr3poEr
         1 => Organism::Human,
         2 => Organism::Mouse,
         _ => {
-            return Err(Cdr3poError::query_invalid(
+            return Err(Cdr3poError::query_wire_invalid(
                 "scope.organism",
+                organism,
                 "query scope organism is unsupported",
             ))
         }
@@ -387,8 +389,9 @@ fn parse_scope(organism: u32, locus: u32) -> Result<QueryScopeEvidence, Cdr3poEr
         6 => ReceptorLocus::Trd,
         7 => ReceptorLocus::Trg,
         _ => {
-            return Err(Cdr3poError::query_invalid(
+            return Err(Cdr3poError::query_wire_invalid(
                 "scope.locus",
+                locus,
                 "query scope locus is unsupported",
             ))
         }

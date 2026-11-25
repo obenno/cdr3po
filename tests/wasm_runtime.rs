@@ -20,6 +20,18 @@ fn create_custom(reference: &[u8]) -> serde_json::Value {
     })
 }
 
+fn create_verified(reference: &[u8], manifest: &[u8], profile: u32) -> serde_json::Value {
+    take_json(unsafe {
+        cdr3po::wasm::cdr3po_runtime_create_verified(
+            reference.as_ptr(),
+            reference.len(),
+            manifest.as_ptr(),
+            manifest.len(),
+            profile,
+        )
+    })
+}
+
 fn annotate(handle: u32, query: &[u8]) -> serde_json::Value {
     take_json(unsafe {
         cdr3po::wasm::cdr3po_runtime_annotate_json(handle, query.as_ptr(), query.len(), 0, 0)
@@ -122,4 +134,52 @@ fn disposed_handles_are_never_rebound_to_later_runtimes() {
         cdr3po::wasm::cdr3po_runtime_dispose(after_cleanup_handle),
         1
     );
+}
+
+#[test]
+fn invalid_profile_wire_code_reports_the_actual_value() {
+    let error = create_verified(b"not-a-pack", b"{}", 99);
+    assert_eq!(error["schema"], "cdr3po.error/1");
+    assert_eq!(error["code"], "PROFILE_UNSUPPORTED");
+    assert_eq!(error["operation"], "reference.load");
+    assert_eq!(error["details"]["field"], "profile");
+    assert_eq!(error["details"]["value"], 99);
+    assert!(error["details"].get("profile").is_none());
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_live_count(), 0);
+}
+
+#[test]
+fn invalid_wire_enums_do_not_fabricate_supported_values() {
+    let invalid_encoding = take_json(unsafe {
+        cdr3po::wasm::cdr3po_runtime_create_custom(REFERENCE.as_ptr(), REFERENCE.len(), 99)
+    });
+    assert_eq!(invalid_encoding["code"], "REFERENCE_FORMAT_INVALID");
+    assert_eq!(invalid_encoding["operation"], "reference.load");
+    assert_eq!(
+        invalid_encoding["details"],
+        serde_json::json!({ "field": "encoding", "value": 99 })
+    );
+
+    let created = create_custom(REFERENCE);
+    let handle = created["handle"].as_u64().expect("handle must be numeric") as u32;
+    let invalid_organism = take_json(unsafe {
+        cdr3po::wasm::cdr3po_runtime_annotate_json(handle, QUERY.as_ptr(), QUERY.len(), 99, 1)
+    });
+    assert_eq!(invalid_organism["code"], "QUERY_INVALID");
+    assert_eq!(invalid_organism["operation"], "annotation.annotate");
+    assert_eq!(
+        invalid_organism["details"],
+        serde_json::json!({ "field": "scope.organism", "value": 99 })
+    );
+
+    let invalid_locus = take_json(unsafe {
+        cdr3po::wasm::cdr3po_runtime_annotate_json(handle, QUERY.as_ptr(), QUERY.len(), 1, 99)
+    });
+    assert_eq!(invalid_locus["code"], "QUERY_INVALID");
+    assert_eq!(invalid_locus["operation"], "annotation.annotate");
+    assert_eq!(
+        invalid_locus["details"],
+        serde_json::json!({ "field": "scope.locus", "value": 99 })
+    );
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
 }

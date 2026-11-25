@@ -7,8 +7,10 @@ import { pathToFileURL } from 'node:url';
 const root = resolve(import.meta.dirname, '..');
 const rootEntry = pathToFileURL(resolve(root, 'npm/dist/index.js')).href;
 const directEntry = pathToFileURL(resolve(root, 'npm/dist/direct.js')).href;
+const metadataEntry = pathToFileURL(resolve(root, 'npm/dist/metadata.js')).href;
 const wasmUrl = pathToFileURL(resolve(root, 'npm/dist/cdr3po.wasm'));
-const fixture = await readFile(resolve(root, 'tests/fixtures/trust4_port_toy.fa'));
+const fixtureUrl = pathToFileURL(resolve(root, 'tests/fixtures/trust4_port_toy.fa'));
+const fixture = await readFile(fixtureUrl);
 const query =
   'ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG';
 
@@ -62,6 +64,144 @@ test('root metadata descriptors match the Rust-generated WASM projection', async
   assert.deepEqual(metadata.comparedFields, rootModule.COMPARED_FIELDS);
   assert.deepEqual(metadata.compatibilityProfiles, rootModule.COMPATIBILITY_PROFILES);
   assert.deepEqual(metadata.runtimeLimits, rootModule.RUNTIME_LIMITS);
+});
+
+test('root metadata is deeply immutable against public mutation operations', async () => {
+  const rootModule = await import(`${rootEntry}?immutable-mutations=${Date.now()}`);
+  const baseline = publicMetadataSnapshot(rootModule);
+
+  for (const value of [
+    rootModule.CDR3PO_ERROR_CODES,
+    rootModule.COMPARED_FIELDS,
+    rootModule.COMPATIBILITY_PROFILES,
+    rootModule.PACKAGE_METADATA,
+    rootModule.REFERENCE_PACKS,
+    rootModule.RUNTIME_LIMITS,
+  ]) {
+    assertDeepFrozen(value);
+  }
+
+  const mutations = [
+    ['error-code push', () => rootModule.CDR3PO_ERROR_CODES.push('NOT_A_REAL_CODE')],
+    ['error-code splice', () => rootModule.CDR3PO_ERROR_CODES.splice(0, 1)],
+    ['error-code index assignment', () => (rootModule.CDR3PO_ERROR_CODES[0] = 'NOT_A_REAL_CODE')],
+    ['compared-field push', () => rootModule.COMPARED_FIELDS.push('not_a_real_field')],
+    ['compared-field splice', () => rootModule.COMPARED_FIELDS.splice(0, 1)],
+    ['compared-field index assignment', () => (rootModule.COMPARED_FIELDS[0] = 'not_a_real_field')],
+    [
+      'profile push',
+      () => rootModule.COMPATIBILITY_PROFILES.push(rootModule.COMPATIBILITY_PROFILES[0]),
+    ],
+    ['profile splice', () => rootModule.COMPATIBILITY_PROFILES.splice(0, 1)],
+    [
+      'profile index assignment',
+      () => (rootModule.COMPATIBILITY_PROFILES[0] = rootModule.COMPATIBILITY_PROFILES[1]),
+    ],
+    ['profile property replacement', () => (rootModule.COMPATIBILITY_PROFILES[0].id = 'mouse-bcr')],
+    ['nested loci mutation', () => rootModule.COMPATIBILITY_PROFILES[0].loci.push('TRA')],
+    [
+      'nested baseline mutation',
+      () => (rootModule.COMPATIBILITY_PROFILES[0].trust4Baseline.commit = 'mutated'),
+    ],
+    [
+      'nested corpus mutation',
+      () =>
+        (rootModule.COMPATIBILITY_PROFILES[0].qualificationCorpus.fastaFiles[0].path =
+          'mutated.fa'),
+    ],
+    [
+      'nested reference mutation',
+      () => (rootModule.COMPATIBILITY_PROFILES[0].referencePack.rawSha256 = 'mutated'),
+    ],
+    ['reference splice', () => rootModule.REFERENCE_PACKS.splice(0, 1)],
+    ['reference property replacement', () => (rootModule.REFERENCE_PACKS[0].asset = 'mutated.fa.gz')],
+    ['limit property replacement', () => (rootModule.RUNTIME_LIMITS.queryBytes = 0)],
+    ['package property replacement', () => (rootModule.PACKAGE_METADATA.version = '9.9.9')],
+    [
+      'property redefinition',
+      () => Object.defineProperty(rootModule.PACKAGE_METADATA, 'version', { value: '9.9.9' }),
+    ],
+    [
+      'profile property redefinition',
+      () => Object.defineProperty(rootModule.COMPATIBILITY_PROFILES[0], 'id', { value: 'mouse-bcr' }),
+    ],
+    [
+      'reference property redefinition',
+      () => Object.defineProperty(rootModule.REFERENCE_PACKS[0], 'asset', { value: 'mutated.fa.gz' }),
+    ],
+  ];
+  for (const [label, mutate] of mutations) assert.throws(mutate, TypeError, label);
+
+  assert.deepEqual(publicMetadataSnapshot(rootModule), baseline);
+});
+
+test('Direct internal manifest metadata is deeply immutable', async () => {
+  const { INTERNAL_REFERENCE_MANIFEST } = await import(
+    `${metadataEntry}?immutable-internal=${Date.now()}`
+  );
+  const baseline = structuredClone(INTERNAL_REFERENCE_MANIFEST);
+
+  assertDeepFrozen(INTERNAL_REFERENCE_MANIFEST);
+  assert.throws(() => INTERNAL_REFERENCE_MANIFEST.packs.splice(0, 1), TypeError);
+  assert.throws(
+    () => (INTERNAL_REFERENCE_MANIFEST.packs[0].componentRights[0].status = 'mutated'),
+    TypeError,
+  );
+  assert.throws(
+    () => Object.defineProperty(INTERNAL_REFERENCE_MANIFEST.packs[0], 'asset', { value: 'mutated' }),
+    TypeError,
+  );
+  assert.deepEqual(INTERNAL_REFERENCE_MANIFEST, baseline);
+});
+
+test('root metadata stays stable across repeated and distinct importers', async () => {
+  const firstImporter = await import(`${rootEntry}?immutable-first=${Date.now()}`);
+  const secondImporter = await import(`${rootEntry}?immutable-second=${Date.now()}`);
+  const baseline = publicMetadataSnapshot(firstImporter);
+
+  assert.deepEqual(publicMetadataSnapshot(secondImporter), baseline);
+  assert.strictEqual(secondImporter.CDR3PO_ERROR_CODES, firstImporter.CDR3PO_ERROR_CODES);
+  assert.strictEqual(secondImporter.COMPARED_FIELDS, firstImporter.COMPARED_FIELDS);
+  assert.strictEqual(secondImporter.COMPATIBILITY_PROFILES, firstImporter.COMPATIBILITY_PROFILES);
+  assert.strictEqual(secondImporter.REFERENCE_PACKS, firstImporter.REFERENCE_PACKS);
+  assert.strictEqual(secondImporter.PACKAGE_METADATA, firstImporter.PACKAGE_METADATA);
+  assert.strictEqual(secondImporter.RUNTIME_LIMITS, firstImporter.RUNTIME_LIMITS);
+});
+
+test('root error-code metadata exactly matches Direct envelope validation', async () => {
+  const rootModule = await import(rootEntry);
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const acceptedCodes = rootModule.CDR3PO_ERROR_CODES.filter((code) => code !== 'RUNTIME_TERMINATED');
+  const returnedCodes = [...acceptedCodes, 'NOT_A_REAL_CODE', 'RUNTIME_TERMINATED'];
+  const fakeRuntime = fakeRuntimeExports(returnedCodes);
+
+  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+
+  try {
+    const annotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    for (const code of acceptedCodes) {
+      assert.throws(
+        () => annotator.annotate('ATGC'),
+        (error) => error?.code === code,
+        `Direct must accept exported code ${code}`,
+      );
+    }
+    assert.throws(
+      () => annotator.annotate('ATGC'),
+      (error) => error?.code === 'ANNOTATION_FAILED',
+      'Direct must reject codes absent from exported metadata',
+    );
+    assert.throws(() => annotator.annotate('ATGC'), (error) => error?.code === 'RUNTIME_TERMINATED');
+    assert.throws(() => annotator.annotate('ATGC'), (error) => error?.code === 'RUNTIME_TERMINATED');
+    assert.equal(fakeRuntime.annotateCalls(), returnedCodes.length);
+    annotator.dispose();
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
 });
 
 test('direct annotator initializes asynchronously and annotates synchronously', async () => {
@@ -158,6 +298,111 @@ test('direct annotator returns stable typed initialization and query failures', 
       error?.details?.limit === 1_024,
   );
   annotator.dispose();
+});
+
+test('direct profile initialization preserves invalid profile wire details', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+
+  WebAssembly.instantiate = async (...args) => {
+    const instantiated = await originalInstantiate(...args);
+    const instance = instantiated instanceof WebAssembly.Instance ? instantiated : instantiated.instance;
+    const exports = instance.exports;
+    const wrapped = Object.create(null);
+    Object.assign(wrapped, exports);
+    wrapped.cdr3po_runtime_create_verified = (
+      compressedPointer,
+      compressedLength,
+      manifestPointer,
+      manifestLength,
+    ) =>
+      exports.cdr3po_runtime_create_verified(
+        compressedPointer,
+        compressedLength,
+        manifestPointer,
+        manifestLength,
+        99,
+      );
+    return { module: instantiated.module, instance: { exports: wrapped } };
+  };
+
+  try {
+    await assert.rejects(
+      createDirectAnnotator({
+        reference: { kind: 'profile', profile: 'human-bcr' },
+        locateAsset: (asset) => (asset === 'wasm' ? wasmUrl : fixtureUrl),
+      }),
+      (error) =>
+        error?.code === 'PROFILE_UNSUPPORTED' &&
+        error?.operation === 'reference.load' &&
+        assert.deepEqual(error.details, { field: 'profile', value: 99 }) === undefined,
+    );
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('direct rejects an invalid runtime profile string with truthful reference details', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  await assert.rejects(
+    createDirectAnnotator({
+      reference: { kind: 'profile', profile: 'not-a-profile' },
+      locateAsset: () => wasmUrl,
+    }),
+    (error) =>
+      error?.code === 'PROFILE_UNSUPPORTED' &&
+      error?.operation === 'reference.load' &&
+      assert.deepEqual(error.details, { field: 'profile', value: 'not-a-profile' }) === undefined,
+  );
+});
+
+test('direct rejects an invalid runtime encoding without fabricating gzip', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  await assert.rejects(
+    createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture, encoding: 'zip' },
+      locateAsset: () => wasmUrl,
+    }),
+    (error) =>
+      error?.code === 'REFERENCE_FORMAT_INVALID' &&
+      error?.operation === 'reference.load' &&
+      assert.deepEqual(error.details, { field: 'encoding', value: 'zip' }) === undefined,
+  );
+});
+
+test('direct rejects invalid runtime scope strings with truthful query details', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const annotator = await createDirectAnnotator({
+    reference: { kind: 'custom', bytes: fixture },
+    locateAsset: () => wasmUrl,
+  });
+
+  try {
+    assert.throws(
+      () =>
+        annotator.annotate({
+          sequence: query,
+          scope: { kind: 'known', organism: 'rat', locus: 'IGH' },
+        }),
+      (error) =>
+        error?.code === 'QUERY_INVALID' &&
+        error?.operation === 'annotation.annotate' &&
+        assert.deepEqual(error.details, { field: 'scope.organism', value: 'rat' }) === undefined,
+    );
+    assert.throws(
+      () =>
+        annotator.annotate({
+          sequence: query,
+          scope: { kind: 'known', organism: 'human', locus: 'IGM' },
+        }),
+      (error) =>
+        error?.code === 'QUERY_INVALID' &&
+        error?.operation === 'annotation.annotate' &&
+        assert.deepEqual(error.details, { field: 'scope.locus', value: 'IGM' }) === undefined,
+    );
+  } finally {
+    annotator.dispose();
+  }
 });
 
 test('direct adapter reacquires memory views after growth and balances ownership', async () => {
@@ -379,3 +624,68 @@ test('failed construction releases the instantiated runtime state', async () => 
   }
   assert.equal(disposeAllCalls, 1);
 });
+
+function publicMetadataSnapshot(module) {
+  return structuredClone({
+    errorCodes: module.CDR3PO_ERROR_CODES,
+    comparedFields: module.COMPARED_FIELDS,
+    compatibilityProfiles: module.COMPATIBILITY_PROFILES,
+    packageMetadata: module.PACKAGE_METADATA,
+    referencePacks: module.REFERENCE_PACKS,
+    runtimeLimits: module.RUNTIME_LIMITS,
+  });
+}
+
+function assertDeepFrozen(value, seen = new WeakSet()) {
+  if (typeof value !== 'object' || value === null || seen.has(value)) return;
+  seen.add(value);
+  assert.equal(Object.isFrozen(value), true);
+  for (const child of Object.values(value)) assertDeepFrozen(child, seen);
+}
+
+function fakeRuntimeExports(returnedCodes) {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const encoder = new TextEncoder();
+  let nextPointer = 8;
+  let annotateCalls = 0;
+
+  const reserve = (length) => {
+    const pointer = nextPointer;
+    nextPointer += Math.max(length, 1) + 8;
+    while (nextPointer > memory.buffer.byteLength) memory.grow(1);
+    return pointer;
+  };
+  const writeJson = (value) => {
+    const bytes = encoder.encode(`${JSON.stringify(value)}\0`);
+    const pointer = reserve(bytes.length);
+    new Uint8Array(memory.buffer, pointer, bytes.length).set(bytes);
+    return pointer;
+  };
+
+  return {
+    annotateCalls: () => annotateCalls,
+    exports: {
+      memory,
+      cdr3po_alloc: reserve,
+      cdr3po_dealloc() {},
+      cdr3po_free_string() {},
+      cdr3po_runtime_create_custom: () =>
+        writeJson({ schema: 'cdr3po.runtime-handle/1', handle: 1 }),
+      cdr3po_runtime_create_verified: () =>
+        writeJson({ schema: 'cdr3po.runtime-handle/1', handle: 1 }),
+      cdr3po_runtime_annotate_json: () => {
+        const code = returnedCodes[annotateCalls];
+        annotateCalls += 1;
+        return writeJson({
+          schema: 'cdr3po.error/1',
+          code,
+          operation: 'annotation.annotate',
+          message: `injected ${code}`,
+          details: { code },
+        });
+      },
+      cdr3po_runtime_dispose: () => 1,
+      cdr3po_runtime_dispose_all: () => 1,
+    },
+  };
+}

@@ -866,7 +866,11 @@
 - The package root exports metadata, Compatibility Profile and Reference Pack
   descriptors, result/provenance types, and the stable typed error model. It
   performs no WebAssembly instantiation, asset access, network request, or
-  worker creation on import.
+  worker creation on import. Every exported closed metadata array/object is
+  recursively frozen at runtime, including nested profile, corpus, reference,
+  limit, and error-code values; generated declarations expose the same graph as
+  readonly. Error-envelope validation consults the exported frozen code list so
+  validation and public metadata cannot diverge.
 - `createDirectAnnotator()` is asynchronous because it resolves and loads
   `cdr3po.wasm`, instantiates the module, transfers reference bytes, and creates
   a fully loaded retained runtime before resolving. `annotate()` is synchronous
@@ -890,6 +894,14 @@
   an instance without entering the ordinary consumer interface. Unexpected WASM
   exceptions and `RUNTIME_TERMINATED` envelopes latch the Direct Annotator into
   a terminal state, run best-effort instance cleanup, and prevent any reuse.
+- Low-level numeric profile decoding rejects unknown wire values without
+  fabricating a supported profile. `PROFILE_UNSUPPORTED` reports
+  `operation: "reference.load"` and exact safe details containing the rejected
+  `field` and numeric `value`; encoding and scope decoders use the same exact
+  wire-detail shape rather than omitting the value or substituting a valid enum.
+  Direct's runtime-invalid string guard uses the same operation and truthful
+  `{ field, value }` detail convention, and its encoding/profile wire encoders
+  reject unknown runtime values rather than mapping them to gzip or mouse BCR.
 
 ### Packaging and Validation Rules
 
@@ -901,6 +913,11 @@
   created only after the stable tree, integration sync, full validation,
   independent review, and AOCI maintenance. That exact `.tgz` is then installed
   into clean npm and Bun consumers without rebuilding.
+- The earlier local candidate with SHA-256
+  `d00f94ce28272bb95324d26fc6321a6756288efa35185c3c654c00e592eb37e8`
+  was invalidated by merger review and removed. It must not be reused as
+  acceptance or distribution evidence; the replacement candidate identity is
+  recorded only after the reviewed tree passes the complete validation gate.
 - Packed-consumer smoke coverage exercises inert root import, default and
   relocated WASM loading, safe custom-reference annotation, deterministic
   repeated calls, typed query/asset failures, and idempotent disposal through
@@ -910,6 +927,70 @@
   cycles, stale-handle rejection, repeated construction/disposal, dispose-all
   cleanup, memory growth/view reacquisition, and a 2,000-call bounded linear-
   memory stress gate.
+- Root-import mutation coverage attempts array push/splice/index replacement,
+  top-level property replacement, and nested profile/corpus/reference mutation;
+  it verifies deep freezing, stable repeated imports, readonly declarations,
+  and agreement between exported error codes and runtime envelope validation.
+  Native, compiled-WASM, and public Direct tests verify exact invalid-profile
+  wire details.
+
+### Replacement Candidate Evidence
+
+- The reviewed source tree passed `pixi run validate`, including native/WASM
+  parity identity
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`,
+  18 Direct package tests, six compiled-WASM lifecycle tests, declaration
+  checks, and the exact-inventory dry run. Independent standards and spec
+  rereviews reported no findings, and AOCI returned an aligned terminal proof
+  before artifact creation. Integration commit
+  `02d51329f105fa719124d3f3426b3331e3f42738` remained an ancestor.
+- At `2026-11-25 18:11:18 +08:00`, exactly one successful candidate was born
+  with pinned Pixi npm via
+  `pixi run npm pack --ignore-scripts --pack-destination package-candidates --json`.
+  No other `.tgz` existed or was created. The local ignored artifact is
+  `package-candidates/obenno-cdr3po-0.1.0.tgz`; its SHA-256 is
+  `67c29c2e3a844a088e1631af42d8e61006ce5da7df65a7f2883da33e374a444e`,
+  its packed size is 223,981 bytes, and its unpacked size is 632,787 bytes.
+  This identity is distinct from the invalidated
+  `d00f94ce28272bb95324d26fc6321a6756288efa35185c3c654c00e592eb37e8`
+  candidate and is the only replacement candidate accepted by this ticket.
+- Candidate creation and smoke validation used Node `24.22.3`, npm `11.19.1`,
+  Bun `1.4.0`, TypeScript `5.9.3`, rustc `1.98.1`, and cargo `1.98.1` from the
+  pinned Pixi environment.
+- The exact 18-file candidate inventory is:
+
+  ```text
+  LICENSE
+  LICENSES.md
+  NOTICE
+  README.md
+  docs/direct-annotator.md
+  npm/dist/build-info.json
+  npm/dist/cdr3po.wasm
+  npm/dist/contracts.d.ts
+  npm/dist/contracts.js
+  npm/dist/direct.d.ts
+  npm/dist/direct.js
+  npm/dist/errors.d.ts
+  npm/dist/errors.js
+  npm/dist/index.d.ts
+  npm/dist/index.js
+  npm/dist/metadata.d.ts
+  npm/dist/metadata.js
+  package.json
+  ```
+
+  Tar inspection and the inventory gate confirmed there are no Reference Pack
+  sidecars, `references/`, qualification rows, oracle evidence, controlled
+  inputs, upstream downloads, rights/legal research captures, or other
+  prohibited biological artifacts.
+- The same absolute tarball path was installed without scripts into separate
+  clean npm and Bun workspaces by `scripts/smoke-packed-consumer.mjs`. Both
+  consumers passed inert-root import, relocated and default WASM loading,
+  deterministic custom-reference annotation, typed query/asset failures, and
+  disposal checks. Their 18 installed file hashes were identical, and the
+  candidate SHA-256 remained unchanged afterward. No package was published,
+  uploaded, staged to a registry, or otherwise distributed externally.
 
 ### Claim Boundary
 

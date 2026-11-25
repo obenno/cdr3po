@@ -832,6 +832,10 @@ pub enum Cdr3poErrorDetails {
     Profile {
         profile: ProfileId,
     },
+    WireValue {
+        field: String,
+        value: u64,
+    },
     Manifest {
         field: String,
     },
@@ -947,12 +951,39 @@ impl Cdr3poError {
         )
     }
 
-    pub(crate) fn profile_unsupported(profile: ProfileId) -> Self {
+    pub(crate) fn profile_wire_unsupported(value: u32) -> Self {
         Self::new(
             Cdr3poErrorCode::ProfileUnsupported,
             Cdr3poOperation::ReferenceLoad,
-            "compatibility profile is not available in this build",
-            Cdr3poErrorDetails::Profile { profile },
+            "compatibility profile wire value is unsupported",
+            Cdr3poErrorDetails::WireValue {
+                field: "profile".to_string(),
+                value: u64::from(value),
+            },
+        )
+    }
+
+    pub(crate) fn reference_wire_invalid(field: &str, value: u32, message: &str) -> Self {
+        Self::new(
+            Cdr3poErrorCode::ReferenceFormatInvalid,
+            Cdr3poOperation::ReferenceLoad,
+            message,
+            Cdr3poErrorDetails::WireValue {
+                field: field.to_string(),
+                value: u64::from(value),
+            },
+        )
+    }
+
+    pub(crate) fn query_wire_invalid(field: &str, value: u32, message: &str) -> Self {
+        Self::new(
+            Cdr3poErrorCode::QueryInvalid,
+            Cdr3poOperation::Annotation,
+            message,
+            Cdr3poErrorDetails::WireValue {
+                field: field.to_string(),
+                value: u64::from(value),
+            },
         )
     }
 

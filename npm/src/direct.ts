@@ -181,6 +181,7 @@ async function createRuntime(
   if (reference.kind === "custom") {
     const bytes = copyBufferSource(reference.bytes);
     const encoding = reference.encoding ?? "fasta";
+    const encodingWire = referenceEncodingCode(encoding);
     const output = callWithAllocation(
       exports,
       bytes,
@@ -188,7 +189,7 @@ async function createRuntime(
         exports.cdr3po_runtime_create_custom(
           allocation.pointer,
           allocation.length,
-          encoding === "fasta" ? 0 : 1
+          encodingWire
         ),
       initializationAllocationFailure
     );
@@ -196,15 +197,11 @@ async function createRuntime(
   }
 
   if (reference.kind === "profile") {
+    const profileWire = profileCode(reference.profile);
     const descriptor = profileDescriptor(reference.profile);
     const manifestEntry = manifestEntryForProfile(reference.profile);
     if (descriptor === undefined || manifestEntry === undefined) {
-      throw new Cdr3poError({
-        code: "PROFILE_UNSUPPORTED",
-        operation: "runtime.initialize",
-        message: "compatibility profile is unsupported",
-        details: Object.freeze({ profile: reference.profile })
-      });
+      throw profileUnsupportedError(reference.profile);
     }
     const asset = descriptor.referencePack.id;
     const location = await locate(locateAsset, asset);
@@ -219,7 +216,7 @@ async function createRuntime(
           pack.length,
           entry.pointer,
           entry.length,
-          reference.profile === "human-bcr" ? 1 : 2
+          profileWire
         ),
       initializationAllocationFailure
     );
@@ -227,6 +224,32 @@ async function createRuntime(
   }
 
   throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is invalid");
+}
+
+function referenceEncodingCode(encoding: ReferenceEncoding): number {
+  if (encoding === "fasta") return 0;
+  if (encoding === "gzip") return 1;
+  throw new Cdr3poError({
+    code: "REFERENCE_FORMAT_INVALID",
+    operation: "reference.load",
+    message: "reference encoding is unsupported",
+    details: Object.freeze({ field: "encoding", value: encoding })
+  });
+}
+
+function profileCode(profile: ProfileId): number {
+  if (profile === "human-bcr") return 1;
+  if (profile === "mouse-bcr") return 2;
+  throw profileUnsupportedError(profile);
+}
+
+function profileUnsupportedError(profile: unknown): Cdr3poError {
+  return new Cdr3poError({
+    code: "PROFILE_UNSUPPORTED",
+    operation: "reference.load",
+    message: "compatibility profile is unsupported",
+    details: Object.freeze({ field: "profile", value: profile })
+  });
 }
 
 function requireRuntimeExports(value: WebAssembly.Exports): RuntimeExports {
@@ -473,7 +496,7 @@ function organismCode(organism: Organism): number {
     code: "QUERY_INVALID",
     operation: "annotation.annotate",
     message: "query scope organism is unsupported",
-    details: Object.freeze({ field: "scope.organism" })
+    details: Object.freeze({ field: "scope.organism", value: organism })
   });
 }
 
@@ -493,7 +516,7 @@ function locusCode(locus: ReceptorLocus): number {
     code: "QUERY_INVALID",
     operation: "annotation.annotate",
     message: "query scope locus is unsupported",
-    details: Object.freeze({ field: "scope.locus" })
+    details: Object.freeze({ field: "scope.locus", value: locus })
   });
 }
 

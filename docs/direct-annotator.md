@@ -12,6 +12,12 @@ diagnosis or treatment.
 The package is ESM-only. The root import is descriptor/type-only and does not
 load WebAssembly, references, the network, or a worker.
 
+All closed metadata exported from the root is recursively frozen at runtime,
+including nested profile, corpus, reference, limit, compared-field, and error-
+code values. Its TypeScript declarations are readonly as well, so one importer
+cannot mutate package semantics observed by another importer or by error
+validation.
+
 ```js
 import {
   COMPATIBILITY_PROFILES,
@@ -126,5 +132,10 @@ try {
 The closed code set covers asset loading and initialization, reference loading
 and integrity, profile/scope mismatch, malformed/empty/oversized queries,
 annotation/allocation/contract failures, terminated runtimes, and disposed annotators.
+Unknown low-level profile wire values retain `PROFILE_UNSUPPORTED` but report
+the actual rejected numeric value as safe `reference.load` details; no supported
+profile name is invented. Runtime-invalid profile identifiers use the same
+`reference.load` classification and report the supplied identifier without
+substituting a supported profile.
 Error details exclude query/reference content, private paths, arbitrary causes,
 debug output, and stack traces.

@@ -152,6 +152,60 @@ test('repeated construction and disposal do not retain per-handle linear memory'
   );
 });
 
+test('compiled retained ABI reports the actual invalid profile wire value', async () => {
+  const { instance } = await WebAssembly.instantiate(await readFile(wasmPath), {});
+  const exports = instance.exports;
+  const result = callJsonPair(
+    exports,
+    new TextEncoder().encode('not-a-pack'),
+    new TextEncoder().encode('{}'),
+    (pack, manifest) =>
+      exports.cdr3po_runtime_create_verified(
+        pack.pointer,
+        pack.length,
+        manifest.pointer,
+        manifest.length,
+        99,
+      ),
+  );
+  assert.equal(result.code, 'PROFILE_UNSUPPORTED');
+  assert.equal(result.operation, 'reference.load');
+  assert.deepEqual(result.details, { field: 'profile', value: 99 });
+  assert.equal(exports.cdr3po_runtime_live_count(), 0);
+});
+
+test('compiled retained ABI reports actual values for every invalid enum wire', async () => {
+  const { instance } = await WebAssembly.instantiate(await readFile(wasmPath), {});
+  const exports = instance.exports;
+  const reference = await readFile(referencePath);
+
+  const invalidEncoding = callJson(exports, reference, ({ pointer, length }) =>
+    exports.cdr3po_runtime_create_custom(pointer, length, 99),
+  );
+  assert.equal(invalidEncoding.code, 'REFERENCE_FORMAT_INVALID');
+  assert.equal(invalidEncoding.operation, 'reference.load');
+  assert.deepEqual(invalidEncoding.details, { field: 'encoding', value: 99 });
+
+  const created = callJson(exports, reference, ({ pointer, length }) =>
+    exports.cdr3po_runtime_create_custom(pointer, length, 0),
+  );
+  const query = new TextEncoder().encode('ATGC');
+  const invalidOrganism = callJson(exports, query, ({ pointer, length }) =>
+    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 99, 1),
+  );
+  assert.equal(invalidOrganism.code, 'QUERY_INVALID');
+  assert.equal(invalidOrganism.operation, 'annotation.annotate');
+  assert.deepEqual(invalidOrganism.details, { field: 'scope.organism', value: 99 });
+
+  const invalidLocus = callJson(exports, query, ({ pointer, length }) =>
+    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 1, 99),
+  );
+  assert.equal(invalidLocus.code, 'QUERY_INVALID');
+  assert.equal(invalidLocus.operation, 'annotation.annotate');
+  assert.deepEqual(invalidLocus.details, { field: 'scope.locus', value: 99 });
+  assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
+});
+
 function callJson(exports, bytes, invoke) {
   const allocation = allocate(exports, bytes);
   let resultPointer = 0;
@@ -164,6 +218,21 @@ function callJson(exports, bytes, invoke) {
     if (allocation.pointer !== 0) {
       exports.cdr3po_dealloc(allocation.pointer, allocation.length);
     }
+  }
+}
+
+function callJsonPair(exports, firstBytes, secondBytes, invoke) {
+  const first = allocate(exports, firstBytes);
+  const second = allocate(exports, secondBytes);
+  let resultPointer = 0;
+  try {
+    resultPointer = invoke(first, second);
+    assert.notEqual(resultPointer, 0, 'ABI call must return owned JSON');
+    return JSON.parse(readCString(exports.memory, resultPointer));
+  } finally {
+    if (resultPointer !== 0) exports.cdr3po_free_string(resultPointer);
+    if (second.pointer !== 0) exports.cdr3po_dealloc(second.pointer, second.length);
+    if (first.pointer !== 0) exports.cdr3po_dealloc(first.pointer, first.length);
   }
 }
 
