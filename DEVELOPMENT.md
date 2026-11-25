@@ -359,10 +359,17 @@
   malformed UTF-8, clean atomic staging, input identity drift, and deliberate
   AIRR/stderr nondeterminism.
 - `pixi run validate` passed on November 25, 2026: formatting and all-target
-  checks; 105 Rust tests; 15 controlled-corpus replay tests; fourteen oracle replay
+  checks; 112 Rust tests; 15 controlled-corpus replay tests; fourteen oracle replay
   tests; locked release builds for native and `wasm32-unknown-unknown`; and
   native/WASM parity with result SHA-256
   `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+- After committing ticket #12, merged integration tip
+  `3c98d236a43afd68ac241bd9f5fc1a21f1dc95a3`, preserving ticket #2's public
+  query-normalization and baseline-review changes. The complete validation gate
+  above passed again on the combined tree. The merge did not change the oracle
+  contract or replay source; source SHA-256
+  `fd508811cac960f859a1c3c8ce3647b995e612d4315819583c7bafacdf3a514f`
+  still matches the controlled evidence, so no biological replay was affected.
 - `pixi run oracle-replay-test` is part of `pixi run validate`. Ordinary
   validation does not require or expose exact references, selected natural
   rows, TRUST4 builds, or controlled oracle output.

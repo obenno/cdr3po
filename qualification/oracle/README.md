@@ -103,8 +103,10 @@ pixi run oracle-replay-test
 
 Tests use generated synthetic analogues at the public CLI seam. They cover the
 frozen field mapping, exactly-one-row enforcement, typed absence, canonical
-decimals, timestamp handling, warning allowlisting and order, clean staging,
-input identity drift, and deliberate AIRR/stderr nondeterminism.
+decimals, timestamp handling, warning allowlisting and order, exact invocation
+pairing, clean child environments, malformed UTF-8, replay runtime/source
+identity, controlled-root and symbolic-link enforcement, clean staging, input
+identity drift, and deliberate AIRR/stderr nondeterminism.
 
 ## Claim and publication boundary
 
