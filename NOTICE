@@ -5,6 +5,9 @@ The initial cdr3po Rust adaptation was migrated from AbStitcher's
 `packages/annotator-rs` implementation at Git commit
 `71105c308ebff1a711f6b348ee6fe9dee29a4ec0`. That implementation targeted
 TRUST4 v1.1.9 at commit `40373e451152750c8bd4371bc6458685223f1800`.
+The cdr3po implementation was subsequently reconciled to TRUST4 v1.1.10 at
+commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`; see `TRUST4_PORT.md` for the
+complete source-delta classification and port record.
 
 TRUST4
 Copyright (c) 2018 Li Song, X. Shirley Liu

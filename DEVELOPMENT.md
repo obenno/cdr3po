@@ -82,7 +82,7 @@
 
 - `1.0.0` qualifies only natural forward/original-orientation human and mouse BCR queries for IGH, IGK, and IGL. TCR, other organisms, reverse-oriented queries, synthetic/reference-derived qualification quota rows, and custom references remain unqualified.
 - The compatibility baseline is TRUST4 `v1.1.10` commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c` with immutable `human-bcr@1` and `mouse-bcr@1` packs identified by exact raw bytes.
-- The current implementation remains source-aligned to TRUST4 `v1.1.9`; first release qualification is blocked until relevant `v1.1.10` paths are ported or reviewed evidence proves them behaviorally irrelevant.
+- At this design checkpoint, the implementation remained source-aligned to TRUST4 `v1.1.9`; first release qualification was blocked until relevant `v1.1.10` paths were ported or reviewed evidence proved them behaviorally irrelevant. The later issue #5 record below closes that source-review prerequisite without claiming qualification.
 - `qualification-natural-v1` contains 300 DOI-traceable natural queries, 50 per human/mouse IGH, IGK, and IGL stratum. All 20 declared AIRR fields must match without waivers on the Rust library, CLI, direct WASM, and worker WASM surfaces.
 - JavaScript consumers receive one ESM-only `@obenno/cdr3po` package. Its root is side-effect-free; direct annotation is synchronous after asynchronous initialization; worker annotation is asynchronous FIFO with bounded pending work; Rust owns reference decompression, integrity checks, parsing, profile checks, and annotation.
 - The exact package tarball is the release unit: build once with `npm pack`, qualify and stage those bytes, and never rebuild during promotion. Any package, source, toolchain, reference, corpus, or generated-output change invalidates qualification.
@@ -476,3 +476,55 @@
   `PRODUCT.md`, ADR 0005, the runtime architecture test, and the deleted
   `src/json_contract.rs` bypass are absent from the published crate.
 - AOCI maintenance and alignment are completed after this final stable tree.
+
+## November 25, 2026: TRUST4 `v1.1.10` Annotation Reconciliation
+
+### Scope
+
+- Reconciled the private Annotation Runtime implementation from exact TRUST4
+  `v1.1.9` commit `40373e451152750c8bd4371bc6458685223f1800` to exact
+  `v1.1.10` commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`.
+- Reviewed the complete seven-file upstream diff, including shared helpers,
+  shell/build effects, and post-annotation report scripts; no upstream source,
+  exact reference, controlled corpus row, or oracle output was added to Git.
+
+### Delta Classification and Decisions
+
+- Ported the one active default-invocation annotation change: the J-side CDR3
+  endpoint alignment now starts at the last real alignment operation and checks
+  only the next two operations for a nearby indel, matching upstream commit
+  `c9ee63bd161cf9cc64fdfb697c8a65dacc682bac`.
+- Classified the `SeqSet::InputRefFa` additional-gap series as already
+  equivalent for the approved human/mouse BCR profiles. Descriptor-based
+  coordinate relocation is gated by non-null `--imgtAdditionalGap`, which the
+  approved isolated oracle invocation omits. The ungated shifted-Y and
+  motif-shift safeguards were checked by loading the exact approved pack bytes
+  through pinned `v1.1.9` and `v1.1.10`: human meaningful V/J metadata was
+  identical; mouse differed only by recovering CDR1/CDR2 for `IGHV6S4*01`,
+  whose CDR3 anchor remains absent in both revisions and therefore cannot reach
+  the qualified CDR3/junction path. Explicit additional-gap handling remains
+  unsupported rather than implicitly claimed.
+- Classified `ReadFormatter.hpp` initialization as pre-annotation read
+  extraction/assembly behavior absent from cdr3po's assembled singleton-query
+  runtime. Classified the wrapper version, Code of Conduct, and three Perl
+  report-script naming changes as outside the Rust standalone annotation and
+  AIRR output call stack. `Makefile`, `Annotator.cpp`, and `AlignAlgo.hpp` are
+  unchanged between the pinned revisions.
+
+### TDD and Evidence
+
+- Added a repository-safe synthetic public-`AnnotationRuntime` regression for
+  the J-anchor fix. The pinned `v1.1.9` annotator omits the junction for that
+  fixture; pinned `v1.1.10` returns query coordinates `37..96`, amino acids
+  `CFFFFFFFKKKKKKKKKKKW`, productive `T`, and complete VDJ `T`.
+- The regression failed against the inherited Rust behavior before the two-line
+  implementation change and passed afterward. Fixture and query SHA-256 values
+  and synthetic provenance are recorded in `tests/fixtures/README.md`.
+
+### Claim Boundary
+
+- The implementation provenance is now TRUST4 `v1.1.10`. This source-bound
+  reconciliation is not a broad biological parity or release-qualification
+  claim. Controlled issue #12 evidence may qualify declared contracts only
+  under its pinned identities; its queries, exact references, and generated
+  outputs remain outside Git and ordinary repository-safe validation.

@@ -1,8 +1,28 @@
 # TRUST4 Annotation Port Map
 
-This file tracks one-to-one Rust ports of TRUST4 functions used by the standalone annotation path. Keep the Rust module names aligned with upstream source boundaries and only wire a port into the active annotator after oracle comparison.
+This file tracks one-to-one Rust ports of TRUST4 functions used by the standalone annotation path. Keep the Rust module names aligned with upstream source boundaries and only wire a port into the active annotator after source-bound regression evidence and oracle comparison.
 
-The current source-alignment baseline is TRUST4 `v1.1.9`, commit `40373e451152750c8bd4371bc6458685223f1800`. The implementation and internal tests were inherited from AbStitcher source commit `71105c308ebff1a711f6b348ee6fe9dee29a4ec0`, but cdr3po has not imported the underlying biological oracle corpus. No oracle pass counts are claimed here until cdr3po has a complete, redistributable evidence record with exact reference identity, corpus identity, invocation, and compared fields.
+The current source-alignment baseline is TRUST4 `v1.1.10`, commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`. The inherited starting point was AbStitcher source commit `71105c308ebff1a711f6b348ee6fe9dee29a4ec0`, aligned to TRUST4 `v1.1.9` commit `40373e451152750c8bd4371bc6458685223f1800`. cdr3po reviewed the complete upstream delta between those exact commits and ported the one active default-invocation annotation behavior described below. Controlled oracle evidence remains separate from repository-safe tests; no broad oracle parity or qualification pass is claimed by this source reconciliation alone.
+
+## `v1.1.9` to `v1.1.10` Delta Review
+
+The review used exact Git objects, not floating tags:
+
+- from TRUST4 `v1.1.9`: `40373e451152750c8bd4371bc6458685223f1800`
+- to TRUST4 `v1.1.10`: `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`
+
+The complete diff changes seven files. `Annotator.cpp`, `AlignAlgo.hpp`, and the `Makefile` are byte-unchanged between the pinned revisions.
+
+| Upstream change | Standalone-annotation reachability | Classification and reviewed evidence |
+| --- | --- | --- |
+| `SeqSet.hpp`: J-side CDR3 endpoint alignment starts at the last real edit (`--k`) and narrows the nearby-indel ambiguity window from six operations to two | Active in default `AnnotateRead` for any J overlap with an inferred J CDR3 anchor; no optional flag is required | **Ported.** `map_j_cdr3_end_anchor` now applies both `v1.1.10` changes. `tests/annotation_contract.rs` exercises the public retained `AnnotationRuntime` with a synthetic fixture for which pinned `v1.1.9` omits the junction and pinned `v1.1.10` returns the asserted coordinates, translation, productivity, and complete-VDJ value. |
+| `SeqSet.hpp`: chain-specific CDR1/CDR2/CDR3 coordinates, additional-gap descriptor parsing, multiple-descriptor handling, position-zero handling, strange-chain safety, shifted-Y guard, and fallback metadata fixes | Descriptor parsing and coordinate relocation require non-null `imgtAdditionalGap`, which the approved standalone oracle invocation omits. The shifted-Y guard and motif-shift fallback can run without the option, so they were checked against the exact approved BCR pack bytes rather than assumed gated. | **Already equivalent for the approved human/mouse BCR profiles.** Loading exact `human-bcr@1` (`f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2`) through pinned `v1.1.9` and `v1.1.10` produced identical meaningful V CDR1/CDR2/CDR3 and J-anchor metadata. Exact `mouse-bcr@1` (`76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2`) differed only for `IGHV6S4*01`: `v1.1.10` recovers CDR1/CDR2 while both revisions leave its CDR3 anchor absent, so that record cannot affect the qualified CDR3/junction path. Rust already uses the same default coordinates and safely handles unknown chain names. Explicit `--imgtAdditionalGap` remains unsupported and unqualified. |
+| `ReadFormatter.hpp`: initialize `ns.inComment` in `AddSegment` | Reachable through TRUST4 read extraction/assembly formatting options such as barcode segments, before standalone annotation input exists; cdr3po accepts an already assembled singleton query and has no `ReadFormatter` path | **Behaviorally irrelevant to cdr3po's standalone annotation runtime.** No corresponding helper or configuration exists in the Rust engine or adapters. |
+| `run-trust4`: wrapper version `v1.1.9-r619` to `v1.1.10-r639` | Shell-wrapper identity only; cdr3po does not invoke `run-trust4` | **Behaviorally irrelevant.** The implementation provenance is recorded directly by exact commit. |
+| `trust-airr.pl`, `trust-barcoderep.pl`, `trust-simplerep.pl`: unconventional/non-mammal `IG*`/`TR*` report-name classification | Post-annotation report scripts, outside `annotator` and outside cdr3po's Rust result/AIRR renderer | **Behaviorally irrelevant to the standalone annotation/runtime/output call stack.** These scripts are neither ported nor executed. |
+| `CODE_OF_CONDUCT.md` | Community policy file only | **Behaviorally irrelevant.** No executable or build effect. |
+
+No build/configuration change reaches the retained annotation engine: the upstream `Makefile`, `Annotator.cpp`, and `AlignAlgo.hpp` are unchanged. The only changed shared helper (`ReadFormatter.hpp`) belongs to read extraction/assembly, not the accepted singleton annotation input path.
 
 ## Ported Modules
 
@@ -28,7 +48,7 @@ Annotator.cpp::main
 The historical assignment-first prototype used this call stack and now remains
 crate-private inside the Annotation Runtime implementation. It is reachable only
 through `compare-trust4 --engine prototype` diagnostics while the TRUST4
-`v1.1.10` reconciliation work still needs historical comparison evidence:
+historical comparison evidence remains useful after the `v1.1.10` reconciliation:
 
 ```text
 compare_trust4::prototype_comparable_result / print_prototype_diagnostics
@@ -125,7 +145,7 @@ runtime.
 
 | TRUST4 function/phase | Notes |
 | --- | --- |
-| `SeqSet::InputRefFa` | Current Rust has partial preprocessing and IMGT CDR1/CDR2/CDR3 anchor extraction, but not a one-to-one port of all chain-specific IMGT gap handling. |
+| `SeqSet::InputRefFa` | Current Rust has partial preprocessing and default IMGT CDR1/CDR2/CDR3 anchor extraction. Explicit `--imgtAdditionalGap` handling is not exposed by the runtime and was reviewed as outside the approved/default invocation; it remains unsupported, not qualified. |
 | `SeqSet::AnnotateRead` | Ported through per-contig overlap collection, cross-contig same-reference extension, preliminary non-D overlap filtering, initial overlap selection, gap marking, one-end extension, gap-boundary exact-match repair, final non-D gene selection, V-coordinate correction, CDR1/CDR2 projection, CDR3 search-window setup, CDR3 start/end-anchor location, partial CDR3 endpoint inference, short-anchor V/J rescue, endpoint validation, motif scoring guards, cross-contig CDR3 score guards, one-sided partial CDR3 creation, secondary non-D overlap reporting, `AnnotateReadDGene`, `AnnotationTieBreak`, AIRR rendering, and an orchestrator over those slices. The ported orchestrator is the default CLI/WASM annotation behavior. Historical oracle counts are intentionally omitted until cdr3po has a complete, redistributable evidence record with exact reference identity, corpus identity, invocation, and compared fields. |
 | `SeqSet::ImputeCDR3` / anchor imputation helpers | Not ported. Keep disabled until annotation parity is stable. |
 

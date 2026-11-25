@@ -10,6 +10,9 @@ use cdr3po::{
 const QUERY: &str =
     "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
 
+const TRUST4_V110_J_ANCHOR_QUERY: &str =
+    "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTTTTTTTTTTTTTTTTTTTTTTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAATGGAGGTAAAGGTCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -23,6 +26,36 @@ fn annotation_result() -> AnnotationResult {
     let annotator = Annotator::from_combined_fasta(&reference).expect("reference should load");
 
     annotator.annotate(QUERY).expect("query should annotate")
+}
+
+#[test]
+fn runtime_uses_the_v110_j_anchor_alignment_endpoint() {
+    let reference = fs::read_to_string(fixture_path("trust4_v110_j_anchor.fa"))
+        .expect("fixture should be readable");
+    let runtime = AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::custom(reference.as_bytes(), ReferenceEncoding::Fasta),
+        profile: ProfileSelection::Custom,
+        limits: RuntimeLimitPolicyId::LegacyUnbounded,
+    })
+    .expect("reference should load");
+
+    let result = runtime
+        .annotate(AnnotationRequest {
+            sequence: TRUST4_V110_J_ANCHOR_QUERY,
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .expect("query should annotate")
+        .into_result();
+
+    let junction = result
+        .junction
+        .expect("TRUST4 v1.1.10 should retain the aligned J endpoint");
+    assert_eq!(junction.query_start, Some(37));
+    assert_eq!(junction.query_end, Some(96));
+    assert_eq!(junction.sequence, TRUST4_V110_J_ANCHOR_QUERY[36..96]);
+    assert_eq!(junction.amino_acids, "CFFFFFFFKKKKKKKKKKKW");
+    assert_eq!(junction.productive, Some(true));
+    assert_eq!(result.airr.complete_vdj, "T");
 }
 
 #[test]

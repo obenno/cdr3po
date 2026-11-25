@@ -24,7 +24,7 @@ The npm registry artifact is the distribution unit for JavaScript and Bun consum
 
 ### Delivery Status — November 24, 2026
 
-The typed Rust library, native CLI, checked result contract, TRUST4 comparator, and low-level WebAssembly C ABI are implemented. The current port remains source-aligned to TRUST4 `v1.1.9` as recorded in `TRUST4_PORT.md`; before first release qualification, every relevant path must be ported to `v1.1.10` or shown by reviewed evidence to be behaviorally irrelevant. The first-release architecture, compatibility boundary, exact reference-pack identities, qualification design, and publication gate are approved. The high-level JavaScript interfaces, packed ESM artifact, exact reference sidecars, committed qualification tooling, npm and Bun clean-install verification, and runnable browser example remain implementation work.
+The typed Rust library, native CLI, checked result contract, TRUST4 comparator, and low-level WebAssembly C ABI are implemented. The private annotation implementation is source-aligned to TRUST4 `v1.1.10` as recorded in `TRUST4_PORT.md`, including a complete reviewed delta from the inherited `v1.1.9` boundary. This source reconciliation is necessary but not sufficient for compatibility qualification: the controlled oracle, exact references, corpus, invocation, compared fields, and all required target surfaces remain authoritative qualification evidence. The first-release architecture, compatibility boundary, exact reference-pack identities, qualification design, and publication gate are approved. The high-level JavaScript interfaces, packed ESM artifact, exact reference sidecars, committed qualification tooling, npm and Bun clean-install verification, and runnable browser example remain implementation work.
 
 No external distribution of the exact sidecars is authorized yet. Implementation, local package construction, and controlled internal qualification may proceed, but public or third-party-accessible distribution is deferred until the reference-rights gate below is satisfied.
 
@@ -69,7 +69,7 @@ The intended first-release package carries two immutable exact-TRUST4 reference 
 
 - `qualification-natural-v1` contains exactly 300 unique, DOI-traceable natural BCR nucleotide queries: 50 for each human/mouse IGH, IGK, and IGL stratum.
 - Synthetic or reference-derived sequences may support ordinary tests but cannot satisfy qualification quotas.
-- First release qualification cannot begin until the implementation's inherited TRUST4 `v1.1.9` source-alignment boundary has been reconciled with the pinned `v1.1.10` comparator by porting relevant changes or proving them irrelevant.
+- The inherited TRUST4 `v1.1.9` source boundary has been reconciled with the pinned `v1.1.10` source by porting the active J-side CDR3 endpoint fix and recording reviewed evidence for every other changed path. Formal qualification still requires the complete controlled oracle contract and all declared target surfaces; source reconciliation is not a parity waiver.
 - The oracle runs one query per isolated job under a locked environment with `LC_ALL=C`, `TZ=UTC`, `--fasta`, `--noImpute`, `--outputFormat 1`, and one thread.
 - Every row must match all 20 declared AIRR comparator fields. Missing or extra rows, field mismatches, crashes, nondeterminism, unknown warning text, or identity drift fail qualification; mismatches cannot be waived.
 - The same expected results must pass the Rust library, CLI, direct WASM, and worker WASM surfaces using one Rust annotation core.
