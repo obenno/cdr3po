@@ -40,6 +40,7 @@ async function prepare({ contractPath, inputs, outputPath }) {
   try {
     const receipts = [];
     for (const pack of contract.packs) {
+      assertSafeRelativePath(pack.output, 'pack output');
       const inputPath = inputs.get(pack.id);
       assert.ok(inputPath, `missing controlled input for ${pack.id}`);
       if (contract.controlledOnly) await requireControlledPath(inputPath, `${pack.id} input`);
@@ -180,5 +181,21 @@ function assertDisjointPaths(first, second, message) {
       !(!relation.startsWith('..') && !isAbsolute(relation)) &&
       !(!reverse.startsWith('..') && !isAbsolute(reverse)),
     message,
+  );
+}
+
+function assertSafeRelativePath(path, label) {
+  assert.equal(typeof path, 'string', `${label} must be a safe relative path`);
+  const normalized = path.replaceAll('\\', '/');
+  assert.ok(!isAbsolute(path), `${label} must be a safe relative path`);
+  assert.ok(
+    normalized !== '' &&
+      normalized !== '.' &&
+      normalized !== '..' &&
+      !normalized.startsWith('/') &&
+      !normalized.startsWith('../') &&
+      !normalized.includes('/../') &&
+      !normalized.endsWith('/..'),
+    `${label} must be a safe relative path`,
   );
 }

@@ -375,6 +375,25 @@ test('direct annotator returns stable typed initialization and query failures', 
   annotator.dispose();
 });
 
+test('direct rejects malformed and detached custom reference bytes with typed initialization failures', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const detached = new ArrayBuffer(4);
+  structuredClone(detached, { transfer: [detached] });
+
+  for (const bytes of [undefined, {}, detached]) {
+    await assert.rejects(
+      createDirectAnnotator({
+        reference: { kind: 'custom', bytes },
+        locateAsset: () => wasmUrl,
+      }),
+      (error) =>
+        error?.code === 'INITIALIZATION_FAILED' &&
+        error?.operation === 'runtime.initialize' &&
+        error?.details?.field === 'reference.bytes',
+    );
+  }
+});
+
 test('direct profile initialization preserves invalid profile wire details', async () => {
   const { createDirectAnnotator } = await import(directEntry);
   const originalInstantiate = WebAssembly.instantiate;

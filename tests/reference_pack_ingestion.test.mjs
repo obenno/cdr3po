@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
@@ -37,6 +37,41 @@ test('reference-pack ingestion rejects raw identity drift before writing output'
       },
     );
     await assert.rejects(readFile(resolve(output, 'repository-test-bcr@1.fa.gz')));
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('reference-pack ingestion rejects contract output paths that escape staging', async () => {
+  const workspace = await controlledWorkspace('output-escape');
+  try {
+    const fixture = await readFile(fixturePath);
+    const input = resolve(workspace, 'fixture.fa');
+    const output = resolve(workspace, 'output');
+    const escaped = resolve(workspace, 'escaped.fa.gz');
+    const contract = resolve(workspace, 'contract.json');
+    await writeFile(input, fixture);
+    const escapingContract = repositoryFixtureContract();
+    escapingContract.controlledOnly = true;
+    escapingContract.packs[0].output = '../escaped.fa.gz';
+    await writeFile(contract, `${JSON.stringify(escapingContract, null, 2)}\n`);
+
+    await assert.rejects(
+      execFileAsync(process.execPath, [
+        prepareScript,
+        '--contract',
+        contract,
+        '--input',
+        `repository-test-bcr@1=${input}`,
+        '--output',
+        output,
+      ]),
+      (error) => {
+        assert.match(error.stderr, /pack output must be a safe relative path/);
+        return true;
+      },
+    );
+    await assert.rejects(access(escaped));
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

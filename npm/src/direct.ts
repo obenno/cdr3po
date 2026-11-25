@@ -92,6 +92,7 @@ export async function createDirectAnnotator(
     throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is required");
   }
 
+  validateReferenceSource(options.reference);
   const locateAsset = options.locateAsset ?? defaultLocateAsset;
   const wasmLocation = await resolveAssetLocation(locateAsset, "wasm");
   const wasmBytes = await loadAssetBytes(wasmLocation, "wasm");
@@ -526,10 +527,46 @@ function locusCode(locus: ReceptorLocus): number {
 }
 
 function copyBufferSource(source: BufferSource): Uint8Array {
-  if (source instanceof ArrayBuffer) return new Uint8Array(source.slice(0));
-  const copy = new Uint8Array(source.byteLength);
-  copy.set(new Uint8Array(source.buffer, source.byteOffset, source.byteLength));
-  return copy;
+  try {
+    if (source instanceof ArrayBuffer) return new Uint8Array(source.slice(0));
+    const copy = new Uint8Array(source.byteLength);
+    copy.set(new Uint8Array(source.buffer, source.byteOffset, source.byteLength));
+    return copy;
+  } catch {
+    throw referenceBytesError("custom reference bytes must be attached");
+  }
+}
+
+function validateReferenceSource(reference: unknown): asserts reference is DirectReferenceSource {
+  if (typeof reference !== "object" || reference === null || !("kind" in reference)) {
+    throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is invalid");
+  }
+  if (reference.kind === "profile") return;
+  if (reference.kind !== "custom") {
+    throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is invalid");
+  }
+  if (!("bytes" in reference) || !isBufferSource(reference.bytes)) {
+    throw referenceBytesError("custom reference bytes must be a BufferSource");
+  }
+  try {
+    void reference.bytes.byteLength;
+    if (ArrayBuffer.isView(reference.bytes)) void reference.bytes.buffer.byteLength;
+  } catch {
+    throw referenceBytesError("custom reference bytes must be attached");
+  }
+}
+
+function isBufferSource(value: unknown): value is BufferSource {
+  return value instanceof ArrayBuffer || ArrayBuffer.isView(value);
+}
+
+function referenceBytesError(message: string): Cdr3poError {
+  return new Cdr3poError({
+    code: "INITIALIZATION_FAILED",
+    operation: "runtime.initialize",
+    message,
+    details: Object.freeze({ field: "reference.bytes" })
+  });
 }
 
 function lifecycleError(

@@ -1365,8 +1365,11 @@ invalidates the candidate and every dependent validation result.
   annotation deadline, and lets Bun exercise its native `Worker`. The Node
   compatibility harness remains npm/Node-only.
 - Focused tests now cover malformed Worker options and isolate reply-correlation
-  mutants from record-shape validation. Real Chrome module-worker smoke covers
-  custom and exact-profile operation through the browser-standard lifecycle.
+  mutants from record-shape validation. Direct now applies the same typed custom
+  reference byte checks, including detached buffers, before loading WASM. Real
+  Chrome module-worker smoke against the installed npm and Bun package trees
+  covers custom references plus Human and Mouse exact profiles through the
+  browser-standard lifecycle.
 - The clean installed-tarball consumer now also asserts deterministic FIFO,
   default capacity 64, typed startup failure, and recovery-free terminal
   protocol failure through the packed `worker` export in both npm and Bun
@@ -1379,3 +1382,22 @@ invalidates the candidate and every dependent validation result.
   accepted the release WASM, and `cargo package --allow-dirty --list` contained
   52 files with npm, exact-reference, controlled-package, and candidate assets
   excluded.
+
+### Post-Qualification Standards Review
+
+- The final independent standards review found two genuine blockers after the
+  first combined candidate had been qualified. The controlled ingestion tool
+  accepted contract `output` values that could escape its sibling staging root,
+  and Direct could expose raw JavaScript buffer errors where Worker returned a
+  typed `Cdr3poError` for the same malformed custom-reference options.
+- `qualification/reference-packs/prepare.mjs` now rejects absolute and
+  parent-traversing pack output paths before reading or writing controlled
+  reference bytes. `npm/src/direct.ts` now normalizes malformed custom
+  `BufferSource` inputs and detached storage into typed failures, preserving
+  Direct/Worker error equivalence without moving biological validation out of
+  Rust.
+- Public regression tests exercise both seams. The prior combined tarball
+  SHA-256 `9a40764758f06cc4a4673053b2ea2b2a108e8d979778c44326ba17af6ab539c9`
+  and all evidence derived from it are invalid. A replacement candidate must be
+  built once and fully requalified after these source changes; its identity and
+  evidence are recorded only after that process completes.
