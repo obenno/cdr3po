@@ -366,15 +366,27 @@
   tests; locked release builds for native and `wasm32-unknown-unknown`; and
   native/WASM parity with result SHA-256
   `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
-- After committing ticket #12, merged integration tip
+- During implementation, merged integration tip
   `3c98d236a43afd68ac241bd9f5fc1a21f1dc95a3`, preserving ticket #2's public
-  query-normalization and baseline-review changes. The complete validation gate
-  above passed again on the combined tree. The merge did not change the oracle
-  contract or replay source at that point. A subsequent review fix separated
-  synthetic fixture evidence from production evidence and regenerated the full
-  controlled replay; replay source SHA-256
+  query-normalization and baseline-review changes. A subsequent independent
+  review fix separated synthetic fixture evidence from production evidence and
+  regenerated the full controlled replay; replay source SHA-256
   `439f44921d7aea3fcd26b99e68cfc430c9d2b1a7eb712ca3e529227afe991080`
   now binds v5, whose biological result indexes remain byte-identical to v4.
+- Before final landing, merged the required latest integration tip
+  `4ccc62f8c91db43ae631077d62b53e3ccaabf1e5` (ticket #3 and accepted ADR 0005)
+  as merge commit `c8ade6435491906d68879c58a30cf57a8b6e5e47`. Conflict resolution retained
+  both architecture and oracle validation tasks and records; the ADR,
+  architecture contract test, oracle replay source, oracle contract, and oracle
+  test bodies were byte-preserved from their respective parents.
+- The combined post-merge `pixi run validate` passed formatting and all-target
+  checks; 112 Rust tests; 3 architecture contract tests; 15 controlled-corpus
+  replay tests; 14 oracle replay tests; locked native and WASM release builds;
+  and native/WASM parity SHA-256
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+  Ticket #3 changed no oracle source, contract, or biological implementation,
+  so controlled evidence v5 remains valid and no post-merge biological replay
+  was required.
 - `pixi run oracle-replay-test` is part of `pixi run validate`. Ordinary
   validation does not require or expose exact references, selected natural
   rows, TRUST4 builds, or controlled oracle output.
