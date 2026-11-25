@@ -4230,7 +4230,7 @@ fn map_j_cdr3_end_anchor(
 
     let mut read_cursor = j_overlap.read_end as isize + 1;
     let mut seq_cursor = j_overlap.seq_end as isize + 1;
-    let mut edit_index = alignment.edits.len() as isize;
+    let mut edit_index = alignment.edits.len() as isize - 1;
     let anchor = anchor as isize;
 
     while edit_index >= 0 {
@@ -4261,7 +4261,7 @@ fn map_j_cdr3_end_anchor(
     let mut ambiguous = false;
     while scan_index >= 0
         && scan_index < alignment.edits.len() as isize
-        && scan_index <= edit_index + 6
+        && scan_index <= edit_index + 2
     {
         if matches!(
             edit_at(&alignment.edits, scan_index),

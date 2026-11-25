@@ -30,7 +30,7 @@ qualification; those remain dedicated follow-up work.
 
 The high-level ESM package for npm and Bun is not implemented yet. The low-level WASM ABI exists to support that adapter; browser applications should not integrate directly with its allocator functions as their long-term interface.
 
-The current source-alignment baseline is TRUST4 `v1.1.9` at commit `40373e451152750c8bd4371bc6458685223f1800`. See `TRUST4_PORT.md` for the exact inherited evidence boundary and unsupported behavior.
+The current source-alignment baseline is TRUST4 `v1.1.10` at commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`. See `TRUST4_PORT.md` for the exact `v1.1.9` to `v1.1.10` delta classification, ported behavior, evidence boundary, and unsupported behavior. Source reconciliation does not by itself claim formal oracle parity or qualification.
 
 ## Development
 

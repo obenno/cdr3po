@@ -435,9 +435,10 @@ runtime returns an `AnnotationRecord` envelope:
 The actual Rust structs use closed enums and `deny_unknown_fields`; the example
 shows the contract shape, not placeholder values to implement literally.
 Provenance records the implementation's actual source-alignment baseline, not
-only the profile's desired comparator baseline. Until #5 reconciles the code,
-that distinction keeps `v1.1.9`-aligned execution from presenting itself as
-`v1.1.10`-qualified.
+only the profile's desired comparator baseline. Issue #5 moved that source
+baseline to `v1.1.10`; the distinction still prevents source alignment from
+presenting itself as formal `v1.1.10` qualification without the controlled
+oracle, references, corpus, invocation, compared fields, and target evidence.
 
 For a bundled profile, `compatibilityProfile` contains its exact ID and revision,
 `reference.kind` is `pack`, and `packId` is non-null. For a custom reference,
