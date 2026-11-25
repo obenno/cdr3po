@@ -130,6 +130,55 @@
 - `imgt-lineage-index.json` is retained only as superseded historical evidence because its generator used overbroad sequence normalization and an incorrect mouse C classifier; release findings use `comparison-summary.json`, `compare_trust_archives.py`, and `constant-provenance-summary.json`.
 - TRUST4's current MIT license remains software evidence, not a data sublicense; the release record must preserve its no-root-license, GPLv3, and later MIT chronology where relevant.
 
+## November 24, 2026: Adapted AbStitcher Baseline Review
+
+### Scope
+
+- Performed the source-aware adversarial review in #2 against AbStitcher commit `71105c308ebff1a711f6b348ee6fe9dee29a4ec0`, using a local checkout verified at that exact commit.
+- Inventoried annotation, contract, CLI, comparator, C/WASM ABI, fixture, build, documentation, and test areas in `docs/adapted-baseline-review.md` and classified intentional changes versus unexplained drift.
+- Reviewed correctness, determinism, normalization, FASTA behavior, malformed input, integer and coordinate assumptions, allocation/resource exposure, panic paths, ABI ownership, comparator strictness, target configuration, historical prototype code, public interface depth, and missing tests.
+
+### Source Comparison
+
+- `src/trust4/align_algo.rs`, `src/trust4/port.rs`, and `src/trust4/mod.rs` are byte-identical to the pinned AbStitcher source.
+- `src/trust4/seq_set.rs` differs only in the comment that records `annotate_read` as active rather than unwired; executable behavior is unchanged.
+- The comparator implementation is source-equivalent after its intentional extraction from the upstream binary into a crate-private native module and crate-path normalization.
+- cdr3po-specific behavior is concentrated in the Rust-owned contract, retained `Annotator`, serde serialization, renamed/documented allocator ABI, private comparator bridge, product-neutral package configuration, and native/WASM conformance tests.
+
+### Behavior-Preserving Fix
+
+- Restored AbStitcher's public query-preparation behavior: the exact ECMAScript whitespace set used by JavaScript `\s`, including a byte-order mark but excluding Unicode separators outside that set, is removed before DNA normalization. Previously cdr3po converted formatting whitespace into `N`, changing query length, coordinates, junction output, and complete-VDJ state.
+- Added one shared public-boundary normalizer used by `Annotator`, checked-result validation, the segment/database JSON path used by the CLI, and the low-level WASM path.
+- Restored AbStitcher's required-sequence check so a query that is empty after canonical whitespace removal fails rather than returning a successful zero-length annotation.
+- Added focused regression tests proving exact canonical-query equivalence through Rust library, native CLI, native C/WASM ABI, and compiled native/WASM seams. The source-aligned TRUST4 modules were not changed, and no new biological parity claim was made.
+
+### Findings and Follow-up
+
+- No additional Blocking finding was introduced beyond the existing release dependency chain #3–#14.
+- Required follow-up issues were created as sub-issues of #1: strict verified-reference FASTA validation (#15), target-independent input and memory limits with checked arithmetic (#16), low-level WASM ownership/lifecycle qualification and encapsulation (#17), and broader negative, determinism, lifecycle, and mutation coverage (#18).
+- The final spec review identified one additional parity-sensitive drift: AbStitcher preserves IUPAC query symbols `RYSWKMBDHVN`, while inherited Rust normalization collapses them to `N`. No ambiguity behavior changed in this ticket; the runtime alphabet, oracle comparison, and cross-target tests are tracked in #19.
+- Architecture and migration tickets #3 and #4 were updated with the review consequences: one deep runtime must own query preparation, reference validation, limits, context construction, result checks, and typed failures; adapters must not retain independent construction or normalization paths.
+- Excluded the internal baseline-review record from the published Rust crate alongside the existing development and agent-governance documents.
+- Strict Clippy remains outside the release gate. Rust 1.98 reports inherited source-shape lints in parity-sensitive TRUST4 and prototype code; broad lint-only rewrites require oracle evidence.
+
+### Architectural Consequences
+
+- Make the TRUST4 implementation, permissive legacy parsers, JSON construction helpers, and raw pointer ABI implementation details private behind the planned Annotation Runtime.
+- Separate exact reference-byte identity from strict parsed biological content; normalization must not conceal malformed controlled packs.
+- Define shared native/WASM resource limits and stable typed limit/lifecycle failures before accepting untrusted package inputs.
+- Keep repository-safe regression/conformance tests separate from controlled TRUST4 oracle qualification evidence.
+
+### Validation Performed
+
+- Executed the complete pinned `validate` task command set in declared dependency order: formatting, all-target checking, all-target tests, optimized native build, optimized `wasm32-unknown-unknown` library build, and native/WASM parity.
+- Validation used Rust/Cargo 1.98.1 and the installed `wasm32-unknown-unknown` target. The Pixi environment installer was concurrently owned by another repository worktree, so the exact task commands were run directly rather than waiting on or terminating unrelated work. Node 24.19.0 ran the parity script; the manifest permits Node 24.x, while the current lock resolves 24.22.3.
+- All 112 Rust tests passed: 92 library tests, 9 annotation-contract tests, 5 CLI tests, and 6 native C/WASM ABI tests; the two binary unit-test targets contain no tests.
+- Native and WASM release builds passed. The WASM build emitted 80 inherited dead-code warnings from the native-only historical prototype surface; strict Clippy and warning cleanup remain outside this parity-sensitive change.
+- Exact native/WASM result parity, canonical whitespace equivalence, normalized-empty-query rejection, and the deliberate one-field mutant gate passed with digest `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+- The initial review validation was against integration commit `ce8b55a6b1294a6a8aac0b54b9e29f055ca47fe1`. Before completion, the latest integration tip `759437809bb4204042975bc1baf9df7e60b2e47b` (including ticket #11) was merged into this branch; the combined tree was then revalidated through the updated locked Pixi gate.
+- Final post-merge `pixi run validate` passed in the locked environment on the combined tree: all 112 Rust tests and all 15 repository-safe corpus replay tests passed, optimized native and `wasm32-unknown-unknown` library builds completed, and native/WASM parity retained digest `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`. One earlier post-merge attempt reached the release build after all tests passed but stopped on host `ENOSPC`; rerunning the unchanged tree after space was available completed successfully.
+- Added root-local `.pixi` to AOCI's tracked `exclude_root_dirs` so the ignored Pixi toolchain remains outside Safe Inventory; this prevents case-colliding sysroot headers from blocking scope evaluation. With `.pixi` restored, AOCI scope activation, maintenance, verification, and pre-commit checks completed with governance aligned.
+
 ## November 25, 2026: `qualification-natural-v1` Replay Contract
 
 ### Scope

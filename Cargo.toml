@@ -11,6 +11,7 @@ exclude = [
     "DEVELOPMENT.md",
     "PRODUCT.md",
     "docs/agents/**",
+    "docs/adapted-baseline-review.md",
     "pixi.lock",
     "pixi.toml",
     "qualification/corpus/controlled-inputs/**",
