@@ -56,7 +56,8 @@ pub fn trust4_port_annotation_json(
     use crate::trust4::port::{annotate_trust4_port_sequence, build_trust4_port_context};
 
     let context = build_trust4_port_context(database, reference_annotations, options);
-    let annotation = annotate_trust4_port_sequence(query, &context);
+    let normalized_query = crate::contract::prepare_annotation_query(query)?;
+    let annotation = annotate_trust4_port_sequence(&normalized_query, &context);
     trust4_port_annotation_to_result(&annotation, &context)?
         .to_json()
         .map_err(|error| error.to_string())

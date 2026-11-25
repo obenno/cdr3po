@@ -102,6 +102,54 @@ fn result_checker_uses_the_engine_normalized_query() {
 }
 
 #[test]
+fn library_ignores_query_whitespace_at_the_public_boundary() {
+    let reference =
+        fs::read_to_string(fixture_path("trust4_port_toy.fa")).expect("fixture should be readable");
+    let annotator = Annotator::from_combined_fasta(&reference).expect("reference should load");
+    let query_with_whitespace = format!("\u{feff}  {}\n{}\t\u{feff}", &QUERY[..40], &QUERY[40..]);
+
+    let canonical = annotator
+        .annotate(QUERY)
+        .expect("canonical query should annotate");
+    let normalized = annotator
+        .annotate(&query_with_whitespace)
+        .expect("whitespace-formatted query should annotate");
+
+    assert_eq!(normalized, canonical);
+    normalized
+        .validate_for_query(&query_with_whitespace, AnnotationEngine::Trust4Port)
+        .expect("validation should use the same public query normalization");
+}
+
+#[test]
+fn library_does_not_strip_non_ecmascript_unicode_whitespace() {
+    let reference =
+        fs::read_to_string(fixture_path("trust4_port_toy.fa")).expect("fixture should be readable");
+    let annotator = Annotator::from_combined_fasta(&reference).expect("reference should load");
+    let query_with_next_line = format!("{}\u{0085}{}", &QUERY[..40], &QUERY[40..]);
+
+    let result = annotator
+        .annotate(&query_with_next_line)
+        .expect("non-ECMAScript whitespace should remain an ambiguous base");
+
+    assert_eq!(result.query_length, QUERY.len() + 1);
+    assert_eq!(result.airr.sequence.as_bytes()[40], b'N');
+}
+
+#[test]
+fn library_rejects_a_query_empty_after_public_normalization() {
+    let reference =
+        fs::read_to_string(fixture_path("trust4_port_toy.fa")).expect("fixture should be readable");
+    let annotator = Annotator::from_combined_fasta(&reference).expect("reference should load");
+
+    let error = annotator
+        .annotate("\u{feff} \n\t")
+        .expect_err("an empty normalized query must fail");
+
+    assert_eq!(error, "annotation sequence is required");
+}
+
+#[test]
 fn result_checker_rejects_malformed_gene_and_junction_coordinates() {
     let mut result = annotation_result();
     let v_call = result

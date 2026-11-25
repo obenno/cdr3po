@@ -14,8 +14,8 @@ const referencePath = resolve(root, 'tests/fixtures/trust4_port_toy.fa');
 const query =
   'ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG';
 
-const native = await runNative();
-const wasm = await runWasm();
+const native = await runNative(query);
+const wasm = await runWasm(query);
 
 assert.deepEqual(wasm, native, 'native and WASM must emit the same complete result');
 assert.equal(digest(wasm), digest(native), 'native and WASM result digests must match');
@@ -29,19 +29,49 @@ const mutant = structuredClone(wasm);
 mutant.queryLength += 1;
 assert.notEqual(digest(mutant), digest(native), 'a deliberate one-field mutant must fail parity');
 
+const queryWithWhitespace = `\uFEFF  ${query.slice(0, 40)}\n${query.slice(40)}\t\uFEFF`;
+assert.deepEqual(
+  await runNative(queryWithWhitespace),
+  native,
+  'native query whitespace must not alter the canonical result',
+);
+assert.deepEqual(
+  await runWasm(queryWithWhitespace),
+  wasm,
+  'WASM query whitespace must not alter the canonical result',
+);
+assert.deepEqual(
+  await runNative('\uFEFF \n\t', { expectFailure: true }),
+  { error: 'annotation sequence is required' },
+  'native must reject a query empty after public normalization',
+);
+assert.deepEqual(
+  await runWasm('\uFEFF \n\t'),
+  { error: 'annotation sequence is required' },
+  'WASM must reject a query empty after public normalization',
+);
+
 console.log(`native/WASM parity passed: ${digest(native)}`);
 
-async function runNative() {
-  const { stdout } = await execFileAsync(nativeExecutable, [query, referencePath], {
-    cwd: root,
-    encoding: 'utf8',
-    env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
-    maxBuffer: 64 * 1024,
-  });
-  return JSON.parse(stdout);
+async function runNative(sequence, { expectFailure = false } = {}) {
+  try {
+    const { stdout } = await execFileAsync(nativeExecutable, [sequence, referencePath], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+      maxBuffer: 64 * 1024,
+    });
+    assert.equal(expectFailure, false, 'native annotation was expected to fail');
+    return JSON.parse(stdout);
+  } catch (error) {
+    if (!expectFailure) throw error;
+    assert.equal(error.code, 1, 'failed native annotation must exit with status 1');
+    assert.equal(error.stdout, '', 'failed native annotation must not emit a result');
+    return { error: error.stderr.trimEnd() };
+  }
 }
 
-async function runWasm() {
+async function runWasm(sequence) {
   const bytes = await readFile(wasmPath);
   const { instance } = await WebAssembly.instantiate(bytes, {});
   const exports = instance.exports;
@@ -56,7 +86,7 @@ async function runWasm() {
     assert.ok(name in exports, `WASM export ${name} is required`);
   }
 
-  const queryPointer = writeCString(exports, query);
+  const queryPointer = writeCString(exports, sequence);
   const reference = await readFile(referencePath, 'utf8');
   const referencePointer = writeCString(exports, reference);
   const enginePointer = writeCString(exports, 'trust4-port');
