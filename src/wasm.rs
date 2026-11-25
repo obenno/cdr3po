@@ -2,7 +2,10 @@ use std::alloc::{alloc, dealloc, Layout};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
-use crate::json_contract::{annotation_json_for_combined_fasta, AnnotationJsonEngine};
+use crate::{
+    AnnotationEngine, AnnotationRequest, AnnotationRuntime, ProfileSelection, QueryScopeEvidence,
+    ReferenceEncoding, ReferenceInput, RuntimeConfig, RuntimeLimitPolicyId,
+};
 
 #[no_mangle]
 /// Allocates `length` bytes for a foreign caller.
@@ -80,9 +83,22 @@ fn annotate_json_from_raw(
     let query = unsafe { read_c_string(query, "query")? };
     let reference_fasta = unsafe { read_c_string(reference_fasta, "reference FASTA")? };
     let engine = unsafe { read_c_string(engine, "annotation engine")? };
-    let engine = AnnotationJsonEngine::parse(&engine).map_err(|error| error.to_string())?;
-
-    annotation_json_for_combined_fasta(&query, &reference_fasta, engine)
+    let _engine = AnnotationEngine::parse(&engine).map_err(|error| error.to_string())?;
+    let runtime = AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::custom(reference_fasta.as_bytes(), ReferenceEncoding::Fasta),
+        profile: ProfileSelection::Custom,
+        limits: RuntimeLimitPolicyId::LegacyUnbounded,
+    })
+    .map_err(|error| error.to_string())?;
+    runtime
+        .annotate(AnnotationRequest {
+            sequence: &query,
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .map_err(|error| error.to_string())?
+        .result()
+        .to_json()
+        .map_err(|error| error.to_string())
 }
 
 unsafe fn read_c_string(value: *const c_char, name: &str) -> Result<String, String> {
@@ -108,6 +124,6 @@ fn into_raw_c_string(value: String) -> *mut c_char {
 fn error_json(message: &str) -> String {
     format!(
         "{{\n  \"error\": {}\n}}\n",
-        crate::json_contract::json_string(message)
+        serde_json::to_string(message).expect("strings are always serializable")
     )
 }

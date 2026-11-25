@@ -1,5 +1,9 @@
 use std::path::PathBuf;
 use std::process::Command;
+use std::{
+    fs,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use cdr3po::{AnnotationEngine, AnnotationResult};
 use serde_json::Value;
@@ -119,4 +123,66 @@ fn cli_rejects_unknown_engines_without_emitting_a_result() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("expected trust4-port"));
+}
+
+#[test]
+fn cli_split_reference_compatibility_path_matches_combined_runtime_output() {
+    let combined_path = fixture_path("trust4_port_toy.fa");
+    let combined = run_annotator(&[QUERY, combined_path.to_str().expect("UTF-8 fixture path")]);
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after epoch")
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!("cdr3po-cli-split-{suffix}"));
+    fs::create_dir_all(&directory).expect("temporary directory should be created");
+    let v = directory.join("v.fa");
+    let d = directory.join("d.fa");
+    let j = directory.join("j.fa");
+    fs::write(
+        &v,
+        ">IGHV-port*01\nATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT\n",
+    )
+    .expect("V fixture should be written");
+    fs::write(&d, ">IGHD1-port*01\nGGGACGTT\n").expect("D fixture should be written");
+    fs::write(&j, ">IGHJ-port*01\nTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG\n")
+        .expect("J fixture should be written");
+
+    let split = run_annotator(&[
+        QUERY,
+        v.to_str().expect("UTF-8 path"),
+        d.to_str().expect("UTF-8 path"),
+        j.to_str().expect("UTF-8 path"),
+    ]);
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+
+    assert_eq!(split, combined);
+}
+
+#[test]
+fn cli_split_reference_compatibility_path_accepts_legacy_untyped_headers() {
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after epoch")
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!("cdr3po-cli-split-kinds-{suffix}"));
+    fs::create_dir_all(&directory).expect("temporary directory should be created");
+    let v = directory.join("v.fa");
+    let d = directory.join("d.fa");
+    let j = directory.join("j.fa");
+    fs::write(&v, ">legacy-v\nATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT\n")
+        .expect("V fixture should be written");
+    fs::write(&d, ">legacy-d\nGGGACGTT\n").expect("D fixture should be written");
+    fs::write(&j, ">legacy-j\nTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG\n")
+        .expect("J fixture should be written");
+
+    let split = run_annotator(&[
+        QUERY,
+        v.to_str().expect("UTF-8 path"),
+        d.to_str().expect("UTF-8 path"),
+        j.to_str().expect("UTF-8 path"),
+    ]);
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+
+    assert_eq!(split["engine"], "trust4-port");
+    assert_eq!(split["airr"]["sequence"], QUERY);
 }

@@ -23,6 +23,7 @@ exclude = [
     "qualification/corpus/**/*.fa",
     "qualification/corpus/**/manifest.json",
     "tests/wasm_parity.mjs",
+    "tests/runtime_architecture.test.mjs",
     "tests/architecture_contract.test.mjs",
 ]
 

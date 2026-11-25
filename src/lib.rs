@@ -8,14 +8,30 @@ pub use contract::{
     AnnotationResultErrorCode, Annotator, GeneCall, Junction,
 };
 
-pub mod trust4;
+pub mod runtime;
 
-pub mod json_contract;
+pub use runtime::{
+    AnnotationRecord, AnnotationRequest, AnnotationRuntime, Cdr3poError, Cdr3poErrorCode,
+    Cdr3poErrorDetails, Cdr3poOperation, Organism, ProfileId, ProfileSelection, QueryScopeEvidence,
+    ReceptorLocus, ReferenceEncoding, ReferenceInput, RuntimeConfig, RuntimeLimitPolicyId,
+    LEGACY_QUERY_PREPARATION_POLICY_ID,
+};
+
+mod trust4;
 
 pub mod wasm;
 
 #[cfg(not(target_arch = "wasm32"))]
+mod cli;
+
+#[cfg(not(target_arch = "wasm32"))]
 mod compare_trust4;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub fn run_cli_from_env() -> Result<(), String> {
+    cli::run_from_env()
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
@@ -28,7 +44,7 @@ const TRUST4_HIT_LENGTH_REQUIRED: usize = 17;
 const TRUST4_IMGT_V_CDR3_START_CODON: usize = 103;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum GeneSegmentKind {
+pub(crate) enum GeneSegmentKind {
     V,
     D,
     J,
@@ -36,20 +52,20 @@ pub enum GeneSegmentKind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct GermlineSegment {
+pub(crate) struct GermlineSegment {
     pub id: String,
     pub kind: GeneSegmentKind,
     pub sequence: String,
 }
 
 #[derive(Clone, Debug)]
-pub struct GermlineDatabase {
-    pub segments: Vec<GermlineSegment>,
+pub(crate) struct GermlineDatabase {
+    pub(crate) segments: Vec<GermlineSegment>,
     reference_annotations: HashMap<String, GermlineReferenceAnnotation>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct GermlineReferenceAnnotation {
+pub(crate) struct GermlineReferenceAnnotation {
     pub v_cdr1: Option<(usize, usize)>,
     pub v_cdr2: Option<(usize, usize)>,
     pub v_cdr3_start: Option<usize>,
@@ -57,7 +73,7 @@ pub struct GermlineReferenceAnnotation {
 }
 
 #[derive(Clone, Debug)]
-pub struct AnnotationOptions {
+pub(crate) struct AnnotationOptions {
     pub kmer_size: usize,
     pub min_seed_count: usize,
     pub band_width: usize,
@@ -151,11 +167,12 @@ impl Default for AnnotationOptions {
 }
 
 impl GermlineDatabase {
-    pub fn new(segments: Vec<GermlineSegment>) -> Result<Self, String> {
+    #[cfg(test)]
+    pub(crate) fn new(segments: Vec<GermlineSegment>) -> Result<Self, String> {
         Self::new_with_reference_annotations(segments, HashMap::new())
     }
 
-    pub fn new_with_reference_annotations(
+    pub(crate) fn new_with_reference_annotations(
         segments: Vec<GermlineSegment>,
         reference_annotations: HashMap<String, GermlineReferenceAnnotation>,
     ) -> Result<Self, String> {
@@ -409,7 +426,7 @@ fn orientation_score(result: &PrototypeAnnotationResult) -> (usize, i32, i32, i3
     )
 }
 
-pub fn parse_fasta_segments(
+pub(crate) fn parse_fasta_segments(
     input: &str,
     kind: GeneSegmentKind,
 ) -> Result<Vec<GermlineSegment>, String> {
@@ -453,11 +470,12 @@ pub fn parse_fasta_segments(
     Ok(segments)
 }
 
-pub fn parse_combined_fasta_segments(input: &str) -> Result<Vec<GermlineSegment>, String> {
+#[cfg(test)]
+fn parse_combined_fasta_segments(input: &str) -> Result<Vec<GermlineSegment>, String> {
     parse_combined_fasta_segments_with_annotations(input).map(|(segments, _)| segments)
 }
 
-pub fn parse_combined_fasta_segments_with_annotations(
+pub(crate) fn parse_combined_fasta_segments_with_annotations(
     input: &str,
 ) -> Result<
     (
@@ -624,7 +642,7 @@ fn infer_j_cdr3_anchor(normalized_sequence: &str) -> Option<usize> {
         .find(|position| is_junction_end_motif(normalized_sequence, *position))
 }
 
-pub fn infer_gene_segment_kind(id: &str) -> Option<GeneSegmentKind> {
+fn infer_gene_segment_kind(id: &str) -> Option<GeneSegmentKind> {
     let bytes = id.as_bytes();
 
     match *bytes.get(3)? {
@@ -652,7 +670,7 @@ fn infer_constant_region_kind(id: &str) -> bool {
         && !(*gene_marker == b'D' && bytes.get(4).is_some_and(|base| base.is_ascii_digit()))
 }
 
-pub fn normalize_dna(sequence: &str) -> String {
+pub(crate) fn normalize_dna(sequence: &str) -> String {
     sequence
         .chars()
         .map(|base| match base.to_ascii_uppercase() {
