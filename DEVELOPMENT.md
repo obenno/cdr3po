@@ -455,5 +455,24 @@
   repeated A/B/A annotation isolation, typed invalid-reference/profile/query
   failures, split/combined CLI equivalence, and repeated low-level ABI equality
   with the retained runtime result.
-- Validation results are recorded after the final integration-branch merge and
-  full pinned gate below.
+- Committed the migration as `94a2767`, fetched the configured GitHub remote,
+  and merged the latest local `integration/spec-1-cdr3po-1.0` tip
+  `4ccc62f8c91db43ae631077d62b53e3ccaabf1e5`; the ticket branch already
+  contained that tip, so the merge was a no-op with no conflicts.
+- Final `pixi run validate` passed formatting, all-target checks, all 116 Rust
+  tests (90 library/comparator, 12 contract, 7 CLI, and 7 low-level ABI), all 6
+  architecture contract tests, all 15 repository-safe corpus replay tests,
+  optimized native and `wasm32-unknown-unknown` library builds, and exact
+  native/WASM parity at SHA-256
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+  The parity script's deliberate one-field mutant was rejected as expected.
+- Explicit `wasm-tools 1.239.0 validate
+  target/wasm32-unknown-unknown/release/cdr3po.wasm` passed. The WASM build
+  retains 92 documented dead-code warnings because native-only CLI/comparator
+  and historical diagnostic paths are intentionally absent from the target;
+  no parity-sensitive lint rewrite was performed.
+- `git diff --check` passed. `cargo package --locked --allow-dirty --no-verify
+  --list` produced a 44-file inventory and confirmed that `DEVELOPMENT.md`,
+  `PRODUCT.md`, ADR 0005, the runtime architecture test, and the deleted
+  `src/json_contract.rs` bypass are absent from the published crate.
+- AOCI maintenance and alignment are completed after this final stable tree.
