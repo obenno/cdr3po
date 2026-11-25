@@ -1464,3 +1464,113 @@ invalidates the candidate and every dependent validation result.
   accepted the release WASM; `cargo package --allow-dirty --list` remained 52
   files with npm, exact-reference, controlled-package, and candidate assets
   excluded.
+
+## November 26, 2026: Sealed-Candidate Localhost Browser Validation
+
+### Scope
+
+- Added a tracked Vite browser-example template plus a controlled harness that
+  installs the exact retained `@obenno/cdr3po@0.1.0` tarball into a clean project
+  under `/data/tmp/opencode`. It never imports repository `npm/src`, runs a
+  package rebuild, packs, republishes, uploads, or deploys the candidate.
+- Added a localhost-only static server and Playwright/Chrome smoke covering the
+  package root, Direct Annotator, Worker Annotator, default and relocated assets,
+  Human BCR and Mouse BCR profiles, Annotation Provenance, typed failures,
+  FIFO/backpressure, pending/future disposal, cleanup, CSP, MIME, console, and
+  network confinement.
+- Added `docs/browser-example.md`, visible research-only/publication-blocked UI,
+  repository-safe contract tests, controlled validation tasks, and candidate-
+  bound browser inventory contracts. Generated projects, copied WASM/reference
+  bytes, queries, mutants, screenshots, reports, and logs remain controlled and
+  untracked.
+
+### Key Decisions and Behavior Rules
+
+- `qualification/browser/candidate.json` binds the immutable 313,850-byte
+  candidate SHA-256
+  `50c3183c9c23fb08133a9736ddfe55a462253fcede42378a3c3cee2b8339f941`
+  to qualification receipt SHA-256
+  `9d3a9e4e04025069862179fbc289762353a9bf4891148091343037cb08b50f19`,
+  package/version, npm integrity, source identity, research-only status, and the
+  open Publication Gate. The harness rechecks that binding before and after
+  setup, install, asset copy, build, and browser validation phases.
+- `qualification/browser/installed-inventory.json` independently freezes all 31
+  installed candidate paths and SHA-256 values. Installation output is rejected
+  before copying if any file is missing, added, replaced, or drifted; the
+  inventory itself is bound to the candidate SHA-256.
+- Vite `8.3.5` uses `base: "./"` and copies `public/` bytes as-is. The three
+  public package specifiers are externalized and resolved by a generated import
+  map to a package-layout-preserving `vendor/cdr3po/` tree. An explicit
+  `assets/cdr3po/` tree demonstrates `locateAsset` relocation without rewriting
+  sealed package modules, WASM, or exact Reference Packs.
+- Browser build verification compares default and relocated WASM/reference
+  copies to the installed tarball, checks root/direct/worker import-map entries,
+  rejects source-tree package imports, and rejects every HTTP(S) URL in textual
+  output. Exact reference bytes are never fetched from an external source.
+- The static server binds only `127.0.0.1`, uses explicit ESM/WASM/gzip/FASTA MIME
+  types, disables caching, sets same-origin resource policy and `nosniff`, and
+  computes the exact CSP SHA-256 needed by the generated inline import map. The
+  policy retains `wasm-unsafe-eval`, `worker-src 'self'`, and `connect-src
+  'self'` without general `unsafe-eval` or `unsafe-inline`.
+- All recursive cleanup/write destinations must stay below
+  `/data/tmp/opencode`, reject symlink components, and remain lexically and
+  canonically disjoint from the repository, candidate, receipt, contract, query
+  root, installed package, and derived staging workspace. Clean project setup is
+  staged and atomically renamed; successful validation removes generated
+  `node_modules` and copied `public/` bytes while retaining built/evidence output.
+- The page does not print query or reference sequence content. It renders stable
+  `cdr3po.error/1` envelopes for asset loading, Reference Pack integrity,
+  profile-scope mismatch, Worker startup, Worker capacity, and disposed
+  lifecycle failures. Disposal is idempotent and a final cleanup stack retires
+  every created Direct/Worker instance even if a later assertion fails.
+- `pixi run validate` includes only repository-safe browser contract tests.
+  `pixi run browser-example-validate` is the separate controlled exact-artifact
+  phase because the tarball, receipt, controlled queries, and copied exact
+  sidecars intentionally remain outside Git.
+
+### Validation Performed
+
+- TDD public seams passed seven repository-safe tests for candidate/receipt
+  binding and mutation rejection, explicit MIME mapping, exact import-map CSP
+  authorization, exact copied build assets/no external URLs/no source imports,
+  installed-inventory drift, controlled integrity-mutant creation, symlink-safe
+  destructive setup, and workspace/query overlap rejection before npm starts.
+- The complete clean install → Vite build → localhost server → Playwright Python
+  `1.58.0` → Google Chrome `156.0.8078.47` path passed against the exact retained
+  candidate. Direct initialized asynchronously and annotated synchronously;
+  actual ESM module Workers annotated asynchronously with FIFO/backpressure and
+  deterministic pending/future disposal. Direct and Worker records were exactly
+  equal for controlled Human IGH and Mouse IGH queries.
+- Browser evidence recorded successful package-relative and relocated fetches
+  for WASM plus both gzip Reference Packs, `application/wasm` and
+  `application/gzip` MIME, zero failed requests, zero page errors, zero console
+  errors/warnings, and no non-local origin. Both profile records retain
+  `PROFILE_NOT_QUALIFIED`; successful execution does not establish Distribution
+  Qualification, clinical validation, or publication authority.
+- Controlled evidence is retained at
+  `/data/tmp/opencode/cdr3po-ticket10-browser-validation`. The machine summary is
+  `browser-validation-evidence.json`; detailed Playwright evidence is
+  `browser-evidence/playwright/report.json`; the full-page screenshot is
+  `browser-evidence/playwright/browser-example.png`. Candidate SHA-256 was
+  identical before and after all phases.
+
+### Files to Check for Future Changes
+
+- `examples/browser/`
+- `docs/browser-example.md`
+- `qualification/browser/candidate.json`
+- `qualification/browser/installed-inventory.json`
+- `scripts/browser-validation-lib.mjs`
+- `scripts/setup-browser-example.mjs`
+- `scripts/browser-build-contract.mjs`
+- `scripts/serve-browser-example.mjs`
+- `scripts/run-browser-example-validation.mjs`
+- `tests/browser_example.test.mjs`
+- `tests/browser_example_smoke.mjs`
+- `tests/browser_example_playwright.py`
+
+Any candidate byte, qualification receipt, installed inventory, package graph,
+WASM, Reference Pack, profile/query identity, Vite/Playwright behavior, CSP,
+static-host contract, or integration-source change requires rerunning the
+controlled browser phase. A source change that would alter candidate bytes must
+invalidate this evidence rather than rebuild the sealed artifact in this ticket.

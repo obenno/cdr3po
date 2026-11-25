@@ -53,8 +53,12 @@ downloads, and rights-research captures remain excluded. See
 See [Worker Annotator](docs/worker-annotator.md) for FIFO capacity, module-worker
 hosting, terminal failures, exact-profile asset resolution, and cleanup.
 The package may be assembled and tested only under Controlled Internal Staging;
-external upload remains blocked by the Publication Gate. The runnable browser
-example remains later work.
+external upload remains blocked by the Publication Gate. The tracked
+[localhost browser example](docs/browser-example.md) installs the sealed local
+tarball into a clean controlled project, preserves package-relative assets,
+demonstrates relocation, Direct and Worker lifecycles, both exact profiles,
+Annotation Provenance, typed failures, CSP/MIME requirements, and automated
+console/network/accessibility checks without creating a hosted preview.
 
 The current source-alignment baseline is TRUST4 `v1.1.10` at commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`. See `TRUST4_PORT.md` for the exact `v1.1.9` to `v1.1.10` delta classification, ported behavior, evidence boundary, and unsupported behavior. Source reconciliation does not by itself claim formal oracle parity or qualification.
 
@@ -74,6 +78,9 @@ pixi run package-types
 pixi run package-test
 pixi run package-inventory
 pixi run worker-browser-smoke
+pixi run browser-example-test
+# Controlled exact-candidate browser check (requires retained local evidence):
+pixi run browser-example-validate
 pixi run reference-pack-test
 pixi run architecture-contract-test
 pixi run runtime-architecture-test

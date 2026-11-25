@@ -49,6 +49,8 @@
     "smoke:packed-consumer": "node scripts/smoke-packed-consumer.mjs",
     "test:package": "node --test tests/direct_package.test.mjs tests/worker_package.test.mjs",
     "test:package-types": "node scripts/check-package-types.mjs",
+    "test:browser-example": "node --test tests/browser_example.test.mjs",
+    "validate:browser-example": "node scripts/run-browser-example-validation.mjs",
     "prepack": "npm run test:package-types && node scripts/check-package-inventory.mjs --contract qualification/reference-packs/packed-inventory.json"
   }
 }
