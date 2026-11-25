@@ -78,6 +78,38 @@ fn top_level_manifest_requires_schema_version_packs_and_unique_pack_ids() {
     }
 }
 
+#[test]
+fn top_level_manifest_enforces_the_runtime_input_ceiling_before_json_parsing() {
+    let limit = cdr3po::runtime_limits_v1().reference_manifest_bytes;
+    let oversized = vec![0xff; limit + 1];
+    let error = cdr3po::ReferencePackManifest::from_bytes(&oversized)
+        .expect_err("manifest over the runtime ceiling must fail before UTF-8 or JSON parsing");
+    assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+    assert_eq!(error.operation(), Cdr3poOperation::ReferenceLoad);
+    let value: serde_json::Value =
+        serde_json::from_str(&error.to_json().expect("typed error should serialize"))
+            .expect("typed error JSON should parse");
+    assert_eq!(value["schema"], "cdr3po.error/1");
+    assert_eq!(value["details"]["policy"], "runtime-limits/1");
+    assert_eq!(value["details"]["resource"], "reference_manifest_bytes");
+    assert_eq!(value["details"]["actual"], limit + 1);
+    assert_eq!(value["details"]["limit"], limit);
+
+    let oversized_entry = " ".repeat(limit + 1);
+    let error = ReferencePackManifestEntry::from_json(&oversized_entry)
+        .expect_err("manifest entry over the runtime ceiling must fail before JSON parsing");
+    assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+
+    let error = cdr3po::ReferencePackManifest::from_bytes(&[0xff])
+        .expect_err("manifest UTF-8 validation must use the typed contract");
+    assert_eq!(error.code(), Cdr3poErrorCode::ReferenceManifestInvalid);
+    assert_eq!(error.operation(), Cdr3poOperation::ReferenceLoad);
+    let value: serde_json::Value =
+        serde_json::from_str(&error.to_json().expect("typed error should serialize"))
+            .expect("typed error JSON should parse");
+    assert_eq!(value["details"]["field"], "utf8");
+}
+
 fn gzip(bytes: &[u8]) -> Vec<u8> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
     encoder.write_all(bytes).expect("payload should compress");
@@ -487,6 +519,7 @@ fn strict_custom_loader_rejects_fasta_syntax_alphabet_and_policy_violations() {
 
 #[test]
 fn runtime_limits_fail_before_unbounded_reference_or_query_work() {
+    assert_eq!(cdr3po::runtime_limits_v1().reference_manifest_bytes, 65_536);
     let oversized_compressed =
         vec![0u8; cdr3po::runtime_limits_v1().compressed_reference_bytes + 1];
     let manifest = fixture_manifest();

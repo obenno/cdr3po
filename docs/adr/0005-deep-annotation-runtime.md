@@ -314,6 +314,7 @@ independent `RuntimeLimitPolicy` defines at least:
 |---|---|
 | compressed reference bytes | before decoder allocation |
 | decompressed reference bytes | while streaming decode |
+| reference manifest bytes | before UTF-8 decoding or JSON parsing |
 | reference record count | during strict FASTA scan |
 | header bytes per record | before header allocation/copy |
 | sequence bytes per reference record | during strict FASTA scan |
@@ -328,6 +329,15 @@ ceiling is accepted; a value over it returns `RESOURCE_LIMIT_EXCEEDED` with the
 limit ID, resource, actual value, and ceiling. Native and WASM use identical
 logical values and error details. A caller may select a stricter policy but may
 not raise a built-in profile's ceilings or compiled hard maximum.
+
+Filesystem adapters enforce these logical ceilings with bounded reads rather
+than metadata-only checks. They read at most ceiling plus one sentinel byte;
+split reference files consume one shared aggregate raw-reference budget. This
+must remain correct for regular files, sparse files, pipes, and other sources
+whose metadata is misleading or unavailable. The canonical manifest is bounded
+at 65,536 bytes before UTF-8 decoding and JSON parsing. The shared Rust manifest
+parser enforces the same ceiling so non-filesystem callers cannot bypass adapter
+checks; filesystem and UTF-8 failures map into the typed reference error model.
 
 The worker pending-work limit is not part of this policy. It is a transport
 capacity rule and remains 64 by default.

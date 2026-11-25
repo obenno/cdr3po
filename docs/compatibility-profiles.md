@@ -102,7 +102,13 @@ contains no clock, path, host, request, or publication-rights state.
 Caller-provided custom references use the same strict FASTA and bounded loading
 path under `runtime-limits/1`, receive an exact raw SHA-256 identity, and are
 always unqualified. The legacy split-FASTA CLI compatibility path remains a
-migration adapter and cannot bind a profile.
+migration adapter and cannot bind a profile. The native CLI reads all untrusted
+files through a limit-plus-one sentinel before parsing or runtime construction:
+combined custom FASTA is capped at the decompressed-reference ceiling, split
+V/D/J FASTAs share that same aggregate ceiling across incremental reads, and
+verified gzip and manifest inputs use their own ceilings. File-size metadata is
+not trusted for enforcement, so FIFOs and sparse or misleading-size files remain
+bounded.
 
 The repository synthetic verified-pack descriptor is available only behind the
 nondefault `repository-test-profile` Cargo feature used by integration tests. It
@@ -149,6 +155,7 @@ The same logical limits apply on native and WASM builds:
 |---|---:|
 | compressed reference bytes | 65,536 |
 | decompressed reference bytes | 524,288 |
+| reference manifest bytes | 65,536 |
 | FASTA records | 2,048 |
 | header bytes per record | 256 |
 | sequence bytes per record | 4,096 |
@@ -159,6 +166,12 @@ The same logical limits apply on native and WASM builds:
 
 Values at the ceiling are accepted; values above it return
 `RESOURCE_LIMIT_EXCEEDED` with the policy, resource, actual value, and ceiling.
+CLI manifest input uses resource `reference_manifest_bytes`; split FASTA input
+reports aggregate `decompressed_reference_bytes`. The manifest ceiling bounds
+the canonical two-pack JSON document before UTF-8 decoding or JSON parsing in
+both the CLI and shared Rust parser and leaves substantial headroom over the
+approved manifest shape. Manifest transport and UTF-8 failures retain the typed
+`cdr3po.error/1` reference-loading contract.
 The limits admit the approved exact packs (39,860 compressed bytes maximum,
 369,194 raw bytes maximum, 1,146 records, 2,751 bases in the longest record,
 and 348,279 total sequence symbols) and the frozen qualification queries

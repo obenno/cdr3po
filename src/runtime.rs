@@ -189,6 +189,12 @@ pub struct ReferencePackManifestEntry {
 
 impl ReferencePackManifestEntry {
     pub fn from_json(json: &str) -> Result<Self, Cdr3poError> {
+        enforce_limit(
+            "reference_manifest_bytes",
+            json.len(),
+            RUNTIME_LIMITS_V1.reference_manifest_bytes,
+            Cdr3poOperation::ReferenceLoad,
+        )?;
         serde_json::from_str(json).map_err(|_| {
             Cdr3poError::new(
                 Cdr3poErrorCode::ReferenceManifestInvalid,
@@ -211,7 +217,24 @@ pub struct ReferencePackManifest {
 }
 
 impl ReferencePackManifest {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Cdr3poError> {
+        enforce_limit(
+            "reference_manifest_bytes",
+            bytes.len(),
+            RUNTIME_LIMITS_V1.reference_manifest_bytes,
+            Cdr3poOperation::ReferenceLoad,
+        )?;
+        let json = std::str::from_utf8(bytes).map_err(|_| {
+            Cdr3poError::reference_manifest_invalid("utf8", "reference manifest is not valid UTF-8")
+        })?;
+        Self::from_bounded_json(json)
+    }
+
     pub fn from_json(json: &str) -> Result<Self, Cdr3poError> {
+        Self::from_bytes(json.as_bytes())
+    }
+
+    fn from_bounded_json(json: &str) -> Result<Self, Cdr3poError> {
         let manifest: Self = serde_json::from_str(json).map_err(|_| {
             Cdr3poError::new(
                 Cdr3poErrorCode::ReferenceManifestInvalid,
@@ -326,6 +349,7 @@ impl RuntimeLimitPolicyId {
 pub struct RuntimeLimitPolicy {
     pub compressed_reference_bytes: usize,
     pub decompressed_reference_bytes: usize,
+    pub reference_manifest_bytes: usize,
     pub reference_records: usize,
     pub header_bytes: usize,
     pub reference_record_bases: usize,
@@ -342,6 +366,7 @@ pub const fn runtime_limits_v1() -> &'static RuntimeLimitPolicy {
 const RUNTIME_LIMITS_V1: RuntimeLimitPolicy = RuntimeLimitPolicy {
     compressed_reference_bytes: 64 * 1024,
     decompressed_reference_bytes: 512 * 1024,
+    reference_manifest_bytes: 64 * 1024,
     reference_records: 2_048,
     header_bytes: 256,
     reference_record_bases: 4_096,
@@ -354,6 +379,7 @@ const RUNTIME_LIMITS_V1: RuntimeLimitPolicy = RuntimeLimitPolicy {
 const INTERNAL_LEGACY_LIMITS: RuntimeLimitPolicy = RuntimeLimitPolicy {
     compressed_reference_bytes: usize::MAX,
     decompressed_reference_bytes: usize::MAX,
+    reference_manifest_bytes: usize::MAX,
     reference_records: usize::MAX,
     header_bytes: usize::MAX,
     reference_record_bases: usize::MAX,
@@ -878,6 +904,21 @@ impl Cdr3poError {
 
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self).map(|json| format!("{json}\n"))
+    }
+
+    pub(crate) fn resource_limit(resource: &str, actual: u64, limit: u64) -> Self {
+        limit_error(resource, actual, limit, Cdr3poOperation::ReferenceLoad)
+    }
+
+    pub(crate) fn reference_manifest_invalid(field: &str, message: &str) -> Self {
+        Self::new(
+            Cdr3poErrorCode::ReferenceManifestInvalid,
+            Cdr3poOperation::ReferenceLoad,
+            message,
+            Cdr3poErrorDetails::Manifest {
+                field: field.to_string(),
+            },
+        )
     }
 }
 

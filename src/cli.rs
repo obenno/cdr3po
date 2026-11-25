@@ -1,13 +1,43 @@
 //! Internal implementation of the native `cdr3po` process adapter.
 
 use std::env;
-use std::fs;
+use std::fs::File;
+use std::io::Read;
 
 use crate::{
-    AnnotationEngine, AnnotationRequest, AnnotationRuntime, Cdr3poError, Organism, ProfileId,
-    ProfileSelection, QueryScopeEvidence, ReceptorLocus, ReferenceEncoding, ReferenceInput,
-    ReferencePackManifest, RuntimeConfig, RuntimeLimitPolicyId,
+    runtime_limits_v1, AnnotationEngine, AnnotationRequest, AnnotationRuntime, Cdr3poError,
+    Organism, ProfileId, ProfileSelection, QueryScopeEvidence, ReceptorLocus, ReferenceEncoding,
+    ReferenceInput, ReferencePackManifest, RuntimeConfig, RuntimeLimitPolicyId,
 };
+
+#[derive(Debug)]
+enum BoundedReadError {
+    Io(String),
+    InvalidLimit,
+    Limit(Cdr3poError),
+}
+
+impl BoundedReadError {
+    fn render(self) -> String {
+        match self {
+            Self::Io(message) => message,
+            Self::InvalidLimit => "runtime file-read limit is invalid".to_string(),
+            Self::Limit(error) => render_typed_error(error),
+        }
+    }
+
+    fn render_manifest(self) -> String {
+        match self {
+            Self::Limit(error) => render_typed_error(error),
+            Self::Io(_) | Self::InvalidLimit => {
+                render_typed_error(Cdr3poError::reference_manifest_invalid(
+                    "io",
+                    "reference manifest could not be read",
+                ))
+            }
+        }
+    }
+}
 
 #[derive(Debug)]
 enum ReferenceArgs {
@@ -36,8 +66,14 @@ pub(crate) fn run_from_env() -> Result<(), String> {
     let args = parse_args()?;
     let (runtime, scope) = match &args.references {
         ReferenceArgs::Combined(path) => {
-            let reference = fs::read(path)
-                .map_err(|error| format!("failed to read combined V/D/J/C FASTA: {error}"))?;
+            let reference = read_file_bounded(
+                path,
+                runtime_limits_v1().decompressed_reference_bytes,
+                0,
+                "decompressed_reference_bytes",
+                "combined V/D/J/C FASTA",
+            )
+            .map_err(BoundedReadError::render)?;
             (
                 AnnotationRuntime::load(RuntimeConfig {
                     reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
@@ -52,9 +88,14 @@ pub(crate) fn run_from_env() -> Result<(), String> {
             d_path,
             j_path,
         } => {
-            let v = fs::read(v_path).map_err(|error| format!("failed to read V FASTA: {error}"))?;
-            let d = fs::read(d_path).map_err(|error| format!("failed to read D FASTA: {error}"))?;
-            let j = fs::read(j_path).map_err(|error| format!("failed to read J FASTA: {error}"))?;
+            let limit = runtime_limits_v1().decompressed_reference_bytes;
+            let mut total = 0usize;
+            let v = read_split_fasta_bounded(v_path, limit, &mut total, "V FASTA")
+                .map_err(BoundedReadError::render)?;
+            let d = read_split_fasta_bounded(d_path, limit, &mut total, "D FASTA")
+                .map_err(BoundedReadError::render)?;
+            let j = read_split_fasta_bounded(j_path, limit, &mut total, "J FASTA")
+                .map_err(BoundedReadError::render)?;
             (
                 AnnotationRuntime::load_legacy_split_fastas(&v, &d, &j),
                 QueryScopeEvidence::Unspecified,
@@ -66,11 +107,23 @@ pub(crate) fn run_from_env() -> Result<(), String> {
             manifest_path,
             scope,
         } => {
-            let compressed = fs::read(pack_path)
-                .map_err(|error| format!("failed to read compressed reference pack: {error}"))?;
-            let manifest_json = fs::read_to_string(manifest_path)
-                .map_err(|error| format!("failed to read reference manifest: {error}"))?;
-            let manifest = ReferencePackManifest::from_json(&manifest_json)
+            let compressed = read_file_bounded(
+                pack_path,
+                runtime_limits_v1().compressed_reference_bytes,
+                0,
+                "compressed_reference_bytes",
+                "compressed reference pack",
+            )
+            .map_err(BoundedReadError::render)?;
+            let manifest_bytes = read_file_bounded(
+                manifest_path,
+                runtime_limits_v1().reference_manifest_bytes,
+                0,
+                "reference_manifest_bytes",
+                "reference manifest",
+            )
+            .map_err(BoundedReadError::render_manifest)?;
+            let manifest = ReferencePackManifest::from_bytes(&manifest_bytes)
                 .map_err(|error| error.to_json().unwrap_or_else(|_| error.to_string()))?;
             let entry = manifest
                 .entry_for_profile(*profile)
@@ -108,6 +161,71 @@ pub(crate) fn run_from_env() -> Result<(), String> {
     }
 
     Ok(())
+}
+
+fn read_file_bounded(
+    path: &str,
+    limit: usize,
+    consumed: usize,
+    resource: &str,
+    label: &str,
+) -> Result<Vec<u8>, BoundedReadError> {
+    let remaining = limit.checked_sub(consumed).ok_or_else(|| {
+        BoundedReadError::Limit(Cdr3poError::resource_limit(
+            resource,
+            consumed as u64,
+            limit as u64,
+        ))
+    })?;
+    let mut file = File::open(path)
+        .map_err(|error| BoundedReadError::Io(format!("failed to read {label}: {error}")))?;
+    let sentinel_limit = remaining
+        .checked_add(1)
+        .ok_or(BoundedReadError::InvalidLimit)?;
+    let mut bytes = Vec::with_capacity(remaining.min(8 * 1024));
+    file.by_ref()
+        .take(sentinel_limit as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| BoundedReadError::Io(format!("failed to read {label}: {error}")))?;
+    if bytes.len() > remaining {
+        let actual = consumed
+            .checked_add(bytes.len())
+            .map(|value| value as u64)
+            .unwrap_or(u64::MAX);
+        return Err(BoundedReadError::Limit(Cdr3poError::resource_limit(
+            resource,
+            actual,
+            limit as u64,
+        )));
+    }
+    Ok(bytes)
+}
+
+fn read_split_fasta_bounded(
+    path: &str,
+    total_limit: usize,
+    total_read: &mut usize,
+    label: &str,
+) -> Result<Vec<u8>, BoundedReadError> {
+    let bytes = read_file_bounded(
+        path,
+        total_limit,
+        *total_read,
+        "decompressed_reference_bytes",
+        label,
+    )?;
+    *total_read = total_read.checked_add(bytes.len()).ok_or_else(|| {
+        BoundedReadError::Limit(Cdr3poError::resource_limit(
+            "decompressed_reference_bytes",
+            u64::MAX,
+            total_limit as u64,
+        ))
+    })?;
+    Ok(bytes)
+}
+
+fn render_typed_error(error: Cdr3poError) -> String {
+    error.to_json().unwrap_or_else(|_| error.to_string())
 }
 
 fn render_error(error: Cdr3poError, typed: bool) -> String {

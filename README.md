@@ -69,6 +69,13 @@ record. Verified profile mode uses `--profile`, `--reference-pack`, and
 [Compatibility Profiles and Reference Packs](docs/compatibility-profiles.md) and
 `TRUST4_PORT.md` for contracts and status.
 
+The CLI bounds file reads before parsing or context construction. Combined and
+split FASTA inputs share the 524,288-byte raw-reference policy (the split total
+is aggregate), verified gzip input is capped at 65,536 bytes, and canonical
+manifest input is capped at 65,536 bytes. Enforcement reads at most one sentinel
+byte above each ceiling and does not rely on file-size metadata. The shared Rust
+manifest parser also enforces the ceiling before UTF-8/JSON processing.
+
 ## Qualification Corpus Replay
 
 Deterministic replay tooling and the safe source/output identity contracts for
