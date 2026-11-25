@@ -10,8 +10,7 @@ use crate::trust4::port::{
 };
 use crate::trust4::seq_set::{get_gene_type, GeneType, Overlap, SeqWrapper};
 use crate::{
-    AnnotationRequest, AnnotationRuntime, JunctionAnnotation, ProfileSelection, QueryScopeEvidence,
-    ReferenceEncoding, ReferenceInput, RuntimeConfig, RuntimeLimitPolicyId, SegmentAssignment,
+    AnnotationRequest, AnnotationRuntime, JunctionAnnotation, QueryScopeEvidence, SegmentAssignment,
 };
 
 #[derive(Debug)]
@@ -443,12 +442,8 @@ fn engine_name(engine: Engine) -> &'static str {
 }
 
 fn load_runtime(reference_text: &str) -> Result<AnnotationRuntime, String> {
-    AnnotationRuntime::load(RuntimeConfig {
-        reference: ReferenceInput::custom(reference_text.as_bytes(), ReferenceEncoding::Fasta),
-        profile: ProfileSelection::Custom,
-        limits: RuntimeLimitPolicyId::LegacyUnbounded,
-    })
-    .map_err(|error| error.to_string())
+    AnnotationRuntime::load_legacy_custom_reference(reference_text.as_bytes())
+        .map_err(|error| error.to_string())
 }
 
 fn run_singleton_comparison(

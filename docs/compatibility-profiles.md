@@ -1,0 +1,190 @@
+# Compatibility Profiles and Reference Packs
+
+cdr3po is for research use only and is not validated for clinical diagnosis or
+treatment.
+
+## Built-in profile descriptors
+
+The Rust library exposes immutable `CompatibilityProfileDescriptor` values for:
+
+- `human-bcr`: Homo sapiens IGH, IGK, and IGL with `human-bcr@1`;
+- `mouse-bcr`: Mus musculus IGH, IGK, and IGL with `mouse-bcr@1`.
+
+Each descriptor binds the exact raw Reference Pack SHA-256, deterministic gzip
+transport identity, TRUST4 `v1.1.10` commit, `qualification-natural-v1` corpus
+identities, isolated oracle invocation, ordered 20-field comparator contract,
+query-preparation policy, and `runtime-limits/1`. Both production descriptors
+remain `pending`; successful loading or annotation does not make them qualified.
+Following the ticket #5 reconciliation, implementation provenance and the
+profile comparator baseline both identify TRUST4 `v1.1.10` commit
+`4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`. Matching identities remove the
+temporary baseline mismatch but do not themselves qualify either profile.
+
+The exact historical sidecars are deliberately absent from Git. They remain
+subject to the open Publication Gate in `docs/reference-publication-gate.md`.
+
+## Loading a verified pack in Rust
+
+A verified pack is supplied as compressed bytes plus the matching entry from a
+canonical `cdr3po.reference-manifest/1` document:
+
+```rust,no_run
+use cdr3po::{
+    AnnotationRequest, AnnotationRuntime, Organism, ProfileId, ProfileSelection,
+    QueryScopeEvidence, ReceptorLocus, ReferenceInput, ReferencePackManifest,
+    RuntimeConfig, RuntimeLimitPolicyId,
+};
+
+# fn example(pack_gzip: &[u8], manifest_json: &str, query: &str) -> Result<(), Box<dyn std::error::Error>> {
+let manifest = ReferencePackManifest::from_json(manifest_json)?;
+let entry = manifest.entry_for_profile(ProfileId::HumanBcr)?;
+let runtime = AnnotationRuntime::load(RuntimeConfig {
+    reference: ReferenceInput::verified_pack(pack_gzip, entry),
+    profile: ProfileSelection::BuiltIn(ProfileId::HumanBcr),
+    limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+})?;
+let record = runtime.annotate(AnnotationRequest {
+    sequence: query,
+    scope: QueryScopeEvidence::Known {
+        organism: Organism::Human,
+        locus: ReceptorLocus::Igh,
+    },
+})?;
+assert_eq!(record.schema(), "cdr3po.annotation/2");
+# Ok(())
+# }
+```
+
+Rust validates the manifest projection against private immutable definitions,
+then checks deterministic gzip metadata, compressed length/digest, single-member
+decompression, decompressed ceiling, raw length/digest, exact FASTA syntax and
+policy, record count, profile binding, and retained-context budget before the
+annotation context is created.
+Publication-decision, rights-evidence, component-rights, license-entry, and
+research-only values are parsed as canonical manifest fields but do not control
+biological loading or enter provenance. Package/release tooling owns those
+publication checks.
+
+## Scope evidence
+
+`QueryScopeEvidence` is caller-supplied provenance, not a best-hit inference.
+A known organism or receptor locus outside the selected profile fails with
+`PROFILE_SCOPE_MISMATCH`. Unspecified evidence may be annotated, but provenance
+is unqualified with `SCOPE_UNVERIFIED`. TCR loci, other organisms, reverse-
+orientation qualification, and unsupported/ambiguous scope never inherit a BCR
+Compatibility Profile claim.
+
+## Annotation records and custom references
+
+`cdr3po.annotation/2` is an explicit envelope around the unchanged checked
+`cdr3po.annotation/1` result semantics:
+
+```json
+{
+  "schema": "cdr3po.annotation/2",
+  "result": { "engine": "trust4-port" },
+  "provenance": {
+    "schema": "cdr3po.annotation-provenance/1",
+    "qualification": {
+      "status": "unqualified",
+      "evidenceId": null,
+      "reason": "CUSTOM_REFERENCE"
+    }
+  }
+}
+```
+
+The full result still has exact supported fields, typed `null` absence, and
+1-based inclusive call/junction coordinates. Provenance is deterministic and
+contains no clock, path, host, request, or publication-rights state.
+
+Caller-provided custom references use the same strict FASTA and bounded loading
+path under `runtime-limits/1`, receive an exact raw SHA-256 identity, and are
+always unqualified. The legacy split-FASTA CLI compatibility path remains a
+migration adapter and cannot bind a profile.
+
+The repository synthetic verified-pack descriptor is available only behind the
+nondefault `repository-test-profile` Cargo feature used by integration tests. It
+is absent from default builds, normal CLI profile parsing, and
+`compatibility_profiles()`.
+
+## Native CLI
+
+Legacy output remains available:
+
+```bash
+cdr3po 'ATGC...' reference.fa
+```
+
+Use `--record` to emit the `cdr3po.annotation/2` envelope for a strict custom
+reference:
+
+```bash
+cdr3po --record 'ATGC...' reference.fa
+```
+
+A verified production pack is selected explicitly:
+
+```bash
+cdr3po \
+  --profile human-bcr \
+  --reference-pack human-bcr@1.fa.gz \
+  --manifest manifest.json \
+  --organism human \
+  --locus IGH \
+  'ATGC...'
+```
+
+Verified-profile mode always emits `cdr3po.annotation/2`; typed failures are
+rendered as `cdr3po.error/1` JSON on stderr. `--organism` and `--locus` must be
+provided together. Omitting both records unspecified scope and cannot produce a
+Compatibility-qualified result.
+
+## `runtime-limits/1`
+
+The same logical limits apply on native and WASM builds:
+
+| Resource | Ceiling |
+|---|---:|
+| compressed reference bytes | 65,536 |
+| decompressed reference bytes | 524,288 |
+| FASTA records | 2,048 |
+| header bytes per record | 256 |
+| sequence bytes per record | 4,096 |
+| total reference bases | 380,000 |
+| prepared query bytes | 1,024 |
+| public batch size | 1 |
+| conservative retained-context estimate | 67,108,864 bytes |
+
+Values at the ceiling are accepted; values above it return
+`RESOURCE_LIMIT_EXCEEDED` with the policy, resource, actual value, and ceiling.
+The limits admit the approved exact packs (39,860 compressed bytes maximum,
+369,194 raw bytes maximum, 1,146 records, 2,751 bases in the longest record,
+and 348,279 total sequence symbols) and the frozen qualification queries
+(observed maximum 845 prepared bases in the approved replay). The retained
+budget uses checked arithmetic over a conservative 168 bytes per reference
+symbol plus 1,024 bytes per source record; it is a pre-build guard, not a
+measured peak-memory promise.
+
+## Exact FASTA policies
+
+All strict policies require UTF-8/ASCII-compatible bytes, LF-only line endings,
+a final LF, no BOM/control/blank/comment lines, one nonempty identifier per
+header, nonempty records, complete TRUST4 V/D/J/C name classification, and no
+loader normalization, reordering, filtering, rewriting, or deduplication.
+
+Controlled inspection of the immutable inputs establishes these pack-specific
+facts:
+
+- Human: alphabet `A C G T N .`; duplicate identifiers and duplicate sequence
+  content are preserved exactly because they occur in the approved bytes.
+- Mouse: alphabet `A C G T N . y`; exact duplicate sequence content is preserved;
+  identifiers are unique. The three lowercase `y` symbols are accepted as exact
+  historical bytes and are later handled only by pinned TRUST4 preprocessing.
+  The exact `IGLL1*01` record is explicitly counted as the one source-aligned
+  unsupported pseudogene record; any other silently ignored record fails
+  context construction.
+- Strict custom references: alphabet `A C G T N .`; identifiers must be unique.
+
+These are byte-acceptance contracts, not claims that every accepted symbol is a
+qualified query symbol. The query IUPAC decision remains ticket #19.

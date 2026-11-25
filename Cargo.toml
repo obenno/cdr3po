@@ -32,6 +32,10 @@ name = "cdr3po"
 path = "src/lib.rs"
 crate-type = ["rlib", "cdylib"]
 
+[features]
+default = []
+repository-test-profile = []
+
 [[bin]]
 name = "cdr3po"
 path = "src/main.rs"
@@ -40,9 +44,21 @@ path = "src/main.rs"
 name = "compare-trust4"
 path = "src/bin/compare-trust4.rs"
 
+[[test]]
+name = "annotation_contract"
+path = "tests/annotation_contract.rs"
+required-features = ["repository-test-profile"]
+
+[[test]]
+name = "annotator_cli"
+path = "tests/annotator_cli.rs"
+required-features = ["repository-test-profile"]
+
 [dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 
 [dev-dependencies]
 serde_json = "1"

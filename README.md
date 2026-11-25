@@ -5,28 +5,34 @@ cdr3po is a product-neutral Rust reimplementation of the TRUST4 standalone V(D)J
 ## Current Interfaces
 
 - A deep typed Rust `AnnotationRuntime` with one atomic `load()` operation and
-  one retained singleton `annotate()` operation. The first tracer accepts the
-  legacy custom FASTA path and returns the existing checked result projection.
+  one retained singleton `annotate()` operation. It accepts bounded strict
+  custom references or verified compressed Reference Packs plus canonical
+  manifest metadata.
 - The pre-runtime `Annotator::from_combined_fasta()` / `annotate()` interface
   remains as a temporary compatibility adapter over `AnnotationRuntime`.
-- A checked `AnnotationResult` JSON contract with 1-based inclusive coordinates.
+- A checked `AnnotationResult` (`cdr3po.annotation/1`) contract with 1-based
+  inclusive coordinates, preserved inside deterministic
+  `cdr3po.annotation/2` records with Annotation Provenance.
 - The `cdr3po` native CLI.
 - A neutral low-level WASM C ABI using `cdr3po_alloc`, `cdr3po_dealloc`, `cdr3po_annotate_json`, and `cdr3po_free_string`.
 - The `compare-trust4` diagnostic and strict singleton comparison CLI.
 
-`AnnotationRuntime` owns query preparation, legacy custom-reference parsing,
-retained TRUST4 context construction, singleton annotation, result assembly,
-and result checking. The CLI, comparator, JSON serialization path, and low-level
-WASM adapter now delegate through that module rather than constructing their own
-annotation contexts. The TRUST4 implementation, permissive parser/database
-types, and raw result-conversion helpers are private implementation details.
+`AnnotationRuntime` owns query preparation, gzip decompression, compressed/raw
+integrity checks, strict FASTA validation, target-independent limits, profile
+binding, retained TRUST4 context construction, singleton annotation, result
+assembly, provenance, and result checking. The CLI, comparator, JSON
+serialization path, and low-level WASM adapter delegate through that module
+rather than constructing their own annotation contexts. The TRUST4
+implementation, permissive legacy parser/database types, and raw result-
+conversion helpers are private implementation details.
 
-The exported configuration types reserve the approved seams for verified
-Reference Packs, Compatibility Profiles, target-independent Runtime Limit
-Policies, query scope evidence, and typed errors. This migration does **not**
-implement the exact built-in packs, choose numeric limits, tighten FASTA rules,
-change inherited IUPAC behavior, add `cdr3po.annotation/2` provenance, or claim
-qualification; those remain dedicated follow-up work.
+The exported immutable Human BCR and Mouse BCR descriptors bind exact pack
+identities, TRUST4 baseline, corpus/invocation evidence, and the ordered 20-field
+contract. Both remain pending and cannot self-qualify. Known out-of-profile
+scope returns `PROFILE_SCOPE_MISMATCH`; unspecified scope and custom references
+remain explicitly unqualified. Exact historical sidecars remain outside Git and
+external distribution. See [Compatibility Profiles and Reference Packs](docs/compatibility-profiles.md)
+for the Rust/CLI contract, numeric limits, byte policies, and examples.
 
 The high-level ESM package for npm and Bun is not implemented yet. The low-level WASM ABI exists to support that adapter; browser applications should not integrate directly with its allocator functions as their long-term interface.
 
@@ -47,13 +53,18 @@ pixi run runtime-architecture-test
 pixi run corpus-replay-test
 ```
 
-Run the native CLI with a query and combined V/D/J/C FASTA:
+Run the native CLI with a query and strict combined V/D/J/C FASTA:
 
 ```bash
 pixi run annotate "ATGC..." reference.fa
 ```
 
-The command emits the checked `AnnotationResult` JSON contract. See `TRUST4_PORT.md` for port and compatibility status.
+The command preserves the checked legacy `AnnotationResult` JSON contract. Add
+`--record` for an explicitly unqualified `cdr3po.annotation/2` custom-reference
+record. Verified profile mode uses `--profile`, `--reference-pack`, and
+`--manifest` and always emits the annotation/2 envelope. See
+[Compatibility Profiles and Reference Packs](docs/compatibility-profiles.md) and
+`TRUST4_PORT.md` for contracts and status.
 
 ## Qualification Corpus Replay
 

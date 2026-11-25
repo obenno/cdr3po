@@ -476,3 +476,78 @@
   `PRODUCT.md`, ADR 0005, the runtime architecture test, and the deleted
   `src/json_contract.rs` bypass are absent from the published crate.
 - AOCI maintenance and alignment are completed after this final stable tree.
+
+## November 25, 2026: Verified Compatibility Profiles Through Rust and CLI
+
+### Scope
+
+- Implemented the approved compressed Reference Pack plus canonical manifest
+  interface behind `AnnotationRuntime`, with immutable Human BCR and Mouse BCR
+  descriptors and a repository-owned synthetic verified-pack fixture for normal
+  tests.
+- Added deterministic Annotation Provenance and the explicit
+  `cdr3po.annotation/2` envelope while preserving the exact checked
+  `cdr3po.annotation/1` result projection for compatibility callers and default
+  CLI output.
+- Added native CLI verified-profile loading, caller-supplied Query Scope
+  Evidence, typed `cdr3po.error/1` rendering, and `--record` for strict custom-
+  reference provenance.
+
+### Key Decisions
+
+- Reference Pack Identity is the exact raw decompressed SHA-256. Deterministic
+  gzip identity is a separate transport check. Verified loading validates the
+  manifest against Rust-owned immutable definitions before decoding, then
+  checks deterministic gzip metadata, exact compressed and raw length/digest,
+  one-member/no-trailing-data decompression, strict FASTA bytes, record count,
+  profile binding, and retained-context budget before context construction.
+- `runtime-limits/1` uses target-independent ceilings: 65,536 compressed bytes,
+  524,288 decompressed bytes, 2,048 records, 256 header bytes, 4,096 bases per
+  record, 380,000 total reference symbols, 1,024 prepared query bytes, public
+  batch size one, and a 67,108,864-byte conservative retained-context estimate.
+  Checked arithmetic precedes allocation-sensitive totals and integer-bound
+  conversion.
+- Controlled exact-pack inspection established LF-only final-newline input,
+  Human alphabet `ACGTN.`, Mouse alphabet `ACGTN.y`, Human duplicate identifiers
+  and sequence content preserved as source bytes, and Mouse duplicate identifiers
+  are unique. Strict custom references use `ACGTN.` and unique identifiers.
+  Validation occurs before inherited preprocessing; the
+  lower-case mouse `y` bytes and source-aligned IGLL pseudogene class are not
+  hidden by loader normalization.
+- Query scope is established only from caller-provided organism/locus evidence.
+  Known organism or locus mismatch returns `PROFILE_SCOPE_MISMATCH`; unspecified
+  scope returns an unqualified record with `SCOPE_UNVERIFIED`. Best hits never
+  establish organism scope.
+- Production profile descriptors remain pending. Provenance records both the
+  TRUST4 `v1.1.10` comparator baseline and the implementation's actual
+  source-alignment baseline after exact integration tip
+  `219b27c9228925e2ec81a23ea2c6ce309d7ca706`; matching identities remove the
+  temporary algorithm-baseline mismatch but do not imply qualification before
+  the full evidence chain completes.
+- Custom references use the same strict bounded loader under the current policy,
+  receive their raw SHA-256, and always report `CUSTOM_REFERENCE`. The legacy
+  split-FASTA migration adapter remains unqualified.
+- Publication-rights fields remain canonical manifest shape only at runtime;
+  release tooling, not biological loading, adjudicates their values. The
+  repository synthetic profile is compiled only by the nondefault
+  `repository-test-profile` feature and remains absent from production
+  descriptors and default CLI builds.
+
+### Validation and Safety Boundary
+
+- Added Rust and CLI public-seam coverage for descriptors, verified loading,
+  annotation/2 serialization, deterministic provenance, known and unspecified
+  scope, custom-reference hashing, typed errors, and independent mutations for
+  manifest digest/count/raw drift, truncation, compressed/query limit breach,
+  malformed FASTA, invalid alphabet, CRLF, duplicate/header/comment policy, and
+  wrong profile binding. Query preparation rejects the first normalized byte
+  above the ceiling without first allocating the complete normalized query, and
+  the exact Mouse `IGLL1*01` exclusion is accounted for one-to-one rather than
+  silently dropped.
+- Added deterministic `trust4_port_toy.fa.gz` generated with `gzip -n -9` from
+  the repository-owned synthetic fixture. Its fixture-only profile is excluded
+  from `compatibility_profiles()` and is permanently unqualified; it exercises
+  the production loader without importing historical sidecars.
+- No exact historical sidecar, selected qualification row, oracle output, or
+  publication-rights evidence was added. The Publication Gate and controlled-
+  data exclusions remain unchanged.

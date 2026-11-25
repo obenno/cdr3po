@@ -45,6 +45,32 @@ fn run_annotator_output(args: &[&str]) -> std::process::Output {
         .expect("CLI should run")
 }
 
+fn fixture_manifest_json() -> String {
+    r#"{
+  "schema": "cdr3po.reference-manifest/1",
+  "packageVersion": "0.1.0",
+  "packs": [{
+    "id": "repository-test-bcr@1",
+    "profile": "repository-test-bcr",
+    "species": {"name":"Synthetic repository fixture","taxon":0},
+    "qualifiedLoci": ["IGH","IGK","IGL"],
+    "asset": "tests/fixtures/trust4_port_toy.fa.gz",
+    "compression": {"format":"gzip","deterministic":true},
+    "compressed": {"bytes":100,"sha256":"9db119d92b54221e8dddc5726645946debe82bb832ed349e04c5d9fcd663ad69"},
+    "raw": {"bytes":127,"records":3,"sha256":"ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},
+    "fastaPolicy": "repository-test-bcr-fasta/1",
+    "upstream": {"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},
+    "rightsDecision": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+    "rightsEvidenceIds": [],
+    "componentRights": [{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],
+    "licenseEntries": ["cdr3po-software-mit"],
+    "qualificationCorpus": "qualification-natural-v1",
+    "researchOnly": true
+  }]
+}"#
+        .to_string()
+}
+
 #[test]
 fn cli_defaults_to_trust4_port_engine() {
     let reference_path = fixture_path("trust4_port_toy.fa");
@@ -185,4 +211,190 @@ fn cli_split_reference_compatibility_path_accepts_legacy_untyped_headers() {
 
     assert_eq!(split["engine"], "trust4-port");
     assert_eq!(split["airr"]["sequence"], QUERY);
+}
+
+#[test]
+fn cli_record_mode_emits_annotation_2_for_strict_custom_references() {
+    let reference_path = fixture_path("trust4_port_toy.fa");
+    let record = run_annotator(&[
+        "--record",
+        QUERY,
+        reference_path.to_str().expect("UTF-8 fixture path"),
+    ]);
+
+    assert_eq!(record["schema"], "cdr3po.annotation/2");
+    assert_eq!(record["result"]["airr"]["sequence"], QUERY);
+    assert_eq!(record["provenance"]["reference"]["kind"], "custom");
+    assert_eq!(
+        record["provenance"]["qualification"]["reason"],
+        "CUSTOM_REFERENCE"
+    );
+}
+
+#[test]
+fn cli_profile_path_emits_typed_scope_errors_before_annotation() {
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after epoch")
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!("cdr3po-cli-profile-{suffix}"));
+    fs::create_dir_all(&directory).expect("temporary directory should be created");
+    let manifest = directory.join("manifest.json");
+    fs::write(&manifest, fixture_manifest_json()).expect("manifest should be written");
+    let pack = fixture_path("trust4_port_toy.fa.gz");
+
+    let output = run_annotator_output(&[
+        "--profile",
+        "repository-test-bcr",
+        "--reference-pack",
+        pack.to_str().expect("UTF-8 pack path"),
+        "--manifest",
+        manifest.to_str().expect("UTF-8 manifest path"),
+        "--organism",
+        "mouse",
+        "--locus",
+        "IGH",
+        QUERY,
+    ]);
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stderr).expect("typed error should be JSON");
+    assert!(!output.stderr.ends_with(b"\n\n"));
+    assert_eq!(error["schema"], "cdr3po.error/1");
+    assert_eq!(error["code"], "PROFILE_SCOPE_MISMATCH");
+    assert_eq!(error["operation"], "annotation.annotate");
+}
+
+#[test]
+fn cli_profile_path_loads_a_verified_pack_and_emits_provenance() {
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after epoch")
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!("cdr3po-cli-profile-ok-{suffix}"));
+    fs::create_dir_all(&directory).expect("temporary directory should be created");
+    let manifest = directory.join("manifest.json");
+    fs::write(&manifest, fixture_manifest_json()).expect("manifest should be written");
+    let pack = fixture_path("trust4_port_toy.fa.gz");
+
+    let record = run_annotator(&[
+        "--profile",
+        "repository-test-bcr",
+        "--reference-pack",
+        pack.to_str().expect("UTF-8 pack path"),
+        "--manifest",
+        manifest.to_str().expect("UTF-8 manifest path"),
+        "--organism",
+        "human",
+        "--locus",
+        "IGH",
+        QUERY,
+    ]);
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+
+    assert_eq!(record["schema"], "cdr3po.annotation/2");
+    assert_eq!(record["result"]["airr"]["sequence"], QUERY);
+    assert_eq!(
+        record["provenance"]["reference"]["packId"],
+        "repository-test-bcr@1"
+    );
+    assert_eq!(
+        record["provenance"]["compatibilityProfile"]["id"],
+        "repository-test-bcr"
+    );
+    assert_eq!(
+        record["provenance"]["qualification"]["reason"],
+        "PROFILE_NOT_QUALIFIED"
+    );
+}
+
+#[test]
+fn cli_profile_path_rejects_mutated_manifest_and_pack_bytes_with_typed_errors() {
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after epoch")
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!("cdr3po-cli-profile-mutants-{suffix}"));
+    fs::create_dir_all(&directory).expect("temporary directory should be created");
+    let source_pack = fs::read(fixture_path("trust4_port_toy.fa.gz")).expect("pack should read");
+
+    let manifest = directory.join("manifest.json");
+    fs::write(
+        &manifest,
+        fixture_manifest_json().replace(
+            "ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c",
+            "bd63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c",
+        ),
+    )
+    .expect("mutated manifest should be written");
+    let output = run_annotator_output(&[
+        "--profile",
+        "repository-test-bcr",
+        "--reference-pack",
+        fixture_path("trust4_port_toy.fa.gz")
+            .to_str()
+            .expect("UTF-8 pack path"),
+        "--manifest",
+        manifest.to_str().expect("UTF-8 manifest path"),
+        QUERY,
+    ]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.ends_with(b"\n"));
+    assert!(!output.stderr.ends_with(b"\n\n"));
+    let error: Value = serde_json::from_slice(&output.stderr).expect("typed error should parse");
+    assert_eq!(error["code"], "REFERENCE_MANIFEST_INVALID");
+
+    fs::write(&manifest, fixture_manifest_json()).expect("manifest should be restored");
+    let mutated_pack = directory.join("mutated.fa.gz");
+    let mut mutated = source_pack;
+    mutated[20] ^= 1;
+    fs::write(&mutated_pack, mutated).expect("mutated pack should be written");
+    let output = run_annotator_output(&[
+        "--profile",
+        "repository-test-bcr",
+        "--reference-pack",
+        mutated_pack.to_str().expect("UTF-8 pack path"),
+        "--manifest",
+        manifest.to_str().expect("UTF-8 manifest path"),
+        QUERY,
+    ]);
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.ends_with(b"\n"));
+    assert!(!output.stderr.ends_with(b"\n\n"));
+    let error: Value = serde_json::from_slice(&output.stderr).expect("typed error should parse");
+    assert_eq!(error["code"], "REFERENCE_INTEGRITY_MISMATCH");
+}
+
+#[test]
+fn default_cli_build_rejects_the_repository_test_profile() {
+    let output = Command::new(env!("CARGO"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "run",
+            "--quiet",
+            "--locked",
+            "--no-default-features",
+            "--bin",
+            "cdr3po",
+            "--",
+            "--profile",
+            "repository-test-bcr",
+            "--reference-pack",
+            "missing.fa.gz",
+            "--manifest",
+            "missing.json",
+            QUERY,
+        ])
+        .output()
+        .expect("default-feature CLI should run");
+
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .ends_with("unsupported compatibility profile repository-test-bcr\n"));
 }
