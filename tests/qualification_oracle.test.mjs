@@ -592,6 +592,41 @@ test("rejects malformed UTF-8 in AIRR and stderr", () => {
   }
 });
 
+test("rejects malformed UTF-8 in controlled corpus FASTA", () => {
+  const workspace = fs.mkdtempSync(
+    path.join(os.tmpdir(), "cdr3po-oracle-fasta-utf8-"),
+  );
+  const fixture = buildFixture(workspace);
+  const fasta = path.join(fixture.corpus, "human-igh.fa");
+  const bytes = fs.readFileSync(fasta);
+  fs.writeFileSync(
+    fasta,
+    Buffer.concat([bytes.subarray(0, bytes.length - 1), Buffer.from([0xff, 0x0a])]),
+  );
+  const contract = JSON.parse(fs.readFileSync(fixture.contractPath, "utf8"));
+  contract.corpus.files["human-igh.fa"] = measurement(fasta);
+  const identityPath = path.join(fixture.corpus, "identity.json");
+  const identity = JSON.parse(fs.readFileSync(identityPath, "utf8"));
+  identity.files["human-igh.fa"] = measurement(fasta);
+  writeCanonicalJson(identityPath, identity);
+  contract.corpus.identity = {
+    ...measurement(identityPath),
+    path: identityPath,
+  };
+  writeCanonicalJson(fixture.contractPath, contract);
+
+  const result = runOracle({
+    contract: fixture.contractPath,
+    corpusRoot: fixture.corpus,
+    evidenceRoot: path.join(workspace, "evidence"),
+    executable: fixture.executable,
+    references: fixture.references,
+  });
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /corpus FASTA .*contains invalid UTF-8/);
+});
+
 test("runs twice through the public CLI and labels synthetic fixture evidence", () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-oracle-"));
   const fixture = buildFixture(workspace);
@@ -616,6 +651,7 @@ test("runs twice through the public CLI and labels synthetic fixture evidence", 
   assert.equal(manifest.totals.rows, 2);
   assert.equal(manifest.totals.runs, 2);
   assert.equal(manifest.determinism.byte_identical, true);
+  assert.equal(manifest.execution_limits.output_max_bytes_per_stream, 16 * 1024 * 1024);
   assert.equal(manifest.rows.length, 2);
   assert.deepEqual(
     manifest.rows.map((row) => row.id),

@@ -46,6 +46,7 @@ const INVOCATION_ARGUMENTS = [
   "{output_prefix}",
 ];
 
+const ORACLE_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 
@@ -199,7 +200,11 @@ function prepareControlledEvidenceParent(evidenceRoot, approved) {
 }
 
 function writeCanonicalJson(file, value) {
-  fs.writeFileSync(file, canonicalJson(value), { mode: 0o600 });
+  writeControlledFile(file, canonicalJson(value));
+}
+
+function writeControlledFile(file, bytes) {
+  fs.writeFileSync(file, bytes, { mode: 0o600 });
 }
 
 function measurement(file) {
@@ -492,7 +497,7 @@ function referencePathForId(args, referenceId) {
 
 function parseFasta(file) {
   const bytes = fs.readFileSync(file);
-  const text = bytes.toString("utf8");
+  const text = decodeUtf8(bytes, `corpus FASTA ${path.basename(file)}`);
   if (text.includes("\0") || text.includes("\r") || !text.endsWith("\n")) {
     fail(`corpus FASTA has noncanonical bytes: ${path.basename(file)}`);
   }
@@ -535,10 +540,9 @@ function runControlledReplay(args, contract, corpus, stagingRoot) {
     "controlled oracle replay is nondeterministic: canonical evidence identity",
   );
   for (let index = 0; index < runs.length; index += 1) {
-    fs.writeFileSync(
+    writeControlledFile(
       path.join(runs[index].root, "deterministic-identity.json"),
       identities[index].bytes,
-      { mode: 0o600 },
     );
   }
   return { identity: identities[0].measurement, runs };
@@ -587,18 +591,10 @@ function runOne(args, contract, jobs, runRoot, runNumber) {
       )
       .join("\n") + "\n",
   );
-  fs.writeFileSync(path.join(runRoot, "aggregate.jsonl"), aggregateBytes, {
-    mode: 0o600,
-  });
-  fs.writeFileSync(path.join(runRoot, "commands.sha256.tsv"), commandIndexBytes, {
-    mode: 0o600,
-  });
-  fs.writeFileSync(path.join(runRoot, "stderr.sha256.tsv"), stderrIndexBytes, {
-    mode: 0o600,
-  });
-  fs.writeFileSync(path.join(runRoot, "rows.sha256.tsv"), perRowIndexBytes, {
-    mode: 0o600,
-  });
+  writeControlledFile(path.join(runRoot, "aggregate.jsonl"), aggregateBytes);
+  writeControlledFile(path.join(runRoot, "commands.sha256.tsv"), commandIndexBytes);
+  writeControlledFile(path.join(runRoot, "stderr.sha256.tsv"), stderrIndexBytes);
+  writeControlledFile(path.join(runRoot, "rows.sha256.tsv"), perRowIndexBytes);
   const summary = {
     aggregate: { bytes: aggregateBytes.length, sha256: sha256(aggregateBytes) },
     command_index: {
@@ -624,7 +620,7 @@ function runJob(args, contract, job, jobRoot) {
   const reference = referencePathForId(args, job.referenceId);
   const queryPath = path.join(jobRoot, "query.fa");
   const outputPrefix = path.join(jobRoot, "out");
-  fs.writeFileSync(queryPath, `>${job.id}\n${job.sequence}\n`, { mode: 0o600 });
+  writeControlledFile(queryPath, `>${job.id}\n${job.sequence}\n`);
   const commandArguments = contract.invocation.arguments.map((argument) =>
     argument
       .replace("{reference}", reference)
@@ -635,7 +631,9 @@ function runJob(args, contract, job, jobRoot) {
     cwd: jobRoot,
     encoding: null,
     env: { ...contract.invocation.environment },
-    maxBuffer: 16 * 1024 * 1024,
+    // A valid job emits only one AIRR header, one row, and a short stderr trace.
+    // Keep a generous fixed cap so a runaway process fails before exhausting memory.
+    maxBuffer: ORACLE_OUTPUT_MAX_BYTES,
     stdio: ["ignore", "pipe", "pipe"],
   });
   if (result.error) fail(`oracle process failed for ${job.id}: ${result.error.message}`);
@@ -647,8 +645,8 @@ function runJob(args, contract, job, jobRoot) {
 
   const stdout = Buffer.from(result.stdout);
   const stderr = Buffer.from(result.stderr);
-  fs.writeFileSync(path.join(jobRoot, "airr.raw.tsv"), stdout, { mode: 0o600 });
-  fs.writeFileSync(path.join(jobRoot, "stderr.raw.log"), stderr, { mode: 0o600 });
+  writeControlledFile(path.join(jobRoot, "airr.raw.tsv"), stdout);
+  writeControlledFile(path.join(jobRoot, "stderr.raw.log"), stderr);
   const comparator = parseAirr(stdout, job, contract.comparator);
   const normalizedStderr = normalizeStderr(
     stderr,
@@ -656,24 +654,19 @@ function runJob(args, contract, job, jobRoot) {
     job.referenceId,
   );
   const comparatorBytes = Buffer.from(canonicalJson(comparator));
-  fs.writeFileSync(path.join(jobRoot, "comparator.json"), comparatorBytes, {
-    mode: 0o600,
-  });
-  fs.writeFileSync(
+  writeControlledFile(path.join(jobRoot, "comparator.json"), comparatorBytes);
+  writeControlledFile(
     path.join(jobRoot, "stderr.normalized.txt"),
     normalizedStderr.bytes,
-    { mode: 0o600 },
   );
   const commandRecord = {
     arguments: contract.invocation.arguments,
     environment: contract.invocation.environment,
     executable_sha256: contract.oracle.executable.sha256,
-    output_prefix: "{job}/out",
-    query: "{job}/query.fa",
     reference: job.referenceId,
   };
   const commandBytes = Buffer.from(canonicalJson(commandRecord));
-  fs.writeFileSync(path.join(jobRoot, "command.json"), commandBytes, { mode: 0o600 });
+  writeControlledFile(path.join(jobRoot, "command.json"), commandBytes);
   return {
     command: { bytes: commandBytes.length, sha256: sha256(commandBytes) },
     comparator,
@@ -887,6 +880,9 @@ function buildEvidence(args, contract, corpus, replay, contractMeasurement) {
       stderr_index_sha256: runs[0].summary.stderr_index.sha256,
     },
     invocation: contract.invocation,
+    execution_limits: {
+      output_max_bytes_per_stream: ORACLE_OUTPUT_MAX_BYTES,
+    },
     limitations: contract.limitations,
     oracle: contract.oracle,
     oracle_contract: contractMeasurement,
@@ -979,6 +975,7 @@ ${dependencies}
 - Command template: \`annotator ${evidence.invocation.arguments.join(" ")}\`
 - Environment: \`LC_ALL=${evidence.invocation.environment.LC_ALL}\`, \`TZ=${evidence.invocation.environment.TZ}\`
 - Isolation: ${evidence.invocation.isolation}; one thread
+- Child output limit: ${evidence.execution_limits.output_max_bytes_per_stream} bytes per piped stdout/stderr stream
 - Comparator: ${evidence.comparator.fields.length} frozen AIRR fields in this order: ${evidence.comparator.fields.map((field) => `\`${field}\``).join(", ")}
 - Empty source values map to typed \`null\`; \`v_identity\` and \`j_identity\` use exact canonical decimal strings without tolerance
 - Stderr changes only CR/CRLF line endings and one pinned leading TRUST4 timestamp per nonempty line; content and order are retained
@@ -1038,9 +1035,7 @@ function main() {
       sha256: sha256(contractBytes),
     });
     writeCanonicalJson(path.join(stagingRoot, "oracle-manifest.json"), evidence);
-    fs.writeFileSync(path.join(stagingRoot, "SUMMARY.md"), humanSummary(evidence), {
-      mode: 0o600,
-    });
+    writeControlledFile(path.join(stagingRoot, "SUMMARY.md"), humanSummary(evidence));
     publish(args, stagingRoot);
     process.stdout.write(
       `verified ${evidence.totals.rows} TRUST4 oracle rows in two clean runs at ${args.evidenceRoot}\n`,

@@ -34,9 +34,13 @@ directories, validates exactly one AIRR header and one row per job, emits
 per-row and aggregate evidence, and refuses to publish the staged output unless
 both runs are byte-identical at every required seam.
 It replaces the child environment with the two pinned variables rather than
-inheriting caller settings, rejects malformed UTF-8, verifies the executing
-Node and replay-source bytes, and refuses evidence paths outside—or escaping by
-symbolic link from—the contract's approved controlled roots.
+inheriting caller settings, rejects malformed UTF-8 in controlled corpus FASTA
+and process output, verifies the executing Node and replay-source bytes, and
+refuses evidence paths outside—or escaping by symbolic link from—the contract's
+approved controlled roots. Each child process has a fixed 16 MiB capture cap
+for each piped output stream: a valid one-row AIRR response and short stderr
+trace are far smaller, while a runaway process fails before it can exhaust
+replay memory.
 
 ## Controlled inputs
 
@@ -109,7 +113,8 @@ pixi run oracle-replay-test
 Tests use generated synthetic analogues at the public CLI seam. They cover the
 frozen field mapping, exactly-one-row enforcement, typed absence, canonical
 decimals, timestamp handling, warning allowlisting and order, exact invocation
-pairing, clean child environments, malformed UTF-8, replay runtime/source
+pairing, clean child environments, malformed AIRR/stderr/corpus FASTA UTF-8,
+replay runtime/source
 identity, controlled-root and symbolic-link enforcement, clean staging, input
 identity drift, and deliberate AIRR/stderr nondeterminism. Fixture runs use a
 separate schema/status and carry an explicit synthetic-only warning; they cannot

@@ -330,15 +330,15 @@
 - Executed the formal replay against
   `/data/tmp/opencode/cdr3po-ticket11-final-controlled/run1` and retained the
   complete controlled evidence at
-  `/data/tmp/opencode/cdr3po-ticket12-formal-oracle-v8`.
+  `/data/tmp/opencode/cdr3po-ticket12-formal-oracle-v10`.
 - The replay ran 300 rows twice (600 isolated jobs) with zero process failures,
   malformed/missing/extra rows, unknown warnings, or identity drift.
 - Both runs have canonical deterministic evidence SHA-256
-  `3e647db968cf98b4c874a4aa3f03d0af0e7f09db82eaf178feea75d575d4e0d9`.
+  `d7960ff3fc26672f7af8cfd87408d27a01c33b7cde3476ab20e386d3c00833c3`.
   The canonical comparator aggregate is
   `8021bedd8192affa4d8fffb51a8ef3e33d0484b39d2fee56abcca1a69d5843a7`,
   the canonical per-job command index is
-  `37eda7a3e1d59b0e82fa6ad96d6bb7318c29e4fb479d634e48e7bad7dc668781`,
+  `381a934c57328a0613016d0a2362b4e8a66010b4648f9825bdaab36e8b063348`,
   the per-row AIRR/comparator/stderr index is
   `831eb47712dd131a679353cd16db74ed8d8b4eb824863bde923014cea5009693`,
   and the normalized-stderr index is
@@ -346,27 +346,29 @@
 - The only warning payload was the pinned mouse-reference IMGT additional-gap
   warning, observed in the expected first position for all 150 mouse jobs in
   each run. Human jobs had only the two required progress lines.
-- Machine evidence `oracle-manifest.json` is 150,082 bytes with SHA-256
-  `5a5e3f564e4f00e5f8d74f12f2c9be340c0d9d54b542f967b0ae2e45b7095565`;
-  human evidence `SUMMARY.md` is 6,746 bytes with SHA-256
-  `c68b0696b276fdceef3516671471c450a92199838eca09c4b2458064976566bd`.
+- Machine evidence `oracle-manifest.json` is 150,155 bytes with SHA-256
+  `67423fc206767303d75be1180742a4277e86e0c5e97ce59790362bccc1cf40d2`;
+  human evidence `SUMMARY.md` is 6,814 bytes with SHA-256
+  `e871b5d761d3e1ec711bdd0dc4729ba07c115cf2610dc285664ca19521060078`.
   Replay source SHA-256
-  `52962477c6e97a9330b2d8f6e53ebd13deae2539816dde412febc5ae78c51cf6`
+  `423a95f4d8c706c94cfca8d946c34ac94bba44a7d6bdef689bfd8013a892ab6a`
   and contract SHA-256
-  `0c68d469098b9d5b5e98c98803bd766447fd5b9fcb00e2cd58198b32e7991101`
-  bind v8. The AIRR/comparator/stderr biological result indexes remain
-  byte-identical to v5; v8 additionally binds the explicit environment layout
-  and canonical command records.
+  `6ed87f853e54e4b78eb0cfcde85bea69a3094d76c8cc501fd21cd346de160042`
+  bind v10. The AIRR/comparator/stderr biological result indexes remain
+  byte-identical to v5; v10 additionally binds the explicit environment layout,
+  simplified canonical command records, fatal corpus FASTA decoding, and the
+  documented machine-readable 16 MiB (16,777,216-byte) per-stream child-output
+  safety cap.
 
 ### Repository-safe Validation and Limitations
 
-- Added `tests/qualification_oracle.test.mjs` at the public CLI seam with fourteen
+- Added `tests/qualification_oracle.test.mjs` at the public CLI seam with fifteen
   generated-synthetic tests covering the frozen contract, one-row validation,
   typed absence, canonical decimals, timestamp-only normalization, warning
   allowlist/order, controlled-root and symbolic-link enforcement, exact
   invocation pairing, environment isolation, replay runtime/source drift,
-  malformed UTF-8, clean atomic staging, input identity drift, and deliberate
-  AIRR/stderr nondeterminism.
+  malformed AIRR/stderr/corpus FASTA UTF-8, clean atomic staging, input identity
+  drift, and deliberate AIRR/stderr nondeterminism.
 - Synthetic fixture contracts deliberately bypass production host/runtime
   attestation, so their outputs use a separate fixture schema/status and an
   explicit warning that they are not TRUST4 oracle evidence.
@@ -397,9 +399,16 @@
   so no replay was needed solely for that merge. The later independent-review
   hardening did change the replay and contract bytes, so the full controlled
   oracle was rerun from the exact final replay bytes as v8 and supersedes v5-v7.
-- Final post-review `pixi run validate` passed on the v8-bound tree: formatting
+- A final Standards review reported four low-severity maintainability seams:
+  repeated controlled-file writes, nonfatal corpus FASTA decoding, redundant
+  command-record path placeholders, and an undocumented process-output cap.
+  The replay now centralizes mode-0600 writes, decodes corpus FASTA fatally,
+  records only canonical command semantics, and names/documents the 16 MiB cap.
+  The exact changed replay/contract bytes required controlled replay v10, which
+  supersedes v8/v9 without changing AIRR/comparator/stderr biological indexes.
+- Final post-review `pixi run validate` passed on the v10-bound tree: formatting
   and all-target checks; 112 Rust tests; 3 architecture contract tests; 15
-  controlled-corpus replay tests; 14 oracle replay tests; locked native and WASM
+  controlled-corpus replay tests; 15 oracle replay tests; locked native and WASM
   release builds; and native/WASM parity SHA-256
   `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
 - `pixi run oracle-replay-test` is part of `pixi run validate`. Ordinary
