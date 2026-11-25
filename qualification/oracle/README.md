@@ -15,7 +15,8 @@ treatment.
 - TRUST4 tag `v1.1.10` and commit
   `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`;
 - the Bioconda/Pixi package, executable, lock, package/build receipts, compiler,
-  flags, linked-library bytes, and controlled host/kernel/glibc identity;
+  flags, linked-library bytes, explicit Pixi project-root layout, and controlled
+  host/kernel/glibc identity;
 - exact raw `human-bcr@1` and `mouse-bcr@1` Reference Pack identities;
 - the canonical `qualification-natural-v1` identity from ticket #11;
 - one isolated query per job with `LC_ALL=C`, `TZ=UTC`, `--fasta`,
@@ -28,9 +29,10 @@ treatment.
 - the approved controlled evidence-root boundary.
 
 `replay.mjs` hash-checks every supplied controlled input, runs the complete
-oracle twice in new sibling workspaces, validates exactly one AIRR header and
-one row per job, emits per-row and aggregate evidence, and refuses to publish
-the staged output unless both runs are byte-identical at every required seam.
+oracle twice in new empty sibling workspaces with no state shared between run
+directories, validates exactly one AIRR header and one row per job, emits
+per-row and aggregate evidence, and refuses to publish the staged output unless
+both runs are byte-identical at every required seam.
 It replaces the child environment with the two pinned variables rather than
 inheriting caller settings, rejects malformed UTF-8, verifies the executing
 Node and replay-source bytes, and refuses evidence paths outside—or escaping by
@@ -80,6 +82,7 @@ oracle-manifest.json
 runs/
 ├── run-1/
 │   ├── aggregate.jsonl
+│   ├── commands.sha256.tsv
 │   ├── rows.sha256.tsv
 │   ├── stderr.sha256.tsv
 │   ├── run.json
@@ -87,10 +90,12 @@ runs/
 └── run-2/...
 ```
 
-The machine manifest records every stable row ID and canonical per-row digests.
-Full AIRR, comparator, stderr, command, and one-query FASTA evidence remains in
-the controlled job directories. Raw stderr is retained; normalized stderr
-changes only line endings and one pinned leading TRUST4 timestamp per line.
+The machine manifest records every stable row ID plus canonical AIRR,
+comparator, command, and normalized-stderr digests. Full AIRR, comparator,
+stderr, command, and one-query FASTA evidence remains in the controlled job
+directories. Raw stderr is retained; normalized stderr changes only line endings
+and one pinned leading TRUST4 timestamp per line. Empty stderr lines are not
+normalized away: they are unknown, unallowlisted text and fail the replay.
 The machine manifest records the replay runtime executable/version and exact
 `replay.mjs` byte identity so a generator change cannot inherit earlier
 evidence identity.

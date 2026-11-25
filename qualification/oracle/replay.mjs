@@ -297,13 +297,21 @@ function verifyReplayRuntime(replay, fixture) {
 
 function verifyEnvironmentInputs(executable, environment, fixture) {
   if (fixture) return;
-  const environmentRoot = path.resolve(
-    path.dirname(executable),
-    "..",
-    "..",
-    "..",
-    "..",
+  if (!environment.project_root || !path.isAbsolute(environment.project_root)) {
+    fail("oracle contract must declare an absolute environment project root");
+  }
+  const environmentRoot = path.resolve(environment.project_root);
+  const expectedExecutable = path.join(
+    environmentRoot,
+    ".pixi",
+    "envs",
+    "default",
+    "bin",
+    "annotator",
   );
+  if (fs.realpathSync.native(executable) !== fs.realpathSync.native(expectedExecutable)) {
+    fail(`oracle executable is outside the pinned environment layout: ${executable}`);
+  }
   verifyMeasurement(
     path.join(environmentRoot, "pixi.lock"),
     environment.lock,
@@ -539,6 +547,7 @@ function runControlledReplay(args, contract, corpus, stagingRoot) {
 function deterministicIdentity(run) {
   const value = {
     aggregate: run.summary.aggregate,
+    command_index: run.summary.command_index,
     per_row_index: run.summary.per_row_index,
     rows: run.summary.rows,
     stderr_index: run.summary.stderr_index,
@@ -562,6 +571,9 @@ function runOne(args, contract, jobs, runRoot, runNumber) {
   const aggregateBytes = Buffer.from(
     rows.map((row) => JSON.stringify(canonical(row.comparator))).join("\n") + "\n",
   );
+  const commandIndexBytes = Buffer.from(
+    rows.map((row) => `${row.id}\t${row.command.sha256}`).join("\n") + "\n",
+  );
   const stderrIndexBytes = Buffer.from(
     rows
       .map((row) => `${row.id}\t${row.normalizedStderr.sha256}`)
@@ -578,6 +590,9 @@ function runOne(args, contract, jobs, runRoot, runNumber) {
   fs.writeFileSync(path.join(runRoot, "aggregate.jsonl"), aggregateBytes, {
     mode: 0o600,
   });
+  fs.writeFileSync(path.join(runRoot, "commands.sha256.tsv"), commandIndexBytes, {
+    mode: 0o600,
+  });
   fs.writeFileSync(path.join(runRoot, "stderr.sha256.tsv"), stderrIndexBytes, {
     mode: 0o600,
   });
@@ -586,6 +601,10 @@ function runOne(args, contract, jobs, runRoot, runNumber) {
   });
   const summary = {
     aggregate: { bytes: aggregateBytes.length, sha256: sha256(aggregateBytes) },
+    command_index: {
+      bytes: commandIndexBytes.length,
+      sha256: sha256(commandIndexBytes),
+    },
     per_row_index: {
       bytes: perRowIndexBytes.length,
       sha256: sha256(perRowIndexBytes),
@@ -653,8 +672,10 @@ function runJob(args, contract, job, jobRoot) {
     query: "{job}/query.fa",
     reference: job.referenceId,
   };
-  writeCanonicalJson(path.join(jobRoot, "command.json"), commandRecord);
+  const commandBytes = Buffer.from(canonicalJson(commandRecord));
+  fs.writeFileSync(path.join(jobRoot, "command.json"), commandBytes, { mode: 0o600 });
   return {
+    command: { bytes: commandBytes.length, sha256: sha256(commandBytes) },
     comparator,
     comparatorMeasurement: {
       bytes: comparatorBytes.length,
@@ -787,7 +808,7 @@ function compareRuns(first, second) {
       }
     }
   }
-  for (const field of ["aggregate", "per_row_index", "stderr_index"]) {
+  for (const field of ["aggregate", "command_index", "per_row_index", "stderr_index"]) {
     if (
       first.summary[field].bytes !== second.summary[field].bytes ||
       first.summary[field].sha256 !== second.summary[field].sha256
@@ -795,7 +816,12 @@ function compareRuns(first, second) {
       differences.push(`run:${field}`);
     }
   }
-  for (const filename of ["aggregate.jsonl", "rows.sha256.tsv", "stderr.sha256.tsv"]) {
+  for (const filename of [
+    "aggregate.jsonl",
+    "commands.sha256.tsv",
+    "rows.sha256.tsv",
+    "stderr.sha256.tsv",
+  ]) {
     const left = fs.readFileSync(path.join(first.root, filename));
     const right = fs.readFileSync(path.join(second.root, filename));
     if (!left.equals(right)) differences.push(`run:${filename}:bytes`);
@@ -805,6 +831,7 @@ function compareRuns(first, second) {
     const rightRoot = path.join(second.root, "jobs", second.rows[index].id);
     for (const filename of [
       "airr.raw.tsv",
+      "command.json",
       "comparator.json",
       "stderr.normalized.txt",
     ]) {
@@ -836,6 +863,7 @@ function buildEvidence(args, contract, corpus, replay, contractMeasurement) {
   }
   const rows = runs[0].rows.map((row) => ({
     airr_sha256: row.rawAirr.sha256,
+    command_sha256: row.command.sha256,
     comparator_sha256: row.comparatorMeasurement.sha256,
     id: row.id,
     normalized_stderr_sha256: row.normalizedStderr.sha256,
@@ -854,6 +882,7 @@ function buildEvidence(args, contract, corpus, replay, contractMeasurement) {
       aggregate_sha256: runs[0].summary.aggregate.sha256,
       byte_identical: true,
       canonical_evidence_identity: replay.identity,
+      command_index_sha256: runs[0].summary.command_index.sha256,
       per_row_index_sha256: runs[0].summary.per_row_index.sha256,
       stderr_index_sha256: runs[0].summary.stderr_index.sha256,
     },
@@ -958,6 +987,7 @@ ${dependencies}
 
 - Complete runs: ${evidence.totals.runs}; rows per run: ${evidence.totals.rows}; unknown warnings: ${evidence.totals.unknown_warnings}
 - Per-row raw AIRR, canonical comparator, and normalized stderr: byte-identical across both runs
+- Per-job canonical command records: byte-identical across both runs; command-index SHA-256: \`${evidence.determinism.command_index_sha256}\`
 - Canonical evidence identity: ${evidence.determinism.canonical_evidence_identity.bytes} bytes, SHA-256 \`${evidence.determinism.canonical_evidence_identity.sha256}\`
 - Aggregate comparator SHA-256: \`${evidence.determinism.aggregate_sha256}\`
 - Per-row AIRR/comparator/stderr index SHA-256: \`${evidence.determinism.per_row_index_sha256}\`
@@ -977,7 +1007,7 @@ function publish(args, stagingRoot) {
   if (fs.existsSync(args.evidenceRoot)) {
     const entries = fs.readdirSync(args.evidenceRoot);
     if (entries.length > 0) fail(`evidence root must be empty: ${args.evidenceRoot}`);
-    fs.rmdirSync(args.evidenceRoot);
+    fs.rmSync(args.evidenceRoot, { recursive: true });
   }
   fs.renameSync(stagingRoot, args.evidenceRoot);
 }

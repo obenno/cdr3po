@@ -371,6 +371,10 @@ test("pins the production oracle contract and frozen 20-field mapping", () => {
   assert.deepEqual(contract.comparator.fields, COMPARATOR_FIELDS);
   assert.deepEqual(contract.comparator.numeric_fields, ["v_identity", "j_identity"]);
   assert.deepEqual(contract.invocation.environment, { LC_ALL: "C", TZ: "UTC" });
+  assert.equal(
+    contract.oracle.environment.project_root,
+    "/data/tmp/opencode/cdr3po-trust4-pixi-inspect",
+  );
   assert.deepEqual(contract.invocation.arguments, [
     "-f",
     "{reference}",
@@ -592,6 +596,7 @@ test("runs twice through the public CLI and labels synthetic fixture evidence", 
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-oracle-"));
   const fixture = buildFixture(workspace);
   const evidenceRoot = path.join(workspace, "evidence");
+  fs.mkdirSync(evidenceRoot);
 
   const result = runOracle({
     contract: fixture.contractPath,
@@ -617,8 +622,42 @@ test("runs twice through the public CLI and labels synthetic fixture evidence", 
     fixture.rows.map((row) => row.id),
   );
   assert.equal(manifest.rows.every((row) => row.comparator_sha256.length === 64), true);
+  assert.equal(manifest.rows.every((row) => row.command_sha256.length === 64), true);
+  assert.equal(manifest.determinism.command_index_sha256.length, 64);
   assert.equal(manifest.limitations.trust4_oracle_parity_established, false);
   assert.equal(manifest.limitations.publication_authorized, false);
+
+  const command1 = fs.readFileSync(
+    path.join(
+      evidenceRoot,
+      "runs",
+      "run-1",
+      "jobs",
+      "natural-v1-human-igh-001",
+      "command.json",
+    ),
+  );
+  const command2 = fs.readFileSync(
+    path.join(
+      evidenceRoot,
+      "runs",
+      "run-2",
+      "jobs",
+      "natural-v1-human-igh-001",
+      "command.json",
+    ),
+  );
+  assert.deepEqual(command1, command2);
+  assert.equal(manifest.rows[0].command_sha256, sha256(command1));
+
+  const commandIndex1 = fs.readFileSync(
+    path.join(evidenceRoot, "runs", "run-1", "commands.sha256.tsv"),
+  );
+  const commandIndex2 = fs.readFileSync(
+    path.join(evidenceRoot, "runs", "run-2", "commands.sha256.tsv"),
+  );
+  assert.deepEqual(commandIndex1, commandIndex2);
+  assert.equal(manifest.determinism.command_index_sha256, sha256(commandIndex1));
 
   const humanComparator = JSON.parse(
     fs.readFileSync(

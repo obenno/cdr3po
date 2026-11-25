@@ -304,7 +304,8 @@
   receives only the two pinned environment variables; caller variables are not
   inherited.
 - The contract also freezes the Node runtime executable/version, replay-source
-  bytes, and the approved controlled evidence-root boundary. The CLI rejects
+  bytes, explicit Pixi project-root layout, and the approved controlled
+  evidence-root boundary. The CLI rejects
   destinations outside that boundary, including symbolic-link escapes, before
   writing query or result bytes, and verifies the executing Node/script bytes
   rather than copying unverified contract claims into evidence.
@@ -319,22 +320,25 @@
   otherwise retained. The final two lines must be the start/finish progress
   lines; preceding lines must match the commit/reference-specific allowlist.
 - Output is assembled in a sibling staging directory and atomically published
-  only after two complete runs agree on every per-row raw AIRR, canonical
-  comparator, normalized stderr, and aggregate/index identity. Both runs build
-  their own canonical evidence identity before literal byte comparison.
+  only after two complete runs in separate empty run directories agree on every
+  per-row raw AIRR, canonical command record, canonical comparator, normalized
+  stderr, and aggregate/index identity. Both runs build their own canonical
+  evidence identity before literal byte comparison.
 
 ### Formal Controlled Replay
 
 - Executed the formal replay against
   `/data/tmp/opencode/cdr3po-ticket11-final-controlled/run1` and retained the
   complete controlled evidence at
-  `/data/tmp/opencode/cdr3po-ticket12-formal-oracle-v5`.
+  `/data/tmp/opencode/cdr3po-ticket12-formal-oracle-v8`.
 - The replay ran 300 rows twice (600 isolated jobs) with zero process failures,
   malformed/missing/extra rows, unknown warnings, or identity drift.
 - Both runs have canonical deterministic evidence SHA-256
-  `fa56605f63fd5aee32e462fddbec174248fd4a6c585aa8cf84eeb351ddf1460d`.
+  `3e647db968cf98b4c874a4aa3f03d0af0e7f09db82eaf178feea75d575d4e0d9`.
   The canonical comparator aggregate is
   `8021bedd8192affa4d8fffb51a8ef3e33d0484b39d2fee56abcca1a69d5843a7`,
+  the canonical per-job command index is
+  `37eda7a3e1d59b0e82fa6ad96d6bb7318c29e4fb479d634e48e7bad7dc668781`,
   the per-row AIRR/comparator/stderr index is
   `831eb47712dd131a679353cd16db74ed8d8b4eb824863bde923014cea5009693`,
   and the normalized-stderr index is
@@ -342,12 +346,17 @@
 - The only warning payload was the pinned mouse-reference IMGT additional-gap
   warning, observed in the expected first position for all 150 mouse jobs in
   each run. Human jobs had only the two required progress lines.
-- Machine evidence `oracle-manifest.json` is 122,315 bytes with SHA-256
-  `a7d705678ff65e324ccbd81795bc49c060be450181c1bff1d651bc76864afb82`;
-  human evidence `SUMMARY.md` is 6,586 bytes with SHA-256
-  `56992f29799be859759e5b17294c55f8709b34fe540fa10e5018cc8588030779`.
-  The result indexes are byte-identical to the earlier pre-hardening run; this
-  superseding evidence changes only the manifest/summary bindings.
+- Machine evidence `oracle-manifest.json` is 150,082 bytes with SHA-256
+  `5a5e3f564e4f00e5f8d74f12f2c9be340c0d9d54b542f967b0ae2e45b7095565`;
+  human evidence `SUMMARY.md` is 6,746 bytes with SHA-256
+  `c68b0696b276fdceef3516671471c450a92199838eca09c4b2458064976566bd`.
+  Replay source SHA-256
+  `52962477c6e97a9330b2d8f6e53ebd13deae2539816dde412febc5ae78c51cf6`
+  and contract SHA-256
+  `0c68d469098b9d5b5e98c98803bd766447fd5b9fcb00e2cd58198b32e7991101`
+  bind v8. The AIRR/comparator/stderr biological result indexes remain
+  byte-identical to v5; v8 additionally binds the explicit environment layout
+  and canonical command records.
 
 ### Repository-safe Validation and Limitations
 
@@ -370,9 +379,9 @@
   `3c98d236a43afd68ac241bd9f5fc1a21f1dc95a3`, preserving ticket #2's public
   query-normalization and baseline-review changes. A subsequent independent
   review fix separated synthetic fixture evidence from production evidence and
-  regenerated the full controlled replay; replay source SHA-256
+  regenerated controlled replay v5; replay source SHA-256
   `439f44921d7aea3fcd26b99e68cfc430c9d2b1a7eb712ca3e529227afe991080`
-  now binds v5, whose biological result indexes remain byte-identical to v4.
+  bound v5, whose biological result indexes remained byte-identical to v4.
 - Before final landing, merged the required latest integration tip
   `4ccc62f8c91db43ae631077d62b53e3ccaabf1e5` (ticket #3 and accepted ADR 0005)
   as merge commit `c8ade6435491906d68879c58a30cf57a8b6e5e47`. Conflict resolution retained
@@ -385,8 +394,14 @@
   and native/WASM parity SHA-256
   `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
   Ticket #3 changed no oracle source, contract, or biological implementation,
-  so controlled evidence v5 remains valid and no post-merge biological replay
-  was required.
+  so no replay was needed solely for that merge. The later independent-review
+  hardening did change the replay and contract bytes, so the full controlled
+  oracle was rerun from the exact final replay bytes as v8 and supersedes v5-v7.
+- Final post-review `pixi run validate` passed on the v8-bound tree: formatting
+  and all-target checks; 112 Rust tests; 3 architecture contract tests; 15
+  controlled-corpus replay tests; 14 oracle replay tests; locked native and WASM
+  release builds; and native/WASM parity SHA-256
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
 - `pixi run oracle-replay-test` is part of `pixi run validate`. Ordinary
   validation does not require or expose exact references, selected natural
   rows, TRUST4 builds, or controlled oracle output.

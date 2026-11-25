@@ -201,7 +201,8 @@
         },
         "sha256": "df4a95657366f3c54d7116f80ff6361bd22a0115a0713c0b88d19958a53c029d",
         "version": "1.1.10"
-      }
+      },
+      "project_root": "/data/tmp/opencode/cdr3po-trust4-pixi-inspect"
     },
     "executable": {
       "bytes": 210528,
@@ -320,9 +321,9 @@
       "version": "v24.22.3"
     },
     "source": {
-      "bytes": 37547,
+      "bytes": 38865,
       "path": "qualification/oracle/replay.mjs",
-      "sha256": "439f44921d7aea3fcd26b99e68cfc430c9d2b1a7eb712ca3e529227afe991080"
+      "sha256": "52962477c6e97a9330b2d8f6e53ebd13deae2539816dde412febc5ae78c51cf6"
     }
   },
   "schema": "cdr3po.trust4-oracle-contract/1",
