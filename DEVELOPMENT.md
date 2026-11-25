@@ -696,3 +696,38 @@
   claim. Controlled issue #12 evidence may qualify declared contracts only
   under its pinned identities; its queries, exact references, and generated
   outputs remain outside Git and ordinary repository-safe validation.
+
+### Integration and Validation
+
+- Committed the isolated reconciliation as
+  `dbf4dee476479f0ca8a403628d0bceb2281374f1`, then merged exact integration tip
+  `f440465c8b674a9c48d33b046bd673a1ea336ac3` as
+  `d3eebf86481649c9c882b90a9e60c31c1f5d6fb2`. The merge was conflict-free and
+  preserves ticket #12's deterministic upstream-oracle contract and
+  repository-safe tests alongside the issue #5 runtime change.
+- Pre-merge and post-merge `pixi run validate` passed. The final combined gate
+  passed formatting, all-target checks, all 117 Rust tests (90
+  library/comparator, 13 annotation-contract, 7 CLI, and 7 low-level ABI), 3
+  ADR architecture tests, 3 runtime architecture tests, 15 controlled-corpus
+  replay tests, 15 repository-safe oracle replay tests, locked native and
+  `wasm32-unknown-unknown` release builds, and exact native/WASM parity at
+  SHA-256 `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+- The parity script rejected its deliberate one-field result mutant. The oracle
+  replay suite rejected deliberate between-run AIRR and stderr mutants, and the
+  focused public-runtime J-anchor regression passed on the combined tree.
+- Explicit `wasm-tools 1.239.0 validate
+  target/wasm32-unknown-unknown/release/cdr3po.wasm` passed. `git diff --check`
+  passed, and the final tree contains no tracked exact reference, selected
+  natural query, one-query FASTA, AIRR, comparator, stderr, or generated oracle
+  output.
+
+### Remaining Qualification Risks
+
+- No controlled cdr3po-versus-TRUST4 comparison was claimed or run by this
+  source-reconciliation ticket. Ticket #12 supplies deterministic upstream
+  oracle evidence only; formal TRUST4 Oracle Parity still requires comparing
+  cdr3po against that pinned evidence across every declared target surface.
+- Explicit `--imgtAdditionalGap` behavior remains unsupported and unqualified.
+  The high-level Direct and Worker WASM package surfaces also remain future
+  work, and exact-reference publication remains blocked by the Publication
+  Gate.
