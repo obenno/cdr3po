@@ -16,7 +16,10 @@ cdr3po is a product-neutral Rust reimplementation of the TRUST4 standalone V(D)J
 - The `cdr3po` native CLI.
 - An ESM-only `@obenno/cdr3po` package tracer with a side-effect-free root and
   `@obenno/cdr3po/direct` asynchronous initialization, synchronous singleton
-  annotation, and deterministic disposal over a retained Rust/WASM runtime.
+  annotation, and deterministic disposal over a retained Rust/WASM runtime;
+  `@obenno/cdr3po/worker` adds asynchronous FIFO annotation, bounded pending
+  work, and synchronous deterministic teardown over one Direct Annotator in a
+  browser module worker.
 - An internal low-level WASM transport ABI. Ordinary package consumers do not
   manage allocators, pointers, handles, or returned-string lifetimes.
 - The `compare-trust4` diagnostic and strict singleton comparison CLI.
@@ -38,14 +41,16 @@ remain explicitly unqualified. Exact historical sidecars remain outside Git and
 external distribution. See [Compatibility Profiles and Reference Packs](docs/compatibility-profiles.md)
 for the Rust/CLI contract, numeric limits, byte policies, and examples.
 
-The issue-#7 package tracer is locally packable and tested with clean npm and
+The issue-#8 package tracer is locally packable and tested with clean npm and
 Bun consumers. It intentionally contains no exact historical Reference Pack
 sidecars, qualification rows, oracle output, upstream downloads, or rights-
 research captures. Use a caller-provided custom reference for this slice; its
 provenance is always unqualified with reason `CUSTOM_REFERENCE`. See
 [Direct Annotator](docs/direct-annotator.md) for the interface, lifecycle,
-asset relocation, typed errors, and limitations. The Worker Annotator and
-runnable browser example remain later work.
+asset relocation, typed errors, and limitations, and
+[Worker Annotator](docs/worker-annotator.md) for FIFO capacity, module-worker
+requirements, terminal failures, and cleanup. The runnable browser example
+remains later work.
 
 The current source-alignment baseline is TRUST4 `v1.1.10` at commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`. See `TRUST4_PORT.md` for the exact `v1.1.9` to `v1.1.10` delta classification, ported behavior, evidence boundary, and unsupported behavior. Source reconciliation does not by itself claim formal oracle parity or qualification.
 
@@ -64,6 +69,7 @@ pixi run package-build
 pixi run package-types
 pixi run package-test
 pixi run package-inventory
+pixi run worker-browser-smoke
 pixi run architecture-contract-test
 pixi run runtime-architecture-test
 pixi run corpus-replay-test

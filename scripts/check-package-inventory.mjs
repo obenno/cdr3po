@@ -21,7 +21,10 @@ const expected = [
   'NOTICE',
   'README.md',
   'docs/direct-annotator.md',
+  'docs/worker-annotator.md',
   'npm/dist/build-info.json',
+  'npm/dist/assets.d.ts',
+  'npm/dist/assets.js',
   'npm/dist/cdr3po.wasm',
   'npm/dist/contracts.d.ts',
   'npm/dist/contracts.js',
@@ -33,6 +36,12 @@ const expected = [
   'npm/dist/index.js',
   'npm/dist/metadata.d.ts',
   'npm/dist/metadata.js',
+  'npm/dist/worker-protocol.d.ts',
+  'npm/dist/worker-protocol.js',
+  'npm/dist/worker-runtime.d.ts',
+  'npm/dist/worker-runtime.js',
+  'npm/dist/worker.d.ts',
+  'npm/dist/worker.js',
   'package.json',
 ].sort();
 

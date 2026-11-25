@@ -1001,3 +1001,152 @@
 - Exact Reference Pack publication remains blocked by the existing Publication
   Gate. `LICENSES.md` separates software licenses from unresolved biological-
   data rights; the MIT software license does not relicense reference data.
+
+## November 25, 2026: Packed Worker Annotator Tracer
+
+### Scope
+
+- Added the `@obenno/cdr3po/worker` ESM subpath to the same installable package
+  as the inert root and Direct Annotator. One browser module worker owns exactly
+  one existing Direct Annotator; no second annotation implementation, query
+  policy, reference loader, or asset-location policy was introduced.
+- Extracted Direct's package-relative asset defaults, URL normalization, and
+  byte loading into `npm/src/assets.ts`. The Worker host calls the caller's sole
+  `locateAsset` once for each required asset before startup, sends only fixed
+  absolute URLs to the worker, and copies custom reference views before
+  transferring its private buffer.
+- Kept the slice repository-safe. Worker tests and browser smoke use only
+  `tests/fixtures/trust4_port_toy.fa`; the package still carries no exact
+  historical Reference Pack, controlled corpus row, oracle output, upstream
+  download, or rights-research capture.
+
+### Interface and Lifecycle Decisions
+
+- `createWorkerAnnotator()` is asynchronous. `annotate()` returns a promise,
+  accepted work executes strictly FIFO, and `maxPending` counts every accepted
+  request that has not settled, including the request executing in the worker.
+  The default is 64; caller values must be positive safe integers no greater
+  than 65,536. Exhaustion rejects before the request is posted with the stable
+  `WORKER_CAPACITY_EXCEEDED` envelope.
+- `dispose()` is synchronous and idempotent. It terminates the worker, rejects
+  all accepted-unsettled requests with one shared `ANNOTATOR_DISPOSED` error
+  object, and makes all future annotation promises reject with that same object.
+  Terminal startup, protocol, deserialization, correlation, worker-error, close,
+  and runtime-trap states are latched and never recovered or reused.
+- The internal `cdr3po.worker/1` protocol uses monotonic request IDs. The host
+  accepts replies only for the next unsettled ID, validates the complete
+  annotation/provenance transport shape and the closed typed-error envelope,
+  and treats duplicate, unknown, out-of-order, or malformed replies as terminal.
+  A `RUNTIME_TERMINATED` request keeps its Direct error while a following
+  `terminated` event rejects other pending and future work as
+  `WORKER_TERMINATED`.
+- Worker initialization now has a distinct in-progress latch. Duplicate
+  initialization during asynchronous Direct construction retires the worker;
+  if construction finishes after terminal closure, the newly created Direct
+  Annotator is immediately disposed rather than leaked or made observable.
+- Error-envelope validation now checks both the closed exported code set and the
+  closed `Cdr3poOperation` set. Malformed low-level or worker operations fall
+  back to the adapter's stable typed error instead of crossing a public seam.
+
+### Packaging, Testing, and Browser Rules
+
+- The packed inventory is exactly 27 software/documentation files, including
+  `worker.js`, declarations, the private worker runtime/protocol modules, shared
+  asset helpers, `cdr3po.wasm`, and Worker documentation. Worker-only docs and
+  test harnesses remain excluded from the Rust crate package.
+- Public package tests cover inert import, Direct record/provenance equality,
+  FIFO settlement, default/custom capacity, immediate overload, custom-reference
+  copy ownership, once-only asset resolution, typed Direct failures, stable
+  pending/future disposal, startup failure, malformed response/error envelopes,
+  response deserialization, duplicate initialization, request correlation,
+  runtime-trap retirement, repeated construction, and repeated disposal.
+- Node package tests use a small browser-worker compatibility harness only to
+  exercise the public ESM seam. Bun packed-consumer smoke uses Bun's actual
+  `Worker`; the Chrome smoke serves the emitted or installed package over local
+  HTTP and uses an actual browser module worker under the documented CSP and
+  asset-loading conditions.
+- `pixi run validate` now includes package declarations, all Direct/Worker
+  package tests, exact inventory, and Chrome worker smoke in addition to native,
+  WASM parity, lifecycle, architecture, and replay gates. The integration branch
+  `integration/spec-1-cdr3po-1.0` remained at
+  `4c24afcafea6d2dadbae215cac8f9f50524912e6`; merging it immediately before
+  final validation reported `Already up to date`, and the commit remains an
+  ancestor of this branch.
+
+### Validation and Candidate Evidence
+
+- The final reviewed tree passed `pixi run validate`. The gate included all 153
+  Rust tests (90 library/comparator, 28 annotation-contract, 22 CLI, 7 low-level
+  ABI, and 6 doc tests), 3 ADR architecture tests, 3 runtime architecture tests,
+  15 controlled-corpus replay tests, 15 repository-safe oracle replay tests, 6
+  compiled-WASM lifecycle tests, 35 package tests, strict declaration checks,
+  the exact 27-file dry-run inventory, Chrome module-worker smoke, locked native
+  and `wasm32-unknown-unknown` release builds, and native/WASM parity SHA-256
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+- Candidate identity, packed/unpacked size, exact inventory, clean npm/Bun
+  installs, installed-package Chrome results, tool versions, and post-smoke hash
+  stability are recorded below only after one final `.tgz` is created from this
+  stable tree. Any later packed-byte or managed-source change invalidates that
+  evidence and requires a new candidate and full revalidation.
+- AOCI maintenance reviewed the changed Direct test and all new Worker test and
+  browser harness evidence, authored both issued Code batches, and returned an
+  aligned terminal proof before artifact creation.
+- At `2026-11-25 20:19:55 +08:00`, exactly one candidate was created with pinned
+  Pixi npm via `pixi run npm pack --ignore-scripts --pack-destination
+  package-candidates --json`. The ignored local artifact is
+  `package-candidates/obenno-cdr3po-0.1.0.tgz`; its SHA-256 is
+  `c1770d8c11a671e1cc1c397b62073803b5cad52dc20967e29c14320905280f79`,
+  its packed size is 229,324 bytes, and its unpacked size is 661,452 bytes.
+  Exactly one `.tgz` exists in `package-candidates/`.
+- The exact 27-file candidate inventory is:
+
+  ```text
+  LICENSE
+  LICENSES.md
+  NOTICE
+  README.md
+  docs/direct-annotator.md
+  docs/worker-annotator.md
+  npm/dist/assets.d.ts
+  npm/dist/assets.js
+  npm/dist/build-info.json
+  npm/dist/cdr3po.wasm
+  npm/dist/contracts.d.ts
+  npm/dist/contracts.js
+  npm/dist/direct.d.ts
+  npm/dist/direct.js
+  npm/dist/errors.d.ts
+  npm/dist/errors.js
+  npm/dist/index.d.ts
+  npm/dist/index.js
+  npm/dist/metadata.d.ts
+  npm/dist/metadata.js
+  npm/dist/worker-protocol.d.ts
+  npm/dist/worker-protocol.js
+  npm/dist/worker-runtime.d.ts
+  npm/dist/worker-runtime.js
+  npm/dist/worker.d.ts
+  npm/dist/worker.js
+  package.json
+  ```
+
+- The same absolute tarball path was installed without package scripts into
+  clean npm and Bun workspaces. npm/Node passed inert-root and Direct smoke and
+  imported the Worker surface; Bun 1.4 additionally passed actual Worker FIFO,
+  capacity, disposal, and parity behavior. Chrome module-worker smoke then
+  passed against both independently installed package trees over local HTTP,
+  without rebuilding or serving `npm/dist` from the source tree.
+- The npm and Bun installs each contained 27 files with byte-identical SHA-256
+  maps. The candidate SHA-256 remained unchanged after both installations and
+  both browser runs. Validation used Pixi `0.77.1`, Node `24.22.3`, npm
+  `11.19.1`, Bun `1.4.0`, TypeScript `5.9.3`, rustc/cargo `1.98.1`, and Google
+  Chrome `156.0.8078.47`. No package was published, uploaded, staged, or copied
+  to an externally accessible destination.
+
+### Claim Boundary
+
+- This Worker tracer proves local packaging, asynchronous transport, lifecycle,
+  and browser/Bun execution with a repository-safe custom reference. It does not
+  claim formal TRUST4 Oracle Parity, Distribution Qualification, qualified
+  built-in profiles, clinical validation, completion of the runnable browser
+  example, or authorization to publish or upload the package.

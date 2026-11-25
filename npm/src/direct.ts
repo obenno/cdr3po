@@ -4,15 +4,20 @@ import type {
   Organism,
   ProfileId,
   QueryScopeEvidence,
-  ReceptorLocus,
-  ReferencePackId
+  ReceptorLocus
 } from "./contracts.js";
+import {
+  defaultLocateAsset,
+  loadAssetBytes,
+  resolveAssetLocation,
+  type AssetId,
+  type AssetLocation,
+  type LocateAsset
+} from "./assets.js";
 import { Cdr3poError, errorFromEnvelope, isCdr3poError } from "./errors.js";
 import { manifestEntryForProfile, profileDescriptor } from "./metadata.js";
 
-export type AssetId = "wasm" | ReferencePackId;
-export type AssetLocation = string | URL;
-export type LocateAsset = (asset: AssetId) => AssetLocation | Promise<AssetLocation>;
+export type { AssetId, AssetLocation, LocateAsset } from "./assets.js";
 export type ReferenceEncoding = "fasta" | "gzip";
 
 export interface CustomReferenceSource {
@@ -88,7 +93,7 @@ export async function createDirectAnnotator(
   }
 
   const locateAsset = options.locateAsset ?? defaultLocateAsset;
-  const wasmLocation = await locate(locateAsset, "wasm");
+  const wasmLocation = await resolveAssetLocation(locateAsset, "wasm");
   const wasmBytes = await loadAssetBytes(wasmLocation, "wasm");
 
   let exports: RuntimeExports;
@@ -204,7 +209,7 @@ async function createRuntime(
       throw profileUnsupportedError(reference.profile);
     }
     const asset = descriptor.referencePack.id;
-    const location = await locate(locateAsset, asset);
+    const location = await resolveAssetLocation(locateAsset, asset);
     const compressed = await loadAssetBytes(location, asset);
     const manifest = encoder.encode(JSON.stringify(manifestEntry));
     const output = callWithAllocations(
@@ -522,55 +527,9 @@ function locusCode(locus: ReceptorLocus): number {
 
 function copyBufferSource(source: BufferSource): Uint8Array {
   if (source instanceof ArrayBuffer) return new Uint8Array(source.slice(0));
-  return new Uint8Array(source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength));
-}
-
-async function locate(locateAsset: LocateAsset, asset: AssetId): Promise<URL> {
-  let value: AssetLocation;
-  try {
-    value = await locateAsset(asset);
-  } catch {
-    throw assetError(asset, "asset location could not be resolved");
-  }
-  try {
-    return value instanceof URL ? new URL(value.href) : new URL(value, import.meta.url);
-  } catch {
-    throw assetError(asset, "asset location is not a valid URL");
-  }
-}
-
-function defaultLocateAsset(asset: AssetId): URL {
-  switch (asset) {
-    case "wasm":
-      return new URL("./cdr3po.wasm", import.meta.url);
-    case "human-bcr@1":
-      return new URL("./references/human-bcr@1.fa.gz", import.meta.url);
-    case "mouse-bcr@1":
-      return new URL("./references/mouse-bcr@1.fa.gz", import.meta.url);
-  }
-}
-
-async function loadAssetBytes(location: URL, asset: AssetId): Promise<Uint8Array> {
-  try {
-    if (location.protocol === "file:") {
-      const { readFile } = await import("node:fs/promises");
-      return new Uint8Array(await readFile(location));
-    }
-    const response = await fetch(location);
-    if (!response.ok) throw new Error("not ok");
-    return new Uint8Array(await response.arrayBuffer());
-  } catch {
-    throw assetError(asset, "asset bytes could not be loaded");
-  }
-}
-
-function assetError(asset: AssetId, message: string): Cdr3poError {
-  return new Cdr3poError({
-    code: "ASSET_LOAD_FAILED",
-    operation: "asset.load",
-    message,
-    details: Object.freeze({ asset })
-  });
+  const copy = new Uint8Array(source.byteLength);
+  copy.set(new Uint8Array(source.buffer, source.byteOffset, source.byteLength));
+  return copy;
 }
 
 function lifecycleError(

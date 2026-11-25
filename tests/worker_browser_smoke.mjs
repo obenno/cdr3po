@@ -1,0 +1,214 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { readFile, rm, stat } from 'node:fs/promises';
+import { extname, resolve } from 'node:path';
+
+const [packageRootInput, fixtureInput] = process.argv.slice(2);
+assert.ok(packageRootInput, 'installed package root is required');
+assert.ok(fixtureInput, 'fixture path is required');
+const packageRoot = resolve(packageRootInput);
+const fixturePath = resolve(fixtureInput);
+const chromePath = process.env.CHROME_PATH ?? '/usr/bin/google-chrome';
+const packagedDist = await stat(resolve(packageRoot, 'npm/dist/worker.js')).then(
+  () => 'npm/dist/',
+  () => '',
+);
+
+const server = createServer(async (request, response) => {
+  try {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    if (url.pathname === '/') return serveHtml(response);
+    if (url.pathname === '/fixture.fa') return serveFile(response, fixturePath);
+    if (url.pathname.startsWith('/package/')) {
+      const relative = url.pathname.slice('/package/'.length);
+      const file = resolve(packageRoot, relative);
+      if (!file.startsWith(`${packageRoot}/`)) throw new Error('invalid path');
+      return serveFile(response, file);
+    }
+    response.writeHead(404).end('not found');
+  } catch (error) {
+    response.writeHead(500).end(String(error));
+  }
+});
+
+await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+const address = server.address();
+assert.equal(typeof address, 'object');
+const pageUrl = `http://127.0.0.1:${address.port}/`;
+const profile = `/data/tmp/opencode/cdr3po-ticket8-chrome-${process.pid}`;
+const child = spawn(
+  chromePath,
+  [
+    '--headless=new',
+    '--disable-gpu',
+    '--no-sandbox',
+    '--disable-extensions',
+    '--disable-background-networking',
+    '--no-first-run',
+    '--no-default-browser-check',
+    `--user-data-dir=${profile}`,
+    '--remote-debugging-port=0',
+    pageUrl,
+  ],
+  { stdio: ['ignore', 'ignore', 'pipe'] },
+);
+let stderr = '';
+child.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
+
+try {
+  const debuggerUrl = await waitForDebuggerUrl(profile);
+  const target = await waitForPageTarget(debuggerUrl, pageUrl);
+  const page = await connectDevTools(target.webSocketDebuggerUrl);
+  try {
+    await page.call('Runtime.enable');
+    await page.call('Page.enable');
+    await page.call('Page.navigate', { url: pageUrl });
+    const status = await waitForBrowserStatus(page);
+    if (status.status !== 'passed') {
+      assert.fail(`browser worker smoke failed: ${status.result}\n${stderr}`);
+    }
+  } finally {
+    page.close();
+  }
+  console.log('local browser worker smoke passed');
+} finally {
+  child.kill('SIGTERM');
+  const exited = await Promise.race([
+    new Promise((resolveExit) => child.once('exit', () => resolveExit(true))),
+    new Promise((resolveDelay) => setTimeout(() => resolveDelay(false), 500)),
+  ]);
+  if (!exited) {
+    child.kill('SIGKILL');
+    await new Promise((resolveExit) => child.once('exit', resolveExit));
+  }
+  server.close();
+  await removeProfile(profile);
+}
+
+async function waitForDebuggerUrl(profile) {
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    try {
+      const [port] = (await readFile(resolve(profile, 'DevToolsActivePort'), 'utf8')).trim().split('\n');
+      return new URL(`http://127.0.0.1:${port}`);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 50));
+  }
+  throw new Error('Chrome DevTools endpoint did not start');
+}
+
+async function removeProfile(profile) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      await rm(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      return;
+    } catch (error) {
+      if (attempt === 4) throw error;
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 100));
+    }
+  }
+}
+
+async function waitForPageTarget(debuggerUrl, pageUrl) {
+  const deadline = Date.now() + 20_000;
+  let lastTargets = [];
+  while (Date.now() < deadline) {
+    lastTargets = await fetch(new URL('/json/list', debuggerUrl)).then((response) => response.json());
+    const target = lastTargets.find(
+      (candidate) => candidate.type === 'page' && candidate.url === pageUrl,
+    );
+    if (target?.webSocketDebuggerUrl) return target;
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 50));
+  }
+  throw new Error(`Chrome page target did not start: ${JSON.stringify(lastTargets)}`);
+}
+
+async function waitForBrowserStatus(page) {
+  const deadline = Date.now() + 20_000;
+  let lastState = { status: null, result: null };
+  while (Date.now() < deadline) {
+    const evaluated = await page.call('Runtime.evaluate', {
+      expression:
+        '({status: document.documentElement?.dataset?.status ?? null, result: document.querySelector("#result")?.textContent ?? null})',
+      returnByValue: true,
+    });
+    lastState = evaluated.result?.value ?? lastState;
+    if (lastState.status === 'passed' || lastState.status === 'failed') return lastState;
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 100));
+  }
+  throw new Error(`browser smoke timed out at state ${JSON.stringify(lastState)}`);
+}
+
+async function connectDevTools(url) {
+  const socket = new WebSocket(url);
+  await new Promise((resolveOpen, rejectOpen) => {
+    socket.addEventListener('open', resolveOpen, { once: true });
+    socket.addEventListener('error', rejectOpen, { once: true });
+  });
+  let nextId = 1;
+  const pending = new Map();
+  socket.addEventListener('message', (event) => {
+    const message = JSON.parse(event.data);
+    const request = pending.get(message.id);
+    if (request === undefined) return;
+    pending.delete(message.id);
+    if (message.error) request.reject(new Error(JSON.stringify(message.error)));
+    else request.resolve(message.result);
+  });
+  return {
+    call(method, params = {}) {
+      return new Promise((resolveCall, rejectCall) => {
+        const id = nextId++;
+        pending.set(id, { resolve: resolveCall, reject: rejectCall });
+        socket.send(JSON.stringify({ id, method, params }));
+      });
+    },
+    close() {
+      socket.close();
+    },
+  };
+}
+
+async function serveFile(response, path) {
+  await stat(path);
+  const contentType =
+    extname(path) === '.js'
+      ? 'text/javascript; charset=utf-8'
+      : extname(path) === '.wasm'
+        ? 'application/wasm'
+        : 'application/octet-stream';
+  response.writeHead(200, { 'content-type': contentType, 'cache-control': 'no-store' });
+  response.end(await readFile(path));
+}
+
+function serveHtml(response) {
+  response.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'content-security-policy':
+      "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'",
+  });
+  response.end(`<!doctype html>
+<html data-status="running">
+<body><pre id="result">running</pre>
+<script type="module">
+import { createWorkerAnnotator } from '/package/${packagedDist}worker.js';
+try {
+  const fixture = await fetch('/fixture.fa').then((response) => response.arrayBuffer());
+  const annotator = await createWorkerAnnotator({
+    reference: { kind: 'custom', bytes: fixture },
+    locateAsset: () => new URL('/package/${packagedDist}cdr3po.wasm', location.href),
+  });
+  const record = await annotator.annotate('ATGC');
+  if (record.schema !== 'cdr3po.annotation/2') throw new Error('wrong record schema');
+  annotator.dispose();
+  document.documentElement.dataset.status = 'passed';
+  document.querySelector('#result').textContent = 'passed';
+} catch (error) {
+  document.documentElement.dataset.status = 'failed';
+  document.querySelector('#result').textContent = String(error?.stack ?? error);
+}
+</script></body></html>`);
+}

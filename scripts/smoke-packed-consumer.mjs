@@ -69,6 +69,7 @@ assert.equal(rootInstantiations, 0);
 assert.equal(rootFetches, 0);
 
 const { createDirectAnnotator } = await import('@obenno/cdr3po/direct');
+const { createWorkerAnnotator } = await import('@obenno/cdr3po/worker');
 const fixture = await readFile(new URL('./fixture.fa', import.meta.url));
 const query = 'ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG';
 const relocated = [];
@@ -101,6 +102,33 @@ await assert.rejects(
   }),
   (error) => error?.code === 'ASSET_LOAD_FAILED' && error?.details?.asset === 'wasm',
 );
+
+if (typeof Worker === 'function') {
+  const workerAssets = [];
+  const worker = await createWorkerAnnotator({
+    reference: { kind: 'custom', bytes: fixture },
+    maxPending: 2,
+    locateAsset(asset) {
+      workerAssets.push(asset);
+      return './cdr3po.wasm';
+    },
+  });
+  assert.deepEqual(workerAssets, ['wasm']);
+  assert.deepEqual(await worker.annotate(query), first);
+  const accepted = [worker.annotate('ATGC'), worker.annotate('ATGCA')];
+  await assert.rejects(
+    worker.annotate('ATGCAA'),
+    (error) => error?.code === 'WORKER_CAPACITY_EXCEEDED',
+  );
+  await Promise.all(accepted);
+  const pending = worker.annotate(query);
+  worker.dispose();
+  worker.dispose();
+  await assert.rejects(pending, (error) => error?.code === 'ANNOTATOR_DISPOSED');
+  await assert.rejects(worker.annotate(query), (error) => error?.code === 'ANNOTATOR_DISPOSED');
+} else {
+  assert.equal(${JSON.stringify(runtime)}, 'npm');
+}
 console.log(${JSON.stringify(runtime)} + ' packed consumer passed');
 `;
 }

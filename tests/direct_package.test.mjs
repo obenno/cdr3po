@@ -204,6 +204,37 @@ test('root error-code metadata exactly matches Direct envelope validation', asyn
   }
 });
 
+test('Direct rejects error envelopes with operations outside the closed public contract', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fakeRuntime = fakeRuntimeExports(['QUERY_INVALID']);
+  fakeRuntime.exports.cdr3po_runtime_annotate_json = () => {
+    fakeRuntime.incrementAnnotateCalls();
+    return fakeRuntime.writeJson({
+      schema: 'cdr3po.error/1',
+      code: 'QUERY_INVALID',
+      operation: 'not.an.operation',
+      message: 'injected invalid operation',
+      details: {},
+    });
+  };
+  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+
+  try {
+    const annotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    assert.throws(
+      () => annotator.annotate('ATGC'),
+      (error) => error?.code === 'ANNOTATION_FAILED' && error?.operation === 'annotation.annotate',
+    );
+    annotator.dispose();
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
 test('direct annotator initializes asynchronously and annotates synchronously', async () => {
   const { createDirectAnnotator } = await import(directEntry);
   const seen = [];
@@ -664,6 +695,10 @@ function fakeRuntimeExports(returnedCodes) {
 
   return {
     annotateCalls: () => annotateCalls,
+    incrementAnnotateCalls: () => {
+      annotateCalls += 1;
+    },
+    writeJson,
     exports: {
       memory,
       cdr3po_alloc: reserve,

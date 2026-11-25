@@ -79,7 +79,9 @@ custom reference cannot inherit `human-bcr` or `mouse-bcr` qualification.
   cleanup, returns `RUNTIME_TERMINATED`, and never reuses the instance.
 
 Direct annotation runs on the caller's thread. Use it only when synchronous work
-is acceptable. A Worker Annotator is intentionally outside issue #7.
+is acceptable. For asynchronous FIFO work off the UI thread, use
+[`@obenno/cdr3po/worker`](worker-annotator.md), which owns one Direct Annotator
+inside a browser module worker.
 
 ## Asset resolution
 

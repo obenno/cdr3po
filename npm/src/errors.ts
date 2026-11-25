@@ -35,6 +35,18 @@ export type Cdr3poOperation =
   | "worker.protocol"
   | "worker.lifecycle";
 
+const CDR3PO_OPERATIONS: readonly Cdr3poOperation[] = Object.freeze([
+  "asset.load",
+  "runtime.initialize",
+  "reference.load",
+  "annotation.annotate",
+  "runtime.lifecycle",
+  "annotator.lifecycle",
+  "worker.start",
+  "worker.protocol",
+  "worker.lifecycle"
+]);
+
 export interface Cdr3poErrorEnvelope {
   readonly schema: "cdr3po.error/1";
   readonly code: Cdr3poErrorCode;
@@ -76,9 +88,17 @@ export function errorFromEnvelope(
   value: unknown,
   fallback: Omit<Cdr3poErrorEnvelope, "schema">
 ): Cdr3poError {
+  if (isCdr3poErrorEnvelope(value)) {
+    return new Cdr3poError(value);
+  }
+  return new Cdr3poError(fallback);
+}
+
+export function isCdr3poErrorEnvelope(value: unknown): value is Cdr3poErrorEnvelope {
   if (
     typeof value === "object" &&
     value !== null &&
+    !Array.isArray(value) &&
     "schema" in value &&
     value.schema === "cdr3po.error/1" &&
     "code" in value &&
@@ -86,18 +106,15 @@ export function errorFromEnvelope(
     CDR3PO_ERROR_CODES.includes(value.code as Cdr3poErrorCode) &&
     "operation" in value &&
     typeof value.operation === "string" &&
+    CDR3PO_OPERATIONS.includes(value.operation as Cdr3poOperation) &&
     "message" in value &&
     typeof value.message === "string" &&
     "details" in value &&
     typeof value.details === "object" &&
-    value.details !== null
+    value.details !== null &&
+    !Array.isArray(value.details)
   ) {
-    return new Cdr3poError({
-      code: value.code as Cdr3poErrorCode,
-      operation: value.operation as Cdr3poOperation,
-      message: value.message,
-      details: value.details as Readonly<Record<string, unknown>>
-    });
+    return true;
   }
-  return new Cdr3poError(fallback);
+  return false;
 }

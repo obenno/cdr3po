@@ -21,11 +21,16 @@
     "./direct": {
       "types": "./npm/dist/direct.d.ts",
       "import": "./npm/dist/direct.js"
+    },
+    "./worker": {
+      "types": "./npm/dist/worker.d.ts",
+      "import": "./npm/dist/worker.js"
     }
   },
   "files": [
     "npm/dist/**",
     "docs/direct-annotator.md",
+    "docs/worker-annotator.md",
     "LICENSES.md",
     "NOTICE"
   ],
@@ -33,7 +38,7 @@
     "build:package": "node scripts/build-package.mjs",
     "check:package-inventory": "node scripts/check-package-inventory.mjs",
     "smoke:packed-consumer": "node scripts/smoke-packed-consumer.mjs",
-    "test:package": "node --test tests/direct_package.test.mjs",
+    "test:package": "node --test tests/direct_package.test.mjs tests/worker_package.test.mjs",
     "test:package-types": "node scripts/check-package-types.mjs",
     "prepack": "npm run build:package && npm run test:package-types && npm run check:package-inventory"
   }
