@@ -12,6 +12,7 @@ exclude = [
     "PRODUCT.md",
     "docs/agents/**",
     "docs/adapted-baseline-review.md",
+    "docs/adr/0005-deep-annotation-runtime.md",
     "pixi.lock",
     "pixi.toml",
     "qualification/corpus/controlled-inputs/**",
@@ -22,6 +23,7 @@ exclude = [
     "qualification/corpus/**/*.fa",
     "qualification/corpus/**/manifest.json",
     "tests/wasm_parity.mjs",
+    "tests/architecture_contract.test.mjs",
 ]
 
 [lib]
