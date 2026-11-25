@@ -226,3 +226,103 @@
 - This work establishes corpus reproducibility only. It is not TRUST4 Oracle
   Parity, Distribution Qualification, clinical validation, or publication
   authorization.
+
+## November 25, 2026: Deterministic TRUST4 `v1.1.10` Oracle Evidence
+
+### Scope
+
+- Added `qualification/oracle/contract.json` and `replay.mjs` as the locked,
+  repository-safe contract and public CLI for the standalone TRUST4 oracle.
+- Bound formal execution to TRUST4 `v1.1.10` commit
+  `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`, the Bioconda
+  `trust4-1.1.10-h5814d7d_0` package, Pixi lock, executable SHA-256
+  `cb4618bb6287b98731a3e20e0a8f2c277bf06a8735dea9908893dfb6fb76df10`,
+  package/build receipts, compiler and flags, linked libraries, and the
+  controlled Ubuntu 26.04.1/glibc 2.43 host identity.
+- Bound references to raw `human-bcr@1` SHA-256
+  `f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2`
+  and `mouse-bcr@1` SHA-256
+  `76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2`,
+  and bound the query input to ticket #11's canonical
+  `qualification-natural-v1` manifest SHA-256
+  `43df2e16b59ca389c438fee5b122b200dfb5565194efd339b060a982adcaf5a3`.
+
+### Oracle Contract and Safety Rules
+
+- Each row runs in a new job directory through an absolute, hash-checked
+  executable with `LC_ALL=C`, `TZ=UTC`, `--fasta`, `--noImpute`,
+  `--outputFormat 1`, `-t 1`, and an isolated output prefix. The child process
+  receives only the two pinned environment variables; caller variables are not
+  inherited.
+- The contract also freezes the Node runtime executable/version, replay-source
+  bytes, and the approved controlled evidence-root boundary. The CLI rejects
+  destinations outside that boundary, including symbolic-link escapes, before
+  writing query or result bytes, and verifies the executing Node/script bytes
+  rather than copying unverified contract claims into evidence.
+- Every job must produce exactly the pinned 21-column AIRR header and one result
+  row as valid UTF-8. `sequence_id` is retained as stable row identity; the
+  remaining 20 fields form the frozen comparator mapping.
+- Empty AIRR fields map to typed `null`. `v_identity` and `j_identity` are
+  parsed as plain nonnegative decimals and serialized without leading or
+  trailing zero ambiguity; no floating conversion or tolerance is used.
+- Stderr normalization converts line endings and removes exactly one pinned
+  leading TRUST4 timestamp from every nonempty line. Line content and order are
+  otherwise retained. The final two lines must be the start/finish progress
+  lines; preceding lines must match the commit/reference-specific allowlist.
+- Output is assembled in a sibling staging directory and atomically published
+  only after two complete runs agree on every per-row raw AIRR, canonical
+  comparator, normalized stderr, and aggregate/index identity. Both runs build
+  their own canonical evidence identity before literal byte comparison.
+
+### Formal Controlled Replay
+
+- Executed the formal replay against
+  `/data/tmp/opencode/cdr3po-ticket11-final-controlled/run1` and retained the
+  complete controlled evidence at
+  `/data/tmp/opencode/cdr3po-ticket12-formal-oracle-v4`.
+- The replay ran 300 rows twice (600 isolated jobs) with zero process failures,
+  malformed/missing/extra rows, unknown warnings, or identity drift.
+- Both runs have canonical deterministic evidence SHA-256
+  `fa56605f63fd5aee32e462fddbec174248fd4a6c585aa8cf84eeb351ddf1460d`.
+  The canonical comparator aggregate is
+  `8021bedd8192affa4d8fffb51a8ef3e33d0484b39d2fee56abcca1a69d5843a7`,
+  the per-row AIRR/comparator/stderr index is
+  `831eb47712dd131a679353cd16db74ed8d8b4eb824863bde923014cea5009693`,
+  and the normalized-stderr index is
+  `689fbb2056fd95ab07d35f183336d9e16357c6b9026f7423a1342e8d998fcf50`.
+- The only warning payload was the pinned mouse-reference IMGT additional-gap
+  warning, observed in the expected first position for all 150 mouse jobs in
+  each run. Human jobs had only the two required progress lines.
+- Machine evidence `oracle-manifest.json` is 122,315 bytes with SHA-256
+  `903cc37b421ebcc7eec6f875fda5a9a2db1a13f2958df494b995128eac9030af`;
+  human evidence `SUMMARY.md` is 6,585 bytes with SHA-256
+  `7dc1350f9370503cc74de9635083c54ca6bde62ed38a890dbf7d3baaa3db3efc`.
+  The result indexes are byte-identical to the earlier pre-hardening run; this
+  superseding evidence changes only the manifest/summary bindings.
+
+### Repository-safe Validation and Limitations
+
+- Added `tests/qualification_oracle.test.mjs` at the public CLI seam with fourteen
+  generated-synthetic tests covering the frozen contract, one-row validation,
+  typed absence, canonical decimals, timestamp-only normalization, warning
+  allowlist/order, controlled-root and symbolic-link enforcement, exact
+  invocation pairing, environment isolation, replay runtime/source drift,
+  malformed UTF-8, clean atomic staging, input identity drift, and deliberate
+  AIRR/stderr nondeterminism.
+- `pixi run validate` passed on November 25, 2026: formatting and all-target
+  checks; 105 Rust tests; 15 controlled-corpus replay tests; fourteen oracle replay
+  tests; locked release builds for native and `wasm32-unknown-unknown`; and
+  native/WASM parity with result SHA-256
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+- `pixi run oracle-replay-test` is part of `pixi run validate`. Ordinary
+  validation does not require or expose exact references, selected natural
+  rows, TRUST4 builds, or controlled oracle output.
+- The full controlled source/builds, exact references, selected corpus rows,
+  one-query FASTAs, AIRR output, comparator output, and stderr remain outside
+  Git and npm. The tracked contract and documentation contain only identities,
+  rules, safe synthetic fixtures, and aggregate execution metadata.
+- This establishes deterministic upstream oracle evidence only. It is not yet
+  cdr3po TRUST4 Oracle Parity, Cross-target Conformance, Distribution
+  Qualification, clinical validation, or publication/redistribution
+  authorization. The exact-reference Publication Gate and separate corpus
+  release review remain open.

@@ -24,6 +24,22 @@
 /qualification/corpus/**/*.fa
 /qualification/corpus/**/manifest.json
 !/qualification/corpus/sources.json
+/qualification/oracle/controlled-inputs/
+/qualification/oracle/controlled-output/
+/qualification/oracle/controlled-workspaces/
+/qualification/oracle/**/airr.raw.tsv
+/qualification/oracle/**/stderr.raw.log
+/qualification/oracle/**/query.fa
+/qualification/oracle/**/comparator.json
+/qualification/oracle/**/oracle-manifest.json
+/qualification/oracle/**/aggregate.jsonl
+/qualification/oracle/**/rows.sha256.tsv
+/qualification/oracle/**/stderr.sha256.tsv
+/qualification/oracle/**/stderr.normalized.txt
+/qualification/oracle/**/command.json
+/qualification/oracle/**/run.json
+/qualification/oracle/**/deterministic-identity.json
+/qualification/oracle/**/runs/
 
 # AOCI agent host integration (machine-bound; do not commit)
 opencode.json

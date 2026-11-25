@@ -1,0 +1,353 @@
+{
+  "comparator": {
+    "fields": [
+      "sequence",
+      "rev_comp",
+      "v_call",
+      "d_call",
+      "j_call",
+      "c_call",
+      "v_cigar",
+      "d_cigar",
+      "j_cigar",
+      "c_cigar",
+      "sequence_alignment",
+      "germline_alignment",
+      "cdr1",
+      "cdr2",
+      "junction",
+      "junction_aa",
+      "productive",
+      "v_identity",
+      "j_identity",
+      "complete_vdj"
+    ],
+    "numeric_fields": [
+      "v_identity",
+      "j_identity"
+    ],
+    "schema": "cdr3po.trust4-oracle-comparator/1",
+    "typed_absence": {
+      "source": "empty AIRR field",
+      "value": null
+    }
+  },
+  "corpus": {
+    "files": {
+      "human-igh.fa": {
+        "bytes": 31013,
+        "sha256": "2bee3e236d1a01f66b55b644a94c5da4ef37b4699896d34b17ae18973ddf56d1"
+      },
+      "human-igk.fa": {
+        "bytes": 29414,
+        "sha256": "ece148f4cdb882143311d9ffe0c1f2695ddb256f98457cb7db83f0742a4bad82"
+      },
+      "human-igl.fa": {
+        "bytes": 33683,
+        "sha256": "37f164ae9d3d50ba9100719dba692d42419b5f3f5dfbeeb9edff8e103058898d"
+      },
+      "mouse-igh.fa": {
+        "bytes": 30998,
+        "sha256": "95b5811017138235ccf64cc116bd2eed573fdb026a7fca538b1fe29c4c1e00d7"
+      },
+      "mouse-igk.fa": {
+        "bytes": 27941,
+        "sha256": "42295de0e6c113cd50a271b66065c018748d5b1f91683dc29f7d951a6ef027f1"
+      },
+      "mouse-igl.fa": {
+        "bytes": 27798,
+        "sha256": "3687165fbdfe59aa6f3129be001dd61e9b47eb850c9b8f86ae5f41587252b614"
+      }
+    },
+    "id": "qualification-natural-v1",
+    "identity": {
+      "bytes": 1742,
+      "path": "qualification/corpus/identity.json",
+      "sha256": "08408222f5badd95081c61a152b5d815fc1a1cecc6c761a37a6471b0710d53dc"
+    },
+    "manifest": {
+      "bytes": 412264,
+      "sha256": "43df2e16b59ca389c438fee5b122b200dfb5565194efd339b060a982adcaf5a3"
+    },
+    "records": 300,
+    "release_review": "CONTROLLED_ONLY_PENDING_CORPUS_RELEASE_REVIEW",
+    "strata": {
+      "human-IGH": 50,
+      "human-IGK": 50,
+      "human-IGL": 50,
+      "mouse-IGH": 50,
+      "mouse-IGK": 50,
+      "mouse-IGL": 50
+    }
+  },
+  "fixture": false,
+  "invocation": {
+    "arguments": [
+      "-f",
+      "{reference}",
+      "-a",
+      "{query}",
+      "--fasta",
+      "--noImpute",
+      "--outputFormat",
+      "1",
+      "-t",
+      "1",
+      "-o",
+      "{output_prefix}"
+    ],
+    "environment": {
+      "LC_ALL": "C",
+      "TZ": "UTC"
+    },
+    "isolation": "one-query-per-new-job-directory",
+    "stdout": "one AIRR header plus one result row",
+    "threads": 1
+  },
+  "limitations": {
+    "clinical_use_validated": false,
+    "publication_authorized": false,
+    "research_only": true,
+    "trust4_oracle_parity_established": false
+  },
+  "oracle": {
+    "commit": "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c",
+    "environment": {
+      "dependencies": [
+        {
+          "bytes": 117168,
+          "name": "libz.so.1.3.2",
+          "origin": "pixi-environment",
+          "sha256": "3c6fd78e248a60e45081bcc77031204a7cb64a88ff2e27fc786ef12ae7e91fca",
+          "soname": "libz.so.1"
+        },
+        {
+          "bytes": 23874544,
+          "name": "libstdc++.so.6.0.36",
+          "origin": "pixi-environment",
+          "sha256": "10f0d3c46c070acd4abea2ccf2500ff0ec77e9b90154b82ea2720dba05510cb9",
+          "soname": "libstdc++.so.6"
+        },
+        {
+          "bytes": 922624,
+          "name": "libgcc_s.so.1",
+          "origin": "pixi-environment",
+          "sha256": "5444fbe71e8cfe3bd05cdf2b44bd8c2e553e6e7e276977089b5e4e1a1ceed531",
+          "soname": "libgcc_s.so.1"
+        },
+        {
+          "bytes": 1198376,
+          "name": "libm.so.6",
+          "origin": "host-ubuntu-26.04.1",
+          "sha256": "37b9e6c977b2a0b02a110d93eb8f01b643c9848653f18bd51682c5279ac88f54",
+          "soname": "libm.so.6"
+        },
+        {
+          "bytes": 14408,
+          "name": "libpthread.so.0",
+          "origin": "host-ubuntu-26.04.1",
+          "sha256": "e059c2f9742c5de70a7f813501069ea85bab210b365f8b37fc5c205fc1c097e9",
+          "soname": "libpthread.so.0"
+        },
+        {
+          "bytes": 2190608,
+          "name": "libc.so.6",
+          "origin": "host-ubuntu-26.04.1-glibc-2.43",
+          "sha256": "9941dc28e68bc5fd788d9cd024c69e68c791d63799e7538a97b6040dd9f50fb6",
+          "soname": "libc.so.6"
+        },
+        {
+          "bytes": 14408,
+          "name": "libdl.so.2",
+          "origin": "host-ubuntu-26.04.1",
+          "sha256": "403a5f4b5fb7468b8e59dcfaa290d3bccf89722b482c5a0e1802f62fca0a7a15",
+          "soname": "libdl.so.2"
+        },
+        {
+          "bytes": 254864,
+          "name": "ld-linux-x86-64.so.2",
+          "origin": "host-ubuntu-26.04.1",
+          "sha256": "c0b20d6e1ced12abfe0b1ef2b5b68017950beaaea3df69eb6949d73e0ecf7b40",
+          "soname": "ld-linux-x86-64.so.2"
+        }
+      ],
+      "host": {
+        "architecture": "x86_64",
+        "kernel_release": "7.0.0-43-generic",
+        "kernel_version": "#43-Ubuntu SMP PREEMPT_DYNAMIC Fri Oct 23 13:25:25 UTC 2026",
+        "libc": "glibc 2.43",
+        "os_release_bytes": 410,
+        "os_release_sha256": "cf72627ff81aef345d0a9f3807eb80f1035e0f80fe2932d12d94efc02fd68104",
+        "platform": "linux"
+      },
+      "lock": {
+        "bytes": 7041,
+        "sha256": "5c36a2ba683dca1712612f36187a4a40ca8f86def1d798cf31c6bb500b6cd6d4"
+      },
+      "manifest": {
+        "bytes": 277,
+        "sha256": "c55b729d098da1cbeb253d9efefdd10f90546566fd6c1061332e2f85fb51b39f"
+      },
+      "package": {
+        "build": "h5814d7d_0",
+        "bytes": 443700,
+        "compiler_comments": [
+          "GCC: (GNU) 4.8.5 20150623 (Red Hat 4.8.5-39)",
+          "GCC: (conda-forge gcc 14.4.0-4) 14.4.0"
+        ],
+        "receipt": {
+          "bytes": 6067,
+          "sha256": "abfe8045a12d2eaaa137c66c6a812053e60c33881c212ab6d1254fcfb7d569e2"
+        },
+        "sha256": "df4a95657366f3c54d7116f80ff6361bd22a0115a0713c0b88d19958a53c029d",
+        "version": "1.1.10"
+      }
+    },
+    "executable": {
+      "bytes": 210528,
+      "sha256": "cb4618bb6287b98731a3e20e0a8f2c277bf06a8735dea9908893dfb6fb76df10"
+    },
+    "source": {
+      "archive": {
+        "bytes": 1050391,
+        "root": "liulab-dfci-TRUST4-4032f90/",
+        "sha256": "d6be409dd7a433b944fa8fdb5ba202a6b53bf0ae8f89bcf876b6f90b8e8b899e"
+      },
+      "build": {
+        "compiler": "gxx 14.4.0 with sysroot glibc 2.17",
+        "flags": [
+          "${CXXFLAGS}",
+          "-O3",
+          "-Wformat",
+          "-pthread",
+          "-L${PREFIX}/lib",
+          "-I${PREFIX}/include"
+        ],
+        "hash_input": {
+          "bytes": 321,
+          "sha256": "8f47dda2e3022e8c6eb411ca2d455e5ecef75e1a0db8fac9795a3e3eaa3d4b43"
+        },
+        "inputs": [
+          {
+            "path": "Annotator.cpp",
+            "sha256": "e046495f3878cd8e1d22c6d0263556d9cdd8f9cbf70ae4e2c58e606a3829f3ab"
+          },
+          {
+            "path": "SeqSet.hpp",
+            "sha256": "89a1b2e32bc5034a8646c4aad6cf6a81ce0067cc2acd6771905a0b667fd263cf"
+          },
+          {
+            "path": "AlignAlgo.hpp",
+            "sha256": "d402b876ec888566075deffc142d1cecd8cffd006f81bbfd49e532e4d1009acf"
+          },
+          {
+            "path": "alignments.hpp",
+            "sha256": "954e27f01f1885760ebdadcd7683fddc1616e3571cf7d342d0b801810f841d4f"
+          },
+          {
+            "path": "defs.h",
+            "sha256": "79476d0dfaaa273fbae1ff0626d1f8cbd5e742472111cc7a563e607449e4014e"
+          },
+          {
+            "path": "KmerCode.hpp",
+            "sha256": "f6210253d33cdf100ecdf46d0853c43f4612b671804e28b809911e0d6806857e"
+          },
+          {
+            "path": "KmerCount.hpp",
+            "sha256": "c6881904c9446bdb2f7c084cca8da492d0ea7802a1ec3248c36cd51493d424c8"
+          },
+          {
+            "path": "KmerIndex.hpp",
+            "sha256": "507dcbe19385dc4e46a49d265aceebc3209547b97132653cdb721495f42c4d5e"
+          },
+          {
+            "path": "SimpleVector.hpp",
+            "sha256": "130697575464d9ac44a630f1fe35750d356240f7380473f9e3622f3124a3e085"
+          },
+          {
+            "path": "FileLineReader.hpp",
+            "sha256": "62d987d575e5196d5ee4d7f2d92e8a29795eee6e0a528a333544380797598743"
+          },
+          {
+            "path": "kseq.h",
+            "sha256": "d59316193c257240c6b8bc87de5ec2791e7e57178f2eaf9313ac9c93a537e2dd"
+          },
+          {
+            "path": "khash.h",
+            "sha256": "4e448298f3be68c1067bea0aa63653a6a16c22847165aede2a2313b2af231ad8"
+          },
+          {
+            "path": "Makefile",
+            "sha256": "24014bd766a244ee054b0b12f74275e4388eb32d8f8ab50193126389638cdc66"
+          }
+        ],
+        "metadata": {
+          "bytes": 2674,
+          "sha256": "6a8a10d182d6f887ca67f4d872a7a73e83f23113b839b814a943c4c98f9d5fe9"
+        },
+        "recipe": {
+          "bytes": 1094,
+          "sha256": "1e3a1ba890181dcbf95b18764a8beaeec68571a2c9d8f7945b0c85cd0ec498e2"
+        }
+      },
+      "package_recipe_archive_sha256": "286a7c40577c199dec7a089355276b7d9d1baf360c8c76dc3ec61a22e52a5bdd",
+      "tag": "v1.1.10"
+    },
+    "version": "v1.1.10"
+  },
+  "references": {
+    "human-bcr@1": {
+      "bytes": 346201,
+      "organism": "human",
+      "path": "human_IMGT+C.fa",
+      "records": 1069,
+      "sha256": "f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2"
+    },
+    "mouse-bcr@1": {
+      "bytes": 369194,
+      "organism": "mouse",
+      "path": "mouse/mouse_IMGT+C.fa",
+      "records": 1146,
+      "sha256": "76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2"
+    }
+  },
+  "replay": {
+    "runtime": {
+      "executable": {
+        "bytes": 17296,
+        "sha256": "019a9e27fed38772842471dbd872be71874e3983a85db04672bc3405826696ea"
+      },
+      "version": "v24.22.3"
+    },
+    "source": {
+      "bytes": 37072,
+      "path": "qualification/oracle/replay.mjs",
+      "sha256": "fd508811cac960f859a1c3c8ce3647b995e612d4315819583c7bafacdf3a514f"
+    }
+  },
+  "schema": "cdr3po.trust4-oracle-contract/1",
+  "stderr_policy": {
+    "allowlists": {
+      "human-bcr@1": [],
+      "mouse-bcr@1": [
+        "WARNING: IMGT may introduce 6 bp additional gaps in TRAV, and the size does not match --imgtAdditionalGap (if provided). Will not annotate the CDR1 and CDR2 information for this chain."
+      ]
+    },
+    "normalization": [
+      "CRLF and CR to LF",
+      "remove exactly one leading TRUST4 timestamp from every nonempty line"
+    ],
+    "required_order": [
+      "allowlisted warning lines, if any, in observed order",
+      "Start to annotate assemblies.",
+      "Finish annotation."
+    ],
+    "timestamp_pattern": "^\\[[A-Z][a-z]{2} [A-Z][a-z]{2} [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}\\] "
+  },
+  "storage": {
+    "approved_evidence_roots": [
+      "/data/tmp/opencode"
+    ],
+    "policy": "controlled-only; local/self-hosted/organization-controlled storage under the approved project boundary"
+  }
+}
