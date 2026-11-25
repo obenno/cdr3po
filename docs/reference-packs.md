@@ -117,10 +117,11 @@ node scripts/smoke-packed-consumer.mjs bun \
 ```
 
 The smoke harness verifies the pinned human/mouse IGH query-file hashes before
-reading one safe query from each controlled file. It prints no query or reference
-sequence content.
+reading one safe query from each controlled file. It exercises both Direct and
+Worker profile initialization, default/relocated assets, and exact record parity
+without printing query or reference sequence content.
 
-## Built-in Direct initialization
+## Built-in Direct and Worker initialization
 
 ```js
 import { createDirectAnnotator } from "@obenno/cdr3po/direct";
@@ -144,6 +145,11 @@ Defaults resolve package-relative WASM and Reference Pack assets. `locateAsset`
 may relocate both through the same public seam. JavaScript transports bytes;
 Rust verifies deterministic gzip, exact compressed/raw identities, strict FASTA
 content, profile binding, and limits before annotation.
+
+`createWorkerAnnotator()` accepts the same profile source and `locateAsset`
+contract. The host resolves WASM and the selected pack once, then the module
+worker owns one Direct Annotator and returns asynchronous records equivalent to
+Direct.
 
 The profile descriptors currently remain `pending`; successful initialization
 does not itself create a compatibility-qualified result or authorize external

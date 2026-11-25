@@ -26,6 +26,10 @@
     "./direct": {
       "types": "./npm/dist/direct.d.ts",
       "import": "./npm/dist/direct.js"
+    },
+    "./worker": {
+      "types": "./npm/dist/worker.d.ts",
+      "import": "./npm/dist/worker.js"
     }
   },
   "files": [
@@ -33,6 +37,7 @@
     "references/**",
     "docs/direct-annotator.md",
     "docs/reference-packs.md",
+    "docs/worker-annotator.md",
     "LICENSES.md",
     "NOTICE"
   ],
@@ -42,7 +47,7 @@
     "stage:controlled-package": "node scripts/stage-controlled-package.mjs",
     "test:reference-packs": "node --test tests/reference_pack_ingestion.test.mjs tests/package_inventory.test.mjs",
     "smoke:packed-consumer": "node scripts/smoke-packed-consumer.mjs",
-    "test:package": "node --test tests/direct_package.test.mjs",
+    "test:package": "node --test tests/direct_package.test.mjs tests/worker_package.test.mjs",
     "test:package-types": "node scripts/check-package-types.mjs",
     "prepack": "npm run test:package-types && node scripts/check-package-inventory.mjs --contract qualification/reference-packs/packed-inventory.json"
   }

@@ -91,6 +91,8 @@ custom reference cannot inherit `human-bcr` or `mouse-bcr` qualification.
 
 - `createDirectAnnotator()` resolves assets, instantiates WebAssembly, transfers
   reference bytes, and creates one retained Rust runtime before resolving.
+- Malformed or detached custom-reference `BufferSource` values fail before asset
+  resolution with typed `INITIALIZATION_FAILED` details for `reference.bytes`.
 - `annotate(request | sequence)` is synchronous after creation. It performs no
   filesystem or network I/O and returns one checked `cdr3po.annotation/2`
   record.
@@ -104,8 +106,9 @@ custom reference cannot inherit `human-bcr` or `mouse-bcr` qualification.
   cleanup, returns `RUNTIME_TERMINATED`, and never reuses the instance.
 
 Direct annotation runs on the caller's thread. Use it only when synchronous work
-is acceptable. The Worker Annotator remains a separate adapter and integration
-ticket.
+is acceptable. For asynchronous FIFO work off the UI thread, use
+[`@obenno/cdr3po/worker`](worker-annotator.md), which owns one Direct Annotator
+inside a browser module worker and uses the same exact profiles and asset seam.
 
 ## Asset resolution
 

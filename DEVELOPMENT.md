@@ -1002,6 +1002,154 @@
   Gate. `LICENSES.md` separates software licenses from unresolved biological-
   data rights; the MIT software license does not relicense reference data.
 
+## November 25, 2026: Packed Worker Annotator Tracer
+
+### Scope
+
+- Added the `@obenno/cdr3po/worker` ESM subpath to the same installable package
+  as the inert root and Direct Annotator. One browser module worker owns exactly
+  one existing Direct Annotator; no second annotation implementation, query
+  policy, reference loader, or asset-location policy was introduced.
+- Extracted Direct's package-relative asset defaults, URL normalization, and
+  byte loading into `npm/src/assets.ts`. The Worker host calls the caller's sole
+  `locateAsset` once for each required asset before startup, sends only fixed
+  absolute URLs to the worker, and copies custom reference views before
+  transferring its private buffer.
+- Kept the slice repository-safe. Worker tests and browser smoke use only
+  `tests/fixtures/trust4_port_toy.fa`; the package still carries no exact
+  historical Reference Pack, controlled corpus row, oracle output, upstream
+  download, or rights-research capture.
+
+### Interface and Lifecycle Decisions
+
+- `createWorkerAnnotator()` is asynchronous. `annotate()` returns a promise,
+  accepted work executes strictly FIFO, and `maxPending` counts every accepted
+  request that has not settled, including the request executing in the worker.
+  The default is 64; caller values must be positive safe integers no greater
+  than 65,536. Exhaustion rejects before the request is posted with the stable
+  `WORKER_CAPACITY_EXCEEDED` envelope.
+- `dispose()` is synchronous and idempotent. It terminates the worker, rejects
+  all accepted-unsettled requests with one shared `ANNOTATOR_DISPOSED` error
+  object, and makes all future annotation promises reject with that same object.
+  Terminal startup, protocol, deserialization, correlation, worker-error, close,
+  and runtime-trap states are latched and never recovered or reused.
+- The internal `cdr3po.worker/1` protocol uses monotonic request IDs. The host
+  accepts replies only for the next unsettled ID, validates the complete
+  annotation/provenance transport shape and the closed typed-error envelope,
+  and treats duplicate, unknown, out-of-order, or malformed replies as terminal.
+  A `RUNTIME_TERMINATED` request keeps its Direct error while a following
+  `terminated` event rejects other pending and future work as
+  `WORKER_TERMINATED`.
+- Worker initialization now has a distinct in-progress latch. Duplicate
+  initialization during asynchronous Direct construction retires the worker;
+  if construction finishes after terminal closure, the newly created Direct
+  Annotator is immediately disposed rather than leaked or made observable.
+- Error-envelope validation now checks both the closed exported code set and the
+  closed `Cdr3poOperation` set. Malformed low-level or worker operations fall
+  back to the adapter's stable typed error instead of crossing a public seam.
+
+### Packaging, Testing, and Browser Rules
+
+- The packed inventory is exactly 27 software/documentation files, including
+  `worker.js`, declarations, the private worker runtime/protocol modules, shared
+  asset helpers, `cdr3po.wasm`, and Worker documentation. Worker-only docs and
+  test harnesses remain excluded from the Rust crate package.
+- Public package tests cover inert import, Direct record/provenance equality,
+  FIFO settlement, default/custom capacity, immediate overload, custom-reference
+  copy ownership, once-only asset resolution, typed Direct failures, stable
+  pending/future disposal, startup failure, malformed response/error envelopes,
+  response deserialization, duplicate initialization, request correlation,
+  runtime-trap retirement, repeated construction, and repeated disposal.
+- Node package tests use a small browser-worker compatibility harness only to
+  exercise the public ESM seam. Bun packed-consumer smoke uses Bun's actual
+  `Worker`; the Chrome smoke serves the emitted or installed package over local
+  HTTP and uses an actual browser module worker under the documented CSP and
+  asset-loading conditions.
+- `pixi run validate` now includes package declarations, all Direct/Worker
+  package tests, exact inventory, and Chrome worker smoke in addition to native,
+  WASM parity, lifecycle, architecture, and replay gates. The integration branch
+  `integration/spec-1-cdr3po-1.0` remained at
+  `4c24afcafea6d2dadbae215cac8f9f50524912e6`; merging it immediately before
+  final validation reported `Already up to date`, and the commit remains an
+  ancestor of this branch.
+
+### Validation and Candidate Evidence
+
+- The final reviewed tree passed `pixi run validate`. The gate included all 153
+  Rust tests (90 library/comparator, 28 annotation-contract, 22 CLI, 7 low-level
+  ABI, and 6 doc tests), 3 ADR architecture tests, 3 runtime architecture tests,
+  15 controlled-corpus replay tests, 15 repository-safe oracle replay tests, 6
+  compiled-WASM lifecycle tests, 35 package tests, strict declaration checks,
+  the exact 27-file dry-run inventory, Chrome module-worker smoke, locked native
+  and `wasm32-unknown-unknown` release builds, and native/WASM parity SHA-256
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+- Candidate identity, packed/unpacked size, exact inventory, clean npm/Bun
+  installs, installed-package Chrome results, tool versions, and post-smoke hash
+  stability are recorded below only after one final `.tgz` is created from this
+  stable tree. Any later packed-byte or managed-source change invalidates that
+  evidence and requires a new candidate and full revalidation.
+- AOCI maintenance reviewed the changed Direct test and all new Worker test and
+  browser harness evidence, authored both issued Code batches, and returned an
+  aligned terminal proof before artifact creation.
+- At `2026-11-25 20:19:55 +08:00`, exactly one candidate was created with pinned
+  Pixi npm via `pixi run npm pack --ignore-scripts --pack-destination
+  package-candidates --json`. The ignored local artifact is
+  `package-candidates/obenno-cdr3po-0.1.0.tgz`; its SHA-256 is
+  `c1770d8c11a671e1cc1c397b62073803b5cad52dc20967e29c14320905280f79`,
+  its packed size is 229,324 bytes, and its unpacked size is 661,452 bytes.
+  Exactly one `.tgz` exists in `package-candidates/`.
+- The exact 27-file candidate inventory is:
+
+  ```text
+  LICENSE
+  LICENSES.md
+  NOTICE
+  README.md
+  docs/direct-annotator.md
+  docs/worker-annotator.md
+  npm/dist/assets.d.ts
+  npm/dist/assets.js
+  npm/dist/build-info.json
+  npm/dist/cdr3po.wasm
+  npm/dist/contracts.d.ts
+  npm/dist/contracts.js
+  npm/dist/direct.d.ts
+  npm/dist/direct.js
+  npm/dist/errors.d.ts
+  npm/dist/errors.js
+  npm/dist/index.d.ts
+  npm/dist/index.js
+  npm/dist/metadata.d.ts
+  npm/dist/metadata.js
+  npm/dist/worker-protocol.d.ts
+  npm/dist/worker-protocol.js
+  npm/dist/worker-runtime.d.ts
+  npm/dist/worker-runtime.js
+  npm/dist/worker.d.ts
+  npm/dist/worker.js
+  package.json
+  ```
+
+- The same absolute tarball path was installed without package scripts into
+  clean npm and Bun workspaces. npm/Node passed inert-root and Direct smoke and
+  imported the Worker surface; Bun 1.4 additionally passed actual Worker FIFO,
+  capacity, disposal, and parity behavior. Chrome module-worker smoke then
+  passed against both independently installed package trees over local HTTP,
+  without rebuilding or serving `npm/dist` from the source tree.
+- The npm and Bun installs each contained 27 files with byte-identical SHA-256
+  maps. The candidate SHA-256 remained unchanged after both installations and
+  both browser runs. Validation used Pixi `0.77.1`, Node `24.22.3`, npm
+  `11.19.1`, Bun `1.4.0`, TypeScript `5.9.3`, rustc/cargo `1.98.1`, and Google
+  Chrome `156.0.8078.47`. No package was published, uploaded, staged, or copied
+  to an externally accessible destination.
+
+### Claim Boundary
+
+- This Worker tracer proves local packaging, asynchronous transport, lifecycle,
+  and browser/Bun execution with a repository-safe custom reference. It does not
+  claim formal TRUST4 Oracle Parity, Distribution Qualification, qualified
+  built-in profiles, clinical validation, completion of the runnable browser
+  example, or authorization to publish or upload the package.
 ## November 25, 2026: Exact Reference Packs Under Controlled Internal Staging
 
 ### Scope
@@ -1173,3 +1321,146 @@
 Any change to source, dependency, toolchain, WASM, declarations, reference,
 compression, manifest, notice, metadata, inventory, or candidate bytes
 invalidates the candidate and every dependent validation result.
+
+## November 25, 2026: Combined Worker and Exact-Profile Candidate Reconciliation
+
+### Scope and Decisions
+
+- Merged exact integration tip `34fda413834c6b014ca99a948aabc9555fa2d7a0`
+  into `ticket/8-worker-annotator`, preserving ticket #9's controlled exact-pack
+  staging and ticket #8's Worker export, protocol, lifecycle, browser harness,
+  and shared asset module.
+- Direct and Worker continue to share `npm/src/assets.ts` as the single asset
+  policy. Package defaults resolve the WASM beside emitted modules and exact
+  packs at package-root `references/`; the Worker host resolves each required
+  asset once before starting one worker-owned Direct Annotator.
+- The exact inventory contracts now cover the combined package, including
+  Worker/shared-asset modules and Worker documentation. Controlled smoke and
+  clean installed-consumer smoke exercise both Direct and Worker against
+  `human-bcr@1` and `mouse-bcr@1`, while retaining pending/unqualified
+  provenance and the publication block.
+- The provisional ticket #8-only tarball SHA-256
+  `c1770d8c11a671e1cc1c397b62073803b5cad52dc20967e29c14320905280f79`
+  is invalid after integration and is not valid combined-candidate evidence.
+
+### Candidate and Validation Evidence
+
+- Final combined validation, exact packed inventory, npm/Bun install smoke,
+  installed-package Chrome smoke, byte identity, and retained candidate details
+  are recorded here only after the merged source is stable and one final
+  controlled tarball is packed. Any subsequent source or packed-byte change
+  invalidates that evidence and requires a replacement candidate.
+
+### Review Findings and Source Validation
+
+- Independent pre-candidate review found that the Worker host depended on a
+  nonstandard browser `close` event, duplicated the Rust-owned Annotation Record
+  validator, allowed malformed reference options to escape as raw JavaScript
+  errors, and forced Bun through the Node worker compatibility harness. Review
+  also rejected a proposed response deadline because ADR 0005 promises bounded
+  inputs and deterministic work, not target-dependent wall-clock latency.
+- The Worker now keeps only protocol framing/correlation checks, validates public
+  reference options into stable `Cdr3poError` envelopes, relies on standard
+  browser worker error delivery without adding a target-dependent wall-clock
+  annotation deadline, and lets Bun exercise its native `Worker`. The Node
+  compatibility harness remains npm/Node-only.
+- Focused tests now cover malformed Worker options and isolate reply-correlation
+  mutants from record-shape validation. Direct now applies the same typed custom
+  reference byte checks, including detached buffers, before loading WASM. For
+  the subsequently invalidated first combined candidate, six real Chrome
+  module-worker runs against the installed npm and Bun package trees covered
+  custom references plus Human and Mouse exact profiles through the
+  browser-standard lifecycle; the default Pixi Chrome command remains the
+  source-tree custom-reference smoke only.
+- The clean installed-tarball consumer now also asserts deterministic FIFO,
+  default capacity 64, typed startup failure, and recovery-free terminal
+  protocol failure through the packed `worker` export in both npm and Bun
+  consumers; it never rebuilds package bytes.
+- After these fixes, `pixi run validate` passed, including 38 package tests,
+  native/WASM parity digest
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`,
+  retained-runtime lifecycle/leak checks, the 29-file software-only inventory,
+  declarations, and Chrome Worker smoke. `wasm-tools 1.239.0 validate` also
+  accepted the release WASM, and `cargo package --allow-dirty --list` contained
+  52 files with npm, exact-reference, controlled-package, and candidate assets
+  excluded.
+
+### Post-Candidate Standards Review
+
+- The final independent standards review found two genuine blockers after the
+  first combined candidate had passed the then-current candidate checks. The controlled ingestion tool
+  accepted contract `output` values that could escape its sibling staging root,
+  and Direct could expose raw JavaScript buffer errors where Worker returned a
+  typed `Cdr3poError` for the same malformed custom-reference options.
+- `qualification/reference-packs/prepare.mjs` now rejects absolute and
+  parent-traversing pack output paths before reading or writing controlled
+  reference bytes. `npm/src/direct.ts` now normalizes malformed custom
+  `BufferSource` inputs and detached storage into typed failures, preserving
+  Direct/Worker error equivalence without moving biological validation out of
+  Rust.
+- Public regression tests exercise both seams. The prior combined tarball
+  SHA-256 `9a40764758f06cc4a4673053b2ea2b2a108e8d979778c44326ba17af6ab539c9`
+  and all evidence derived from it are invalid. A replacement candidate must be
+  built once and fully requalified after these source changes; its identity and
+  evidence are recorded only after that process completes.
+- Final source rereview also required literal Direct/Worker equivalence for
+  malformed reference-option envelopes and failure precedence. Direct now
+  validates unsupported profiles, encodings, malformed custom bytes, and
+  detached storage before resolving any asset; Worker preflight returns the
+  identical `code`, `operation`, `message`, and safe `details` for those shared
+  options. Worker-only construction, timeout, protocol, and lifecycle failures
+  retain their distinct Worker operations and codes.
+- The same rereview tightened fail-closed ordering: all ingestion-contract pack
+  output paths are now validated before staging creation or access to any
+  controlled input, and a missing top-level Worker `reference` option exactly
+  matches Direct before asset resolution. Multi-pack and full-options-envelope
+  regressions bind both rules.
+- Destructive controlled-path guards now compare both lexical and fully resolved
+  candidate identities. Symlinked parent aliases can no
+  longer bypass input/output, asset/stage, receipt/stage, package/workspace,
+  query/workspace, or tarball/workspace disjointness before `rm` or `rename`.
+  Regression fixtures preserve sentinels while proving each alias is rejected.
+- The final freeze review found one further derived-path gap: the requested
+  output was guarded, but the predictable sibling `.<name>.staging-$PID` path
+  was recursively removed without proving it disjoint from caller-controlled
+  inputs. Ingestion now protects output, contract, and each raw input from that
+  temporary path; controlled package staging likewise protects output, source,
+  assets, inventory contract, and receipt. The final output replacement also
+  rejects a contract located within the directory it would remove. Fixed-PID
+  and direct-overlap regressions prove every protected sentinel or contract
+  survives the rejected operation.
+- A final review then closed the write-side equivalent: the staging receipt is
+  canonically and bidirectionally disjoint from the final output, source root,
+  controlled asset root, and inventory contract before any package promotion or
+  receipt write. Symlink-parent regressions prove none of those protected bytes
+  can be overwritten and that an output nested under the receipt path is also
+  rejected.
+- Candidate resolution follows existing or dangling symlink leaves component by
+  component instead of falling back to a lexical parent when the target is
+  absent. Destructive or write targets additionally reject symlink leaves,
+  because `rm` removes the link while later `mkdir`, `rename`, or `writeFile`
+  would mutate its lexical location. This closes controlled-root and overlap
+  bypasses for all ingestion, staging, exact-profile, packed-consumer, report,
+  and inventory-workspace paths. The inventory checker preflights its report and
+  derived `.inventory-$PID` workspace against the package root, contract,
+  report, and tarball before any write or recursive removal.
+- Ingestion also reserves `ingestion-receipt.json` and proves every declared
+  pack output pairwise disjoint after normalization. Duplicate, equivalent,
+  ancestor, or receipt-colliding paths fail before staging cleanup or controlled
+  input access.
+- A subsequent whole-tree mutation review found three paths outside the initial
+  packaging-focused set: canonical manifest output, Chrome's temporary profile,
+  and the fixed `npm/dist` rebuild target. All three now require the same
+  lexical/resolved containment and reject every symlink component below their
+  trusted root before writing, recursive cleanup, browser startup, or TypeScript
+  invocation. Existing, dangling, and parent-link regressions prove protected
+  targets remain unchanged and that the browser/compiler processes never start
+  for rejected paths.
+- The resulting final source gate passed with 41 reference/inventory tests, 41
+  Direct/Worker package tests, the unchanged native/WASM parity digest
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`,
+  retained-runtime lifecycle checks, declarations, the 29-file software-only
+  inventory, and source-tree Chrome Worker smoke. `wasm-tools 1.239.0 validate`
+  accepted the release WASM; `cargo package --allow-dirty --list` remained 52
+  files with npm, exact-reference, controlled-package, and candidate assets
+  excluded.

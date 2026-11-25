@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { lstat, mkdir, readFile, readlink, realpath, rm, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -16,11 +16,11 @@ const tarball = resolve(tarballInput);
 const workspace = resolve(workspaceInput);
 const exactQueryRoot = optionalArgument(extraArguments, '--exact-query-root');
 await requireControlledPath(tarball, 'tarball');
-await requireControlledPath(workspace, 'consumer workspace');
+await requireControlledMutationPath(workspace, 'consumer workspace');
 if (exactQueryRoot !== undefined) await requireControlledPath(resolve(exactQueryRoot), 'exact query root');
-assertPathOutside(workspace, tarball, 'consumer workspace must not overlap tarball');
+await assertDisjointPaths(workspace, tarball, 'consumer workspace must not overlap tarball');
 if (exactQueryRoot !== undefined) {
-  assertDisjointPaths(workspace, resolve(exactQueryRoot), 'consumer workspace must not overlap exact query root');
+  await assertDisjointPaths(workspace, resolve(exactQueryRoot), 'consumer workspace must not overlap exact query root');
 }
 await rm(workspace, { recursive: true, force: true });
 await mkdir(workspace, { recursive: true });
@@ -31,6 +31,7 @@ await writeFile(
 );
 await writeFile(resolve(workspace, 'fixture.fa'), await readFile(resolve(root, 'tests/fixtures/trust4_port_toy.fa')));
 await writeFile(resolve(workspace, 'consumer.mjs'), consumerSource(), 'utf8');
+await writeFile(resolve(workspace, 'worker-harness.mjs'), workerHarnessSource(), 'utf8');
 
 if (runtime === 'npm') {
   await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-save', tarball]);
@@ -64,41 +65,53 @@ function optionalArgument(arguments_, option) {
 }
 
 async function requireControlledPath(path, label) {
-  const { realpath, stat } = await import('node:fs/promises');
   const approvedRoot = await realpath('/data/tmp/opencode');
-  const candidate = resolve(path);
-  const existingAncestor = await nearestExistingAncestor(candidate, stat);
-  const canonical = resolve(await realpath(existingAncestor), relative(existingAncestor, candidate));
-  const relation = relative(approvedRoot, canonical);
-  assert.ok(
-    relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
-    `${label} must be under ${approvedRoot}`,
-  );
+  const lexical = resolve(path);
+  const canonical = await canonicalCandidate(path);
+  for (const candidate of [lexical, canonical]) {
+    const relation = relative(approvedRoot, candidate);
+    assert.ok(
+      relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
+      `${label} must be under ${approvedRoot}`,
+    );
+  }
 }
 
-async function nearestExistingAncestor(path, stat) {
-  let current = path;
-  for (;;) {
+async function requireControlledMutationPath(path, label) {
+  await requireControlledPath(path, label);
+  await assertNoSymlinkComponents(await realpath('/data/tmp/opencode'), resolve(path), label);
+}
+
+async function assertNoSymlinkComponents(base, path, label) {
+  const relation = relative(base, path);
+  let current = base;
+  for (const part of relation.split(sep).filter(Boolean)) {
+    current = resolve(current, part);
     try {
-      await stat(current);
-      return current;
+      const metadata = await lstat(current);
+      assert.ok(!metadata.isSymbolicLink(), `${label} must not contain symbolic links`);
     } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-      const parent = dirname(current);
-      if (parent === current) throw error;
-      current = parent;
+      if (error?.code === 'ENOENT') return;
+      throw error;
     }
   }
 }
 
-function assertPathOutside(parent, path, message) {
-  const relation = relative(resolve(parent), resolve(path));
-  assert.ok(relation.startsWith('..') || isAbsolute(relation), message);
+async function assertDisjointPaths(first, second, message) {
+  const [resolvedFirst, resolvedSecond] = await Promise.all([
+    canonicalCandidate(first),
+    canonicalCandidate(second),
+  ]);
+  for (const firstIdentity of new Set([resolve(first), resolvedFirst])) {
+    for (const secondIdentity of new Set([resolve(second), resolvedSecond])) {
+      assertDisjointIdentityPair(firstIdentity, secondIdentity, message);
+    }
+  }
 }
 
-function assertDisjointPaths(first, second, message) {
-  const relation = relative(resolve(first), resolve(second));
-  const reverse = relative(resolve(second), resolve(first));
+function assertDisjointIdentityPair(first, second, message) {
+  const relation = relative(first, second);
+  const reverse = relative(second, first);
   assert.ok(
     relation !== '' &&
       !(!relation.startsWith('..') && !isAbsolute(relation)) &&
@@ -107,9 +120,38 @@ function assertDisjointPaths(first, second, message) {
   );
 }
 
+async function canonicalCandidate(path) {
+  let pending = resolve(path);
+  for (let symlinks = 0; symlinks < 40; symlinks += 1) {
+    const root = parse(pending).root;
+    const parts = pending.slice(root.length).split(sep).filter(Boolean);
+    let current = root;
+    let redirected = false;
+    for (let index = 0; index < parts.length; index += 1) {
+      const candidate = resolve(current, parts[index]);
+      let metadata;
+      try {
+        metadata = await lstat(candidate);
+      } catch (error) {
+        if (error?.code === 'ENOENT') return resolve(current, ...parts.slice(index));
+        throw error;
+      }
+      if (metadata.isSymbolicLink()) {
+        pending = resolve(dirname(candidate), await readlink(candidate), ...parts.slice(index + 1));
+        redirected = true;
+        break;
+      }
+      current = candidate;
+    }
+    if (!redirected) return current;
+  }
+  throw new Error(`too many symbolic links while resolving ${path}`);
+}
+
 function consumerSource() {
   return `import assert from 'node:assert/strict';
 import { copyFile, mkdir, readFile } from 'node:fs/promises';
+import { Worker as NodeWorker } from 'node:worker_threads';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -141,6 +183,7 @@ assert.equal(rootInstantiations, 0);
 assert.equal(rootFetches, 0);
 
 const { createDirectAnnotator } = await import('@obenno/cdr3po/direct');
+const { createWorkerAnnotator } = await import('@obenno/cdr3po/worker');
 const fixture = await readFile(new URL('./fixture.fa', import.meta.url));
 const query = 'ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG';
 const relocated = [];
@@ -172,6 +215,119 @@ await assert.rejects(
     locateAsset: () => new URL('file:///definitely/missing/cdr3po.wasm'),
   }),
   (error) => error?.code === 'ASSET_LOAD_FAILED' && error?.details?.asset === 'wasm',
+);
+
+await withWorkerRuntime(async () => {
+  const workerAssets = [];
+  const worker = await createWorkerAnnotator({
+    reference: { kind: 'custom', bytes: fixture },
+    maxPending: 2,
+    locateAsset(asset) {
+      workerAssets.push(asset);
+      return './cdr3po.wasm';
+    },
+  });
+  assert.deepEqual(workerAssets, ['wasm']);
+  assert.deepEqual(await worker.annotate(query), first);
+  const completionOrder = [];
+  const accepted = [
+    worker.annotate('ATGC').then((record) => {
+      completionOrder.push('ATGC');
+      return record;
+    }),
+    worker.annotate('ATGCA').then((record) => {
+      completionOrder.push('ATGCA');
+      return record;
+    }),
+  ];
+  await assert.rejects(
+    worker.annotate('ATGCAA'),
+    (error) => error?.code === 'WORKER_CAPACITY_EXCEEDED',
+  );
+  await Promise.all(accepted);
+  assert.deepEqual(completionOrder, ['ATGC', 'ATGCA']);
+  const pending = worker.annotate(query);
+  worker.dispose();
+  worker.dispose();
+  await assert.rejects(pending, (error) => error?.code === 'ANNOTATOR_DISPOSED');
+  await assert.rejects(worker.annotate(query), (error) => error?.code === 'ANNOTATOR_DISPOSED');
+});
+
+await withWorkerRuntime(async () => {
+  const defaultCapacity = await createWorkerAnnotator({
+    reference: { kind: 'custom', bytes: fixture },
+    locateAsset: () => './cdr3po.wasm',
+  });
+  try {
+    const accepted = Array.from({ length: 64 }, (_, index) =>
+      defaultCapacity.annotate(index % 2 === 0 ? 'ATGC' : 'ATGCA'),
+    );
+    await assert.rejects(
+      defaultCapacity.annotate('ATGCAA'),
+      (error) =>
+        error?.code === 'WORKER_CAPACITY_EXCEEDED' &&
+        error?.details?.pending === 64 &&
+        error?.details?.capacity === 64,
+    );
+    await Promise.all(accepted);
+  } finally {
+    defaultCapacity.dispose();
+  }
+});
+
+const originalWorker = globalThis.Worker;
+globalThis.Worker = class {
+  constructor() {
+    throw new Error('injected startup failure');
+  }
+};
+try {
+  await assert.rejects(
+    createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => './cdr3po.wasm',
+    }),
+    (error) => error?.code === 'WORKER_START_FAILED',
+  );
+} finally {
+  if (originalWorker === undefined) delete globalThis.Worker;
+  else globalThis.Worker = originalWorker;
+}
+
+await withInjectedWorker(
+  class {
+    #listeners = new Map();
+
+    addEventListener(type, listener) {
+      const listeners = this.#listeners.get(type) ?? new Set();
+      listeners.add(listener);
+      this.#listeners.set(type, listeners);
+    }
+
+    removeEventListener(type, listener) {
+      this.#listeners.get(type)?.delete(listener);
+    }
+
+    postMessage(message) {
+      queueMicrotask(() => {
+        const data = message.type === 'initialize'
+          ? { schema: 'cdr3po.worker/1', type: 'initialized' }
+          : { schema: 'cdr3po.worker/1', type: 'result', id: message.id };
+        for (const listener of this.#listeners.get('message') ?? []) listener({ data });
+      });
+    }
+
+    terminate() {}
+  },
+  async () => {
+  const terminal = await createWorkerAnnotator({
+    reference: { kind: 'custom', bytes: fixture },
+    locateAsset: () => './cdr3po.wasm',
+  });
+  await assert.rejects(terminal.annotate('ATGC'), (error) => error?.code === 'WORKER_PROTOCOL_ERROR');
+  await assert.rejects(terminal.annotate('ATGC'), (error) => error?.code === 'WORKER_PROTOCOL_ERROR');
+  terminal.dispose();
+  },
 );
 
 if (process.env.CDR3PO_EXACT_QUERY_ROOT !== undefined) {
@@ -214,9 +370,107 @@ if (process.env.CDR3PO_EXACT_QUERY_ROOT !== undefined) {
       return pathToFileURL(resolve(relocated, filename));
     });
     assert.deepEqual(located, ['wasm', profile.pack]);
+    await withWorkerRuntime(async () => {
+      const direct = await createDirectAnnotator({
+        reference: { kind: 'profile', profile: profile.profile },
+      });
+      const defaultWorker = await createWorkerAnnotator({
+        reference: { kind: 'profile', profile: profile.profile },
+      });
+      const workerLocated = [];
+      const relocatedWorker = await createWorkerAnnotator({
+        reference: { kind: 'profile', profile: profile.profile },
+        locateAsset(asset) {
+          workerLocated.push(asset);
+          return asset === 'wasm'
+            ? pathToFileURL(resolve(installed, 'npm/dist/cdr3po.wasm'))
+            : pathToFileURL(resolve(installed, 'references', asset + '.fa.gz'));
+        },
+      });
+      try {
+        const request = {
+          sequence: query,
+          scope: { kind: 'known', organism: profile.organism, locus: 'IGH' },
+        };
+        const directRecord = direct.annotate(request);
+        assert.deepEqual(await defaultWorker.annotate(request), directRecord);
+        assert.deepEqual(await relocatedWorker.annotate(request), directRecord);
+        assert.deepEqual(workerLocated, ['wasm', profile.pack]);
+      } finally {
+        relocatedWorker.dispose();
+        defaultWorker.dispose();
+        direct.dispose();
+      }
+    });
   }
 }
 console.log(${JSON.stringify(runtime)} + ' packed consumer passed');
+
+async function withWorkerRuntime(run) {
+  if (${JSON.stringify(runtime)} === 'bun') {
+    assert.equal(typeof globalThis.Worker, 'function', 'Bun must expose its native Worker implementation');
+    await run();
+    return;
+  }
+  class NodeBrowserWorker {
+    #worker;
+    #listeners = new Map();
+
+    constructor(moduleUrl) {
+      this.#worker = new NodeWorker(new URL('./worker-harness.mjs', import.meta.url), {
+        type: 'module',
+        workerData: { moduleUrl: String(moduleUrl) },
+      });
+      this.#worker.on('message', (data) => this.#emit('message', { data }));
+      this.#worker.on('messageerror', (error) => this.#emit('messageerror', { data: error }));
+      this.#worker.on('error', (error) =>
+        this.#emit('error', { error, message: error.message, preventDefault() {} }),
+      );
+      this.#worker.on('exit', (code) => this.#emit('close', { code }));
+    }
+
+    addEventListener(type, listener) {
+      const listeners = this.#listeners.get(type) ?? new Set();
+      listeners.add(listener);
+      this.#listeners.set(type, listeners);
+    }
+
+    removeEventListener(type, listener) {
+      this.#listeners.get(type)?.delete(listener);
+    }
+
+    postMessage(message, transfer = []) {
+      this.#worker.postMessage(message, transfer);
+    }
+
+    terminate() {
+      void this.#worker.terminate();
+    }
+
+    #emit(type, event) {
+      for (const listener of this.#listeners.get(type) ?? []) listener(event);
+    }
+  }
+  const original = globalThis.Worker;
+  globalThis.Worker = NodeBrowserWorker;
+  try {
+    await run();
+  } finally {
+    if (original === undefined) delete globalThis.Worker;
+    else globalThis.Worker = original;
+  }
+}
+
+async function withInjectedWorker(WorkerClass, run) {
+  const original = globalThis.Worker;
+  globalThis.Worker = WorkerClass;
+  try {
+    await run();
+  } finally {
+    if (original === undefined) delete globalThis.Worker;
+    else globalThis.Worker = original;
+  }
+}
 
 async function exerciseProfile(profile, query, locateAsset) {
   const exact = await createDirectAnnotator({
@@ -259,5 +513,29 @@ async function firstFastaSequence(path, expectedSha256) {
   assert.ok(value.length > 0, path + ' has no FASTA sequence');
   return value;
 }
+`;
+}
+
+function workerHarnessSource() {
+  return `import { parentPort, workerData } from 'node:worker_threads';
+
+if (parentPort === null) throw new Error('worker harness requires a parent port');
+const messageListeners = new Set();
+const queuedMessages = [];
+globalThis.addEventListener = (type, listener) => {
+  if (type !== 'message') return;
+  messageListeners.add(listener);
+  while (queuedMessages.length > 0) listener({ data: queuedMessages.shift() });
+};
+globalThis.removeEventListener = (type, listener) => {
+  if (type === 'message') messageListeners.delete(listener);
+};
+globalThis.postMessage = (message, transfer = []) => parentPort.postMessage(message, transfer);
+globalThis.close = () => process.exit(0);
+parentPort.on('message', (message) => {
+  if (messageListeners.size === 0) queuedMessages.push(message);
+  else for (const listener of messageListeners) listener({ data: message });
+});
+await import(workerData.moduleUrl);
 `;
 }

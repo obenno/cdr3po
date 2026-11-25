@@ -1,0 +1,199 @@
+import type { AssetId, LocateAsset } from "./assets.js";
+import { createDirectAnnotator, type DirectAnnotator } from "./direct.js";
+import { Cdr3poError, isCdr3poError } from "./errors.js";
+import {
+  WORKER_PROTOCOL_SCHEMA,
+  type ResolvedAssetLocation,
+  type WorkerAnnotateRequest,
+  type WorkerClientRequest,
+  type WorkerErrorResponse,
+  type WorkerHostResponse,
+  type WorkerInitializeRequest
+} from "./worker-protocol.js";
+
+interface WorkerScope {
+  addEventListener(type: "message", listener: (event: MessageEvent<unknown>) => void): void;
+  postMessage(message: WorkerHostResponse): void;
+  close(): void;
+}
+
+const scope = globalThis as unknown as WorkerScope;
+let annotator: DirectAnnotator | null = null;
+let initializing = false;
+let initialized = false;
+let terminal = false;
+let queue: Promise<void> = Promise.resolve();
+
+scope.addEventListener("message", (event: MessageEvent<unknown>) => {
+  const message = event.data;
+  if (!isClientRequest(message)) {
+    failTerminal(protocolError("worker received a malformed request"), null);
+    return;
+  }
+  if (message.type === "initialize") {
+    void initialize(message);
+    return;
+  }
+  enqueueAnnotation(message);
+});
+
+async function initialize(message: WorkerInitializeRequest): Promise<void> {
+  if (terminal) return;
+  if (initializing || initialized || annotator !== null) {
+    failTerminal(protocolError("worker received duplicate initialization"), null);
+    return;
+  }
+  initializing = true;
+  try {
+    const locations = resolvedLocations(message.assets);
+    const created = await createDirectAnnotator({
+      reference: message.reference,
+      locateAsset: fixedLocateAsset(locations)
+    });
+    if (terminal) {
+      created.dispose();
+      return;
+    }
+    annotator = created;
+    initialized = true;
+    post({ schema: WORKER_PROTOCOL_SCHEMA, type: "initialized" });
+  } catch (error) {
+    if (terminal) return;
+    failTerminal(toCdr3poError(error, startError()), null);
+  } finally {
+    initializing = false;
+  }
+}
+
+function enqueueAnnotation(message: WorkerAnnotateRequest): void {
+  if (terminal) return;
+  if (!initialized || annotator === null) {
+    failTerminal(protocolError("worker received annotation before initialization"), message.id);
+    return;
+  }
+  queue = queue.then(() => executeAnnotation(message)).catch((error: unknown) => {
+    failTerminal(toCdr3poError(error, terminatedError()), null);
+  });
+}
+
+async function executeAnnotation(message: WorkerAnnotateRequest): Promise<void> {
+  if (terminal || annotator === null) return;
+  try {
+    const record = annotator.annotate(message.request);
+    post({ schema: WORKER_PROTOCOL_SCHEMA, type: "result", id: message.id, record });
+  } catch (error) {
+    const converted = toCdr3poError(error, terminatedError());
+    post({
+      schema: WORKER_PROTOCOL_SCHEMA,
+      type: "error",
+      id: message.id,
+      error: converted.toJSON()
+    });
+    if (converted.code === "RUNTIME_TERMINATED") {
+      failTerminal(terminatedError(), null, true, "terminated");
+    }
+  }
+}
+
+function failTerminal(
+  error: Cdr3poError,
+  id: number | null,
+  send = true,
+  responseType: "error" | "terminated" = "error"
+): void {
+  if (terminal) return;
+  terminal = true;
+  initializing = false;
+  annotator?.dispose();
+  annotator = null;
+  if (send) {
+    if (responseType === "terminated") {
+      post({ schema: WORKER_PROTOCOL_SCHEMA, type: "terminated", error: error.toJSON() });
+    } else {
+      const response: WorkerErrorResponse = {
+        schema: WORKER_PROTOCOL_SCHEMA,
+        type: "error",
+        id,
+        error: error.toJSON()
+      };
+      post(response);
+    }
+  }
+  scope.close();
+}
+
+function post(message: WorkerHostResponse): void {
+  scope.postMessage(message);
+}
+
+function fixedLocateAsset(locations: ReadonlyMap<AssetId, URL>): LocateAsset {
+  return (asset) => {
+    const location = locations.get(asset);
+    if (location === undefined) throw protocolError("worker was not given a resolved asset location");
+    return location;
+  };
+}
+
+function resolvedLocations(values: readonly ResolvedAssetLocation[]): ReadonlyMap<AssetId, URL> {
+  const locations = new Map<AssetId, URL>();
+  for (const value of values) {
+    if (!isAssetId(value.asset) || typeof value.href !== "string" || locations.has(value.asset)) {
+      throw protocolError("worker asset locations are invalid");
+    }
+    locations.set(value.asset, new URL(value.href));
+  }
+  return locations;
+}
+
+function isClientRequest(value: unknown): value is WorkerClientRequest {
+  if (typeof value !== "object" || value === null || !("schema" in value) || value.schema !== WORKER_PROTOCOL_SCHEMA) {
+    return false;
+  }
+  if (!("type" in value)) return false;
+  if (value.type === "initialize") {
+    return "reference" in value && "assets" in value && Array.isArray(value.assets);
+  }
+  return (
+    value.type === "annotate" &&
+    "id" in value &&
+    typeof value.id === "number" &&
+    Number.isSafeInteger(value.id) &&
+    value.id > 0 &&
+    "request" in value
+  );
+}
+
+function isAssetId(value: unknown): value is AssetId {
+  return value === "wasm" || value === "human-bcr@1" || value === "mouse-bcr@1";
+}
+
+function toCdr3poError(error: unknown, fallback: Cdr3poError): Cdr3poError {
+  return isCdr3poError(error) ? error : fallback;
+}
+
+function startError(): Cdr3poError {
+  return new Cdr3poError({
+    code: "WORKER_START_FAILED",
+    operation: "worker.start",
+    message: "worker annotator could not be initialized",
+    details: Object.freeze({})
+  });
+}
+
+function protocolError(message: string): Cdr3poError {
+  return new Cdr3poError({
+    code: "WORKER_PROTOCOL_ERROR",
+    operation: "worker.protocol",
+    message,
+    details: Object.freeze({})
+  });
+}
+
+function terminatedError(): Cdr3poError {
+  return new Cdr3poError({
+    code: "WORKER_TERMINATED",
+    operation: "worker.lifecycle",
+    message: "worker annotator terminated unexpectedly",
+    details: Object.freeze({})
+  });
+}

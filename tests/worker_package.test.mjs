@@ -1,0 +1,861 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { Worker as NodeWorker } from 'node:worker_threads';
+import { resolve } from 'node:path';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+
+const root = resolve(import.meta.dirname, '..');
+const directEntry = pathToFileURL(resolve(root, 'npm/dist/direct.js')).href;
+const workerEntry = pathToFileURL(resolve(root, 'npm/dist/worker.js')).href;
+const wasmUrl = pathToFileURL(resolve(root, 'npm/dist/cdr3po.wasm'));
+const fixture = await readFile(resolve(root, 'tests/fixtures/trust4_port_toy.fa'));
+const harnessUrl = pathToFileURL(resolve(root, 'tests/worker-thread-browser-harness.mjs'));
+const query =
+  'ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG';
+
+test('worker export import is inert until creation', async () => {
+  const original = globalThis.Worker;
+  let constructions = 0;
+  globalThis.Worker = class {
+    constructor() {
+      constructions += 1;
+    }
+  };
+  try {
+    const module = await import(`${workerEntry}?worker-import-inert=${Date.now()}`);
+    assert.equal(typeof module.createWorkerAnnotator, 'function');
+    assert.equal(constructions, 0);
+  } finally {
+    if (original === undefined) delete globalThis.Worker;
+    else globalThis.Worker = original;
+  }
+});
+
+test('worker annotator asynchronously preserves Direct records and disposes synchronously', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createDirectAnnotator } = await import(directEntry);
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const direct = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    const worker = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+
+    try {
+      assert.deepEqual(await worker.annotate(query), direct.annotate(query));
+      assert.deepEqual(await worker.annotate({ sequence: query }), direct.annotate({ sequence: query }));
+    } finally {
+      worker.dispose();
+      worker.dispose();
+      direct.dispose();
+    }
+
+    await assert.rejects(worker.annotate(query), (error) => error?.code === 'ANNOTATOR_DISPOSED');
+  });
+});
+
+test('worker annotator processes FIFO and bounds accepted-unsettled work', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const custom = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+      maxPending: 3,
+    });
+    try {
+      const settled = [];
+      const accepted = ['ATGC', 'ATGCA', 'ATGCAA'].map((sequence, index) =>
+        custom.annotate(sequence).then((record) => {
+          settled.push(index);
+          return record;
+        }),
+      );
+      await assert.rejects(
+        custom.annotate('ATGCAAA'),
+        (error) =>
+          error?.code === 'WORKER_CAPACITY_EXCEEDED' &&
+          error?.operation === 'worker.lifecycle' &&
+          assert.deepEqual(error.details, { pending: 3, capacity: 3 }) === undefined,
+      );
+      const records = await Promise.all(accepted);
+      assert.deepEqual(settled, [0, 1, 2]);
+      assert.deepEqual(
+        records.map((record) => record.result.airr.sequence),
+        ['ATGC', 'ATGCA', 'ATGCAA'],
+      );
+    } finally {
+      custom.dispose();
+    }
+
+    const defaults = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    try {
+      const accepted = Array.from({ length: 64 }, () => defaults.annotate('ATGC'));
+      await assert.rejects(
+        defaults.annotate('ATGC'),
+        (error) =>
+          error?.code === 'WORKER_CAPACITY_EXCEEDED' &&
+          assert.deepEqual(error.details, { pending: 64, capacity: 64 }) === undefined,
+      );
+      assert.equal((await Promise.all(accepted)).length, 64);
+    } finally {
+      defaults.dispose();
+    }
+  });
+});
+
+test('worker overload rejection is handled before annotate returns', async () => {
+  await withBrowserWorker(
+    class extends ScriptedWorker {
+      onPost(message) {
+        if (message.type === 'initialize') {
+          this.emitMessage({ schema: 'cdr3po.worker/1', type: 'initialized' });
+        }
+      }
+    },
+    async () => {
+      const { createWorkerAnnotator } = await import(workerEntry);
+      const annotator = await createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+        maxPending: 1,
+      });
+      const accepted = annotator.annotate('ATGC');
+      const overloaded = annotator.annotate('ATGCA');
+      assert.equal(await promiseState(overloaded), 'rejected');
+      annotator.dispose();
+      await assert.rejects(accepted, (error) => error?.code === 'ANNOTATOR_DISPOSED');
+      await assert.rejects(overloaded, (error) => error?.code === 'WORKER_CAPACITY_EXCEEDED');
+    },
+  );
+});
+
+test('worker maxPending is a positive bounded safe integer', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 65_537]) {
+      await assert.rejects(
+        createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: fixture },
+          locateAsset: () => wasmUrl,
+          maxPending: value,
+        }),
+        (error) =>
+          error?.code === 'INITIALIZATION_FAILED' &&
+          error?.operation === 'worker.start' &&
+          error?.details?.field === 'maxPending' &&
+          (Number.isNaN(value)
+            ? Number.isNaN(error?.details?.value)
+            : error?.details?.value === value),
+      );
+    }
+  });
+});
+
+test('worker validates malformed references with stable typed errors', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const detached = new ArrayBuffer(4);
+    structuredClone(detached, { transfer: [detached] });
+    const cases = [
+      {
+        options: { reference: {} },
+        expected: (error) =>
+          error?.code === 'INITIALIZATION_FAILED' && error?.operation === 'runtime.initialize',
+      },
+      {
+        options: { reference: { kind: 'custom' } },
+        expected: (error) =>
+          error?.code === 'INITIALIZATION_FAILED' && error?.details?.field === 'reference.bytes',
+      },
+      {
+        options: { reference: { kind: 'custom', bytes: fixture, encoding: 'zip' } },
+        expected: (error) =>
+          error?.code === 'REFERENCE_FORMAT_INVALID' && error?.details?.value === 'zip',
+      },
+      {
+        options: { reference: { kind: 'profile', profile: 'rat-bcr' } },
+        expected: (error) =>
+          error?.code === 'PROFILE_UNSUPPORTED' && error?.details?.value === 'rat-bcr',
+      },
+      {
+        options: { reference: { kind: 'custom', bytes: detached } },
+        expected: (error) =>
+          error?.code === 'INITIALIZATION_FAILED' && error?.details?.field === 'reference.bytes',
+      },
+    ];
+    for (const scenario of cases) {
+      await assert.rejects(createWorkerAnnotator(scenario.options), scenario.expected);
+    }
+  });
+});
+
+test('worker reference-option failures exactly match Direct before asset resolution', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createDirectAnnotator } = await import(directEntry);
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const detached = new ArrayBuffer(4);
+    structuredClone(detached, { transfer: [detached] });
+    const references = [
+      {},
+      { kind: 'unknown' },
+      { kind: 'custom' },
+      { kind: 'custom', bytes: detached },
+      { kind: 'custom', bytes: fixture, encoding: 'zip' },
+      { kind: 'profile', profile: 'rat-bcr' },
+    ];
+
+    for (const reference of references) {
+      let directAssetCalls = 0;
+      let workerAssetCalls = 0;
+      const directError = await rejectionOf(
+        createDirectAnnotator({
+          reference,
+          locateAsset: () => {
+            directAssetCalls += 1;
+            return wasmUrl;
+          },
+        }),
+      );
+      const workerError = await rejectionOf(
+        createWorkerAnnotator({
+          reference,
+          locateAsset: () => {
+            workerAssetCalls += 1;
+            return wasmUrl;
+          },
+        }),
+      );
+
+      assert.deepEqual(workerError.toJSON(), directError.toJSON());
+      assert.equal(directAssetCalls, 0);
+      assert.equal(workerAssetCalls, 0);
+    }
+  });
+});
+
+test('worker missing reference exactly matches Direct before asset resolution', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createDirectAnnotator } = await import(directEntry);
+    const { createWorkerAnnotator } = await import(workerEntry);
+    let directAssetCalls = 0;
+    let workerAssetCalls = 0;
+    const directError = await rejectionOf(
+      createDirectAnnotator({
+        locateAsset: () => {
+          directAssetCalls += 1;
+          return wasmUrl;
+        },
+      }),
+    );
+    const workerError = await rejectionOf(
+      createWorkerAnnotator({
+        locateAsset: () => {
+          workerAssetCalls += 1;
+          return wasmUrl;
+        },
+      }),
+    );
+
+    assert.deepEqual(workerError.toJSON(), directError.toJSON());
+    assert.equal(directAssetCalls, 0);
+    assert.equal(workerAssetCalls, 0);
+  });
+});
+
+test('worker copies custom reference views without transferring or detaching caller storage', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const storage = new Uint8Array(fixture.byteLength + 10);
+    storage.set(fixture, 5);
+    const view = storage.subarray(5, 5 + fixture.byteLength);
+    const before = Buffer.from(view);
+    const annotator = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: view },
+      locateAsset: () => wasmUrl,
+    });
+    try {
+      assert.equal(storage.byteLength, fixture.byteLength + 10);
+      assert.deepEqual(Buffer.from(view), before);
+      assert.equal((await annotator.annotate('ATGC')).schema, 'cdr3po.annotation/2');
+    } finally {
+      annotator.dispose();
+    }
+  });
+});
+
+test('worker disposal rejects pending and future work with identical stable errors', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const annotator = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+      maxPending: 4,
+    });
+    const pending = [annotator.annotate(query), annotator.annotate('ATGC')];
+    annotator.dispose();
+    annotator.dispose();
+    const settled = await Promise.allSettled(pending);
+    assert.equal(settled[0].status, 'rejected');
+    assert.equal(settled[1].status, 'rejected');
+    assert.strictEqual(settled[0].reason, settled[1].reason);
+    assert.deepEqual(
+      settled.map(({ status, reason }) =>
+        status === 'rejected'
+          ? { schema: reason.schema, code: reason.code, operation: reason.operation, message: reason.message, details: reason.details }
+          : status,
+      ),
+      Array.from({ length: 2 }, () => ({
+        schema: 'cdr3po.error/1',
+        code: 'ANNOTATOR_DISPOSED',
+        operation: 'annotator.lifecycle',
+        message: 'worker annotator has been disposed',
+        details: {},
+      })),
+    );
+    const future = await annotator.annotate(query).catch((error) => error);
+    assert.strictEqual(future, settled[0].reason);
+    assert.equal(future.code, 'ANNOTATOR_DISPOSED');
+    assert.equal(future.operation, 'annotator.lifecycle');
+    assert.equal(future.message, 'worker annotator has been disposed');
+    assert.deepEqual(future.details, {});
+  });
+});
+
+test('worker preserves Direct typed errors and safe details', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const annotator = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    try {
+      await assert.rejects(
+        annotator.annotate('A'.repeat(1_025)),
+        (error) =>
+          error?.code === 'RESOURCE_LIMIT_EXCEEDED' &&
+          error?.operation === 'annotation.annotate' &&
+          assert.deepEqual(error.details, {
+            actual: 1_025,
+            limit: 1_024,
+            policy: 'runtime-limits/1',
+            resource: 'query_bytes',
+          }) === undefined,
+      );
+      await assert.rejects(
+        annotator.annotate({
+          sequence: query,
+          scope: { kind: 'known', organism: 'rat', locus: 'IGH' },
+        }),
+        (error) =>
+          error?.code === 'QUERY_INVALID' &&
+          assert.deepEqual(error.details, { field: 'scope.organism', value: 'rat' }) === undefined,
+      );
+      assert.equal((await annotator.annotate('ATGC')).schema, 'cdr3po.annotation/2');
+    } finally {
+      annotator.dispose();
+    }
+  });
+});
+
+test('worker resolves every asset once before startup and never reruns policy inside the worker', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const customSeen = [];
+    const custom = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset(asset) {
+        customSeen.push(asset);
+        return wasmUrl;
+      },
+    });
+    try {
+      await custom.annotate('ATGC');
+      await custom.annotate('ATGCA');
+      assert.deepEqual(customSeen, ['wasm']);
+    } finally {
+      custom.dispose();
+    }
+
+    const seen = [];
+    await assert.rejects(
+      createWorkerAnnotator({
+        reference: { kind: 'profile', profile: 'human-bcr' },
+        locateAsset(asset) {
+          seen.push(asset);
+          return asset === 'wasm' ? wasmUrl : new URL('file:///definitely/missing/human-bcr.fa.gz');
+        },
+      }),
+      (error) => error?.code === 'ASSET_LOAD_FAILED' && error?.details?.asset === 'human-bcr@1',
+    );
+    assert.deepEqual(seen, ['wasm', 'human-bcr@1']);
+  });
+});
+
+test('worker startup, protocol, and unexpected termination failures are terminal', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+
+  class ThrowingWorker {
+    constructor() {
+      throw new Error('injected startup failure');
+    }
+  }
+  await withBrowserWorker(ThrowingWorker, async () => {
+    await assert.rejects(
+      createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      }),
+      (error) => error?.code === 'WORKER_START_FAILED' && error?.operation === 'worker.start',
+    );
+  });
+
+  await withBrowserWorker(
+    class extends ScriptedWorker {
+      onPost(message) {
+        if (message.type === 'initialize') this.emitMessage({ nope: true });
+      }
+    },
+    async () => {
+      await assert.rejects(
+        createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: fixture },
+          locateAsset: () => wasmUrl,
+        }),
+        (error) => error?.code === 'WORKER_PROTOCOL_ERROR' && error?.operation === 'worker.protocol',
+      );
+    },
+  );
+
+  await withBrowserWorker(
+    class extends ScriptedWorker {
+      onPost(message) {
+        if (message.type === 'initialize') this.emitMessage({ schema: 'cdr3po.worker/1', type: 'initialized' });
+        else if (message.type === 'annotate') this.emitError(new Error('injected worker death'));
+      }
+    },
+    async () => {
+      const annotator = await createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      });
+      const first = annotator.annotate(query);
+      const second = annotator.annotate('ATGC');
+      for (const promise of [first, second]) {
+        await assert.rejects(
+          promise,
+          (error) => error?.code === 'WORKER_TERMINATED' && error?.operation === 'worker.lifecycle',
+        );
+      }
+      await assert.rejects(annotator.annotate(query), (error) => error?.code === 'WORKER_TERMINATED');
+      annotator.dispose();
+    },
+  );
+});
+
+test('worker rejects duplicate initialization while the Direct Annotator is still loading', async () => {
+  class DuplicateInitializeWorker extends NodeBrowserWorker {
+    postMessage(message, transfer = []) {
+      const duplicate = message.type === 'initialize' ? structuredClone(message) : null;
+      super.postMessage(message, transfer);
+      if (duplicate !== null) super.postMessage(duplicate, [duplicate.reference.bytes]);
+    }
+  }
+
+  await withBrowserWorker(DuplicateInitializeWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    await assert.rejects(
+      createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      }),
+      (error) => error?.code === 'WORKER_PROTOCOL_ERROR' && error?.operation === 'worker.protocol',
+    );
+  });
+});
+
+test('worker rejects malformed result/error envelopes and message deserialization failures terminally', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+  const scenarios = [
+    {
+      name: 'missing result record',
+      respond(worker, message) {
+        worker.emitMessage({
+          schema: 'cdr3po.worker/1',
+          type: 'result',
+          id: message.id,
+        });
+      },
+      expected: 'WORKER_PROTOCOL_ERROR',
+    },
+    ...[
+      ['null result record', null],
+      ['undefined result record', undefined],
+      ['primitive result record', 'not-an-annotation'],
+      ['wrong-schema result record', { schema: 'cdr3po.annotation/1' }],
+    ].map(([name, record]) => ({
+      name,
+      respond(worker, message) {
+        worker.emitMessage({
+          schema: 'cdr3po.worker/1',
+          type: 'result',
+          id: message.id,
+          record,
+        });
+      },
+      expected: 'WORKER_PROTOCOL_ERROR',
+    })),
+    {
+      name: 'malformed error',
+      respond(worker, message) {
+        worker.emitMessage({
+          schema: 'cdr3po.worker/1',
+          type: 'error',
+          id: message.id,
+          error: {
+            schema: 'cdr3po.error/1',
+            code: 'QUERY_INVALID',
+            operation: 'not.an.operation',
+            message: 'injected malformed error',
+            details: {},
+          },
+        });
+      },
+      expected: 'WORKER_PROTOCOL_ERROR',
+    },
+    {
+      name: 'messageerror',
+      respond(worker) {
+        worker.emitMessageError(new Error('injected message decoding failure'));
+      },
+      expected: 'WORKER_PROTOCOL_ERROR',
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    await withBrowserWorker(
+      class extends ScriptedWorker {
+        onPost(message) {
+          if (message.type === 'initialize') {
+            this.emitMessage({ schema: 'cdr3po.worker/1', type: 'initialized' });
+          } else if (message.type === 'annotate') {
+            scenario.respond(this, message);
+          }
+        }
+      },
+      async () => {
+        const annotator = await createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: fixture },
+          locateAsset: () => wasmUrl,
+        });
+        await assert.rejects(
+          annotator.annotate(query),
+          (error) => error?.code === scenario.expected,
+          scenario.name,
+        );
+        await assert.rejects(
+          annotator.annotate(query),
+          (error) => error?.code === scenario.expected,
+          `${scenario.name} future work`,
+        );
+        annotator.dispose();
+      },
+    );
+  }
+});
+
+test('worker preserves the trapped request error and retires the worker for pending and future work', async () => {
+  await withBrowserWorker(
+    class extends ScriptedWorker {
+      onPost(message) {
+        if (message.type === 'initialize') {
+          this.emitMessage({ schema: 'cdr3po.worker/1', type: 'initialized' });
+          return;
+        }
+        if (message.type !== 'annotate' || message.id !== 1) return;
+        this.emitMessage({
+          schema: 'cdr3po.worker/1',
+          type: 'error',
+          id: message.id,
+          error: {
+            schema: 'cdr3po.error/1',
+            code: 'RUNTIME_TERMINATED',
+            operation: 'runtime.lifecycle',
+            message: 'annotation runtime is not available',
+            details: {},
+          },
+        });
+        this.emitMessage({
+          schema: 'cdr3po.worker/1',
+          type: 'terminated',
+          error: {
+            schema: 'cdr3po.error/1',
+            code: 'WORKER_TERMINATED',
+            operation: 'worker.lifecycle',
+            message: 'worker annotator terminated unexpectedly',
+            details: {},
+          },
+        });
+      }
+    },
+    async () => {
+      const { createWorkerAnnotator } = await import(workerEntry);
+      const annotator = await createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      });
+      const trapped = annotator.annotate(query);
+      const queued = annotator.annotate('ATGC');
+      await assert.rejects(
+        trapped,
+        (error) => error?.code === 'RUNTIME_TERMINATED' && error?.operation === 'runtime.lifecycle',
+      );
+      await assert.rejects(
+        queued,
+        (error) => error?.code === 'WORKER_TERMINATED' && error?.operation === 'worker.lifecycle',
+      );
+      await assert.rejects(
+        annotator.annotate(query),
+        (error) => error?.code === 'WORKER_TERMINATED' && error?.operation === 'worker.lifecycle',
+      );
+      annotator.dispose();
+    },
+  );
+});
+
+test('worker rejects out-of-order, duplicate, and unknown reply ids without hanging callers', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+  for (const scenario of ['out-of-order', 'duplicate', 'unknown']) {
+    await withBrowserWorker(
+      class extends ScriptedWorker {
+        onPost(message) {
+          if (message.type === 'initialize') {
+            this.emitMessage({ schema: 'cdr3po.worker/1', type: 'initialized' });
+            return;
+          }
+          if (message.type !== 'annotate') return;
+          const record = {
+            schema: 'cdr3po.annotation/2',
+            trusted: String(message.request?.sequence ?? message.request),
+          };
+          if (scenario === 'out-of-order') {
+            if (message.id === 1) this.first = { message, record };
+            else this.emitMessage({ schema: 'cdr3po.worker/1', type: 'result', id: message.id, record });
+          } else if (scenario === 'duplicate') {
+            this.emitMessage({ schema: 'cdr3po.worker/1', type: 'result', id: message.id, record });
+            if (message.id === 1) {
+              this.emitMessage({ schema: 'cdr3po.worker/1', type: 'result', id: message.id, record });
+            }
+          } else {
+            this.emitMessage({ schema: 'cdr3po.worker/1', type: 'result', id: 999, record });
+          }
+        }
+      },
+      async () => {
+        const annotator = await createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: fixture },
+          locateAsset: () => wasmUrl,
+        });
+        const promises =
+          scenario === 'duplicate'
+            ? [annotator.annotate('ATGC'), annotator.annotate('ATGCA')]
+            : [annotator.annotate('ATGC'), annotator.annotate('ATGCA')];
+        const settled = await Promise.allSettled(promises);
+        assert.ok(
+          settled.some(
+            (result) => result.status === 'rejected' && result.reason?.code === 'WORKER_PROTOCOL_ERROR',
+          ),
+          `${scenario} must reject affected work`,
+        );
+        await assert.rejects(
+          annotator.annotate('ATGC'),
+          (error) => error?.code === 'WORKER_PROTOCOL_ERROR',
+        );
+        annotator.dispose();
+      },
+    );
+  }
+});
+
+test('worker rejects a synchronous forged reply before the request post is accepted', async () => {
+  await withBrowserWorker(
+    class extends ScriptedWorker {
+      postMessage(message) {
+        if (message.type === 'annotate') {
+          this.emitMessage({
+            schema: 'cdr3po.worker/1',
+            type: 'result',
+            id: message.id,
+            record: {
+              schema: 'cdr3po.annotation/2',
+              trusted: String(message.request?.sequence ?? message.request),
+            },
+          });
+          return;
+        }
+        super.postMessage(message);
+      }
+
+      onPost(message) {
+        if (message.type === 'initialize') {
+          this.emitMessage({ schema: 'cdr3po.worker/1', type: 'initialized' });
+        }
+      }
+    },
+    async () => {
+      const { createWorkerAnnotator } = await import(workerEntry);
+      const annotator = await createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      });
+      await assert.rejects(
+        annotator.annotate('ATGC'),
+        (error) => error?.code === 'WORKER_PROTOCOL_ERROR',
+      );
+      await assert.rejects(
+        annotator.annotate('ATGC'),
+        (error) => error?.code === 'WORKER_PROTOCOL_ERROR',
+      );
+      annotator.dispose();
+    },
+  );
+});
+
+test('worker repeated construction, annotation, and disposal leave no unresolved work', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    for (let cycle = 0; cycle < 30; cycle += 1) {
+      const annotator = await createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+        maxPending: 8,
+      });
+      const records = await Promise.all(
+        Array.from({ length: 8 }, (_, index) => annotator.annotate(index % 2 === 0 ? query : 'ATGC')),
+      );
+      assert.equal(records.length, 8);
+      annotator.dispose();
+      annotator.dispose();
+    }
+  });
+});
+
+async function rejectionOf(promise) {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  assert.fail('expected promise to reject');
+}
+
+class NodeBrowserWorker {
+  #worker;
+  #listeners = new Map();
+
+  constructor(moduleUrl) {
+    this.#worker = new NodeWorker(harnessUrl, {
+      type: 'module',
+      workerData: { moduleUrl: String(moduleUrl) },
+    });
+    this.#worker.on('message', (data) => this.#emit('message', { data }));
+    this.#worker.on('messageerror', (error) => this.#emit('messageerror', { data: error }));
+    this.#worker.on('error', (error) =>
+      this.#emit('error', { error, message: error.message, preventDefault() {} }),
+    );
+    this.#worker.on('exit', (code) => this.#emit('close', { code }));
+  }
+
+  addEventListener(type, listener) {
+    const listeners = this.#listeners.get(type) ?? new Set();
+    listeners.add(listener);
+    this.#listeners.set(type, listeners);
+  }
+
+  removeEventListener(type, listener) {
+    this.#listeners.get(type)?.delete(listener);
+  }
+
+  postMessage(message, transfer = []) {
+    this.#worker.postMessage(message, transfer);
+  }
+
+  terminate() {
+    void this.#worker.terminate();
+  }
+
+  #emit(type, event) {
+    for (const listener of this.#listeners.get(type) ?? []) listener(event);
+  }
+}
+
+class ScriptedWorker {
+  #listeners = new Map();
+  #terminated = false;
+
+  addEventListener(type, listener) {
+    const listeners = this.#listeners.get(type) ?? new Set();
+    listeners.add(listener);
+    this.#listeners.set(type, listeners);
+  }
+
+  removeEventListener(type, listener) {
+    this.#listeners.get(type)?.delete(listener);
+  }
+
+  postMessage(message) {
+    if (this.#terminated) throw new Error('terminated');
+    queueMicrotask(() => {
+      if (!this.#terminated) this.onPost(message);
+    });
+  }
+
+  terminate() {
+    this.#terminated = true;
+  }
+
+  onPost() {}
+
+  emitMessage(data) {
+    this.#emit('message', { data });
+  }
+
+  emitError(error) {
+    this.#emit('error', { error, message: error.message, preventDefault() {} });
+  }
+
+  emitMessageError(error) {
+    this.#emit('messageerror', { data: error });
+  }
+
+  #emit(type, event) {
+    for (const listener of this.#listeners.get(type) ?? []) listener(event);
+  }
+}
+
+async function withBrowserWorker(WorkerClass, run) {
+  const original = globalThis.Worker;
+  globalThis.Worker = WorkerClass;
+  try {
+    await run();
+  } finally {
+    if (original === undefined) delete globalThis.Worker;
+    else globalThis.Worker = original;
+  }
+}
+
+async function promiseState(promise) {
+  return Promise.race([
+    promise.then(
+      () => 'fulfilled',
+      () => 'rejected',
+    ),
+    new Promise((resolveState) => queueMicrotask(() => resolveState('pending'))),
+  ]);
+}

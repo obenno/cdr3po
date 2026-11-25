@@ -17,7 +17,7 @@ for (const [subpath, descriptor] of Object.entries(packageJson.exports)) {
   await stat(resolve(root, descriptor.types));
 }
 
-for (const name of ['index', 'direct']) {
+for (const name of ['index', 'direct', 'worker']) {
   const declaration = await readFile(resolve(root, `npm/dist/${name}.d.ts`), 'utf8');
   assert.ok(declaration.length > 0, `${name}.d.ts must not be empty`);
 }
@@ -44,6 +44,11 @@ import {
   type CreateDirectAnnotatorOptions,
   type DirectAnnotator,
 } from ${JSON.stringify(resolve(root, 'npm/dist/direct.js'))};
+import {
+  createWorkerAnnotator,
+  type CreateWorkerAnnotatorOptions,
+  type WorkerAnnotator,
+} from ${JSON.stringify(resolve(root, 'npm/dist/worker.js'))};
 import { INTERNAL_REFERENCE_MANIFEST } from ${JSON.stringify(
       resolve(root, 'npm/dist/metadata.js'),
     )};
@@ -52,6 +57,8 @@ const options: CreateDirectAnnotatorOptions = {
   reference: { kind: 'custom', bytes: new Uint8Array([62, 120, 10, 65, 10]) },
 };
 const promise: Promise<DirectAnnotator> = createDirectAnnotator(options);
+const workerOptions: CreateWorkerAnnotatorOptions = { ...options, maxPending: 64 };
+const workerPromise: Promise<WorkerAnnotator> = createWorkerAnnotator(workerOptions);
 // @ts-expect-error public error metadata is readonly
 CDR3PO_ERROR_CODES.push('QUERY_REQUIRED');
 // @ts-expect-error compared fields are readonly
@@ -71,6 +78,11 @@ INTERNAL_REFERENCE_MANIFEST.packs[0].componentRights[0].status = 'mutated';
 promise.then((annotator) => {
   const record: AnnotationRecord = annotator.annotate('ATGC');
   console.log(PACKAGE_NAME, record.schema, Cdr3poError.name);
+  annotator.dispose();
+});
+workerPromise.then(async (annotator) => {
+  const record: AnnotationRecord = await annotator.annotate('ATGC');
+  console.log(record.schema);
   annotator.dispose();
 });
 `,

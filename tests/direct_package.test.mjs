@@ -227,6 +227,37 @@ test('root error-code metadata exactly matches Direct envelope validation', asyn
   }
 });
 
+test('Direct rejects error envelopes with operations outside the closed public contract', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fakeRuntime = fakeRuntimeExports(['QUERY_INVALID']);
+  fakeRuntime.exports.cdr3po_runtime_annotate_json = () => {
+    fakeRuntime.incrementAnnotateCalls();
+    return fakeRuntime.writeJson({
+      schema: 'cdr3po.error/1',
+      code: 'QUERY_INVALID',
+      operation: 'not.an.operation',
+      message: 'injected invalid operation',
+      details: {},
+    });
+  };
+  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+
+  try {
+    const annotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    assert.throws(
+      () => annotator.annotate('ATGC'),
+      (error) => error?.code === 'ANNOTATION_FAILED' && error?.operation === 'annotation.annotate',
+    );
+    annotator.dispose();
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
 test('direct annotator initializes asynchronously and annotates synchronously', async () => {
   const { createDirectAnnotator } = await import(directEntry);
   const seen = [];
@@ -342,6 +373,25 @@ test('direct annotator returns stable typed initialization and query failures', 
       error?.details?.limit === 1_024,
   );
   annotator.dispose();
+});
+
+test('direct rejects malformed and detached custom reference bytes with typed initialization failures', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const detached = new ArrayBuffer(4);
+  structuredClone(detached, { transfer: [detached] });
+
+  for (const bytes of [undefined, {}, detached]) {
+    await assert.rejects(
+      createDirectAnnotator({
+        reference: { kind: 'custom', bytes },
+        locateAsset: () => wasmUrl,
+      }),
+      (error) =>
+        error?.code === 'INITIALIZATION_FAILED' &&
+        error?.operation === 'runtime.initialize' &&
+        error?.details?.field === 'reference.bytes',
+    );
+  }
 });
 
 test('direct profile initialization preserves invalid profile wire details', async () => {
@@ -708,6 +758,10 @@ function fakeRuntimeExports(returnedCodes) {
 
   return {
     annotateCalls: () => annotateCalls,
+    incrementAnnotateCalls: () => {
+      annotateCalls += 1;
+    },
+    writeJson,
     exports: {
       memory,
       cdr3po_alloc: reserve,
