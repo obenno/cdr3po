@@ -35,6 +35,7 @@ export {
   REFERENCE_PACKS,
   RESEARCH_ONLY,
   RUNTIME_LIMITS,
+  USE_LIMITATION,
   VERSION,
   type CompatibilityProfileDescriptor,
   type QualificationCorpusFileDescriptor,

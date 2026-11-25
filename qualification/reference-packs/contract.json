@@ -1,0 +1,32 @@
+{
+  "controlledOnly": true,
+  "packs": [
+    {
+      "compressed": {
+        "bytes": 35931,
+        "sha256": "81ec9f11362b52a24d74e79fc57e087014fe162eb5cf69132b4e174ecbcb7327"
+      },
+      "id": "human-bcr@1",
+      "output": "references/human-bcr@1.fa.gz",
+      "raw": {
+        "bytes": 346201,
+        "records": 1069,
+        "sha256": "f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2"
+      }
+    },
+    {
+      "compressed": {
+        "bytes": 39860,
+        "sha256": "f26e3ee7c4e61ace9962aa4a6803e006f6b51eda5a4b776ee7f6c5ce52c00a75"
+      },
+      "id": "mouse-bcr@1",
+      "output": "references/mouse-bcr@1.fa.gz",
+      "raw": {
+        "bytes": 369194,
+        "records": 1146,
+        "sha256": "76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2"
+      }
+    }
+  ],
+  "schema": "cdr3po.reference-ingestion-contract/1"
+}
