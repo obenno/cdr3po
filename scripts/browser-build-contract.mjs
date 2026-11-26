@@ -5,14 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import { sha256File } from './browser-validation-lib.mjs';
 
-const exactCopies = Object.freeze([
-  ['npm/dist/index.js', 'vendor/cdr3po/npm/dist/index.js'],
-  ['npm/dist/direct.js', 'vendor/cdr3po/npm/dist/direct.js'],
-  ['npm/dist/worker.js', 'vendor/cdr3po/npm/dist/worker.js'],
-  ['npm/dist/worker-runtime.js', 'vendor/cdr3po/npm/dist/worker-runtime.js'],
-  ['npm/dist/cdr3po.wasm', 'vendor/cdr3po/npm/dist/cdr3po.wasm'],
-  ['references/human-bcr@1.fa.gz', 'vendor/cdr3po/references/human-bcr@1.fa.gz'],
-  ['references/mouse-bcr@1.fa.gz', 'vendor/cdr3po/references/mouse-bcr@1.fa.gz'],
+const exactRelocatedCopies = Object.freeze([
   ['npm/dist/cdr3po.wasm', 'assets/cdr3po/cdr3po.wasm'],
   ['references/human-bcr@1.fa.gz', 'assets/cdr3po/references/human-bcr@1.fa.gz'],
   ['references/mouse-bcr@1.fa.gz', 'assets/cdr3po/references/mouse-bcr@1.fa.gz'],
@@ -24,12 +17,22 @@ export async function verifyBrowserBuild({ distRoot: distRootInput, installedRoo
   assert.ok((await stat(distRoot)).isDirectory(), 'browser dist root must exist');
   assert.ok((await stat(installedRoot)).isDirectory(), 'installed package root must exist');
 
-  for (const [installedPath, distPath] of exactCopies) {
-    const [installedDigest, distDigest] = await Promise.all([
-      sha256File(resolve(installedRoot, installedPath)),
-      sha256File(resolve(distRoot, distPath)),
-    ]);
-    assert.equal(distDigest, installedDigest, `browser build asset drift: ${distPath}`);
+  for (const installedPath of await listFiles(resolve(installedRoot, 'npm/dist'))) {
+    await assertExactCopy(
+      installedRoot,
+      distRoot,
+      `npm/dist/${installedPath}`,
+      `vendor/cdr3po/npm/dist/${installedPath}`,
+    );
+  }
+  for (const installedPath of [
+    'references/human-bcr@1.fa.gz',
+    'references/mouse-bcr@1.fa.gz',
+  ]) {
+    await assertExactCopy(installedRoot, distRoot, installedPath, `vendor/cdr3po/${installedPath}`);
+  }
+  for (const [installedPath, distPath] of exactRelocatedCopies) {
+    await assertExactCopy(installedRoot, distRoot, installedPath, distPath);
   }
 
   const indexHtml = await readFile(resolve(distRoot, 'index.html'), 'utf8');
@@ -79,6 +82,14 @@ export async function verifyBrowserBuild({ distRoot: distRootInput, installedRoo
       mouse: await sha256File(resolve(distRoot, 'assets/cdr3po/references/mouse-bcr@1.fa.gz')),
     }),
   });
+}
+
+async function assertExactCopy(installedRoot, distRoot, installedPath, distPath) {
+  const [installedDigest, distDigest] = await Promise.all([
+    sha256File(resolve(installedRoot, installedPath)),
+    sha256File(resolve(distRoot, distPath)),
+  ]);
+  assert.equal(distDigest, installedDigest, `browser build asset drift: ${distPath}`);
 }
 
 async function listFiles(root) {

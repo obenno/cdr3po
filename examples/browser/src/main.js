@@ -171,6 +171,8 @@ try {
   pass('typed-errors', 'Representative stable typed errors were rendered for every required category.');
 
   for (const [name, envelope] of Object.entries(errors)) renderError(name, envelope);
+  const cleanupFailures = disposeAll();
+  assert(cleanupFailures.length === 0, `browser cleanup failed: ${cleanupFailures.join('; ')}`);
   document.documentElement.dataset.status = 'passed';
   overallStatus.textContent = 'Passed';
   overallStatus.className = 'passed';
@@ -191,18 +193,24 @@ try {
   window.__CDR3PO_BROWSER_REPORT__ = Object.freeze({ status: 'failed', checks, fatal: message });
   console.info('cdr3po browser validation failed', String(error));
 } finally {
-  for (const dispose of cleanup.splice(0).reverse()) {
-    try {
-      dispose();
-    } catch (error) {
-      console.info('cdr3po browser cleanup failed', String(error));
-    }
-  }
+  disposeAll();
 }
 
 function relocatedAsset(asset) {
   const path = asset === 'wasm' ? 'cdr3po.wasm' : `references/${asset}.fa.gz`;
   return new URL(`./assets/cdr3po/${path}`, location.href);
+}
+
+function disposeAll() {
+  const failures = [];
+  for (const dispose of cleanup.splice(0).reverse()) {
+    try {
+      dispose();
+    } catch (error) {
+      failures.push(String(error?.stack ?? error));
+    }
+  }
+  return failures;
 }
 
 async function captureProfileScopeError() {

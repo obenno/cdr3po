@@ -2,7 +2,6 @@
 /dist/
 /pkg/
 /node_modules/
-/examples/browser/package-lock.json
 /coverage/
 /npm/dist/
 /package-candidates/

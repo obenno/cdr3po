@@ -11,7 +11,10 @@ import {
   verifyInstalledPackageInventory,
 } from '../scripts/setup-browser-example.mjs';
 import { verifyBrowserBuild } from '../scripts/browser-build-contract.mjs';
-import { runBrowserValidation } from '../scripts/run-browser-example-validation.mjs';
+import {
+  prepareBrowserProjectLock,
+  runBrowserValidation,
+} from '../scripts/run-browser-example-validation.mjs';
 import {
   contentSecurityPolicyForHtml,
   contentTypeForPath,
@@ -21,56 +24,22 @@ const controlledRoot = '/data/tmp/opencode';
 
 test('browser validation binds candidate bytes to an exact receipt', async () => {
   const workspace = resolve(controlledRoot, `cdr3po-browser-binding-test-${process.pid}`);
-  const candidate = resolve(workspace, 'candidate.tgz');
-  const receiptPath = resolve(workspace, 'receipt.json');
 
   await rm(workspace, { recursive: true, force: true });
   await mkdir(workspace, { recursive: true, mode: 0o700 });
   try {
-    await writeFile(candidate, 'sealed candidate bytes', { mode: 0o600 });
-    const candidateSha256 = await sha256File(candidate);
-    const receipt = {
-      schema: 'cdr3po.ticket8-qualification-receipt/1',
-      status: 'QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED',
-      source: {
-        commit: 'source-commit',
-        tree: 'source-tree',
-        integrationTip: 'integration-tip',
-      },
-      artifact: {
-        path: candidate,
-        filename: 'candidate.tgz',
-        package: '@obenno/cdr3po',
-        version: '0.1.0',
-        size: 22,
-        sha256: candidateSha256,
-        integrity: 'sha512-test',
-      },
-      policy: {
-        researchOnly: true,
-        publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
-      },
-    };
-    await writeFile(receiptPath, `${JSON.stringify(receipt)}\n`, { mode: 0o600 });
-    const receiptSha256 = await sha256File(receiptPath);
-    const contract = {
-      schema: 'cdr3po.browser-candidate-contract/1',
-      candidate: {
-        filename: 'candidate.tgz',
-        package: '@obenno/cdr3po',
-        version: '0.1.0',
-        bytes: 22,
-        sha256: candidateSha256,
-        integrity: 'sha512-test',
-      },
-      receipt: {
-        sha256: receiptSha256,
-        schema: receipt.schema,
-        status: receipt.status,
-      },
-      source: receipt.source,
-      policy: receipt.policy,
-    };
+    const { candidate, receiptPath, contract, candidateSha256, receiptSha256 } =
+      await createCandidateFixture(workspace, {
+        source: {
+          commit: 'source-commit',
+          tree: 'source-tree',
+          integrationTip: 'integration-tip',
+        },
+        policy: {
+          researchOnly: true,
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+        },
+      });
 
     const verified = await verifyCandidateBinding({ candidatePath: candidate, receiptPath, contract });
     assert.equal(verified.candidateSha256, candidateSha256);
@@ -103,6 +72,63 @@ test('localhost CSP authorizes only the exact generated inline import map', () =
   assert.ok(!policy.split(/\s+/u).includes("'unsafe-eval'"));
 });
 
+test('controlled install rewrites only the sealed-candidate lock entry for npm ci', async () => {
+  const workspace = resolve(controlledRoot, `cdr3po-browser-lock-test-${process.pid}`);
+  const projectRoot = resolve(workspace, 'project');
+  const candidatePath = resolve(workspace, 'candidate.tgz');
+  await rm(workspace, { recursive: true, force: true });
+  await mkdir(projectRoot, { recursive: true });
+  try {
+    await writeFile(candidatePath, 'sealed candidate bytes');
+    await writeFile(
+      resolve(projectRoot, 'package.json'),
+      `${JSON.stringify({
+        name: 'fixture',
+        version: '0.0.0',
+        dependencies: { '@obenno/cdr3po': `file:${candidatePath}` },
+        devDependencies: { vite: '8.3.5' },
+      }, null, 2)}\n`,
+    );
+    await writeFile(
+      resolve(projectRoot, 'package-lock.json'),
+      `${JSON.stringify({
+        name: 'fixture',
+        version: '0.0.0',
+        lockfileVersion: 3,
+        requires: true,
+        packages: {
+          '': {
+            name: 'fixture',
+            version: '0.0.0',
+            dependencies: { '@obenno/cdr3po': 'file:__CDR3PO_CANDIDATE__' },
+            devDependencies: { vite: '8.3.5' },
+          },
+          'node_modules/@obenno/cdr3po': {
+            version: '0.1.0',
+            resolved: 'file:__CDR3PO_CANDIDATE__',
+            integrity: 'sha512-candidate',
+          },
+          'node_modules/vite': {
+            version: '8.3.5',
+            resolved: 'https://registry.npmjs.org/vite/-/vite-8.3.5.tgz',
+            integrity: 'sha512-vite',
+            dev: true,
+          },
+        },
+      }, null, 2)}\n`,
+    );
+
+    const result = await prepareBrowserProjectLock({ projectRoot, candidatePath });
+    const lock = JSON.parse(await readFile(resolve(projectRoot, 'package-lock.json'), 'utf8'));
+    assert.equal(lock.packages[''].dependencies['@obenno/cdr3po'], `file:${candidatePath}`);
+    assert.equal(lock.packages['node_modules/@obenno/cdr3po'].resolved, `file:${candidatePath}`);
+    assert.equal(lock.packages['node_modules/vite'].integrity, 'sha512-vite');
+    assert.equal(result.candidateSpecifier, `file:${candidatePath}`);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test('browser build contract requires exact copied assets, module graph, and no external references', async () => {
   const workspace = resolve(controlledRoot, `cdr3po-browser-build-test-${process.pid}`);
   const installedRoot = resolve(workspace, 'installed');
@@ -110,9 +136,14 @@ test('browser build contract requires exact copied assets, module graph, and no 
   await rm(workspace, { recursive: true, force: true });
   try {
     const files = {
+      'npm/dist/assets.js': 'export const asset = true;\n',
+      'npm/dist/contracts.js': 'export const contract = true;\n',
       'npm/dist/index.js': 'export const PACKAGE_NAME = "@obenno/cdr3po";\n',
       'npm/dist/direct.js': 'export const direct = true;\n',
+      'npm/dist/errors.js': 'export const error = true;\n',
+      'npm/dist/metadata.js': 'export const metadata = true;\n',
       'npm/dist/worker.js': 'export const worker = true;\n',
+      'npm/dist/worker-protocol.js': 'export const protocol = true;\n',
       'npm/dist/worker-runtime.js': 'export {};\n',
       'npm/dist/cdr3po.wasm': Buffer.from([0, 97, 115, 109]),
       'references/human-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 1]),
@@ -149,6 +180,16 @@ test('browser build contract requires exact copied assets, module graph, and no 
     const report = await verifyBrowserBuild({ distRoot, installedRoot });
     assert.equal(report.externalUrls.length, 0);
     assert.equal(report.assetDigests.wasm, await sha256File(resolve(installedRoot, 'npm/dist/cdr3po.wasm')));
+
+    await writeFile(resolve(distRoot, 'vendor/cdr3po/npm/dist/errors.js'), 'export const drifted = true;\n');
+    await assert.rejects(
+      verifyBrowserBuild({ distRoot, installedRoot }),
+      /browser build asset drift: vendor\/cdr3po\/npm\/dist\/errors\.js/,
+    );
+    await writeFile(
+      resolve(distRoot, 'vendor/cdr3po/npm/dist/errors.js'),
+      files['npm/dist/errors.js'],
+    );
 
     await writeFile(resolve(distRoot, 'assets/app.js'), 'fetch("https://cdn.example/reference.fa.gz");\n');
     await assert.rejects(
@@ -234,9 +275,6 @@ test('browser setup rejects a workspace symlink escape before deleting protected
   const fixtureRoot = resolve(controlledRoot, `cdr3po-browser-symlink-test-${process.pid}`);
   const protectedRoot = resolve(fixtureRoot, 'protected');
   const workspaceLink = resolve(fixtureRoot, 'workspace-link');
-  const candidate = resolve(fixtureRoot, 'candidate.tgz');
-  const receiptPath = resolve(fixtureRoot, 'receipt.json');
-  const contractPath = resolve(fixtureRoot, 'contract.json');
   const exampleRoot = resolve(fixtureRoot, 'example');
   const sentinel = resolve(protectedRoot, 'sentinel.txt');
   await rm(fixtureRoot, { recursive: true, force: true });
@@ -244,43 +282,7 @@ test('browser setup rejects a workspace symlink escape before deleting protected
   await mkdir(exampleRoot, { recursive: true });
   await writeFile(resolve(exampleRoot, 'package.json'), '{"name":"example"}\n');
   await writeFile(sentinel, 'preserve me');
-  await writeFile(candidate, 'sealed candidate bytes');
-  const candidateSha256 = await sha256File(candidate);
-  const receipt = {
-    schema: 'cdr3po.ticket8-qualification-receipt/1',
-    status: 'QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED',
-    source: { commit: 'source', tree: 'tree' },
-    artifact: {
-      path: candidate,
-      filename: 'candidate.tgz',
-      package: '@obenno/cdr3po',
-      version: '0.1.0',
-      size: 22,
-      sha256: candidateSha256,
-      integrity: 'sha512-test',
-    },
-    policy: { researchOnly: true },
-  };
-  await writeFile(receiptPath, `${JSON.stringify(receipt)}\n`);
-  const contract = {
-    schema: 'cdr3po.browser-candidate-contract/1',
-    candidate: {
-      filename: 'candidate.tgz',
-      package: '@obenno/cdr3po',
-      version: '0.1.0',
-      bytes: 22,
-      sha256: candidateSha256,
-      integrity: 'sha512-test',
-    },
-    receipt: {
-      sha256: await sha256File(receiptPath),
-      schema: receipt.schema,
-      status: receipt.status,
-    },
-    source: receipt.source,
-    policy: receipt.policy,
-  };
-  await writeFile(contractPath, `${JSON.stringify(contract)}\n`);
+  const { candidate, receiptPath, contractPath } = await createCandidateFixture(fixtureRoot);
   await symlink(protectedRoot, workspaceLink);
 
   try {
@@ -302,49 +304,10 @@ test('browser setup rejects a workspace symlink escape before deleting protected
 
 test('controlled validation rejects an overlapping workspace before running npm', async () => {
   const fixtureRoot = resolve(controlledRoot, `cdr3po-browser-overlap-test-${process.pid}`);
-  const candidate = resolve(fixtureRoot, 'candidate.tgz');
-  const receiptPath = resolve(fixtureRoot, 'receipt.json');
-  const contractPath = resolve(fixtureRoot, 'contract.json');
   const queryRoot = resolve(fixtureRoot, 'queries');
   await rm(fixtureRoot, { recursive: true, force: true });
   await mkdir(queryRoot, { recursive: true });
-  await writeFile(candidate, 'sealed candidate bytes');
-  const candidateSha256 = await sha256File(candidate);
-  const receipt = {
-    schema: 'cdr3po.ticket8-qualification-receipt/1',
-    status: 'QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED',
-    source: { commit: 'source', tree: 'tree' },
-    artifact: {
-      path: candidate,
-      filename: 'candidate.tgz',
-      package: '@obenno/cdr3po',
-      version: '0.1.0',
-      size: 22,
-      sha256: candidateSha256,
-      integrity: 'sha512-test',
-    },
-    policy: { researchOnly: true },
-  };
-  await writeFile(receiptPath, `${JSON.stringify(receipt)}\n`);
-  const contract = {
-    schema: 'cdr3po.browser-candidate-contract/1',
-    candidate: {
-      filename: 'candidate.tgz',
-      package: '@obenno/cdr3po',
-      version: '0.1.0',
-      bytes: 22,
-      sha256: candidateSha256,
-      integrity: 'sha512-test',
-    },
-    receipt: {
-      sha256: await sha256File(receiptPath),
-      schema: receipt.schema,
-      status: receipt.status,
-    },
-    source: receipt.source,
-    policy: receipt.policy,
-  };
-  await writeFile(contractPath, `${JSON.stringify(contract)}\n`);
+  const { candidate, receiptPath, contractPath } = await createCandidateFixture(fixtureRoot);
   try {
     await assert.rejects(
       runBrowserValidation({
@@ -360,3 +323,55 @@ test('controlled validation rejects an overlapping workspace before running npm'
     await rm(fixtureRoot, { recursive: true, force: true });
   }
 });
+
+async function createCandidateFixture(
+  workspace,
+  {
+    source = { commit: 'source', tree: 'tree' },
+    policy = { researchOnly: true },
+  } = {},
+) {
+  const candidate = resolve(workspace, 'candidate.tgz');
+  const receiptPath = resolve(workspace, 'receipt.json');
+  const contractPath = resolve(workspace, 'contract.json');
+  await mkdir(workspace, { recursive: true, mode: 0o700 });
+  await writeFile(candidate, 'sealed candidate bytes', { mode: 0o600 });
+  const candidateSha256 = await sha256File(candidate);
+  const receipt = {
+    schema: 'cdr3po.ticket8-qualification-receipt/1',
+    status: 'QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED',
+    source,
+    artifact: {
+      path: candidate,
+      filename: 'candidate.tgz',
+      package: '@obenno/cdr3po',
+      version: '0.1.0',
+      size: 22,
+      sha256: candidateSha256,
+      integrity: 'sha512-test',
+    },
+    policy,
+  };
+  await writeFile(receiptPath, `${JSON.stringify(receipt)}\n`, { mode: 0o600 });
+  const receiptSha256 = await sha256File(receiptPath);
+  const contract = {
+    schema: 'cdr3po.browser-candidate-contract/1',
+    candidate: {
+      filename: receipt.artifact.filename,
+      package: receipt.artifact.package,
+      version: receipt.artifact.version,
+      bytes: receipt.artifact.size,
+      sha256: candidateSha256,
+      integrity: receipt.artifact.integrity,
+    },
+    receipt: {
+      sha256: receiptSha256,
+      schema: receipt.schema,
+      status: receipt.status,
+    },
+    source,
+    policy,
+  };
+  await writeFile(contractPath, `${JSON.stringify(contract)}\n`, { mode: 0o600 });
+  return { candidate, receiptPath, contractPath, contract, candidateSha256, receiptSha256 };
+}

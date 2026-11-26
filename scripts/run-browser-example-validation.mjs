@@ -58,15 +58,13 @@ export async function runBrowserValidation({
       workspace: workspaceRoot,
     }));
 
+    await prepareBrowserProjectLock({ projectRoot, candidatePath });
     const installLog = resolve(workspaceRoot, 'npm-install.log');
     const install = await run('npm', [
-      'install',
+      'ci',
       '--ignore-scripts',
       '--no-audit',
       '--no-fund',
-      '--package-lock=false',
-      '--save-exact',
-      candidatePath,
     ], { cwd: projectRoot });
     await writeFile(installLog, `${install.stdout}${install.stderr}`, { mode: 0o600 });
     await verifyCandidateBinding({ candidatePath, receiptPath, contract });
@@ -112,7 +110,10 @@ export async function runBrowserValidation({
       resolve(root, 'tests/browser_example_smoke.mjs'),
       resolve(projectRoot, 'dist'),
       evidenceRoot,
-    ], { cwd: root });
+    ], {
+      cwd: root,
+      env: { ...process.env, CHROME_PATH: '/opt/google/chrome/chrome' },
+    });
     await writeFile(resolve(workspaceRoot, 'browser-smoke.log'), `${smoke.stdout}${smoke.stderr}`, {
       mode: 0o600,
     });
@@ -120,6 +121,17 @@ export async function runBrowserValidation({
     const browserReport = JSON.parse(await readFile(resolve(evidenceRoot, 'playwright/report.json'), 'utf8'));
     assert.equal(browserReport.status, 'passed', 'browser evidence did not pass');
     assert.equal(browserReport.report?.status, 'passed', 'browser application report did not pass');
+    assert.equal(browserReport.toolchain?.playwright, '1.58.0', 'browser evidence Playwright version drift');
+    assert.equal(
+      browserReport.toolchain?.chromePath,
+      '/opt/google/chrome/chrome',
+      'browser evidence Chrome path drift',
+    );
+    assert.equal(
+      browserReport.toolchain?.chromeVersion,
+      'Google Chrome 156.0.8078.47',
+      'browser evidence Chrome version drift',
+    );
     assert.deepEqual(browserReport.failedRequests, [], 'browser evidence contains failed requests');
     assert.deepEqual(browserReport.pageErrors, [], 'browser evidence contains page errors');
     assert.deepEqual(
@@ -186,6 +198,28 @@ export async function runBrowserValidation({
   }
 }
 
+export async function prepareBrowserProjectLock({ projectRoot: projectRootInput, candidatePath }) {
+  const projectRoot = resolve(projectRootInput);
+  const lockPath = resolve(projectRoot, 'package-lock.json');
+  const lock = JSON.parse(await readFile(lockPath, 'utf8'));
+  const candidateSpecifier = `file:${resolve(candidatePath)}`;
+  assert.equal(lock?.lockfileVersion, 3, 'browser package lock must use lockfileVersion 3');
+  assert.equal(
+    lock.packages?.['']?.dependencies?.['@obenno/cdr3po'],
+    'file:__CDR3PO_CANDIDATE__',
+    'browser package lock candidate placeholder mismatch',
+  );
+  assert.equal(
+    lock.packages?.['node_modules/@obenno/cdr3po']?.resolved,
+    'file:__CDR3PO_CANDIDATE__',
+    'browser package lock candidate resolution placeholder mismatch',
+  );
+  lock.packages[''].dependencies['@obenno/cdr3po'] = candidateSpecifier;
+  lock.packages['node_modules/@obenno/cdr3po'].resolved = candidateSpecifier;
+  await writeFile(lockPath, `${JSON.stringify(lock, null, 2)}\n`, { mode: 0o600 });
+  return Object.freeze({ candidateSpecifier });
+}
+
 async function copyQueries(queryRoot, outputRoot) {
   const expected = Object.freeze({
     'human-igh.fa': '2bee3e236d1a01f66b55b644a94c5da4ef37b4699896d34b17ae18973ddf56d1',
@@ -199,11 +233,11 @@ async function copyQueries(queryRoot, outputRoot) {
   }
 }
 
-async function run(command, arguments_, { cwd }) {
+async function run(command, arguments_, { cwd, env = process.env }) {
   return execFileAsync(command, arguments_, {
     cwd,
     env: {
-      ...process.env,
+      ...env,
       npm_config_audit: 'false',
       npm_config_fund: 'false',
       npm_config_ignore_scripts: 'true',

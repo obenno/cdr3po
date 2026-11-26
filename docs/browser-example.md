@@ -7,6 +7,14 @@ treatment. The exact Human and Mouse Reference Packs remain publication-blocked;
 successful local browser execution does not authorize upload, hosting, preview
 deployment, or redistribution.
 
+This document and `examples/browser/README.md` are the post-candidate browser
+integration documentation. The sealed candidate's packed `README.md` predates
+ticket #10 and remains byte-identical to its qualified inventory, so its older
+“browser example remains later work” sentence is not rewritten in place. Treat
+this document and the current Product Record as authoritative for the completed
+localhost example; changing the packed README would require a new candidate and
+full requalification.
+
 ## Controlled validation
 
 The default controlled inputs are:
@@ -68,8 +76,12 @@ workspace and rewrites only that copy's dependency to the absolute local `.tgz`:
 }
 ```
 
-The install uses npm with package scripts, audit, funding, and lockfile creation
-disabled. Bun consumers can use the same local artifact without rebuilding:
+The tracked `package-lock.json` freezes Vite `8.3.5` and its complete transitive
+graph. Setup rewrites only the two `file:__CDR3PO_CANDIDATE__` lock entries to
+the absolute controlled tarball path, then runs `npm ci` with package scripts,
+audit, and funding disabled. The lock retains the candidate's npm integrity and
+all registry dependency integrity values. Bun consumers can use the same local
+artifact without rebuilding:
 
 ```bash
 bun add --ignore-scripts --no-save \
@@ -114,7 +126,9 @@ function locateAsset(asset) {
 }
 ```
 
-The build contract compares all default and relocated WASM/reference copies to
+The build contract compares every copied `npm/dist` file—including transitive
+modules such as `assets.js`, `errors.js`, `metadata.js`, and
+`worker-protocol.js`—plus all default and relocated WASM/reference copies to
 their installed-package digests. It also scans textual output and fails if any
 HTTP(S) URL is present, so references cannot silently move to a CDN or external
 origin.
@@ -166,6 +180,10 @@ try {
 Always dispose Direct and Worker instances during host teardown. Disposal is
 synchronous and idempotent. Worker disposal terminates the module worker and
 rejects pending and future work with `ANNOTATOR_DISPOSED`.
+
+The automated page drains its final cleanup stack before publishing `passed`.
+Any disposal exception changes the rendered/report status to `failed`; cleanup
+is therefore part of the acceptance result rather than best-effort logging.
 
 ## Profiles and provenance
 
@@ -245,15 +263,20 @@ ESM and be reachable under `worker-src` and `script-src`.
 
 ## Automated browser evidence
 
-The smoke test uses Playwright Python with installed Google Chrome in headless
-mode. It waits through the rendered DOM rather than string evaluation, so it
-works under the restrictive CSP. It checks:
+The smoke task runs in a dedicated locked Pixi environment with Node
+`22.22.3`, Python `3.14.4`, Playwright/Playwright Python `1.58.0`, and their
+resolved package hashes. The browser remains a separately installed system
+component, so the harness requires `/opt/google/chrome/chrome` to identify
+exactly as Google Chrome `156.0.8078.47` before launch and records that path and
+version in evidence. It waits through the rendered DOM rather than string
+evaluation, so it works under the restrictive CSP. It checks:
 
 - semantic `main`, heading, note, and live status roles;
 - Direct and Worker completion;
 - Human/Mouse provenance and pending qualification status;
 - default and relocated WASM/gzip fetches;
 - FIFO, capacity, pending/future disposal, and worker startup failure;
+- successful final cleanup before the page can report `passed`;
 - expected MIME types and successful asset responses;
 - no external network origin;
 - no failed request, browser console error, or warning; and

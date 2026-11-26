@@ -1479,7 +1479,7 @@ invalidates the candidate and every dependent validation result.
   FIFO/backpressure, pending/future disposal, cleanup, CSP, MIME, console, and
   network confinement.
 - Added `docs/browser-example.md`, visible research-only/publication-blocked UI,
-  repository-safe contract tests, controlled validation tasks, and candidate-
+  repository-safe contract tests, controlled Pixi validation tasks, and candidate-
   bound browser inventory contracts. Generated projects, copied WASM/reference
   bytes, queries, mutants, screenshots, reports, and logs remain controlled and
   untracked.
@@ -1498,15 +1498,18 @@ invalidates the candidate and every dependent validation result.
   installed candidate paths and SHA-256 values. Installation output is rejected
   before copying if any file is missing, added, replaced, or drifted; the
   inventory itself is bound to the candidate SHA-256.
-- Vite `8.3.5` uses `base: "./"` and copies `public/` bytes as-is. The three
+- Vite `8.3.5` uses `base: "./"` and copies `public/` bytes as-is. Its tracked
+  npm lock freezes the complete bundler dependency graph; controlled setup
+  rewrites only the candidate placeholder and installs with `npm ci`. The three
   public package specifiers are externalized and resolved by a generated import
   map to a package-layout-preserving `vendor/cdr3po/` tree. An explicit
   `assets/cdr3po/` tree demonstrates `locateAsset` relocation without rewriting
   sealed package modules, WASM, or exact Reference Packs.
-- Browser build verification compares default and relocated WASM/reference
-  copies to the installed tarball, checks root/direct/worker import-map entries,
-  rejects source-tree package imports, and rejects every HTTP(S) URL in textual
-  output. Exact reference bytes are never fetched from an external source.
+- Browser build verification compares every copied `npm/dist` module plus
+  default and relocated WASM/reference copies to the installed tarball, checks
+  root/direct/worker import-map entries, rejects source-tree package imports,
+  and rejects every HTTP(S) URL in textual output. Exact reference bytes are
+  never fetched from an external source.
 - The static server binds only `127.0.0.1`, uses explicit ESM/WASM/gzip/FASTA MIME
   types, disables caching, sets same-origin resource policy and `nosniff`, and
   computes the exact CSP SHA-256 needed by the generated inline import map. The
@@ -1522,19 +1525,31 @@ invalidates the candidate and every dependent validation result.
   `cdr3po.error/1` envelopes for asset loading, Reference Pack integrity,
   profile-scope mismatch, Worker startup, Worker capacity, and disposed
   lifecycle failures. Disposal is idempotent and a final cleanup stack retires
-  every created Direct/Worker instance even if a later assertion fails.
+  every created Direct/Worker instance even if a later assertion fails. The
+  page cannot publish `passed` until that stack completes without exception.
+- The exact browser phase uses a separate locked Pixi environment with Node
+  `22.22.3`, Python `3.14.4`, and Playwright/Playwright Python `1.58.0`. The
+  separately installed browser is fail-closed attested at
+  `/opt/google/chrome/chrome` as Google Chrome `156.0.8078.47`, and the browser
+  evidence records the attested path/version.
 - `pixi run validate` includes only repository-safe browser contract tests.
   `pixi run browser-example-validate` is the separate controlled exact-artifact
   phase because the tarball, receipt, controlled queries, and copied exact
   sidecars intentionally remain outside Git.
+- Root `package.json` and `README.md` remain byte-identical to the sealed
+  candidate's copies because both belong to its frozen 31-file inventory.
+  Browser-specific commands and documentation therefore live in `pixi.toml`,
+  `examples/browser/`, and `docs/browser-example.md`, not in candidate-bound
+  files.
 
 ### Validation Performed
 
-- TDD public seams passed seven repository-safe tests for candidate/receipt
+- TDD public seams passed eight repository-safe tests for candidate/receipt
   binding and mutation rejection, explicit MIME mapping, exact import-map CSP
-  authorization, exact copied build assets/no external URLs/no source imports,
-  installed-inventory drift, controlled integrity-mutant creation, symlink-safe
-  destructive setup, and workspace/query overlap rejection before npm starts.
+  authorization, lockfile candidate-only rewriting, exact full copied-module
+  graph/no external URLs/no source imports, installed-inventory drift,
+  controlled integrity-mutant creation, symlink-safe destructive setup, and
+  workspace/query overlap rejection before npm starts.
 - The complete clean install → Vite build → localhost server → Playwright Python
   `1.58.0` → Google Chrome `156.0.8078.47` path passed against the exact retained
   candidate. Direct initialized asynchronously and annotated synchronously;
@@ -1553,6 +1568,17 @@ invalidates the candidate and every dependent validation result.
   `browser-evidence/playwright/report.json`; the full-page screenshot is
   `browser-evidence/playwright/browser-example.png`. Candidate SHA-256 was
   identical before and after all phases.
+- After review fixes and governance alignment, final source validation passed
+  with log SHA-256
+  `f631721d687f542f04e7577047f2b04610bf09b2133c63a4ddc40389f6053523`.
+  The final exact-browser run passed with browser-validation log SHA-256
+  `635c651d916416de85580e606129cf0256b2721456905d3d8628f4272a6adf8f`,
+  machine-summary SHA-256
+  `f5438f7ca599e12a4fdcf37ec1f574268896ec707a028e124e2d4d5743a7d814`,
+  Playwright report SHA-256
+  `7be871edf44ea80674c517935d9181b75ef512f7882c8952e1cbe2c3b8cdb6dc`,
+  and screenshot SHA-256
+  `87b48c9ffb48fa7b3f7f8fd06ae81fb60e4df94efb5af748c40c2b5d49001a39`.
 
 ### Files to Check for Future Changes
 
@@ -1574,3 +1600,25 @@ WASM, Reference Pack, profile/query identity, Vite/Playwright behavior, CSP,
 static-host contract, or integration-source change requires rerunning the
 controlled browser phase. A source change that would alter candidate bytes must
 invalidate this evidence rather than rebuild the sealed artifact in this ticket.
+
+### Review Closure
+
+- Independent standards/spec review found three implementation gaps: copied
+  transitive ESM modules were not all rehashed, final disposal exceptions could
+  not fail a nominal pass, and the controlled browser task used an unlocked npm
+  graph plus ambient Playwright/Chrome identities. The fixes above close all
+  three without changing or rebuilding the sealed candidate.
+- Browser commands remain repository-development tasks in `pixi.toml`; they are
+  intentionally absent from the packed `package.json`, packed `README.md`, and
+  every other candidate-bound file. Those two source files were restored to the
+  exact candidate digests after review exposed drift. Relative to the frozen
+  candidate source, this ticket changes only browser-validation tooling,
+  documentation outside the packed inventory, and development governance. The
+  sealed candidate remains the sole browser subject; any candidate-file source
+  change requires a new candidate and full requalification rather than an
+  in-place drift waiver.
+- Because the immutable packed README necessarily retains its pre-ticket text
+  that the browser example was pending, `docs/browser-example.md`,
+  `examples/browser/README.md`, and `PRODUCT.md` explicitly identify themselves
+  as the current post-candidate browser contract. This resolves the
+  documentation chronology without mutating a qualified package byte.

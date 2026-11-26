@@ -1,9 +1,15 @@
 import json
+import importlib.metadata
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
+
+EXPECTED_PLAYWRIGHT_VERSION = "1.58.0"
+EXPECTED_CHROME_PATH = "/opt/google/chrome/chrome"
+EXPECTED_CHROME_VERSION = "Google Chrome 156.0.8078.47"
 
 
 def main() -> None:
@@ -18,10 +24,24 @@ def main() -> None:
     requests: list[dict[str, str]] = []
     responses: list[dict[str, object]] = []
     page_errors: list[str] = []
+    playwright_version = importlib.metadata.version("playwright")
+    assert playwright_version == EXPECTED_PLAYWRIGHT_VERSION, (
+        f"expected Playwright {EXPECTED_PLAYWRIGHT_VERSION}, got {playwright_version}"
+    )
+    chrome_path = os.environ.get("CHROME_PATH", EXPECTED_CHROME_PATH)
+    chrome_version = subprocess.run(
+        [chrome_path, "--version"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    assert chrome_version == EXPECTED_CHROME_VERSION, (
+        f"expected {EXPECTED_CHROME_VERSION}, got {chrome_version}"
+    )
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
-            executable_path=os.environ.get("CHROME_PATH", "/usr/bin/google-chrome"),
+            executable_path=chrome_path,
             headless=True,
             args=[
                 "--disable-background-networking",
@@ -168,6 +188,11 @@ def main() -> None:
                         "pageErrors": page_errors,
                         "failedRequests": failed_requests,
                         "responses": responses,
+                        "toolchain": {
+                            "playwright": playwright_version,
+                            "chromePath": chrome_path,
+                            "chromeVersion": chrome_version,
+                        },
                     },
                     indent=2,
                     sort_keys=True,

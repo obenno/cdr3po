@@ -13,6 +13,12 @@ assert.ok(distRootInput && evidenceRootInput, 'usage: browser_example_smoke DIST
 const distRoot = resolve(distRootInput);
 const evidenceRoot = resolve(evidenceRootInput);
 const playwrightRoot = resolve(evidenceRoot, 'playwright');
+const chromePath = process.env.CHROME_PATH;
+assert.equal(
+  chromePath,
+  '/opt/google/chrome/chrome',
+  'CHROME_PATH must be the attested Google Chrome binary',
+);
 const port = await reserveLoopbackPort();
 
 await rm(evidenceRoot, { recursive: true, force: true });
@@ -30,20 +36,15 @@ server.stderr.setEncoding('utf8').on('data', (chunk) => (serverOutput += chunk))
 try {
   await waitForPort(port);
   await execFileAsync(
-    'uv',
+    'python',
     [
-      'run',
-      '--no-project',
-      '--with',
-      'playwright==1.58.0',
-      'python',
       resolve(root, 'tests/browser_example_playwright.py'),
       `http://127.0.0.1:${port}/`,
       playwrightRoot,
     ],
     {
       cwd: root,
-      env: { ...process.env, CHROME_PATH: process.env.CHROME_PATH ?? '/usr/bin/google-chrome' },
+      env: { ...process.env, CHROME_PATH: chromePath },
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
       timeout: 180_000,
