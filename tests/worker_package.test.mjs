@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { Worker as NodeWorker } from 'node:worker_threads';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { strictFastaCases } from './support/strict_fasta_cases.mjs';
+import {
+  expectedRuntimeLimitError,
+  materializeRuntimeLimitCase,
+  runtimeLimitCase,
+  runtimeLimitFixture,
+} from './support/runtime_limit_cases.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const directEntry = pathToFileURL(resolve(root, 'npm/dist/direct.js')).href;
@@ -14,6 +21,7 @@ const fixture = await readFile(resolve(root, 'tests/fixtures/trust4_port_toy.fa'
 const harnessUrl = pathToFileURL(resolve(root, 'tests/worker-thread-browser-harness.mjs'));
 const query =
   'ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG';
+const runtimeLimits = await runtimeLimitFixture(root);
 
 test('worker export import is inert until creation', async () => {
   const original = globalThis.Worker;
@@ -137,6 +145,35 @@ test('worker overload rejection is handled before annotate returns', async () =>
   );
 });
 
+test('Worker biological query limits remain independent from pending capacity', async () => {
+  await withBrowserWorker(
+    class extends ScriptedWorker {
+      onPost(message) {
+        if (message.type === 'initialize') {
+          this.emitMessage({ schema: 'cdr3po.worker/1', type: 'initialized' });
+        }
+      }
+    },
+    async () => {
+      const { createWorkerAnnotator } = await import(workerEntry);
+      const annotator = await createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+        maxPending: 1,
+      });
+      const accepted = annotator.annotate('ATGC');
+      const scenario = runtimeLimitCase(runtimeLimits, 'query-bytes-over-limit');
+      const oversized = new TextDecoder().decode(materializeRuntimeLimitCase(scenario));
+      await assert.rejects(
+        annotator.annotate(oversized),
+        (error) => assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(scenario)) === undefined,
+      );
+      annotator.dispose();
+      await assert.rejects(accepted, (error) => error?.code === 'ANNOTATOR_DISPOSED');
+    },
+  );
+});
+
 test('worker maxPending is a positive bounded safe integer', async () => {
   await withBrowserWorker(NodeBrowserWorker, async () => {
     const { createWorkerAnnotator } = await import(workerEntry);
@@ -256,6 +293,130 @@ test('worker reference-option failures exactly match Direct before asset resolut
   });
 });
 
+test('Worker rejects oversized custom references before asset lookup, construction, or transfer', async () => {
+  class CountingWorker {
+    static constructions = 0;
+    static posts = 0;
+
+    constructor() {
+      CountingWorker.constructions += 1;
+    }
+
+    postMessage() {
+      CountingWorker.posts += 1;
+    }
+
+    addEventListener() {}
+    removeEventListener() {}
+    terminate() {}
+  }
+
+  await withBrowserWorker(CountingWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    let assetCalls = 0;
+    for (const scenario of [
+      {
+        encoding: 'fasta',
+        case: runtimeLimitCase(runtimeLimits, 'decompressed-reference-bytes-over-limit'),
+      },
+      {
+        encoding: 'gzip',
+        case: runtimeLimitCase(runtimeLimits, 'compressed-reference-bytes-over-limit'),
+      },
+    ]) {
+      await assert.rejects(
+        createWorkerAnnotator({
+          reference: {
+            kind: 'custom',
+            bytes: materializeRuntimeLimitCase(scenario.case),
+            encoding: scenario.encoding,
+          },
+          locateAsset: () => {
+            assetCalls += 1;
+            return wasmUrl;
+          },
+        }),
+        (error) =>
+          assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(scenario.case)) === undefined,
+      );
+    }
+    assert.equal(assetCalls, 0);
+    assert.equal(CountingWorker.constructions, 0);
+    assert.equal(CountingWorker.posts, 0);
+  });
+});
+
+test('Worker rejects an oversized prepared query before posting it', async () => {
+  class CountingAnnotationWorker extends ScriptedWorker {
+    static annotationPosts = 0;
+
+    onPost(message) {
+      if (message.type === 'initialize') {
+        this.emitMessage({ schema: 'cdr3po.worker/1', type: 'initialized' });
+      } else if (message.type === 'annotate') {
+        CountingAnnotationWorker.annotationPosts += 1;
+      }
+    }
+  }
+
+  await withBrowserWorker(CountingAnnotationWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const annotator = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    try {
+      const scenario = runtimeLimitCase(runtimeLimits, 'query-bytes-over-limit');
+      const queryBytes = materializeRuntimeLimitCase(scenario);
+      await assert.rejects(
+        annotator.annotate(` ${new TextDecoder().decode(queryBytes)} `),
+        (error) => assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(scenario)) === undefined,
+      );
+      assert.equal(CountingAnnotationWorker.annotationPosts, 0);
+    } finally {
+      annotator.dispose();
+    }
+  });
+});
+
+test('Worker preserves raw whitespace beyond the prepared query ceiling', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const annotator = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    try {
+      const record = await annotator.annotate(`${' '.repeat(1_025)}ATGC`);
+      assert.equal(record.result.queryLength, 4);
+      assert.equal(record.result.airr.sequence, 'ATGC');
+    } finally {
+      annotator.dispose();
+    }
+  });
+});
+
+test('Worker uses the generated runtime limit fixture across custom-reference parser limits', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    for (const id of [
+      'reference-records-over-limit',
+      'header-bytes-over-limit',
+      'reference-record-bases-over-limit',
+      'total-reference-bases-over-limit',
+    ]) {
+      const scenario = runtimeLimitCase(runtimeLimits, id);
+      const error = await rejectionOf(
+        createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: materializeRuntimeLimitCase(scenario) },
+          locateAsset: () => wasmUrl,
+        }),
+      );
+      assert.deepEqual(error.toJSON(), expectedRuntimeLimitError(scenario), id);
+    }
+  });
+});
+
 test('worker missing reference exactly matches Direct before asset resolution', async () => {
   await withBrowserWorker(NodeBrowserWorker, async () => {
     const { createDirectAnnotator } = await import(directEntry);
@@ -352,17 +513,11 @@ test('worker preserves Direct typed errors and safe details', async () => {
       locateAsset: () => wasmUrl,
     });
     try {
+      const queryLimit = runtimeLimitCase(runtimeLimits, 'query-bytes-over-limit');
       await assert.rejects(
-        annotator.annotate('A'.repeat(1_025)),
+        annotator.annotate(new TextDecoder().decode(materializeRuntimeLimitCase(queryLimit))),
         (error) =>
-          error?.code === 'RESOURCE_LIMIT_EXCEEDED' &&
-          error?.operation === 'annotation.annotate' &&
-          assert.deepEqual(error.details, {
-            actual: 1_025,
-            limit: 1_024,
-            policy: 'runtime-limits/1',
-            resource: 'query_bytes',
-          }) === undefined,
+          assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(queryLimit)) === undefined,
       );
       await assert.rejects(
         annotator.annotate({
@@ -412,6 +567,27 @@ test('worker resolves every asset once before startup and never reruns policy in
     );
     assert.deepEqual(seen, ['wasm', 'human-bcr@1']);
   });
+});
+
+test('Worker profile initialization preserves the bounded file-asset resource error', async () => {
+  const scenario = runtimeLimitCase(runtimeLimits, 'compressed-reference-bytes-over-limit');
+  const directory = await mkdtemp(resolve(tmpdir(), 'cdr3po-worker-profile-limit-'));
+  const oversized = resolve(directory, 'profile.fa.gz');
+  await writeFile(oversized, materializeRuntimeLimitCase(scenario));
+  try {
+    await withBrowserWorker(NodeBrowserWorker, async () => {
+      const { createWorkerAnnotator } = await import(workerEntry);
+      await assert.rejects(
+        createWorkerAnnotator({
+          reference: { kind: 'profile', profile: 'human-bcr' },
+          locateAsset: (asset) => (asset === 'wasm' ? wasmUrl : pathToFileURL(oversized)),
+        }),
+        (error) => assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(scenario)) === undefined,
+      );
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('worker startup, protocol, and unexpected termination failures are terminal', async () => {

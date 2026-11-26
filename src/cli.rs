@@ -5,9 +5,10 @@ use std::fs::File;
 use std::io::Read;
 
 use crate::{
-    runtime_limits_v1, AnnotationEngine, AnnotationRequest, AnnotationRuntime, Cdr3poError,
-    Organism, ProfileId, ProfileSelection, QueryScopeEvidence, ReceptorLocus, ReferenceEncoding,
-    ReferenceInput, ReferencePackManifest, RuntimeConfig, RuntimeLimitPolicyId,
+    runtime::checked, runtime_limits_v1, AnnotationEngine, AnnotationRequest, AnnotationRuntime,
+    Cdr3poError, Cdr3poOperation, Organism, ProfileId, ProfileSelection, QueryScopeEvidence,
+    ReceptorLocus, ReferenceEncoding, ReferenceInput, ReferencePackManifest, RuntimeConfig,
+    RuntimeLimitPolicyId,
 };
 
 #[derive(Debug)]
@@ -173,8 +174,8 @@ fn read_file_bounded(
     let remaining = limit.checked_sub(consumed).ok_or_else(|| {
         BoundedReadError::Limit(Cdr3poError::resource_limit(
             resource,
-            consumed as u64,
-            limit as u64,
+            checked::usize_as_u64(consumed),
+            checked::usize_as_u64(limit),
         ))
     })?;
     let mut file = File::open(path)
@@ -182,20 +183,25 @@ fn read_file_bounded(
     let sentinel_limit = remaining
         .checked_add(1)
         .ok_or(BoundedReadError::InvalidLimit)?;
-    let mut bytes = Vec::with_capacity(remaining.min(8 * 1024));
+    let mut bytes = checked::try_vec_with_capacity(
+        remaining.min(8 * 1024),
+        resource,
+        Cdr3poOperation::ReferenceLoad,
+    )
+    .map_err(BoundedReadError::Limit)?;
     file.by_ref()
-        .take(sentinel_limit as u64)
+        .take(checked::usize_as_u64(sentinel_limit))
         .read_to_end(&mut bytes)
         .map_err(|error| BoundedReadError::Io(format!("failed to read {label}: {error}")))?;
     if bytes.len() > remaining {
         let actual = consumed
             .checked_add(bytes.len())
-            .map(|value| value as u64)
+            .map(checked::usize_as_u64)
             .unwrap_or(u64::MAX);
         return Err(BoundedReadError::Limit(Cdr3poError::resource_limit(
             resource,
             actual,
-            limit as u64,
+            checked::usize_as_u64(limit),
         )));
     }
     Ok(bytes)
@@ -218,7 +224,7 @@ fn read_split_fasta_bounded(
         BoundedReadError::Limit(Cdr3poError::resource_limit(
             "decompressed_reference_bytes",
             u64::MAX,
-            total_limit as u64,
+            checked::usize_as_u64(total_limit),
         ))
     })?;
     Ok(bytes)

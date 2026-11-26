@@ -6,8 +6,9 @@ use super::seq_set::{
     annotate_read, annotation_tie_break, annotation_to_airr_string, dna_to_aa, CdrInfo, GeneType,
     KmerIndex, Overlap, OverlapDiscoveryConfig, SeqWrapper,
 };
+use crate::runtime::checked;
 use crate::{
-    normalize_dna, AnnotationOptions, GeneSegmentKind, GermlineDatabase,
+    AnnotationOptions, Cdr3poError, Cdr3poOperation, GeneSegmentKind, GermlineDatabase,
     GermlineReferenceAnnotation,
 };
 
@@ -56,34 +57,56 @@ pub fn build_trust4_port_context(
     database: &GermlineDatabase,
     reference_annotations: &HashMap<String, GermlineReferenceAnnotation>,
     options: &AnnotationOptions,
-) -> Trust4PortContext {
-    let seqs: Vec<SeqWrapper> = database
-        .segments
-        .iter()
-        .map(|segment| {
-            let annotation = reference_annotations.get(&segment.id).or_else(|| {
-                segment
-                    .id
-                    .split('|')
-                    .find_map(|id| reference_annotations.get(id))
-            });
-            let cdr3_anchor = annotation.and_then(|annotation| match segment.kind {
-                GeneSegmentKind::V => annotation.v_cdr3_start,
-                GeneSegmentKind::J => annotation.j_cdr3_anchor,
-                GeneSegmentKind::D | GeneSegmentKind::C => None,
-            });
-            let cdr1 = annotation.and_then(|annotation| match segment.kind {
-                GeneSegmentKind::V => annotation.v_cdr1,
-                GeneSegmentKind::D | GeneSegmentKind::J | GeneSegmentKind::C => None,
-            });
-            let cdr2 = annotation.and_then(|annotation| match segment.kind {
-                GeneSegmentKind::V => annotation.v_cdr2,
-                GeneSegmentKind::D | GeneSegmentKind::J | GeneSegmentKind::C => None,
-            });
+) -> Result<Trust4PortContext, Cdr3poError> {
+    let mut seqs = checked::try_vec_with_capacity(
+        database.segments.len(),
+        "retained_context_estimated_bytes",
+        Cdr3poOperation::ReferenceLoad,
+    )?;
+    for segment in &database.segments {
+        let annotation = reference_annotations.get(&segment.id).or_else(|| {
+            segment
+                .id
+                .split('|')
+                .find_map(|id| reference_annotations.get(id))
+        });
+        let cdr3_anchor = annotation.and_then(|annotation| match segment.kind {
+            GeneSegmentKind::V => annotation.v_cdr3_start,
+            GeneSegmentKind::J => annotation.j_cdr3_anchor,
+            GeneSegmentKind::D | GeneSegmentKind::C => None,
+        });
+        let cdr1 = annotation.and_then(|annotation| match segment.kind {
+            GeneSegmentKind::V => annotation.v_cdr1,
+            GeneSegmentKind::D | GeneSegmentKind::J | GeneSegmentKind::C => None,
+        });
+        let cdr2 = annotation.and_then(|annotation| match segment.kind {
+            GeneSegmentKind::V => annotation.v_cdr2,
+            GeneSegmentKind::D | GeneSegmentKind::J | GeneSegmentKind::C => None,
+        });
 
+        let cdr3_end = cdr3_anchor
+            .map(|start| {
+                checked::checked_add(
+                    start,
+                    2,
+                    "reference_coordinate",
+                    Cdr3poOperation::ReferenceLoad,
+                )
+            })
+            .transpose()?;
+        checked::try_push(
+            &mut seqs,
             SeqWrapper {
-                name: segment.id.clone(),
-                consensus: segment.sequence.as_bytes().to_vec(),
+                name: checked::try_string_from_str(
+                    &segment.id,
+                    "retained_context_estimated_bytes",
+                    Cdr3poOperation::ReferenceLoad,
+                )?,
+                consensus: checked::try_vec_from_slice(
+                    segment.sequence.as_bytes(),
+                    "retained_context_estimated_bytes",
+                    Cdr3poOperation::ReferenceLoad,
+                )?,
                 is_ref: true,
                 info: [
                     CdrInfo {
@@ -96,12 +119,14 @@ pub fn build_trust4_port_context(
                     },
                     CdrInfo {
                         start: cdr3_anchor,
-                        end: cdr3_anchor.map(|start| start + 2),
+                        end: cdr3_end,
                     },
                 ],
-            }
-        })
-        .collect();
+            },
+            "retained_context_estimated_bytes",
+            Cdr3poOperation::ReferenceLoad,
+        )?;
+    }
     let config = OverlapDiscoveryConfig {
         kmer_length: options.kmer_size,
         hit_len_required: 17,
@@ -111,49 +136,81 @@ pub fn build_trust4_port_context(
         ref_seq_similarity: 0.75,
         repeat_similarity: 0.95,
     };
-    let index = KmerIndex::from_seqs(&seqs, config.kmer_length);
+    let index = KmerIndex::from_seqs(&seqs, config.kmer_length)?;
 
-    Trust4PortContext {
+    Ok(Trust4PortContext {
         seqs,
         index,
         config,
-    }
+    })
 }
 
 pub fn annotate_trust4_port_sequence(
     sequence: &str,
     context: &Trust4PortContext,
-) -> Trust4PortAnnotationResult {
-    let read = normalize_dna(sequence).into_bytes();
-    let result = annotate_read(&read, 2, &context.seqs, &context.index, context.config);
+) -> Result<Trust4PortAnnotationResult, Cdr3poError> {
+    let normalized = checked::try_string_from_str(
+        sequence,
+        "annotation_read_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    let read = normalized.into_bytes();
+    let result = annotate_read(&read, 2, &context.seqs, &context.index, context.config)?;
 
-    Trust4PortAnnotationResult { read, result }
+    Ok(Trust4PortAnnotationResult { read, result })
 }
 
 pub fn annotate_trust4_port_sequences(
     sequences: &[String],
     context: &Trust4PortContext,
-) -> Vec<Trust4PortAnnotationResult> {
-    let mut results: Vec<Trust4PortAnnotationResult> = sequences
-        .iter()
-        .map(|sequence| annotate_trust4_port_sequence(sequence, context))
-        .collect();
-    let mut annotations: Vec<_> = results
-        .iter()
-        .map(|annotation| annotation.result.clone())
-        .collect();
-    let sequence_weights: Vec<f64> = sequences
-        .iter()
-        .map(|sequence| trust4_sequence_weight(sequence))
-        .collect();
+) -> Result<Vec<Trust4PortAnnotationResult>, Cdr3poError> {
+    let mut results = checked::try_vec_with_capacity(
+        sequences.len(),
+        "diagnostic_batch_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    for sequence in sequences {
+        checked::try_push(
+            &mut results,
+            annotate_trust4_port_sequence(sequence, context)?,
+            "diagnostic_batch_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+    }
+    let mut annotations = checked::try_vec_with_capacity(
+        results.len(),
+        "diagnostic_batch_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    for annotation in &results {
+        checked::try_push(
+            &mut annotations,
+            annotation.result.clone(),
+            "diagnostic_batch_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+    }
+    let mut sequence_weights = checked::try_vec_with_capacity(
+        sequences.len(),
+        "diagnostic_batch_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    for sequence in sequences {
+        checked::try_push(
+            &mut sequence_weights,
+            trust4_sequence_weight(sequence),
+            "diagnostic_batch_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+    }
 
-    annotation_tie_break(&mut annotations, &sequence_weights, &context.seqs);
+    annotation_tie_break(&mut annotations, &sequence_weights, &context.seqs)?;
 
     for (result, annotation) in results.iter_mut().zip(annotations) {
         result.result = annotation;
     }
 
-    results
+    Ok(results)
 }
 
 pub fn trust4_port_annotation_to_calls(
@@ -194,7 +251,7 @@ pub fn trust4_port_result_to_calls(
 pub fn trust4_port_annotation_to_airr_result(
     annotation: &Trust4PortAnnotationResult,
     context: &Trust4PortContext,
-) -> Result<Trust4PortAirrResult, String> {
+) -> Result<Trust4PortAirrResult, Cdr3poError> {
     trust4_port_airr_result(&annotation.read, &annotation.result, &context.seqs)
 }
 
@@ -202,20 +259,19 @@ pub fn trust4_port_airr_result(
     read: &[u8],
     result: &super::seq_set::AnnotateReadResult,
     seqs: &[SeqWrapper],
-) -> Result<Trust4PortAirrResult, String> {
-    let airr_string = annotation_to_airr_string(read, &result.gene_overlaps, &result.cdr, seqs);
+) -> Result<Trust4PortAirrResult, Cdr3poError> {
+    let airr_string = annotation_to_airr_string(read, &result.gene_overlaps, &result.cdr, seqs)?;
     let fields: Vec<&str> = airr_string.split('\t').collect();
     if fields.len() < 19 {
-        return Err(format!(
+        return Err(Cdr3poError::annotation_failed(format!(
             "trust4-port AIRR string had {} fields, expected at least 19",
             fields.len()
-        ));
+        )));
     }
 
-    let identity_start = fields
-        .len()
-        .checked_sub(2)
-        .ok_or_else(|| "trust4-port AIRR string was missing identity fields".to_string())?;
+    let identity_start = fields.len().checked_sub(2).ok_or_else(|| {
+        Cdr3poError::annotation_failed("trust4-port AIRR string was missing identity fields")
+    })?;
 
     Ok(Trust4PortAirrResult {
         sequence: fields[0].to_string(),
@@ -381,8 +437,10 @@ mod tests {
         let query = "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
         let database = toy_database();
         let context =
-            build_trust4_port_context(&database, &HashMap::new(), &AnnotationOptions::default());
-        let result = annotate_trust4_port_sequence(query, &context);
+            build_trust4_port_context(&database, &HashMap::new(), &AnnotationOptions::default())
+                .expect("context should build");
+        let result = annotate_trust4_port_sequence(query, &context)
+            .expect("annotation should not exhaust resources");
         let calls = trust4_port_annotation_to_calls(&result, &context);
 
         assert_eq!(calls.rev_comp, "F");
@@ -396,8 +454,10 @@ mod tests {
         let query = "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
         let database = toy_database();
         let context =
-            build_trust4_port_context(&database, &HashMap::new(), &AnnotationOptions::default());
-        let result = annotate_trust4_port_sequence(query, &context);
+            build_trust4_port_context(&database, &HashMap::new(), &AnnotationOptions::default())
+                .expect("context should build");
+        let result = annotate_trust4_port_sequence(query, &context)
+            .expect("annotation should not exhaust resources");
         let airr = trust4_port_annotation_to_airr_result(&result, &context)
             .expect("AIRR fields should render");
 

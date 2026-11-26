@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { strictFastaCases } from './support/strict_fasta_cases.mjs';
+import {
+  expectedRuntimeLimitError,
+  materializeRuntimeLimitCase,
+  runtimeLimitCase,
+  runtimeLimitFixture,
+} from './support/runtime_limit_cases.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const rootEntry = pathToFileURL(resolve(root, 'npm/dist/index.js')).href;
@@ -14,6 +21,7 @@ const fixtureUrl = pathToFileURL(resolve(root, 'tests/fixtures/trust4_port_toy.f
 const fixture = await readFile(fixtureUrl);
 const query =
   'ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG';
+const runtimeLimits = await runtimeLimitFixture(root);
 
 test('root import is metadata-only and side-effect-free', async () => {
   const originalInstantiate = WebAssembly.instantiate;
@@ -78,6 +86,18 @@ test('root metadata descriptors match the Rust-generated WASM projection', async
   assert.deepEqual(metadata.comparedFields, rootModule.COMPARED_FIELDS);
   assert.deepEqual(metadata.compatibilityProfiles, rootModule.COMPATIBILITY_PROFILES);
   assert.deepEqual(metadata.runtimeLimits, rootModule.RUNTIME_LIMITS);
+  assert.deepEqual(rootModule.RUNTIME_LIMITS, {
+    compressedReferenceBytes: runtimeLimits.limits.compressedReferenceBytes,
+    decompressedReferenceBytes: runtimeLimits.limits.decompressedReferenceBytes,
+    referenceManifestBytes: runtimeLimits.limits.referenceManifestBytes,
+    referenceRecords: runtimeLimits.limits.referenceRecords,
+    headerBytes: runtimeLimits.limits.headerBytes,
+    referenceRecordBases: runtimeLimits.limits.referenceRecordBases,
+    totalReferenceBases: runtimeLimits.limits.totalReferenceBases,
+    queryBytes: runtimeLimits.limits.queryBytes,
+    publicBatchSize: runtimeLimits.limits.publicBatchSize,
+    retainedContextEstimatedBytes: runtimeLimits.limits.retainedContextEstimatedBytes,
+  });
 });
 
 test('root metadata is deeply immutable against public mutation operations', async () => {
@@ -322,6 +342,102 @@ test('built-in profile initialization requests the matching Reference Pack throu
   }
 });
 
+test('Direct bounds file profile assets before reading or allocating the complete payload', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const scenario = runtimeLimitCase(runtimeLimits, 'compressed-reference-bytes-over-limit');
+  const directory = await mkdtemp(resolve(tmpdir(), 'cdr3po-direct-profile-limit-'));
+  const oversized = resolve(directory, 'profile.fa.gz');
+  await writeFile(oversized, materializeRuntimeLimitCase(scenario));
+  try {
+    await assert.rejects(
+      createDirectAnnotator({
+        reference: { kind: 'profile', profile: 'human-bcr' },
+        locateAsset: (asset) => (asset === 'wasm' ? wasmUrl : pathToFileURL(oversized)),
+      }),
+      (error) => assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(scenario)) === undefined,
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('Direct bounds fetched profile assets by Content-Length before consuming a body', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalFetch = globalThis.fetch;
+  const scenario = runtimeLimitCase(runtimeLimits, 'compressed-reference-bytes-over-limit');
+  let readerRequests = 0;
+  globalThis.fetch = async () => ({
+    ok: true,
+    headers: new Headers({ 'content-length': String(scenario.actual) }),
+    body: {
+      getReader() {
+        readerRequests += 1;
+        throw new Error('oversized Content-Length must be rejected before body consumption');
+      },
+    },
+  });
+  try {
+    await assert.rejects(
+      createDirectAnnotator({
+        reference: { kind: 'profile', profile: 'human-bcr' },
+        locateAsset: (asset) =>
+          asset === 'wasm' ? wasmUrl : new URL('https://example.invalid/human-bcr.fa.gz'),
+      }),
+      (error) => assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(scenario)) === undefined,
+    );
+    assert.equal(readerRequests, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Direct cancels fetched profile streams at the first byte over the ceiling', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalFetch = globalThis.fetch;
+  const scenario = runtimeLimitCase(runtimeLimits, 'compressed-reference-bytes-over-limit');
+  let reads = 0;
+  let cancelled = false;
+  let released = false;
+  globalThis.fetch = async () => ({
+    ok: true,
+    headers: new Headers(),
+    body: {
+      getReader() {
+        return {
+          async read() {
+            reads += 1;
+            return {
+              done: false,
+              value: new Uint8Array(reads === 1 ? scenario.limit : scenario.actual - scenario.limit),
+            };
+          },
+          async cancel() {
+            cancelled = true;
+          },
+          releaseLock() {
+            released = true;
+          },
+        };
+      },
+    },
+  });
+  try {
+    await assert.rejects(
+      createDirectAnnotator({
+        reference: { kind: 'profile', profile: 'human-bcr' },
+        locateAsset: (asset) =>
+          asset === 'wasm' ? wasmUrl : new URL('https://example.invalid/human-bcr.fa.gz'),
+      }),
+      (error) => assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(scenario)) === undefined,
+    );
+    assert.equal(reads, 2);
+    assert.equal(cancelled, true);
+    assert.equal(released, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('direct annotator returns stable typed initialization and query failures', async () => {
   const { createDirectAnnotator } = await import(directEntry);
 
@@ -365,15 +481,123 @@ test('direct annotator returns stable typed initialization and query failures', 
     () => annotator.annotate({ sequence: query, scope: { kind: 'known', organism: 'human', locus: 'BAD' } }),
     (error) => error?.code === 'QUERY_INVALID',
   );
+  const queryLimit = runtimeLimitCase(runtimeLimits, 'query-bytes-over-limit');
   assert.throws(
-    () => annotator.annotate('A'.repeat(1_025)),
-    (error) =>
-      error?.code === 'RESOURCE_LIMIT_EXCEEDED' &&
-      error?.operation === 'annotation.annotate' &&
-      error?.details?.resource === 'query_bytes' &&
-      error?.details?.limit === 1_024,
+    () => annotator.annotate(new TextDecoder().decode(materializeRuntimeLimitCase(queryLimit))),
+    (error) => assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(queryLimit)) === undefined,
   );
   annotator.dispose();
+});
+
+test('Direct rejects oversized custom references before asset lookup or WASM instantiation', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  let assetCalls = 0;
+  let instantiations = 0;
+  WebAssembly.instantiate = async (...args) => {
+    instantiations += 1;
+    return originalInstantiate(...args);
+  };
+
+  try {
+    for (const scenario of [
+      {
+        encoding: 'fasta',
+        case: runtimeLimitCase(runtimeLimits, 'decompressed-reference-bytes-over-limit'),
+      },
+      {
+        encoding: 'gzip',
+        case: runtimeLimitCase(runtimeLimits, 'compressed-reference-bytes-over-limit'),
+      },
+    ]) {
+      await assert.rejects(
+        createDirectAnnotator({
+          reference: {
+            kind: 'custom',
+            bytes: materializeRuntimeLimitCase(scenario.case),
+            encoding: scenario.encoding,
+          },
+          locateAsset: () => {
+            assetCalls += 1;
+            return wasmUrl;
+          },
+        }),
+        (error) =>
+          assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(scenario.case)) === undefined,
+      );
+    }
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+
+  assert.equal(assetCalls, 0);
+  assert.equal(instantiations, 0);
+});
+
+test('Direct rejects an oversized prepared query before WASM allocation or annotation', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fakeRuntime = fakeRuntimeExports([]);
+  let allocationCalls = 0;
+  fakeRuntime.exports.cdr3po_alloc = (length) => {
+    allocationCalls += 1;
+    return fakeRuntime.reserve(length);
+  };
+  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+
+  try {
+    const annotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    const allocationsAfterInitialization = allocationCalls;
+
+    const scenario = runtimeLimitCase(runtimeLimits, 'query-bytes-over-limit');
+    const queryBytes = materializeRuntimeLimitCase(scenario);
+    assert.throws(
+      () => annotator.annotate(` ${new TextDecoder().decode(queryBytes)} `),
+      (error) => assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(scenario)) === undefined,
+    );
+    assert.equal(allocationCalls, allocationsAfterInitialization);
+    assert.equal(fakeRuntime.annotateCalls(), 0);
+    annotator.dispose();
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Direct preserves raw whitespace beyond the prepared query ceiling', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const annotator = await createDirectAnnotator({
+    reference: { kind: 'custom', bytes: fixture },
+    locateAsset: () => wasmUrl,
+  });
+  try {
+    const record = annotator.annotate(`${' '.repeat(1_025)}ATGC`);
+    assert.equal(record.result.queryLength, 4);
+    assert.equal(record.result.airr.sequence, 'ATGC');
+  } finally {
+    annotator.dispose();
+  }
+});
+
+test('Direct uses the generated runtime limit fixture across custom-reference parser limits', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  for (const id of [
+    'reference-records-over-limit',
+    'header-bytes-over-limit',
+    'reference-record-bases-over-limit',
+    'total-reference-bases-over-limit',
+  ]) {
+    const scenario = runtimeLimitCase(runtimeLimits, id);
+    const error = await rejectionOf(
+      createDirectAnnotator({
+        reference: { kind: 'custom', bytes: materializeRuntimeLimitCase(scenario) },
+        locateAsset: () => wasmUrl,
+      }),
+    );
+    assert.deepEqual(error.toJSON(), expectedRuntimeLimitError(scenario), id);
+  }
 });
 
 test('Direct loads every shared malformed FASTA case through its public initialization seam', async () => {
@@ -784,6 +1008,7 @@ function fakeRuntimeExports(returnedCodes) {
     incrementAnnotateCalls: () => {
       annotateCalls += 1;
     },
+    reserve,
     writeJson,
     exports: {
       memory,

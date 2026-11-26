@@ -2,12 +2,20 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import test from 'node:test';
+import {
+  expectedRuntimeLimitError,
+  materializeRuntimeLimitCase,
+  runtimeLimitDeclaredLength,
+  runtimeLimitCase,
+  runtimeLimitFixture,
+} from './support/runtime_limit_cases.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const wasmPath = resolve(root, 'target/wasm32-unknown-unknown/release/cdr3po.wasm');
 const referencePath = resolve(root, 'tests/fixtures/trust4_port_toy.fa');
 const query =
   'ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG';
+const runtimeLimits = await runtimeLimitFixture(root);
 
 test('compiled retained ABI stays bounded across repeated success and failure cleanup', async () => {
   const { instance } = await WebAssembly.instantiate(await readFile(wasmPath), {});
@@ -123,6 +131,98 @@ test('compiled retained ABI survives deterministic allocation failure', async ()
     ).schema,
     'cdr3po.annotation/2',
   );
+  assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
+});
+
+test('compiled retained ABI rejects oversized declared lengths before dereference', async () => {
+  const { instance } = await WebAssembly.instantiate(await readFile(wasmPath), {});
+  const exports = instance.exports;
+  const reference = await readFile(referencePath);
+
+  const referenceErrorPointer = exports.cdr3po_runtime_create_custom(
+    0xffff_ffff,
+    runtimeLimits.limits.decompressedReferenceBytes + 1,
+    0,
+  );
+  assert.notEqual(referenceErrorPointer, 0);
+  try {
+    const referenceError = JSON.parse(readCString(exports.memory, referenceErrorPointer));
+    assert.equal(referenceError.code, 'RESOURCE_LIMIT_EXCEEDED');
+    assert.equal(referenceError.operation, 'reference.load');
+    assert.equal(referenceError.details.resource, 'decompressed_reference_bytes');
+  } finally {
+    exports.cdr3po_free_string(referenceErrorPointer);
+  }
+
+  const created = callJson(exports, reference, ({ pointer, length }) =>
+    exports.cdr3po_runtime_create_custom(pointer, length, 0),
+  );
+  const queryTransport = runtimeLimitCase(runtimeLimits, 'query-transport-bytes-over-limit');
+  const queryErrorPointer = exports.cdr3po_runtime_annotate_json(
+    created.handle,
+    0xffff_ffff,
+    runtimeLimitDeclaredLength(queryTransport),
+    0,
+    0,
+  );
+  assert.notEqual(queryErrorPointer, 0);
+  try {
+    const queryError = JSON.parse(readCString(exports.memory, queryErrorPointer));
+    assert.deepEqual(queryError, expectedRuntimeLimitError(queryTransport));
+  } finally {
+    exports.cdr3po_free_string(queryErrorPointer);
+  }
+  assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
+});
+
+test('compiled retained ABI applies the query limit after whitespace preparation', async () => {
+  const { instance } = await WebAssembly.instantiate(await readFile(wasmPath), {});
+  const exports = instance.exports;
+  const reference = await readFile(referencePath);
+  const created = callJson(exports, reference, ({ pointer, length }) =>
+    exports.cdr3po_runtime_create_custom(pointer, length, 0),
+  );
+  const query = new TextEncoder().encode(`${' '.repeat(1_025)}ATGC`);
+  const result = callJson(exports, query, ({ pointer, length }) =>
+    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+  );
+
+  assert.equal(result.schema, 'cdr3po.annotation/2');
+  assert.equal(result.result.queryLength, 4);
+  assert.equal(result.result.airr.sequence, 'ATGC');
+  assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
+});
+
+test('compiled retained ABI uses the generated runtime limit fixture', async () => {
+  const { instance } = await WebAssembly.instantiate(await readFile(wasmPath), {});
+  const exports = instance.exports;
+
+  for (const id of [
+    'decompressed-reference-bytes-over-limit',
+    'reference-records-over-limit',
+    'header-bytes-over-limit',
+    'reference-record-bases-over-limit',
+    'total-reference-bases-over-limit',
+  ]) {
+    const scenario = runtimeLimitCase(runtimeLimits, id);
+    const result = callJson(exports, materializeRuntimeLimitCase(scenario), ({ pointer, length }) =>
+      exports.cdr3po_runtime_create_custom(pointer, length, 0),
+    );
+    assert.deepEqual(result, expectedRuntimeLimitError(scenario), id);
+  }
+
+  const reference = await readFile(referencePath);
+  const created = callJson(exports, reference, ({ pointer, length }) =>
+    exports.cdr3po_runtime_create_custom(pointer, length, 0),
+  );
+  const queryScenario = runtimeLimitCase(runtimeLimits, 'query-bytes-over-limit');
+  const result = callJson(
+    exports,
+    materializeRuntimeLimitCase(queryScenario),
+    ({ pointer, length }) =>
+      exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+  );
+  assert.deepEqual(result, expectedRuntimeLimitError(queryScenario));
   assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
 });
 

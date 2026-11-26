@@ -11,9 +11,9 @@ use crate::trust4::port::{
 };
 use crate::trust4::seq_set::{get_gene_type, GeneType, Overlap, SeqWrapper};
 use crate::{
-    runtime_limits_v1, AnnotationRequest, AnnotationRuntime, JunctionAnnotation, ProfileSelection,
-    QueryScopeEvidence, ReferenceEncoding, ReferenceInput, RuntimeConfig, RuntimeLimitPolicyId,
-    SegmentAssignment,
+    runtime_limits_v1, AnnotationRequest, AnnotationRuntime, Cdr3poError, JunctionAnnotation,
+    ProfileSelection, QueryScopeEvidence, ReferenceEncoding, ReferenceInput, RuntimeConfig,
+    RuntimeLimitPolicyId, SegmentAssignment,
 };
 
 #[derive(Debug)]
@@ -137,33 +137,40 @@ struct Counter {
 }
 
 pub(crate) fn run_from_env() -> Result<(), String> {
-    run()
+    run().map_err(render_typed_error)
 }
 
-fn run() -> Result<(), String> {
+fn run() -> Result<(), Cdr3poError> {
     let args = parse_args()?;
 
     let rows = parse_airr_rows(&read_text_bounded(
         &args.airr_path,
         COMPARATOR_EVIDENCE_BYTES,
+        "comparator_airr_bytes",
+        "airr.utf8",
         "TRUST4 AIRR TSV",
-    )?)?;
+    )?)
+    .map_err(|message| comparator_invalid("airr.header", message))?;
     if args.mode == CompareMode::Singleton {
         let query_path = args
             .query_path
             .as_deref()
-            .expect("singleton mode requires a query FASTA path");
+            .ok_or_else(|| comparator_invalid("arguments", "singleton query FASTA is required"))?;
         let queries = parse_expected_queries(&read_text_bounded(
             query_path,
             COMPARATOR_EVIDENCE_BYTES,
+            "comparator_query_fasta_bytes",
+            "query_fasta.utf8",
             "expected query FASTA",
-        )?)?;
+        )?)
+        .map_err(|message| comparator_invalid("query_fasta", message))?;
         return run_singleton_comparison(&rows, &queries, &args.reference_path);
     }
 
     let reference_bytes = read_bytes_bounded(
         &args.reference_path,
         runtime_limits_v1().decompressed_reference_bytes,
+        "decompressed_reference_bytes",
         "combined V/D/J/C FASTA",
     )?;
     let runtime = load_runtime(&reference_bytes)?;
@@ -172,7 +179,12 @@ fn run() -> Result<(), String> {
         let row_index = rows
             .iter()
             .position(|row| row.sequence_id == *sequence_id)
-            .ok_or_else(|| format!("TRUST4 AIRR TSV does not contain sequence_id {sequence_id}"))?;
+            .ok_or_else(|| {
+                comparator_invalid(
+                    "airr.sequence_id",
+                    format!("TRUST4 AIRR TSV does not contain sequence_id {sequence_id}"),
+                )
+            })?;
         let row = &rows[row_index];
         match args.engine {
             Engine::Prototype => print_prototype_diagnostics(row, &runtime)?,
@@ -325,17 +337,18 @@ fn run() -> Result<(), String> {
 
     if !mismatches.is_empty() {
         print_mismatches(&mismatches);
-        return comparison_failure("TRUST4", &mismatches);
+        return comparison_failure("TRUST4", &mismatches)
+            .map_err(|message| comparator_invalid("comparison", message));
     }
 
     Ok(())
 }
 
-fn parse_args() -> Result<CompareArgs, String> {
+fn parse_args() -> Result<CompareArgs, Cdr3poError> {
     parse_args_from(&env::args().collect::<Vec<_>>())
 }
 
-fn parse_args_from(raw_args: &[String]) -> Result<CompareArgs, String> {
+fn parse_args_from(raw_args: &[String]) -> Result<CompareArgs, Cdr3poError> {
     let program = raw_args
         .first()
         .map(String::as_str)
@@ -350,7 +363,7 @@ fn parse_args_from(raw_args: &[String]) -> Result<CompareArgs, String> {
             "--mode" => {
                 index += 1;
                 let Some(value) = raw_args.get(index) else {
-                    return Err(compare_usage(program));
+                    return Err(comparator_invalid("arguments", compare_usage(program)));
                 };
                 mode = parse_mode(value)?;
             }
@@ -365,7 +378,7 @@ fn parse_args_from(raw_args: &[String]) -> Result<CompareArgs, String> {
             "--engine" => {
                 index += 1;
                 let Some(value) = raw_args.get(index) else {
-                    return Err(compare_usage(program));
+                    return Err(comparator_invalid("arguments", compare_usage(program)));
                 };
                 engine = parse_engine(value)?;
             }
@@ -376,7 +389,12 @@ fn parse_args_from(raw_args: &[String]) -> Result<CompareArgs, String> {
                     .unwrap_or_default();
                 engine = parse_engine(value)?;
             }
-            value if value.starts_with('-') => return Err(format!("unknown option {value}")),
+            value if value.starts_with('-') => {
+                return Err(comparator_invalid(
+                    "arguments",
+                    format!("unknown option {value}"),
+                ))
+            }
             value => positional.push(value.to_string()),
         }
         index += 1;
@@ -385,7 +403,7 @@ fn parse_args_from(raw_args: &[String]) -> Result<CompareArgs, String> {
     let (airr_path, query_path, reference_path, sequence_id) = match mode {
         CompareMode::Diagnostic => {
             if positional.len() != 2 && positional.len() != 3 {
-                return Err(compare_usage(program));
+                return Err(comparator_invalid("arguments", compare_usage(program)));
             }
             (
                 positional[0].clone(),
@@ -396,7 +414,7 @@ fn parse_args_from(raw_args: &[String]) -> Result<CompareArgs, String> {
         }
         CompareMode::Singleton => {
             if engine != Engine::Trust4Port || positional.len() != 3 {
-                return Err(compare_usage(program));
+                return Err(comparator_invalid("arguments", compare_usage(program)));
             }
             (
                 positional[0].clone(),
@@ -423,22 +441,24 @@ fn compare_usage(program: &str) -> String {
     )
 }
 
-fn parse_mode(value: &str) -> Result<CompareMode, String> {
+fn parse_mode(value: &str) -> Result<CompareMode, Cdr3poError> {
     match value {
         "diagnostic" => Ok(CompareMode::Diagnostic),
         "singleton" | "strict" => Ok(CompareMode::Singleton),
-        _ => Err(format!(
-            "unknown mode {value}; expected diagnostic or singleton"
+        _ => Err(comparator_invalid(
+            "arguments.mode",
+            format!("unknown mode {value}; expected diagnostic or singleton"),
         )),
     }
 }
 
-fn parse_engine(value: &str) -> Result<Engine, String> {
+fn parse_engine(value: &str) -> Result<Engine, Cdr3poError> {
     match value {
         "prototype" => Ok(Engine::Prototype),
         "trust4-port" => Ok(Engine::Trust4Port),
-        _ => Err(format!(
-            "unknown engine {value}; expected trust4-port or prototype"
+        _ => Err(comparator_invalid(
+            "arguments.engine",
+            format!("unknown engine {value}; expected trust4-port or prototype"),
         )),
     }
 }
@@ -450,37 +470,40 @@ fn engine_name(engine: Engine) -> &'static str {
     }
 }
 
-fn load_runtime(reference_bytes: &[u8]) -> Result<AnnotationRuntime, String> {
+fn load_runtime(reference_bytes: &[u8]) -> Result<AnnotationRuntime, Cdr3poError> {
     AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(reference_bytes, ReferenceEncoding::Fasta),
         profile: ProfileSelection::Custom,
         limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
     })
-    .map_err(|error| serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))
+}
+
+fn render_typed_error(error: Cdr3poError) -> String {
+    serde_json::to_string(&error).unwrap_or_else(|_| error.to_string())
 }
 
 fn run_singleton_comparison(
     rows: &[OracleRow],
     queries: &[ExpectedQuery],
     reference_path: &str,
-) -> Result<(), String> {
-    validate_expected_row_order(rows, queries)?;
+) -> Result<(), Cdr3poError> {
+    validate_expected_row_order(rows, queries)
+        .map_err(|message| comparator_invalid("singleton.order", message))?;
 
     let reference_bytes = read_bytes_bounded(
         reference_path,
         runtime_limits_v1().decompressed_reference_bytes,
+        "decompressed_reference_bytes",
         "combined V/D/J/C FASTA",
     )?;
     let mut mismatches = Vec::new();
     let runtime = load_runtime(&reference_bytes)?;
 
     for (row, query) in rows.iter().zip(queries) {
-        let record = runtime
-            .annotate(AnnotationRequest {
-                sequence: &query.sequence,
-                scope: QueryScopeEvidence::Unspecified,
-            })
-            .map_err(|error| error.to_string())?;
+        let record = runtime.annotate(AnnotationRequest {
+            sequence: &query.sequence,
+            scope: QueryScopeEvidence::Unspecified,
+        })?;
         compare_singleton_result(row, record.result(), &mut mismatches);
     }
 
@@ -493,30 +516,62 @@ fn run_singleton_comparison(
 
     print_mismatches(&mismatches);
     comparison_failure("singleton TRUST4", &mismatches)
+        .map_err(|message| comparator_invalid("comparison", message))
 }
 
-fn read_text_bounded(path: &str, limit: usize, label: &str) -> Result<String, String> {
-    let bytes = read_bytes_bounded(path, limit, label)?;
-    String::from_utf8(bytes).map_err(|_| format!("{label} is not valid UTF-8"))
+fn read_text_bounded(
+    path: &str,
+    limit: usize,
+    resource: &str,
+    field: &str,
+    label: &str,
+) -> Result<String, Cdr3poError> {
+    let bytes = read_bytes_bounded(path, limit, resource, label)?;
+    String::from_utf8(bytes)
+        .map_err(|_| comparator_invalid(field, format!("{label} is not valid UTF-8")))
 }
 
-fn read_bytes_bounded(path: &str, limit: usize, label: &str) -> Result<Vec<u8>, String> {
+fn read_bytes_bounded(
+    path: &str,
+    limit: usize,
+    resource: &str,
+    label: &str,
+) -> Result<Vec<u8>, Cdr3poError> {
     let sentinel = limit
         .checked_add(1)
-        .ok_or_else(|| format!("{label} input limit is invalid"))?;
-    let mut file = File::open(path).map_err(|error| format!("failed to read {label}: {error}"))?;
-    let mut bytes = Vec::with_capacity(limit.min(8 * 1024));
+        .ok_or_else(|| comparator_resource_error(resource, u64::MAX, limit))?;
+    let mut file = File::open(path)
+        .map_err(|_| comparator_invalid("io", format!("failed to read {label}")))?;
+    let mut bytes = crate::runtime::checked::try_vec_with_capacity(
+        limit.min(8 * 1024),
+        resource,
+        crate::Cdr3poOperation::Annotation,
+    )?;
     file.by_ref()
-        .take(sentinel as u64)
+        .take(crate::runtime::checked::usize_as_u64(sentinel))
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("failed to read {label}: {error}"))?;
+        .map_err(|_| comparator_invalid("io", format!("failed to read {label}")))?;
     if bytes.len() > limit {
-        return Err(format!(
-            "{label} exceeds its input limit: actual={} limit={limit}",
-            bytes.len()
+        return Err(comparator_resource_error(
+            resource,
+            crate::runtime::checked::usize_as_u64(bytes.len()),
+            limit,
         ));
     }
     Ok(bytes)
+}
+
+fn comparator_invalid(field: &str, message: impl Into<String>) -> Cdr3poError {
+    Cdr3poError::annotation_invalid(field, message)
+}
+
+fn comparator_resource_error(resource: &str, actual: u64, limit: usize) -> Cdr3poError {
+    Cdr3poError::resource_limit_for_operation(
+        resource,
+        actual,
+        crate::runtime::checked::usize_as_u64(limit),
+        crate::Cdr3poOperation::Annotation,
+    )
 }
 
 #[cfg(test)]
@@ -878,20 +933,32 @@ fn parse_expected_queries(input: &str) -> Result<Vec<ExpectedQuery>, String> {
 fn trust4_port_annotations(
     rows: &[OracleRow],
     runtime: &AnnotationRuntime,
-) -> Result<Vec<Trust4PortAnnotationResult>, String> {
-    let sequences: Vec<String> = rows.iter().map(|row| row.sequence.clone()).collect();
-    runtime
-        .diagnostic_batch(&sequences)
-        .map_err(|error| error.to_string())
+) -> Result<Vec<Trust4PortAnnotationResult>, Cdr3poError> {
+    let mut sequences = crate::runtime::checked::try_vec_with_capacity(
+        rows.len(),
+        "diagnostic_batch_query_bytes",
+        crate::Cdr3poOperation::Annotation,
+    )?;
+    for row in rows {
+        crate::runtime::checked::try_push(
+            &mut sequences,
+            crate::runtime::checked::try_string_from_str(
+                &row.sequence,
+                "diagnostic_batch_query_bytes",
+                crate::Cdr3poOperation::Annotation,
+            )?,
+            "diagnostic_batch_query_bytes",
+            crate::Cdr3poOperation::Annotation,
+        )?;
+    }
+    runtime.diagnostic_batch(&sequences)
 }
 
 fn prototype_comparable_result(
     sequence: &str,
     runtime: &AnnotationRuntime,
-) -> Result<ComparableResult, String> {
-    let result = runtime
-        .prototype_annotation(sequence)
-        .map_err(|error| error.to_string())?;
+) -> Result<ComparableResult, Cdr3poError> {
+    let result = runtime.prototype_annotation(sequence)?;
     Ok(ComparableResult {
         rev_comp: if result.rev_comp { "T" } else { "F" }.to_string(),
         v_call: assignment_id(&result.v_call).to_string(),
@@ -933,10 +1000,11 @@ fn trust4_port_comparable_result(
     }
 }
 
-fn print_prototype_diagnostics(row: &OracleRow, runtime: &AnnotationRuntime) -> Result<(), String> {
-    let diagnostics = runtime
-        .prototype_diagnostics(&row.sequence)
-        .map_err(|error| error.to_string())?;
+fn print_prototype_diagnostics(
+    row: &OracleRow,
+    runtime: &AnnotationRuntime,
+) -> Result<(), Cdr3poError> {
+    let diagnostics = runtime.prototype_diagnostics(&row.sequence)?;
 
     print_oracle_diagnostics(row, engine_name(Engine::Prototype));
     println!("Rust Selected");
@@ -964,7 +1032,7 @@ fn print_trust4_port_diagnostics(
     row: &OracleRow,
     context: &Trust4PortContext,
     annotation: &Trust4PortAnnotationResult,
-) -> Result<(), String> {
+) -> Result<(), Cdr3poError> {
     let result = trust4_port_comparable_result(annotation, context);
     let airr = trust4_port_annotation_to_airr_result(annotation, context)?;
 
@@ -1620,8 +1688,7 @@ mod tests {
     fn comparator_reference_loading_uses_the_strict_runtime_contract() {
         let error = load_runtime(b">not-a-gene\nACGT\n")
             .expect_err("unclassified comparator reference must fail");
-        let envelope: serde_json::Value =
-            serde_json::from_str(&error).expect("comparator error should be typed JSON");
+        let envelope = serde_json::to_value(error).expect("comparator error should serialize");
         assert_eq!(envelope["schema"], "cdr3po.error/1");
         assert_eq!(envelope["code"], "REFERENCE_FORMAT_INVALID");
         assert_eq!(envelope["operation"], "reference.load");
@@ -1639,13 +1706,20 @@ mod tests {
         let error = read_bytes_bounded(
             path.to_str().expect("UTF-8 path"),
             4,
+            "comparator_reference_bytes",
             "combined V/D/J/C FASTA",
         )
         .expect_err("reader must reject the sentinel byte");
 
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
         assert_eq!(
-            error,
-            "combined V/D/J/C FASTA exceeds its input limit: actual=5 limit=4"
+            serde_json::to_value(error).expect("error should serialize")["details"],
+            serde_json::json!({
+                "policy": "runtime-limits/1",
+                "resource": "comparator_reference_bytes",
+                "actual": 5,
+                "limit": 4,
+            })
         );
     }
 }

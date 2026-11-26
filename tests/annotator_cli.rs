@@ -13,6 +13,8 @@ use cdr3po::{AnnotationEngine, AnnotationResult};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+#[path = "support/runtime_limit_cases.rs"]
+mod runtime_limit_cases;
 #[path = "support/strict_fasta_cases.rs"]
 mod strict_fasta_cases;
 
@@ -593,6 +595,49 @@ fn cli_regular_file_inputs_reject_one_byte_over_each_boundary() {
     assert_eq!(error["code"], "RESOURCE_LIMIT_EXCEEDED");
     assert_eq!(error["details"]["resource"], "reference_manifest_bytes");
     assert_eq!(error["details"]["actual"], manifest_limit + 1);
+
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+}
+
+#[test]
+fn cli_uses_the_generated_runtime_limit_fixture_for_reference_and_query_rejections() {
+    let fixture = runtime_limit_cases::runtime_limit_fixture();
+    let directory = temporary_directory("cli-runtime-limit-fixture");
+    let reference = directory.join("reference.fa");
+
+    for id in [
+        "decompressed-reference-bytes-over-limit",
+        "reference-records-over-limit",
+        "header-bytes-over-limit",
+        "reference-record-bases-over-limit",
+        "total-reference-bases-over-limit",
+    ] {
+        let case = runtime_limit_cases::case(&fixture, id);
+        fs::write(&reference, runtime_limit_cases::materialize(case))
+            .expect("generated limit input should be written");
+        let output =
+            run_annotator_output(&["--record", QUERY, reference.to_str().expect("UTF-8 path")]);
+        assert_eq!(
+            typed_error(&output),
+            runtime_limit_cases::expected_error(case),
+            "CLI runtime limit case {id}"
+        );
+    }
+
+    let query_case = runtime_limit_cases::case(&fixture, "query-bytes-over-limit");
+    let query = String::from_utf8(runtime_limit_cases::materialize(query_case))
+        .expect("query limit case should be ASCII");
+    let output = run_annotator_output(&[
+        "--record",
+        &query,
+        fixture_path("trust4_port_toy.fa")
+            .to_str()
+            .expect("UTF-8 path"),
+    ]);
+    assert_eq!(
+        typed_error(&output),
+        runtime_limit_cases::expected_error(query_case)
+    );
 
     fs::remove_dir_all(&directory).expect("temporary directory should be removed");
 }

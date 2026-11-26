@@ -13,6 +13,8 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use sha2::{Digest, Sha256};
 
+#[path = "support/runtime_limit_cases.rs"]
+mod runtime_limit_cases;
 #[path = "support/strict_fasta_cases.rs"]
 mod strict_fasta_cases;
 
@@ -544,6 +546,145 @@ fn runtime_limits_fail_before_unbounded_reference_or_query_work() {
         })
         .expect_err("query over the ceiling must fail before annotation");
     assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+}
+
+#[test]
+fn generated_runtime_limit_fixture_matches_the_public_policy_and_runtime_seams() {
+    let fixture = runtime_limit_cases::runtime_limit_fixture();
+    let limits = cdr3po::runtime_limits_v1();
+    assert_eq!(
+        fixture.limits.compressed_reference_bytes,
+        limits.compressed_reference_bytes
+    );
+    assert_eq!(
+        fixture.limits.decompressed_reference_bytes,
+        limits.decompressed_reference_bytes
+    );
+    assert_eq!(
+        fixture.limits.reference_manifest_bytes,
+        limits.reference_manifest_bytes
+    );
+    assert_eq!(fixture.limits.reference_records, limits.reference_records);
+    assert_eq!(fixture.limits.header_bytes, limits.header_bytes);
+    assert_eq!(
+        fixture.limits.reference_record_bases,
+        limits.reference_record_bases
+    );
+    assert_eq!(
+        fixture.limits.total_reference_bases,
+        limits.total_reference_bases
+    );
+    assert_eq!(fixture.limits.query_bytes, limits.query_bytes);
+    assert_eq!(fixture.limits.query_transport_bytes, limits.query_bytes * 4);
+    assert_eq!(fixture.limits.public_batch_size, limits.public_batch_size);
+    assert_eq!(
+        fixture.limits.retained_context_estimated_bytes,
+        limits.retained_context_estimated_bytes
+    );
+
+    for id in [
+        "decompressed-reference-bytes-over-limit",
+        "reference-records-over-limit",
+        "header-bytes-over-limit",
+        "reference-record-bases-over-limit",
+        "total-reference-bases-over-limit",
+    ] {
+        let case = runtime_limit_cases::case(&fixture, id);
+        let bytes = runtime_limit_cases::materialize(case);
+        let error = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(&bytes, ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect_err("generated reference limit case must fail");
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize"),
+            runtime_limit_cases::expected_error(case),
+            "runtime limit case {id}"
+        );
+    }
+
+    let compressed = runtime_limit_cases::case(&fixture, "compressed-reference-bytes-over-limit");
+    let compressed_bytes = runtime_limit_cases::materialize(compressed);
+    let error = AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::custom(&compressed_bytes, ReferenceEncoding::Gzip),
+        profile: ProfileSelection::Custom,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+    })
+    .expect_err("compressed transport limit case must fail");
+    assert_eq!(
+        serde_json::to_value(error).expect("typed error should serialize"),
+        runtime_limit_cases::expected_error(compressed)
+    );
+
+    let decompressed =
+        runtime_limit_cases::case(&fixture, "gzip-decompressed-reference-bytes-over-limit");
+    let decompressed_bytes = runtime_limit_cases::materialize(decompressed);
+    let error = AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::custom(&decompressed_bytes, ReferenceEncoding::Gzip),
+        profile: ProfileSelection::Custom,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+    })
+    .expect_err("decompressed payload limit case must fail");
+    assert_eq!(
+        serde_json::to_value(error).expect("typed error should serialize"),
+        runtime_limit_cases::expected_error(decompressed)
+    );
+
+    let manifest = runtime_limit_cases::case(&fixture, "reference-manifest-bytes-over-limit");
+    let manifest_bytes = runtime_limit_cases::materialize(manifest);
+    let error = cdr3po::ReferencePackManifest::from_bytes(&manifest_bytes)
+        .expect_err("manifest transport limit case must fail");
+    assert_eq!(
+        serde_json::to_value(error).expect("typed error should serialize"),
+        runtime_limit_cases::expected_error(manifest)
+    );
+
+    let runtime = verified_fixture_runtime();
+    let query = runtime_limit_cases::case(&fixture, "query-bytes-over-limit");
+    let query_bytes = runtime_limit_cases::materialize(query);
+    let query_text = std::str::from_utf8(&query_bytes).expect("query fixture should be ASCII");
+    let error = runtime
+        .annotate(AnnotationRequest {
+            sequence: query_text,
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .expect_err("query limit case must fail");
+    assert_eq!(
+        serde_json::to_value(error).expect("typed error should serialize"),
+        runtime_limit_cases::expected_error(query)
+    );
+
+    let public_batch = runtime_limit_cases::case(&fixture, "public-batch-size-over-limit");
+    let requests = (0..runtime_limit_cases::count(public_batch)).map(|_| AnnotationRequest {
+        sequence: QUERY,
+        scope: QueryScopeEvidence::Unspecified,
+    });
+    let error = runtime
+        .annotate_batch(requests)
+        .expect_err("public batch limit case must fail");
+    assert_eq!(
+        serde_json::to_value(error).expect("typed error should serialize"),
+        runtime_limit_cases::expected_error(public_batch)
+    );
+}
+
+#[test]
+fn public_batch_size_one_matches_singleton_annotation() {
+    let runtime = verified_fixture_runtime();
+    let singleton = runtime
+        .annotate(AnnotationRequest {
+            sequence: QUERY,
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .expect("singleton annotation should succeed");
+    let batch = runtime
+        .annotate_batch([AnnotationRequest {
+            sequence: QUERY,
+            scope: QueryScopeEvidence::Unspecified,
+        }])
+        .expect("one-request public batch should succeed");
+    assert_eq!(batch, [singleton]);
 }
 
 #[test]

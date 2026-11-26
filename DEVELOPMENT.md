@@ -1,5 +1,134 @@
 # Development Notes
 
+## November 26, 2026: Ticket #16 Input and Memory Limit Completion
+
+### Scope
+
+- Closed the remaining allocation, conversion, comparator, batch, ABI,
+  retained-memory, asset-loading, and cross-surface conformance gaps identified
+  by the #15–#19 acceptance audit.
+- Kept one target-independent `runtime-limits/1` policy in the Rust runtime and
+  drove its generated rejection cases through Rust, CLI, bounded native ABI,
+  compiled WASM, Direct, Worker, and comparator seams.
+- Preserved Worker pending-work capacity as an adapter queue rule independent
+  from reference, query, annotation, and retained-context limits.
+
+### Key Decisions
+
+- `src/runtime/checked.rs` is the crate-private authority for checked additions,
+  products, `usize`/`isize`/`i32` conversions, fallible vector/string/hash-map
+  reservations, and typed allocation failures. Alignment matrices and traces,
+  indexing, overlap discovery, prototype diagnostics, normalization, retained
+  copies, AIRR alignment construction, and diagnostic vectors use those helpers
+  before public-size-derived work is allocated.
+- `AnnotationRuntime::annotate_batch` enforces the public singleton contract.
+  The comparator-only diagnostic seam has a separate private ceiling of 2,048
+  rows so it cannot silently become an unbounded public batch path.
+- `compare-trust4` reads AIRR and query FASTA evidence with ceiling-plus-one
+  transport and a 16 MiB per-stream limit. Comparator references retain the
+  shared 512 KiB decompressed-reference ceiling. Limit failures use
+  `cdr3po.error/1`; mismatch output continues to expose identifiers and lengths,
+  not sequence content.
+- `cdr3po_annotate_json_bounded` is the normal one-shot low-level ABI. The
+  historical NUL-terminated `cdr3po_annotate_json` remains explicitly
+  deprecated and unsafe because foreign memory cannot be bounded before its
+  first NUL. Direct and Worker continue through the retained length-bearing ABI.
+- File assets use bounded `open`/incremental `read`; fetched assets preflight a
+  valid `Content-Length` when present and enforce the same ceiling while
+  streaming, cancelling the reader on overflow. Direct and Worker reject
+  oversized custom-reference bytes and prepared queries before copying,
+  resolving assets, constructing a Worker, transferring data, or entering WASM.
+- Length-bearing WASM calls keep a separate 4,096-byte raw-query transport
+  guard so malicious declared lengths fail before pointer dereference. The
+  biological `query_bytes` ceiling remains 1,024 bytes after runtime-owned
+  ECMAScript-whitespace removal, so formatting bytes do not consume that limit.
+- `tests/fixtures/runtime_limits_v1.json` is the reusable cross-language policy
+  source. It covers compressed/decompressed/manifest bytes, record/header/base
+  limits, prepared and raw-transport query bytes, retained estimate, public and
+  diagnostic batches, and comparator transport.
+
+### Retained-Memory and Admission Rules
+
+- The conservative estimate is `records × 1,024 + total_bases × 168`. The
+  largest otherwise-legal input is therefore 65,937,152 bytes for 2,048 records
+  and 380,000 total bases, below the 67,108,864-byte ceiling by 1,171,712 bytes.
+  A direct fixture assertion binds the coefficients and admission value to the
+  checked runtime implementation.
+- This estimate is a pre-context admission rule for duplicated identifiers and
+  sequences, wrappers, indexing, and related retained structures. It is not a
+  measured resident-set peak, allocator guarantee, or promise that arbitrary
+  host memory pressure cannot fail. Recoverable reservation failure is returned
+  as a typed resource error.
+- Approved exact profiles remain admitted by their observed maxima: 39,860
+  compressed bytes, 369,194 raw bytes, 1,146 records, 2,751 bases in the longest
+  record, and 348,279 total sequence symbols. The frozen qualification corpus
+  has an observed maximum prepared query length of 845 bases, below the
+  1,024-byte query ceiling.
+
+### Candidate and Qualification Consequences
+
+- Ticket #15 and this ticket change source and generated package behavior, so
+  sealed candidate SHA-256
+  `50c3183c9c23fb08133a9736ddfe55a462253fcede42378a3c3cee2b8339f941`
+  and qualification receipt SHA-256
+  `9d3a9e4e04025069862179fbc289762353a9bf4891148091343037cb08b50f19`
+  are invalidated for any future release or qualification claim.
+- No replacement candidate was built, sealed, staged, uploaded, published, or
+  externally hosted. Controlled TRUST4 qualification was not run. It remains
+  deferred pending ticket #19 and an accepted replacement ticket #13 run on the
+  final candidate bytes.
+
+### Validation Performed
+
+- Focused red/green slices covered checked matrix products, coordinate/score
+  conversion boundaries, deterministic reservation failure, retained-estimate
+  overflow/admission, all generated limit cases, public/diagnostic batches,
+  comparator transport, repeated native/compiled-WASM calls, bounded ABI
+  behavior, whitespace-heavy query transport, and Direct/Worker preflight and
+  asset streams.
+- Final sequential `pixi run validate` passed formatting, all-target checks,
+  all 175 Rust tests (93 library/comparator, 31 contract, 26 CLI, 3 comparator
+  process, 12 bounded/legacy ABI, and 10 retained-runtime), all 7 architecture
+  tests, all 8 repository-safe browser-contract tests, all 15 corpus replay
+  tests, all 15 oracle replay tests, all 41 reference/package safety tests,
+  optimized native and `wasm32-unknown-unknown` builds, 9 compiled-WASM
+  lifecycle tests, all 56 Direct/Worker package tests, package declarations,
+  package inventory, and local browser Worker smoke.
+- Native/WASM parity remained exact at SHA-256
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+  The final release WASM SHA-256 is
+  `9c94b25cd4ac445e959262cddda96e6da14b67cf5a4e8252aa316b62f2cad167`;
+  target and generated package copies are byte-identical, and `wasm-tools
+  1.239.0 validate` accepted those bytes. The earlier validated WASM digest was
+  superseded by the review correction and was not reused as final evidence.
+- `cargo package --locked --allow-dirty --no-verify --list` produced a 61-file
+  source-package inventory including the checked runtime helper, generated
+  runtime-limit fixture/support, comparator process tests, and compatibility
+  documentation. The npm dry-run inventory remained 29 files and 786,803 bytes.
+- Package validation generated only ignored `npm/dist` output. It did not pack,
+  seal, stage, upload, or publish a replacement candidate.
+- No merge, issue closure, controlled-data exposure, controlled qualification,
+  replacement-candidate creation, upload, or publication was performed.
+
+### Files to Check for Future Changes
+
+- `src/runtime/checked.rs`
+- `src/runtime.rs`
+- `src/runtime/reference_fasta.rs`
+- `src/trust4/align_algo.rs`
+- `src/trust4/seq_set.rs`
+- `src/trust4/port.rs`
+- `src/lib.rs`
+- `src/compare_trust4.rs`
+- `src/wasm.rs`
+- `npm/src/assets.ts`
+- `npm/src/direct.ts`
+- `npm/src/worker.ts`
+- `tests/fixtures/runtime_limits_v1.json`
+- `tests/support/runtime_limit_cases.rs`
+- `tests/support/runtime_limit_cases.mjs`
+- `docs/compatibility-profiles.md`
+
 ## November 26, 2026: Ticket #15 Strict Reference Pack FASTA Completion
 
 ### Scope

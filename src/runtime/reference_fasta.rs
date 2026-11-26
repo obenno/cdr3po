@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use crate::runtime::checked;
 use crate::trust4::seq_set::get_chain_type;
 use crate::GeneSegmentKind;
 
@@ -45,7 +46,7 @@ pub(super) fn parse_split(
             limit_error(
                 "decompressed_reference_bytes",
                 u64::MAX,
-                limits.decompressed_reference_bytes as u64,
+                checked::usize_as_u64(limits.decompressed_reference_bytes),
                 Cdr3poOperation::ReferenceLoad,
             )
         })?;
@@ -138,7 +139,11 @@ impl<'a> StrictFastaParser<'a> {
                         "reference FASTA identifier is invalid",
                     ));
                 }
-                current_identifier = Some(identifier.to_vec());
+                current_identifier = Some(checked::try_vec_from_slice(
+                    identifier,
+                    "header_bytes",
+                    Cdr3poOperation::ReferenceLoad,
+                )?);
                 current_header_line = line_number;
                 continue;
             }
@@ -174,7 +179,7 @@ impl<'a> StrictFastaParser<'a> {
                     limit_error(
                         "reference_record_bases",
                         u64::MAX,
-                        self.limits.reference_record_bases as u64,
+                        checked::usize_as_u64(self.limits.reference_record_bases),
                         Cdr3poOperation::ReferenceLoad,
                     )
                 })?;
@@ -184,7 +189,12 @@ impl<'a> StrictFastaParser<'a> {
                 self.limits.reference_record_bases,
                 Cdr3poOperation::ReferenceLoad,
             )?;
-            current_sequence.extend_from_slice(line);
+            checked::try_extend_from_slice(
+                &mut current_sequence,
+                line,
+                "reference_record_bases",
+                Cdr3poOperation::ReferenceLoad,
+            )?;
         }
         self.finish_record(
             &mut current_identifier,
@@ -241,7 +251,7 @@ impl<'a> StrictFastaParser<'a> {
             limit_error(
                 "reference_records",
                 u64::MAX,
-                self.limits.reference_records as u64,
+                checked::usize_as_u64(self.limits.reference_records),
                 Cdr3poOperation::ReferenceLoad,
             )
         })?;
@@ -258,7 +268,7 @@ impl<'a> StrictFastaParser<'a> {
                 limit_error(
                     "total_reference_bases",
                     u64::MAX,
-                    self.limits.total_reference_bases as u64,
+                    checked::usize_as_u64(self.limits.total_reference_bases),
                     Cdr3poOperation::ReferenceLoad,
                 )
             })?;
@@ -270,11 +280,16 @@ impl<'a> StrictFastaParser<'a> {
         )?;
 
         if let Some(kind) = kind {
-            self.records.push(ParsedReferenceRecord {
-                identifier,
-                sequence,
-                kind,
-            });
+            checked::try_push(
+                &mut self.records,
+                ParsedReferenceRecord {
+                    identifier,
+                    sequence,
+                    kind,
+                },
+                "reference_record_bytes",
+                Cdr3poOperation::ReferenceLoad,
+            )?;
         } else {
             self.ignored_records += 1;
         }

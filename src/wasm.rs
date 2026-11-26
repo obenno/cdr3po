@@ -4,12 +4,13 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
+use crate::runtime::QUERY_TRANSPORT_BYTES_LIMIT;
 use crate::{
     compatibility_profiles, runtime_limits_v1, AnnotationEngine, AnnotationRequest,
-    AnnotationRuntime, Cdr3poError, Organism, ProfileId, ProfileSelection, QueryScopeEvidence,
-    ReceptorLocus, ReferenceEncoding, ReferenceInput, ReferencePackManifestEntry, RuntimeConfig,
-    RuntimeLimitPolicyId, COMPARED_FIELDS, LEGACY_QUERY_PREPARATION_POLICY_ID,
-    RUNTIME_LIMIT_POLICY_ID, STRICT_CUSTOM_FASTA_POLICY_ID,
+    AnnotationRuntime, Cdr3poError, Cdr3poOperation, Organism, ProfileId, ProfileSelection,
+    QueryScopeEvidence, ReceptorLocus, ReferenceEncoding, ReferenceInput,
+    ReferencePackManifestEntry, RuntimeConfig, RuntimeLimitPolicyId, COMPARED_FIELDS,
+    LEGACY_QUERY_PREPARATION_POLICY_ID, RUNTIME_LIMIT_POLICY_ID, STRICT_CUSTOM_FASTA_POLICY_ID,
 };
 
 thread_local! {
@@ -95,7 +96,42 @@ pub unsafe extern "C" fn cdr3po_dealloc(pointer: *mut u8, length: usize) {
 }
 
 #[no_mangle]
-/// Annotates a query and returns an owned, NUL-terminated JSON string.
+/// Annotates one query through the bounded one-shot compatibility interface.
+///
+/// Every input is length-bearing. The returned JSON string must be released
+/// exactly once with [`cdr3po_free_string`].
+///
+/// # Safety
+///
+/// Each nonempty input must point to its declared readable byte length for the
+/// duration of the call.
+pub unsafe extern "C" fn cdr3po_annotate_json_bounded(
+    query: *const u8,
+    query_length: usize,
+    reference_fasta: *const u8,
+    reference_fasta_length: usize,
+    engine: *const u8,
+    engine_length: usize,
+) -> *mut c_char {
+    owned_json(annotate_json_from_bounded_raw(
+        query,
+        query_length,
+        reference_fasta,
+        reference_fasta_length,
+        engine,
+        engine_length,
+    ))
+}
+
+#[no_mangle]
+#[deprecated(
+    since = "0.1.0",
+    note = "unsafe unbounded compatibility export; use cdr3po_annotate_json_bounded"
+)]
+/// Annotates a query through the legacy NUL-terminated compatibility export.
+///
+/// This export cannot prove input bounds before scanning foreign memory. New
+/// callers must use [`cdr3po_annotate_json_bounded`].
 ///
 /// # Safety
 ///
@@ -114,11 +150,14 @@ pub unsafe extern "C" fn cdr3po_annotate_json(
 }
 
 #[no_mangle]
-/// Releases a string returned by [`cdr3po_annotate_json`].
+/// Releases a string returned by any owned-string-producing cdr3po export.
 ///
 /// # Safety
 ///
-/// `value` must be a live pointer returned by [`cdr3po_annotate_json`] and it
+/// `value` must be a live pointer returned by
+/// [`cdr3po_annotate_json_bounded`], [`cdr3po_annotate_json`],
+/// [`cdr3po_runtime_create_custom`], [`cdr3po_runtime_create_verified`],
+/// [`cdr3po_runtime_annotate_json`], or [`cdr3po_package_metadata_json`], and it
 /// must not have been released previously.
 pub unsafe extern "C" fn cdr3po_free_string(value: *mut c_char) {
     if value.is_null() {
@@ -145,8 +184,24 @@ pub unsafe extern "C" fn cdr3po_runtime_create_custom(
     encoding: u32,
 ) -> *mut c_char {
     let result = (|| {
-        let reference = read_bytes(reference, reference_length, "reference")?;
         let encoding = parse_reference_encoding(encoding)?;
+        let (resource, limit) = match encoding {
+            ReferenceEncoding::Fasta => (
+                "decompressed_reference_bytes",
+                runtime_limits_v1().decompressed_reference_bytes,
+            ),
+            ReferenceEncoding::Gzip => (
+                "compressed_reference_bytes",
+                runtime_limits_v1().compressed_reference_bytes,
+            ),
+        };
+        enforce_transport_limit(
+            resource,
+            reference_length,
+            limit,
+            Cdr3poOperation::ReferenceLoad,
+        )?;
+        let reference = read_bytes(reference, reference_length, "reference")?;
         let runtime = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(reference, encoding),
             profile: ProfileSelection::Custom,
@@ -177,6 +232,18 @@ pub unsafe extern "C" fn cdr3po_runtime_create_verified(
     profile: u32,
 ) -> *mut c_char {
     let result = (|| {
+        enforce_transport_limit(
+            "compressed_reference_bytes",
+            compressed_reference_length,
+            runtime_limits_v1().compressed_reference_bytes,
+            Cdr3poOperation::ReferenceLoad,
+        )?;
+        enforce_transport_limit(
+            "reference_manifest_bytes",
+            manifest_entry_length,
+            runtime_limits_v1().reference_manifest_bytes,
+            Cdr3poOperation::ReferenceLoad,
+        )?;
         let compressed_reference = read_bytes(
             compressed_reference,
             compressed_reference_length,
@@ -221,6 +288,7 @@ pub unsafe extern "C" fn cdr3po_runtime_annotate_json(
     locus: u32,
 ) -> *mut c_char {
     let result = (|| {
+        enforce_query_transport_limit(query_length)?;
         let query = read_utf8_bytes(query, query_length, "query", Cdr3poError::query_invalid)?;
         let scope = parse_scope(organism, locus)?;
         RUNTIMES.with(|runtimes| {
@@ -289,6 +357,78 @@ pub extern "C" fn cdr3po_package_metadata_json() -> *mut c_char {
     )
 }
 
+fn annotate_json_from_bounded_raw(
+    query: *const u8,
+    query_length: usize,
+    reference_fasta: *const u8,
+    reference_fasta_length: usize,
+    engine: *const u8,
+    engine_length: usize,
+) -> Result<String, Cdr3poError> {
+    enforce_query_transport_limit(query_length)?;
+    enforce_transport_limit(
+        "decompressed_reference_bytes",
+        reference_fasta_length,
+        runtime_limits_v1().decompressed_reference_bytes,
+        Cdr3poOperation::ReferenceLoad,
+    )?;
+    enforce_transport_limit(
+        "engine_bytes",
+        engine_length,
+        AnnotationEngine::TRUST4_PORT_NAME.len(),
+        Cdr3poOperation::Annotation,
+    )?;
+    let query =
+        unsafe { read_utf8_bytes(query, query_length, "query", Cdr3poError::query_invalid)? };
+    let reference_fasta =
+        unsafe { read_bytes(reference_fasta, reference_fasta_length, "reference")? };
+    let engine =
+        unsafe { read_utf8_bytes(engine, engine_length, "engine", Cdr3poError::query_invalid)? };
+    AnnotationEngine::parse(engine)
+        .map_err(|error| Cdr3poError::query_invalid("engine", &error.to_string()))?;
+    let runtime = AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::custom(reference_fasta, ReferenceEncoding::Fasta),
+        profile: ProfileSelection::Custom,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+    })?;
+    runtime
+        .annotate(AnnotationRequest {
+            sequence: query,
+            scope: QueryScopeEvidence::Unspecified,
+        })?
+        .result()
+        .to_json()
+        .map_err(|_| Cdr3poError::annotation_failed("annotation result could not be serialized"))
+}
+
+fn enforce_transport_limit(
+    resource: &str,
+    actual: usize,
+    limit: usize,
+    operation: Cdr3poOperation,
+) -> Result<(), Cdr3poError> {
+    if actual <= limit {
+        return Ok(());
+    }
+
+    Err(Cdr3poError::resource_limit_for_operation(
+        resource,
+        u64::try_from(actual).unwrap_or(u64::MAX),
+        u64::try_from(limit).unwrap_or(u64::MAX),
+        operation,
+    ))
+}
+
+fn enforce_query_transport_limit(actual: usize) -> Result<(), Cdr3poError> {
+    enforce_transport_limit(
+        "query_transport_bytes",
+        actual,
+        QUERY_TRANSPORT_BYTES_LIMIT,
+        Cdr3poOperation::Annotation,
+    )
+}
+
+#[allow(deprecated)]
 fn annotate_json_from_raw(
     query: *const c_char,
     reference_fasta: *const c_char,

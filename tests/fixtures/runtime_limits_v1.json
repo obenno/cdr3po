@@ -1,0 +1,140 @@
+{
+  "schema": "cdr3po.runtime-limit-fixture/1",
+  "policy": "runtime-limits/1",
+  "limits": {
+    "compressedReferenceBytes": 65536,
+    "decompressedReferenceBytes": 524288,
+    "referenceManifestBytes": 65536,
+    "referenceRecords": 2048,
+    "headerBytes": 256,
+    "referenceRecordBases": 4096,
+    "totalReferenceBases": 380000,
+    "queryBytes": 1024,
+    "queryTransportBytes": 4096,
+    "publicBatchSize": 1,
+    "retainedContextEstimatedBytes": 67108864,
+    "diagnosticBatchSize": 2048,
+    "comparatorEvidenceBytes": 16777216
+  },
+  "retainedEstimate": {
+    "bytesPerRecord": 1024,
+    "bytesPerBase": 168,
+    "maximumLegalRecords": 2048,
+    "maximumLegalBases": 380000,
+    "maximumLegalEstimatedBytes": 65937152
+  },
+  "cases": [
+    {
+      "id": "compressed-reference-bytes-over-limit",
+      "resource": "compressed_reference_bytes",
+      "operation": "reference.load",
+      "limit": 65536,
+      "actual": 65537,
+      "input": { "kind": "repeated-byte", "byte": 0, "length": 65537 }
+    },
+    {
+      "id": "decompressed-reference-bytes-over-limit",
+      "resource": "decompressed_reference_bytes",
+      "operation": "reference.load",
+      "limit": 524288,
+      "actual": 524289,
+      "input": { "kind": "repeated-byte", "byte": 88, "length": 524289 }
+    },
+    {
+      "id": "gzip-decompressed-reference-bytes-over-limit",
+      "resource": "decompressed_reference_bytes",
+      "operation": "reference.load",
+      "limit": 524288,
+      "actual": 524289,
+      "input": { "kind": "gzip-repeated-byte", "byte": 88, "length": 524289 }
+    },
+    {
+      "id": "reference-manifest-bytes-over-limit",
+      "resource": "reference_manifest_bytes",
+      "operation": "reference.load",
+      "limit": 65536,
+      "actual": 65537,
+      "input": { "kind": "repeated-byte", "byte": 32, "length": 65537 }
+    },
+    {
+      "id": "reference-records-over-limit",
+      "resource": "reference_records",
+      "operation": "reference.load",
+      "limit": 2048,
+      "actual": 2049,
+      "input": { "kind": "generated", "generator": "reference-records", "value": 2049 }
+    },
+    {
+      "id": "header-bytes-over-limit",
+      "resource": "header_bytes",
+      "operation": "reference.load",
+      "limit": 256,
+      "actual": 257,
+      "input": { "kind": "generated", "generator": "header-bytes", "value": 257 }
+    },
+    {
+      "id": "reference-record-bases-over-limit",
+      "resource": "reference_record_bases",
+      "operation": "reference.load",
+      "limit": 4096,
+      "actual": 4097,
+      "input": { "kind": "generated", "generator": "reference-record-bases", "value": 4097 }
+    },
+    {
+      "id": "total-reference-bases-over-limit",
+      "resource": "total_reference_bases",
+      "operation": "reference.load",
+      "limit": 380000,
+      "actual": 380001,
+      "input": { "kind": "generated", "generator": "total-reference-bases", "value": 380001 }
+    },
+    {
+      "id": "query-bytes-over-limit",
+      "resource": "query_bytes",
+      "operation": "annotation.annotate",
+      "limit": 1024,
+      "actual": 1025,
+      "input": { "kind": "repeated-byte", "byte": 65, "length": 1025 }
+    },
+    {
+      "id": "query-transport-bytes-over-limit",
+      "resource": "query_transport_bytes",
+      "operation": "annotation.annotate",
+      "limit": 4096,
+      "actual": 4097,
+      "input": { "kind": "declared-length", "value": 4097 }
+    },
+    {
+      "id": "public-batch-size-over-limit",
+      "resource": "public_batch_size",
+      "operation": "annotation.annotate",
+      "limit": 1,
+      "actual": 2,
+      "input": { "kind": "count", "value": 2 }
+    },
+    {
+      "id": "retained-context-estimate-overflow-model",
+      "resource": "retained_context_estimated_bytes",
+      "operation": "reference.load",
+      "limit": 67108864,
+      "actual": 18446744073709551615,
+      "input": { "kind": "overflow-model" }
+    },
+    {
+      "id": "diagnostic-batch-size-over-limit",
+      "resource": "diagnostic_batch_size",
+      "operation": "annotation.annotate",
+      "limit": 2048,
+      "actual": 2049,
+      "input": { "kind": "count", "value": 2049 }
+    },
+    {
+      "id": "comparator-transport-bytes-over-limit",
+      "resource": "comparator_airr_bytes",
+      "operation": "annotation.annotate",
+      "limit": 16777216,
+      "actual": 16777217,
+      "input": { "kind": "repeated-byte", "byte": 88, "length": 16777217 }
+    }
+  ]
+}

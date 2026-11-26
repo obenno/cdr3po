@@ -93,6 +93,10 @@ name = "annotator_cli"
 path = "tests/annotator_cli.rs"
 required-features = ["repository-test-profile"]
 
+[[test]]
+name = "compare_trust4_cli"
+path = "tests/compare_trust4_cli.rs"
+
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 serde = { version = "1", features = ["derive"] }

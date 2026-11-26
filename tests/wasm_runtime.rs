@@ -4,6 +4,9 @@ const QUERY: &str =
     "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
 const REFERENCE: &[u8] = include_bytes!("fixtures/trust4_port_toy.fa");
 
+#[path = "support/runtime_limit_cases.rs"]
+mod runtime_limit_cases;
+
 fn take_json(pointer: *mut std::os::raw::c_char) -> serde_json::Value {
     assert!(!pointer.is_null(), "ABI calls must return owned JSON");
     let json = unsafe { CStr::from_ptr(pointer) }
@@ -82,6 +85,168 @@ fn retained_runtime_returns_typed_errors_and_releases_failed_construction() {
     let terminated = annotate(handle, QUERY.as_bytes());
     assert_eq!(terminated["schema"], "cdr3po.error/1");
     assert_eq!(terminated["code"], "RUNTIME_TERMINATED");
+}
+
+#[test]
+fn retained_runtime_enforces_reference_and_query_limits_with_typed_errors() {
+    let limits = cdr3po::runtime_limits_v1();
+    let oversized_reference = vec![b'X'; limits.decompressed_reference_bytes + 1];
+    let reference_error = create_custom(&oversized_reference);
+    assert_eq!(reference_error["schema"], "cdr3po.error/1");
+    assert_eq!(reference_error["code"], "RESOURCE_LIMIT_EXCEEDED");
+    assert_eq!(reference_error["operation"], "reference.load");
+    assert_eq!(
+        reference_error["details"],
+        serde_json::json!({
+            "policy": "runtime-limits/1",
+            "resource": "decompressed_reference_bytes",
+            "actual": limits.decompressed_reference_bytes + 1,
+            "limit": limits.decompressed_reference_bytes,
+        })
+    );
+
+    let created = create_custom(REFERENCE);
+    let handle = created["handle"].as_u64().expect("runtime handle") as u32;
+    let oversized_query = vec![b'A'; limits.query_bytes + 1];
+    let query_error = annotate(handle, &oversized_query);
+    assert_eq!(query_error["schema"], "cdr3po.error/1");
+    assert_eq!(query_error["code"], "RESOURCE_LIMIT_EXCEEDED");
+    assert_eq!(query_error["operation"], "annotation.annotate");
+    assert_eq!(
+        query_error["details"],
+        serde_json::json!({
+            "policy": "runtime-limits/1",
+            "resource": "query_bytes",
+            "actual": limits.query_bytes + 1,
+            "limit": limits.query_bytes,
+        })
+    );
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
+}
+
+#[test]
+fn retained_runtime_applies_the_query_limit_after_whitespace_preparation() {
+    let created = create_custom(REFERENCE);
+    let handle = created["handle"].as_u64().expect("runtime handle") as u32;
+    let query = format!("{}{}", " ".repeat(1_025), QUERY);
+
+    let result = annotate(handle, query.as_bytes());
+    assert_eq!(result["schema"], "cdr3po.annotation/2");
+    assert_eq!(result["result"]["queryLength"], QUERY.len());
+    assert_eq!(result["result"]["airr"]["sequence"], QUERY);
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
+}
+
+#[test]
+fn retained_runtime_rejects_declared_oversized_lengths_before_dereference() {
+    let limits = cdr3po::runtime_limits_v1();
+    let fixture = runtime_limit_cases::runtime_limit_fixture();
+    let query_transport = runtime_limit_cases::case(&fixture, "query-transport-bytes-over-limit");
+    let reference_error = take_json(unsafe {
+        cdr3po::wasm::cdr3po_runtime_create_custom(
+            std::ptr::null(),
+            limits.decompressed_reference_bytes + 1,
+            0,
+        )
+    });
+    assert_eq!(reference_error["code"], "RESOURCE_LIMIT_EXCEEDED");
+    assert_eq!(
+        reference_error["details"]["resource"],
+        "decompressed_reference_bytes"
+    );
+
+    let compressed_reference_error = take_json(unsafe {
+        cdr3po::wasm::cdr3po_runtime_create_custom(
+            std::ptr::null(),
+            limits.compressed_reference_bytes + 1,
+            1,
+        )
+    });
+    assert_eq!(
+        compressed_reference_error["code"],
+        "RESOURCE_LIMIT_EXCEEDED"
+    );
+    assert_eq!(
+        compressed_reference_error["details"]["resource"],
+        "compressed_reference_bytes"
+    );
+
+    let compressed_verified_error = take_json(unsafe {
+        cdr3po::wasm::cdr3po_runtime_create_verified(
+            std::ptr::null(),
+            limits.compressed_reference_bytes + 1,
+            std::ptr::null(),
+            0,
+            1,
+        )
+    });
+    assert_eq!(compressed_verified_error["code"], "RESOURCE_LIMIT_EXCEEDED");
+    assert_eq!(
+        compressed_verified_error["details"]["resource"],
+        "compressed_reference_bytes"
+    );
+
+    let manifest_error = take_json(unsafe {
+        cdr3po::wasm::cdr3po_runtime_create_verified(
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            limits.reference_manifest_bytes + 1,
+            1,
+        )
+    });
+    assert_eq!(manifest_error["code"], "RESOURCE_LIMIT_EXCEEDED");
+    assert_eq!(
+        manifest_error["details"]["resource"],
+        "reference_manifest_bytes"
+    );
+
+    let created = create_custom(REFERENCE);
+    let handle = created["handle"].as_u64().expect("runtime handle") as u32;
+    let query_error = take_json(unsafe {
+        cdr3po::wasm::cdr3po_runtime_annotate_json(
+            handle,
+            std::ptr::null(),
+            runtime_limit_cases::declared_length(query_transport),
+            0,
+            0,
+        )
+    });
+    assert_eq!(
+        query_error,
+        runtime_limit_cases::expected_error(query_transport)
+    );
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
+}
+
+#[test]
+fn retained_runtime_uses_the_generated_runtime_limit_fixture() {
+    let fixture = runtime_limit_cases::runtime_limit_fixture();
+    for id in [
+        "decompressed-reference-bytes-over-limit",
+        "reference-records-over-limit",
+        "header-bytes-over-limit",
+        "reference-record-bases-over-limit",
+        "total-reference-bases-over-limit",
+    ] {
+        let case = runtime_limit_cases::case(&fixture, id);
+        let reference = runtime_limit_cases::materialize(case);
+        assert_eq!(
+            create_custom(&reference),
+            runtime_limit_cases::expected_error(case),
+            "{id}"
+        );
+    }
+
+    let created = create_custom(REFERENCE);
+    let handle = created["handle"].as_u64().expect("runtime handle") as u32;
+    let query = runtime_limit_cases::case(&fixture, "query-bytes-over-limit");
+    let query_bytes = runtime_limit_cases::materialize(query);
+    assert_eq!(
+        annotate(handle, &query_bytes),
+        runtime_limit_cases::expected_error(query)
+    );
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
 }
 
 #[test]
