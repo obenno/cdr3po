@@ -1,0 +1,36 @@
+{
+  "candidate": {
+    "bytes": 313850,
+    "filename": "obenno-cdr3po-0.1.0.tgz",
+    "integrity": "sha512-tWYcRx28Hf+J48D6okohHunQOgwAdez/d3GQuY/metIEC5Hwjssf9mDZ34mREpWzGInFoReY4bXlVLq4tERTKw==",
+    "package": "@obenno/cdr3po",
+    "sha256": "50c3183c9c23fb08133a9736ddfe55a462253fcede42378a3c3cee2b8339f941",
+    "version": "0.1.0"
+  },
+  "policy": {
+    "publicationStatus": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+    "researchOnly": true,
+    "useLimitation": "not-validated-for-clinical-diagnosis-or-treatment"
+  },
+  "receipt": {
+    "schema": "cdr3po.ticket8-qualification-receipt/1",
+    "sha256": "9d3a9e4e04025069862179fbc289762353a9bf4891148091343037cb08b50f19",
+    "status": "QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED"
+  },
+  "schema": "cdr3po.browser-candidate-contract/1",
+  "source": {
+    "ancestryPreserved": true,
+    "baseline": "e9747368127caed473d51f2f140732aee9bd8f25",
+    "branch": "ticket/8-worker-annotator",
+    "commit": "c880e9946499076e10aa2d8866f2a8a80200e7f9",
+    "commitTimestamp": "2026-11-26T04:04:49+08:00",
+    "integrationTip": "34fda413834c6b014ca99a948aabc9555fa2d7a0",
+    "localCommitOnly": true,
+    "mergeCommit": "6395562b37813f56bae3ae2db0e3bf02133303da",
+    "repository": "obenno/cdr3po",
+    "subject": "fix: close final worker package safety gaps",
+    "tree": "2173fb1a906b0affcec03d674ea378adb3b96d7f",
+    "untrackedFiles": 0,
+    "workingTreeClean": true
+  }
+}

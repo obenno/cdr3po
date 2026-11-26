@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en" data-status="loading">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <link rel="icon" href="data:," />
+    <title>cdr3po localhost browser validation</title>
+  </head>
+  <body>
+    <main>
+      <header class="hero">
+        <p class="eyebrow">Controlled localhost browser integration</p>
+        <h1>cdr3po Direct + Worker Annotators</h1>
+        <p class="lede">
+          The example consumes one sealed local <code>.tgz</code>, copies only its installed browser
+          assets, and never downloads a reference from an external source.
+        </p>
+        <div class="warning" role="note">
+          <strong>Research use only.</strong> Not validated for clinical diagnosis or treatment.
+          Publication and external distribution remain blocked.
+        </div>
+      </header>
+
+      <section aria-labelledby="status-heading" class="panel">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Automated validation</p>
+            <h2 id="status-heading">Browser checks</h2>
+          </div>
+          <output id="overall-status" role="status" aria-live="polite">Starting…</output>
+        </div>
+        <ol id="check-list" class="checks"></ol>
+      </section>
+
+      <section aria-labelledby="profiles-heading" class="panel">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Built-in profiles</p>
+            <h2 id="profiles-heading">Annotation Provenance</h2>
+          </div>
+        </div>
+        <div id="profile-cards" class="card-grid"></div>
+      </section>
+
+      <section aria-labelledby="errors-heading" class="panel">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Stable typed failures</p>
+            <h2 id="errors-heading">Error envelopes</h2>
+          </div>
+        </div>
+        <div id="error-cards" class="card-grid"></div>
+      </section>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

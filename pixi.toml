@@ -11,6 +11,18 @@ nodejs = "24.*"
 rust = "1.98.*"
 rust-std-wasm32-unknown-unknown = "1.98.*"
 
+[feature.browser.dependencies]
+nodejs = "==22.22.3"
+playwright = "==1.58.0"
+playwright-python = "==1.58.0"
+python = "==3.14.4"
+
+[feature.browser.tasks]
+browser-example-validate = "node scripts/run-browser-example-validation.mjs"
+
+[environments]
+browser-example-validate = { features = ["browser"], no-default-feature = true }
+
 [tasks]
 fmt = "cargo fmt --check"
 check = "cargo check --all-targets --all-features --locked"
@@ -23,12 +35,13 @@ package-types = { cmd = "npm run test:package-types", depends-on = ["package-bui
 package-test = { cmd = "npm run test:package", depends-on = ["package-build"] }
 package-inventory = { cmd = "npm run check:package-inventory", depends-on = ["package-build", "package-types", "package-test"] }
 worker-browser-smoke = { cmd = "node tests/worker_browser_smoke.mjs npm/dist tests/fixtures/trust4_port_toy.fa", depends-on = ["package-build"] }
+browser-example-test = "node --test tests/browser_example.test.mjs"
 reference-pack-test = "npm run test:reference-packs"
 wasm-runtime-lifecycle = { cmd = "node --test tests/wasm_runtime_lifecycle.mjs", depends-on = ["wasm-build"] }
 corpus-replay-test = "node --test tests/qualification_corpus_replay.test.mjs"
 oracle-replay-test = "node --test tests/qualification_oracle.test.mjs"
 architecture-contract-test = "node --test tests/architecture_contract.test.mjs"
 runtime-architecture-test = "node --test tests/runtime_architecture.test.mjs"
-validate = { depends-on = ["fmt", "check", "test", "architecture-contract-test", "runtime-architecture-test", "corpus-replay-test", "oracle-replay-test", "reference-pack-test", "build", "wasm-build", "wasm-parity", "wasm-runtime-lifecycle", "package-inventory", "worker-browser-smoke"] }
+validate = { depends-on = ["fmt", "check", "test", "architecture-contract-test", "runtime-architecture-test", "browser-example-test", "corpus-replay-test", "oracle-replay-test", "reference-pack-test", "build", "wasm-build", "wasm-parity", "wasm-runtime-lifecycle", "package-inventory", "worker-browser-smoke"] }
 annotate = "cargo run --locked --bin cdr3po --"
 compare-trust4 = "cargo run --locked --bin compare-trust4 --"
