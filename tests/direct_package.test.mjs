@@ -3,6 +3,7 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { strictFastaCases } from './support/strict_fasta_cases.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const rootEntry = pathToFileURL(resolve(root, 'npm/dist/index.js')).href;
@@ -375,6 +376,19 @@ test('direct annotator returns stable typed initialization and query failures', 
   annotator.dispose();
 });
 
+test('Direct loads every shared malformed FASTA case through its public initialization seam', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  for (const scenario of await strictFastaCases(root)) {
+    const error = await rejectionOf(
+      createDirectAnnotator({
+        reference: { kind: 'custom', bytes: scenario.bytes },
+        locateAsset: () => wasmUrl,
+      }),
+    );
+    assert.deepEqual(error.toJSON(), scenario.expected, scenario.id);
+  }
+});
+
 test('direct rejects malformed and detached custom reference bytes with typed initialization failures', async () => {
   const { createDirectAnnotator } = await import(directEntry);
   const detached = new ArrayBuffer(4);
@@ -728,6 +742,15 @@ function publicMetadataSnapshot(module) {
     referencePacks: module.REFERENCE_PACKS,
     runtimeLimits: module.RUNTIME_LIMITS,
   });
+}
+
+async function rejectionOf(promise) {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  assert.fail('expected promise to reject');
 }
 
 function assertDeepFrozen(value, seen = new WeakSet()) {

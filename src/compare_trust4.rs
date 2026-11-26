@@ -2,7 +2,8 @@
 
 use std::collections::HashSet;
 use std::env;
-use std::fs;
+use std::fs::File;
+use std::io::Read;
 
 use crate::trust4::port::{
     trust4_port_annotation_to_airr_result, trust4_port_annotation_to_calls, Trust4PortAirrResult,
@@ -10,7 +11,9 @@ use crate::trust4::port::{
 };
 use crate::trust4::seq_set::{get_gene_type, GeneType, Overlap, SeqWrapper};
 use crate::{
-    AnnotationRequest, AnnotationRuntime, JunctionAnnotation, QueryScopeEvidence, SegmentAssignment,
+    runtime_limits_v1, AnnotationRequest, AnnotationRuntime, JunctionAnnotation, ProfileSelection,
+    QueryScopeEvidence, ReferenceEncoding, ReferenceInput, RuntimeConfig, RuntimeLimitPolicyId,
+    SegmentAssignment,
 };
 
 #[derive(Debug)]
@@ -97,6 +100,7 @@ const AIRR_COLUMNS: [&str; 21] = [
     "j_identity",
     "complete_vdj",
 ];
+const COMPARATOR_EVIDENCE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug)]
 struct ComparableResult {
@@ -139,25 +143,30 @@ pub(crate) fn run_from_env() -> Result<(), String> {
 fn run() -> Result<(), String> {
     let args = parse_args()?;
 
-    let rows = parse_airr_rows(
-        &fs::read_to_string(&args.airr_path)
-            .map_err(|error| format!("failed to read TRUST4 AIRR TSV: {error}"))?,
-    )?;
+    let rows = parse_airr_rows(&read_text_bounded(
+        &args.airr_path,
+        COMPARATOR_EVIDENCE_BYTES,
+        "TRUST4 AIRR TSV",
+    )?)?;
     if args.mode == CompareMode::Singleton {
         let query_path = args
             .query_path
             .as_deref()
             .expect("singleton mode requires a query FASTA path");
-        let queries = parse_expected_queries(
-            &fs::read_to_string(query_path)
-                .map_err(|error| format!("failed to read expected query FASTA: {error}"))?,
-        )?;
+        let queries = parse_expected_queries(&read_text_bounded(
+            query_path,
+            COMPARATOR_EVIDENCE_BYTES,
+            "expected query FASTA",
+        )?)?;
         return run_singleton_comparison(&rows, &queries, &args.reference_path);
     }
 
-    let reference_text = fs::read_to_string(&args.reference_path)
-        .map_err(|error| format!("failed to read combined V/D/J/C FASTA: {error}"))?;
-    let runtime = load_runtime(&reference_text)?;
+    let reference_bytes = read_bytes_bounded(
+        &args.reference_path,
+        runtime_limits_v1().decompressed_reference_bytes,
+        "combined V/D/J/C FASTA",
+    )?;
+    let runtime = load_runtime(&reference_bytes)?;
 
     if let Some(sequence_id) = args.sequence_id.as_ref() {
         let row_index = rows
@@ -441,9 +450,13 @@ fn engine_name(engine: Engine) -> &'static str {
     }
 }
 
-fn load_runtime(reference_text: &str) -> Result<AnnotationRuntime, String> {
-    AnnotationRuntime::load_legacy_custom_reference(reference_text.as_bytes())
-        .map_err(|error| error.to_string())
+fn load_runtime(reference_bytes: &[u8]) -> Result<AnnotationRuntime, String> {
+    AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::custom(reference_bytes, ReferenceEncoding::Fasta),
+        profile: ProfileSelection::Custom,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+    })
+    .map_err(|error| serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))
 }
 
 fn run_singleton_comparison(
@@ -453,10 +466,13 @@ fn run_singleton_comparison(
 ) -> Result<(), String> {
     validate_expected_row_order(rows, queries)?;
 
-    let reference_text = fs::read_to_string(reference_path)
-        .map_err(|error| format!("failed to read combined V/D/J/C FASTA: {error}"))?;
+    let reference_bytes = read_bytes_bounded(
+        reference_path,
+        runtime_limits_v1().decompressed_reference_bytes,
+        "combined V/D/J/C FASTA",
+    )?;
     let mut mismatches = Vec::new();
-    let runtime = load_runtime(&reference_text)?;
+    let runtime = load_runtime(&reference_bytes)?;
 
     for (row, query) in rows.iter().zip(queries) {
         let record = runtime
@@ -477,6 +493,30 @@ fn run_singleton_comparison(
 
     print_mismatches(&mismatches);
     comparison_failure("singleton TRUST4", &mismatches)
+}
+
+fn read_text_bounded(path: &str, limit: usize, label: &str) -> Result<String, String> {
+    let bytes = read_bytes_bounded(path, limit, label)?;
+    String::from_utf8(bytes).map_err(|_| format!("{label} is not valid UTF-8"))
+}
+
+fn read_bytes_bounded(path: &str, limit: usize, label: &str) -> Result<Vec<u8>, String> {
+    let sentinel = limit
+        .checked_add(1)
+        .ok_or_else(|| format!("{label} input limit is invalid"))?;
+    let mut file = File::open(path).map_err(|error| format!("failed to read {label}: {error}"))?;
+    let mut bytes = Vec::with_capacity(limit.min(8 * 1024));
+    file.by_ref()
+        .take(sentinel as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("failed to read {label}: {error}"))?;
+    if bytes.len() > limit {
+        return Err(format!(
+            "{label} exceeds its input limit: actual={} limit={limit}",
+            bytes.len()
+        ));
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -1574,5 +1614,38 @@ mod tests {
         assert_eq!(parsed.mode, CompareMode::Singleton);
         assert_eq!(parsed.query_path.as_deref(), Some("queries.fasta"));
         assert_eq!(parsed.sequence_id, None);
+    }
+
+    #[test]
+    fn comparator_reference_loading_uses_the_strict_runtime_contract() {
+        let error = load_runtime(b">not-a-gene\nACGT\n")
+            .expect_err("unclassified comparator reference must fail");
+        let envelope: serde_json::Value =
+            serde_json::from_str(&error).expect("comparator error should be typed JSON");
+        assert_eq!(envelope["schema"], "cdr3po.error/1");
+        assert_eq!(envelope["code"], "REFERENCE_FORMAT_INVALID");
+        assert_eq!(envelope["operation"], "reference.load");
+        assert_eq!(envelope["details"]["line"], 1);
+        assert_eq!(envelope["details"]["field"], "classification");
+    }
+
+    #[test]
+    fn comparator_bounded_reader_stops_at_the_limit_sentinel() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("trust4_port_toy.fa");
+
+        let error = read_bytes_bounded(
+            path.to_str().expect("UTF-8 path"),
+            4,
+            "combined V/D/J/C FASTA",
+        )
+        .expect_err("reader must reject the sentinel byte");
+
+        assert_eq!(
+            error,
+            "combined V/D/J/C FASTA exceeds its input limit: actual=5 limit=4"
+        );
     }
 }

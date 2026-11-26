@@ -11,6 +11,10 @@ use std::{
 
 use cdr3po::{AnnotationEngine, AnnotationResult};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+#[path = "support/strict_fasta_cases.rs"]
+mod strict_fasta_cases;
 
 const QUERY: &str =
     "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
@@ -197,6 +201,26 @@ fn typed_error(output: &Output) -> Value {
     assert!(output.stderr.ends_with(b"\n"));
     assert!(!output.stderr.ends_with(b"\n\n"));
     serde_json::from_slice(&output.stderr).expect("typed error should be JSON")
+}
+
+#[test]
+fn cli_combined_reference_rejects_the_shared_malformed_fasta_matrix() {
+    let directory = temporary_directory("cli-strict-fasta-matrix");
+    let reference = directory.join("reference.fa");
+
+    for case in strict_fasta_cases::strict_fasta_cases() {
+        fs::write(&reference, &case.bytes).expect("malformed FASTA should be written");
+        let output =
+            run_annotator_output(&["--record", QUERY, reference.to_str().expect("UTF-8 path")]);
+        assert_eq!(
+            typed_error(&output),
+            case.expected,
+            "strict FASTA case {}",
+            case.id
+        );
+    }
+
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
 }
 
 fn fixture_manifest_json() -> String {
@@ -760,6 +784,38 @@ fn cli_split_reference_compatibility_path_matches_combined_runtime_output() {
 }
 
 #[test]
+fn cli_split_reference_identity_is_the_exact_v_d_j_byte_concatenation() {
+    let directory = temporary_directory("cli-split-raw-identity");
+    let v = directory.join("v.fa");
+    let d = directory.join("d.fa");
+    let j = directory.join("j.fa");
+    let v_bytes = b">legacy-v description\nATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT\n";
+    let d_bytes = b">legacy-d description\nGGGACGTT\n";
+    let j_bytes = b">legacy-j description\nTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG\n";
+    fs::write(&v, v_bytes).expect("V fixture should be written");
+    fs::write(&d, d_bytes).expect("D fixture should be written");
+    fs::write(&j, j_bytes).expect("J fixture should be written");
+
+    let record = run_annotator(&[
+        "--record",
+        QUERY,
+        v.to_str().expect("UTF-8 path"),
+        d.to_str().expect("UTF-8 path"),
+        j.to_str().expect("UTF-8 path"),
+    ]);
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+
+    let mut digest = Sha256::new();
+    digest.update(v_bytes);
+    digest.update(d_bytes);
+    digest.update(j_bytes);
+    assert_eq!(
+        record["provenance"]["reference"]["rawSha256"],
+        format!("{:x}", digest.finalize())
+    );
+}
+
+#[test]
 fn cli_split_reference_compatibility_path_accepts_legacy_untyped_headers() {
     let suffix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -786,6 +842,63 @@ fn cli_split_reference_compatibility_path_accepts_legacy_untyped_headers() {
 
     assert_eq!(split["engine"], "trust4-port");
     assert_eq!(split["airr"]["sequence"], QUERY);
+}
+
+#[test]
+fn cli_split_reference_path_is_strict_while_preserving_explicit_segment_kinds() {
+    let directory = temporary_directory("cli-strict-split");
+    let v = directory.join("v.fa");
+    let d = directory.join("d.fa");
+    let j = directory.join("j.fa");
+    fs::write(&d, ">legacy-d\nGGGACGTT\n").expect("D fixture should be written");
+    fs::write(&j, ">legacy-j\nTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG\n")
+        .expect("J fixture should be written");
+
+    for case in strict_fasta_cases::strict_fasta_cases()
+        .into_iter()
+        .filter(|case| case.split_applicable)
+    {
+        fs::write(&v, &case.bytes).expect("V fixture should be written");
+        let output = run_annotator_output(&[
+            "--record",
+            QUERY,
+            v.to_str().expect("UTF-8 path"),
+            d.to_str().expect("UTF-8 path"),
+            j.to_str().expect("UTF-8 path"),
+        ]);
+        assert!(
+            !output.status.success(),
+            "strict split case {} unexpectedly succeeded",
+            case.id
+        );
+        assert_eq!(
+            typed_error(&output),
+            case.expected,
+            "strict split case {}",
+            case.id
+        );
+    }
+
+    fs::write(&v, ">legacy-d\nATGGCT\n").expect("duplicate V fixture should be written");
+    let output = run_annotator_output(&[
+        "--record",
+        QUERY,
+        v.to_str().expect("UTF-8 path"),
+        d.to_str().expect("UTF-8 path"),
+        j.to_str().expect("UTF-8 path"),
+    ]);
+    assert_eq!(
+        typed_error(&output),
+        serde_json::json!({
+            "schema": "cdr3po.error/1",
+            "code": "REFERENCE_FORMAT_INVALID",
+            "operation": "reference.load",
+            "message": "reference FASTA identifier is duplicated",
+            "details": {"line": 1, "field": "duplicate_identifier"}
+        })
+    );
+
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
 }
 
 #[test]

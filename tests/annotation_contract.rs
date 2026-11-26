@@ -13,6 +13,9 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use sha2::{Digest, Sha256};
 
+#[path = "support/strict_fasta_cases.rs"]
+mod strict_fasta_cases;
+
 const QUERY: &str =
     "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
 
@@ -501,52 +504,20 @@ fn verified_pack_rejects_raw_byte_drift_under_an_existing_pack_id() {
 }
 
 #[test]
-fn strict_custom_loader_rejects_fasta_syntax_alphabet_and_policy_violations() {
-    let cases: &[(&[u8], Cdr3poErrorCode)] = &[
-        (
-            b"\xef\xbb\xbf>IGHV-a*01\nACGT\n",
-            Cdr3poErrorCode::ReferenceFormatInvalid,
-        ),
-        (
-            b"ACGT\n>IGHV-a*01\nACGT\n",
-            Cdr3poErrorCode::ReferenceFormatInvalid,
-        ),
-        (b">\nACGT\n", Cdr3poErrorCode::ReferenceFormatInvalid),
-        (
-            b">IGHV-a*01\n>IGHJ-a*01\nACGT\n",
-            Cdr3poErrorCode::ReferenceFormatInvalid,
-        ),
-        (
-            b">IGHV-a*01\nACGTZ\n",
-            Cdr3poErrorCode::ReferenceFormatInvalid,
-        ),
-        (
-            b">IGHV-a*01\r\nACGT\r\n",
-            Cdr3poErrorCode::ReferenceFormatInvalid,
-        ),
-        (
-            b">IGHV-a*01\nACGT\n>IGHV-a*01\nACGA\n",
-            Cdr3poErrorCode::ReferenceFormatInvalid,
-        ),
-        (
-            b">#comment\nACGT\n",
-            Cdr3poErrorCode::ReferenceFormatInvalid,
-        ),
-        (
-            b">not-a-gene\nACGT\n",
-            Cdr3poErrorCode::ReferenceFormatInvalid,
-        ),
-        (b">IGHV-a*01\nACGT", Cdr3poErrorCode::ReferenceFormatInvalid),
-    ];
-
-    for (bytes, expected) in cases {
+fn strict_custom_loader_rejects_the_shared_malformed_fasta_matrix() {
+    for case in strict_fasta_cases::strict_fasta_cases() {
         let error = AnnotationRuntime::load(RuntimeConfig {
-            reference: ReferenceInput::custom(bytes, ReferenceEncoding::Fasta),
+            reference: ReferenceInput::custom(&case.bytes, ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
             limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
         })
         .expect_err("invalid strict FASTA must fail");
-        assert_eq!(error.code(), *expected);
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize"),
+            case.expected,
+            "strict FASTA case {}",
+            case.id
+        );
     }
 }
 

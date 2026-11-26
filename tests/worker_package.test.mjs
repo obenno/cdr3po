@@ -4,6 +4,7 @@ import { Worker as NodeWorker } from 'node:worker_threads';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { strictFastaCases } from './support/strict_fasta_cases.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const directEntry = pathToFileURL(resolve(root, 'npm/dist/direct.js')).href;
@@ -192,6 +193,21 @@ test('worker validates malformed references with stable typed errors', async () 
     ];
     for (const scenario of cases) {
       await assert.rejects(createWorkerAnnotator(scenario.options), scenario.expected);
+    }
+  });
+});
+
+test('Worker loads every shared malformed FASTA case through its public initialization seam', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    for (const scenario of await strictFastaCases(root)) {
+      const error = await rejectionOf(
+        createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: scenario.bytes },
+          locateAsset: () => wasmUrl,
+        }),
+      );
+      assert.deepEqual(error.toJSON(), scenario.expected, scenario.id);
     }
   });
 });

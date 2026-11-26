@@ -97,7 +97,7 @@ pub(crate) fn run_from_env() -> Result<(), String> {
             let j = read_split_fasta_bounded(j_path, limit, &mut total, "J FASTA")
                 .map_err(BoundedReadError::render)?;
             (
-                AnnotationRuntime::load_legacy_split_fastas(&v, &d, &j),
+                AnnotationRuntime::load_strict_split_fastas(&v, &d, &j),
                 QueryScopeEvidence::Unspecified,
             )
         }

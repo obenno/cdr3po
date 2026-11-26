@@ -30,8 +30,9 @@ binding, retained TRUST4 context construction, singleton annotation, result
 assembly, provenance, and result checking. The CLI, comparator, JSON
 serialization path, and low-level WASM adapter delegate through that module
 rather than constructing their own annotation contexts. The TRUST4
-implementation, permissive legacy parser/database types, and raw result-
-conversion helpers are private implementation details.
+implementation, private germline database types, and raw result-conversion
+helpers remain implementation details; no permissive reference-FASTA bypass
+remains.
 
 The exported immutable Human BCR and Mouse BCR descriptors bind exact pack
 identities, TRUST4 baseline, corpus/invocation evidence, and the ordered 20-field
@@ -101,7 +102,10 @@ split FASTA inputs share the 524,288-byte raw-reference policy (the split total
 is aggregate), verified gzip input is capped at 65,536 bytes, and canonical
 manifest input is capped at 65,536 bytes. Enforcement reads at most one sentinel
 byte above each ceiling and does not rely on file-size metadata. The shared Rust
-manifest parser also enforces the ceiling before UTF-8/JSON processing.
+manifest parser also enforces the ceiling before UTF-8/JSON processing. Split
+V/D/J input remains a migration form whose file positions supply segment kinds,
+but it uses the same strict byte, syntax, alphabet, duplicate, record, and limit
+checks as combined custom references.
 
 ## Qualification Corpus Replay
 

@@ -1,0 +1,379 @@
+{
+  "schema": "cdr3po.strict-fasta-malformed/1",
+  "cases": [
+    {
+      "id": "empty-input",
+      "input": {
+        "kind": "literal-hex",
+        "hex": ""
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "REFERENCE_FORMAT_INVALID",
+        "operation": "reference.load",
+        "message": "reference FASTA is empty",
+        "details": {
+          "line": 1,
+          "field": "fasta"
+        }
+      }
+    },
+    {
+      "id": "invalid-utf8",
+      "input": {
+        "kind": "literal-hex",
+        "hex": "ff"
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "REFERENCE_FORMAT_INVALID",
+        "operation": "reference.load",
+        "message": "reference FASTA is not valid UTF-8",
+        "details": {
+          "line": 1,
+          "field": "utf8"
+        }
+      }
+    },
+    {
+      "id": "byte-order-mark",
+      "input": {
+        "kind": "literal-utf8",
+        "text": "﻿>IGHV-a*01\nACGT\n"
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "REFERENCE_FORMAT_INVALID",
+        "operation": "reference.load",
+        "message": "reference FASTA must not contain a byte-order mark",
+        "details": {
+          "line": 1,
+          "field": "bom"
+        }
+      }
+    },
+    {
+      "id": "crlf-line-endings",
+      "input": {
+        "kind": "literal-utf8",
+        "text": ">IGHV-a*01\r\nACGT\r\n"
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "REFERENCE_FORMAT_INVALID",
+        "operation": "reference.load",
+        "message": "reference FASTA must use LF line endings",
+        "details": {
+          "line": 1,
+          "field": "line_endings"
+        }
+      }
+    },
+    {
+      "id": "missing-final-lf",
+      "input": {
+        "kind": "literal-utf8",
+        "text": ">IGHV-a*01\nACGT"
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "REFERENCE_FORMAT_INVALID",
+        "operation": "reference.load",
+        "message": "reference FASTA must end with LF",
+        "details": {
+          "line": 1,
+          "field": "line_endings"
+        }
+      }
+    },
+    {
+      "id": "control-byte",
+      "input": {
+        "kind": "literal-hex",
+        "hex": "3e494748562d612a30310a41430147540a"
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "REFERENCE_FORMAT_INVALID",
+        "operation": "reference.load",
+        "message": "reference FASTA contains a control byte",
+        "details": {
+          "line": 1,
+          "field": "control_byte"
+        }
+      }
+    },
+    {
+      "id": "pre-header-sequence",
+      "input": {
+        "kind": "literal-utf8",
+        "text": "ACGT\n>IGHV-a*01\nACGT\n"
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "REFERENCE_FORMAT_INVALID",
+        "operation": "reference.load",
+        "message": "reference FASTA sequence precedes its first header",
+        "details": {
+          "line": 1,
+          "field": "sequence"
+        }
+      }
+    },
+    {
+      "id": "blank-line",
+      "input": {
+        "kind": "literal-utf8",
+        "text": ">IGHV-a*01\n\nACGT\n"
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "REFERENCE_FORMAT_INVALID",
+        "operation": "reference.load",
+        "message": "reference FASTA contains a blank line",
+        "details": {
+          "line": 2,
+          "field": "blank_line"
+        }
+      }
+    },
+    {
+      "id": "comment-line",
+      "input": {
+        "kind": "literal-utf8",
+        "text": ">IGHV-a*01\n#comment\n"
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "REFERENCE_FORMAT_INVALID",
+        "operation": "reference.load",
+        "message": "reference FASTA comments are not supported",
+        "details": {
+          "line": 2,
+          "field": "comment"
+        }
+      }
+    },
+    {
+      "id": "empty-identifier",
+      "input": {
+        "kind": "literal-utf8",
+        "text": ">\nACGT\n"
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "REFERENCE_FORMAT_INVALID",
+        "operation": "reference.load",
+        "message": "reference FASTA header is invalid",
+        "details": {
+          "line": 1,
+          "field": "header"
+        }
+      }
+    },
+    {
+      "id": "empty-record",
+      "input": {
+        "kind": "literal-utf8",
+        "text": ">IGHV-a*01\n>IGHJ-a*01\nACGT\n"
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "REFERENCE_FORMAT_INVALID",
+        "operation": "reference.load",
+        "message": "reference FASTA record has no sequence",
+        "details": {
+          "line": 1,
+          "field": "sequence"
+        }
+      }
+    },
+    {
+      "id": "duplicate-identifier",
+      "input": {
+        "kind": "literal-utf8",
+        "text": ">IGHV-a*01\nACGT\n>IGHV-a*01\nACGA\n"
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "REFERENCE_FORMAT_INVALID",
+        "operation": "reference.load",
+        "message": "reference FASTA identifier is duplicated",
+        "details": {
+          "line": 3,
+          "field": "duplicate_identifier"
+        }
+      }
+    },
+    {
+      "id": "unsupported-symbol",
+      "input": {
+        "kind": "literal-utf8",
+        "text": ">IGHV-a*01\nACGTZ\n"
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "REFERENCE_FORMAT_INVALID",
+        "operation": "reference.load",
+        "message": "reference FASTA contains a nucleotide outside its declared alphabet",
+        "details": {
+          "line": 2,
+          "field": "alphabet:5a"
+        }
+      }
+    },
+    {
+      "id": "lowercase-symbol",
+      "input": {
+        "kind": "literal-utf8",
+        "text": ">IGHV-a*01\nACGTa\n"
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "REFERENCE_FORMAT_INVALID",
+        "operation": "reference.load",
+        "message": "reference FASTA contains a nucleotide outside its declared alphabet",
+        "details": {
+          "line": 2,
+          "field": "alphabet:61"
+        }
+      }
+    },
+    {
+      "id": "unclassified-identifier",
+      "splitApplicable": false,
+      "input": {
+        "kind": "literal-utf8",
+        "text": ">not-a-gene\nACGT\n"
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "REFERENCE_FORMAT_INVALID",
+        "operation": "reference.load",
+        "message": "reference FASTA identifier cannot be classified as V, D, J, or C",
+        "details": {
+          "line": 1,
+          "field": "classification"
+        }
+      }
+    },
+    {
+      "id": "unsupported-receptor-chain",
+      "splitApplicable": false,
+      "input": {
+        "kind": "literal-utf8",
+        "text": ">XYZV-a*01\nACGT\n"
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "REFERENCE_FORMAT_INVALID",
+        "operation": "reference.load",
+        "message": "reference FASTA identifier has an unsupported receptor chain",
+        "details": {
+          "line": 1,
+          "field": "classification"
+        }
+      }
+    },
+    {
+      "id": "decompressed-reference-bytes-over-limit",
+      "input": {
+        "kind": "repeated-byte",
+        "byte": 88,
+        "length": 524289
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "RESOURCE_LIMIT_EXCEEDED",
+        "operation": "reference.load",
+        "message": "runtime resource limit exceeded",
+        "details": {
+          "policy": "runtime-limits/1",
+          "resource": "decompressed_reference_bytes",
+          "actual": 524289,
+          "limit": 524288
+        }
+      }
+    },
+    {
+      "id": "header-bytes-over-limit",
+      "input": {
+        "kind": "generated",
+        "generator": "header-bytes",
+        "value": 257
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "RESOURCE_LIMIT_EXCEEDED",
+        "operation": "reference.load",
+        "message": "runtime resource limit exceeded",
+        "details": {
+          "policy": "runtime-limits/1",
+          "resource": "header_bytes",
+          "actual": 257,
+          "limit": 256
+        }
+      }
+    },
+    {
+      "id": "record-sequence-over-limit",
+      "input": {
+        "kind": "generated",
+        "generator": "record-bases",
+        "value": 4097
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "RESOURCE_LIMIT_EXCEEDED",
+        "operation": "reference.load",
+        "message": "runtime resource limit exceeded",
+        "details": {
+          "policy": "runtime-limits/1",
+          "resource": "reference_record_bases",
+          "actual": 4097,
+          "limit": 4096
+        }
+      }
+    },
+    {
+      "id": "record-count-over-limit",
+      "input": {
+        "kind": "generated",
+        "generator": "record-count",
+        "value": 2049
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "RESOURCE_LIMIT_EXCEEDED",
+        "operation": "reference.load",
+        "message": "runtime resource limit exceeded",
+        "details": {
+          "policy": "runtime-limits/1",
+          "resource": "reference_records",
+          "actual": 2049,
+          "limit": 2048
+        }
+      }
+    },
+    {
+      "id": "total-reference-bases-over-limit",
+      "input": {
+        "kind": "generated",
+        "generator": "total-bases",
+        "value": 380001
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "RESOURCE_LIMIT_EXCEEDED",
+        "operation": "reference.load",
+        "message": "runtime resource limit exceeded",
+        "details": {
+          "policy": "runtime-limits/1",
+          "resource": "total_reference_bases",
+          "actual": 380001,
+          "limit": 380000
+        }
+      }
+    }
+  ]
+}

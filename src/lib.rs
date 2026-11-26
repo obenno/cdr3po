@@ -435,148 +435,7 @@ fn orientation_score(result: &PrototypeAnnotationResult) -> (usize, i32, i32, i3
     )
 }
 
-pub(crate) fn parse_fasta_segments(
-    input: &str,
-    kind: GeneSegmentKind,
-) -> Result<Vec<GermlineSegment>, String> {
-    let mut segments = Vec::new();
-    let mut current_id: Option<String> = None;
-    let mut current_sequence = String::new();
-
-    for line in input.lines() {
-        let trimmed = line.trim();
-
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        if let Some(id) = trimmed.strip_prefix('>') {
-            if let Some(previous_id) = current_id.replace(fasta_record_id(id)) {
-                segments.push(GermlineSegment {
-                    id: previous_id,
-                    kind: kind.clone(),
-                    sequence: normalize_germline_sequence(&current_sequence),
-                });
-                current_sequence.clear();
-            }
-        } else {
-            current_sequence.push_str(trimmed);
-        }
-    }
-
-    if let Some(id) = current_id {
-        segments.push(GermlineSegment {
-            id,
-            kind,
-            sequence: normalize_germline_sequence(&current_sequence),
-        });
-    }
-
-    if segments.is_empty() {
-        return Err("FASTA input did not contain any records".to_string());
-    }
-
-    Ok(segments)
-}
-
-#[cfg(test)]
-fn parse_combined_fasta_segments(input: &str) -> Result<Vec<GermlineSegment>, String> {
-    parse_combined_fasta_segments_with_annotations(input, Some(0)).map(|(segments, _)| segments)
-}
-
-pub(crate) fn parse_combined_fasta_segments_with_annotations(
-    input: &str,
-    expected_ignored_records: Option<usize>,
-) -> Result<
-    (
-        Vec<GermlineSegment>,
-        HashMap<String, GermlineReferenceAnnotation>,
-    ),
-    String,
-> {
-    let mut segments = Vec::new();
-    let mut reference_annotations = HashMap::new();
-    let mut current_id: Option<String> = None;
-    let mut current_sequence = String::new();
-    let mut ignored_records = 0usize;
-
-    for line in input.lines() {
-        let trimmed = line.trim();
-
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        if let Some(id) = trimmed.strip_prefix('>') {
-            if let Some(previous_id) = current_id.replace(fasta_record_id(id)) {
-                if !push_combined_fasta_record(
-                    &previous_id,
-                    &current_sequence,
-                    &mut segments,
-                    &mut reference_annotations,
-                ) {
-                    ignored_records += 1;
-                }
-                current_sequence.clear();
-            }
-        } else {
-            current_sequence.push_str(trimmed);
-        }
-    }
-
-    if let Some(id) = current_id {
-        if !push_combined_fasta_record(
-            &id,
-            &current_sequence,
-            &mut segments,
-            &mut reference_annotations,
-        ) {
-            ignored_records += 1;
-        }
-    }
-
-    if let Some(expected_ignored_records) = expected_ignored_records {
-        if ignored_records != expected_ignored_records {
-            return Err(format!(
-                "combined FASTA ignored {ignored_records} records; expected {expected_ignored_records}"
-            ));
-        }
-    }
-
-    if segments.is_empty() {
-        return Err("combined FASTA input did not contain any V/D/J records".to_string());
-    }
-
-    Ok((segments, reference_annotations))
-}
-
-fn push_combined_fasta_record(
-    id: &str,
-    raw_sequence: &str,
-    segments: &mut Vec<GermlineSegment>,
-    reference_annotations: &mut HashMap<String, GermlineReferenceAnnotation>,
-) -> bool {
-    if let Some(kind) = infer_gene_segment_kind(id) {
-        let normalized_sequence = normalize_germline_sequence(raw_sequence);
-        let annotation =
-            infer_reference_annotation(kind.clone(), raw_sequence, &normalized_sequence);
-
-        if annotation != GermlineReferenceAnnotation::default() {
-            reference_annotations.insert(id.to_string(), annotation);
-        }
-
-        segments.push(GermlineSegment {
-            id: id.to_string(),
-            kind,
-            sequence: normalized_sequence,
-        });
-        true
-    } else {
-        false
-    }
-}
-
-fn infer_reference_annotation(
+pub(crate) fn infer_reference_annotation(
     kind: GeneSegmentKind,
     raw_sequence: &str,
     normalized_sequence: &str,
@@ -1253,16 +1112,8 @@ fn translate_codon(codon: &str) -> char {
     }
 }
 
-fn normalize_germline_sequence(sequence: &str) -> String {
+pub(crate) fn normalize_germline_sequence(sequence: &str) -> String {
     normalize_dna(&sequence.replace('.', ""))
-}
-
-fn fasta_record_id(header: &str) -> String {
-    header
-        .split_whitespace()
-        .next()
-        .unwrap_or(header)
-        .to_string()
 }
 
 fn assign_segment(
@@ -2963,36 +2814,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_fasta_segments() {
-        let segments = parse_fasta_segments(
-            ">IGHV-a*01 comment\nat.gc\n>IGHV-b*01\nccnn\n",
-            GeneSegmentKind::V,
-        )
-        .expect("FASTA should parse");
-
-        assert_eq!(segments.len(), 2);
-        assert_eq!(segments[0].id, "IGHV-a*01");
-        assert_eq!(segments[0].sequence, "ATGC");
-        assert_eq!(segments[1].sequence, "CCNN");
-    }
-
-    #[test]
-    fn parses_combined_vdj_fasta_segments() {
-        let segments = parse_combined_fasta_segments(
-            ">IGHV-a*01\nat.gc\n>IGHD1-a*01\nggta\n>IGHD chr14\ncccc\n>IGHJ-a*01\nttac\n>IGHM\ncccc\n",
-        )
-        .expect("combined FASTA should parse");
-
-        assert_eq!(segments.len(), 5);
-        assert_eq!(segments[0].kind, GeneSegmentKind::V);
-        assert_eq!(segments[0].sequence, "ATGC");
-        assert_eq!(segments[1].kind, GeneSegmentKind::D);
-        assert_eq!(segments[2].kind, GeneSegmentKind::C);
-        assert_eq!(segments[3].kind, GeneSegmentKind::J);
-        assert_eq!(segments[4].kind, GeneSegmentKind::C);
-    }
-
-    #[test]
     fn parses_imgt_v_cdr1_cdr2_reference_intervals() {
         let mut raw_v = "A".repeat(78);
         raw_v.push_str("C.CG.G");
@@ -3001,14 +2822,8 @@ mod tests {
         raw_v.push_str(&"A".repeat(312 - raw_v.len()));
         raw_v.push_str("TGT");
 
-        let (_, annotations) = parse_combined_fasta_segments_with_annotations(
-            &format!(">IGHV-gapped*01\n{raw_v}\n"),
-            Some(0),
-        )
-        .expect("combined FASTA should parse");
-        let annotation = annotations
-            .get("IGHV-gapped*01")
-            .expect("V annotation should exist");
+        let normalized = normalize_germline_sequence(&raw_v);
+        let annotation = infer_reference_annotation(GeneSegmentKind::V, &raw_v, &normalized);
 
         assert_eq!(annotation.v_cdr1, Some((78, 111)));
         assert_eq!(annotation.v_cdr2, Some((163, 191)));
