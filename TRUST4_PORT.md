@@ -52,7 +52,8 @@ historical comparison evidence remains useful after the `v1.1.10` reconciliation
 
 ```text
 compare_trust4::prototype_comparable_result / print_prototype_diagnostics
--> parse_combined_fasta_segments_with_annotations
+-> AnnotationRuntime::load -> runtime::reference_fasta::parse_combined
+-> records_to_segments
 -> GermlineDatabase::new_with_reference_annotations
 -> annotate_sequence / diagnose_sequence
 -> annotate_oriented_sequence for forward and reverse-complement
@@ -69,7 +70,7 @@ consumer annotation mode. A high-level browser package is still future work.
 
 | Step | TRUST4 functions | Active Rust functions | Port status |
 | --- | --- | --- | --- |
-| Reference loading | `SeqSet::InputRefFa`, `InputRefSeq`, `KmerIndex::BuildIndexFromRead` | `parse_combined_fasta_segments_with_annotations`, `push_combined_fasta_record`, `infer_gene_segment_kind`, `infer_reference_annotation`, `GermlineDatabase::new_with_reference_annotations`, `trust4::seq_set::KmerIndex::build_index_from_read` | Active; IMGT V CDR1/CDR2, V CDR3, and J CDR3 metadata are parsed and the TRUST4-port context builds a k-mer index. |
+| Reference loading | `SeqSet::InputRefFa`, `InputRefSeq`, `KmerIndex::BuildIndexFromRead` | `runtime::reference_fasta::parse_combined`, `records_to_segments`, `infer_gene_segment_kind`, `infer_reference_annotation`, `GermlineDatabase::new_with_reference_annotations`, `trust4::seq_set::KmerIndex::build_index_from_read` | Active; one strict bounded parser validates bytes before normalization, IMGT V CDR1/CDR2, V CDR3, and J CDR3 metadata are inferred from accepted records, and the TRUST4-port context builds a k-mer index. |
 | Orientation/hit collection | `SeqSet::GetHitsFromRead`, `ReverseComplement` | `trust4::seq_set::get_hits_from_read`, `trust4::seq_set::annotate_read` | Active through the default TRUST4-port path. |
 | Overlap discovery | `SeqSet::GetOverlapsFromRead`, `GetOverlapsFromHits`, `GetVJOverlapsFromHits` | `trust4::seq_set::get_overlaps_from_read`, `get_overlaps_from_hits`, `get_vj_overlaps_from_hits` | Active through the default TRUST4-port path. |
 | Alignment primitives | `AlignAlgo::GlobalAlignment`, `GlobalAlignment_OneEnd`, `LocalAlignment`, `GetAlignStats` | `trust4::align_algo::*` helpers | Active where used by the default TRUST4-port path. |

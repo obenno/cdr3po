@@ -11,13 +11,14 @@ use crate::trust4::port::{
     trust4_port_annotation_to_airr_result, trust4_port_annotation_to_calls,
     Trust4PortAnnotationResult, Trust4PortContext,
 };
-use crate::trust4::seq_set::{get_chain_type, get_gene_type, GeneType};
+use crate::trust4::seq_set::GeneType;
 use crate::{
-    annotate_sequence, diagnose_sequence, parse_combined_fasta_segments_with_annotations,
-    AirrFields, AnnotationDiagnostics, AnnotationEngine, AnnotationOptions, AnnotationResult,
-    GeneCall, GermlineDatabase, GermlineReferenceAnnotation, GermlineSegment, Junction,
-    PrototypeAnnotationResult,
+    annotate_sequence, diagnose_sequence, AirrFields, AnnotationDiagnostics, AnnotationEngine,
+    AnnotationOptions, AnnotationResult, GeneCall, GermlineDatabase, GermlineReferenceAnnotation,
+    GermlineSegment, Junction, PrototypeAnnotationResult,
 };
+
+mod reference_fasta;
 
 pub const LEGACY_QUERY_PREPARATION_POLICY_ID: &str = "legacy-query-preparation/1";
 pub const STRICT_CUSTOM_FASTA_POLICY_ID: &str = "strict-custom-reference-fasta/1";
@@ -408,19 +409,6 @@ const RUNTIME_LIMITS_V1: RuntimeLimitPolicy = RuntimeLimitPolicy {
     query_bytes: 1_024,
     public_batch_size: 1,
     retained_context_estimated_bytes: 64 * 1024 * 1024,
-};
-
-const INTERNAL_LEGACY_LIMITS: RuntimeLimitPolicy = RuntimeLimitPolicy {
-    compressed_reference_bytes: usize::MAX,
-    decompressed_reference_bytes: usize::MAX,
-    reference_manifest_bytes: usize::MAX,
-    reference_records: usize::MAX,
-    header_bytes: usize::MAX,
-    reference_record_bases: usize::MAX,
-    total_reference_bases: usize::MAX,
-    query_bytes: usize::MAX,
-    public_batch_size: 1,
-    retained_context_estimated_bytes: usize::MAX,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -1089,12 +1077,19 @@ impl AnnotationRuntime {
                 load_custom_reference(bytes, encoding, policy)?
             }
         };
-
-        let (segments, reference_annotations) = parse_combined_fasta_segments_with_annotations(
-            &loaded.fasta,
-            Some(loaded.ignored_records),
-        )
-        .map_err(reference_error)?;
+        if loaded.ignored_records != expected_ignored_records(config.profile) {
+            return Err(Cdr3poError::new(
+                Cdr3poErrorCode::ContextBuildFailed,
+                Cdr3poOperation::ReferenceLoad,
+                "reference FASTA source-aligned record disposition does not match its policy",
+                Cdr3poErrorDetails::Integrity {
+                    resource: "ignored_reference_records".to_string(),
+                    expected: expected_ignored_records(config.profile).to_string(),
+                    actual: loaded.ignored_records.to_string(),
+                },
+            ));
+        }
+        let (segments, reference_annotations) = records_to_segments(loaded.parsed_records);
         Self::from_parts(
             segments,
             reference_annotations,
@@ -1133,103 +1128,15 @@ impl AnnotationRuntime {
         })
     }
 
-    pub(crate) fn load_legacy_split_fastas(
+    pub(crate) fn load_strict_split_fastas(
         v_fasta: &[u8],
         d_fasta: &[u8],
         j_fasta: &[u8],
     ) -> Result<Self, Cdr3poError> {
-        let total_input_bytes = v_fasta
-            .len()
-            .checked_add(d_fasta.len())
-            .and_then(|value| value.checked_add(j_fasta.len()))
-            .ok_or_else(|| {
-                limit_error(
-                    "decompressed_reference_bytes",
-                    u64::MAX,
-                    RUNTIME_LIMITS_V1.decompressed_reference_bytes as u64,
-                    Cdr3poOperation::ReferenceLoad,
-                )
-            })?;
-        enforce_limit(
-            "decompressed_reference_bytes",
-            total_input_bytes,
-            RUNTIME_LIMITS_V1.decompressed_reference_bytes,
-            Cdr3poOperation::ReferenceLoad,
-        )?;
-        let mut segments = Vec::new();
-        segments.extend(parse_legacy_split_fasta(
-            v_fasta,
-            crate::GeneSegmentKind::V,
-        )?);
-        segments.extend(parse_legacy_split_fasta(
-            d_fasta,
-            crate::GeneSegmentKind::D,
-        )?);
-        segments.extend(parse_legacy_split_fasta(
-            j_fasta,
-            crate::GeneSegmentKind::J,
-        )?);
-        enforce_limit(
-            "reference_records",
-            segments.len(),
-            RUNTIME_LIMITS_V1.reference_records,
-            Cdr3poOperation::ReferenceLoad,
-        )?;
-        let mut total_bases = 0usize;
-        for segment in &segments {
-            enforce_limit(
-                "header_bytes",
-                segment.id.len(),
-                RUNTIME_LIMITS_V1.header_bytes,
-                Cdr3poOperation::ReferenceLoad,
-            )?;
-            enforce_limit(
-                "reference_record_bases",
-                segment.sequence.len(),
-                RUNTIME_LIMITS_V1.reference_record_bases,
-                Cdr3poOperation::ReferenceLoad,
-            )?;
-            total_bases = total_bases
-                .checked_add(segment.sequence.len())
-                .ok_or_else(|| {
-                    limit_error(
-                        "total_reference_bases",
-                        u64::MAX,
-                        RUNTIME_LIMITS_V1.total_reference_bases as u64,
-                        Cdr3poOperation::ReferenceLoad,
-                    )
-                })?;
-        }
-        enforce_limit(
-            "total_reference_bases",
-            total_bases,
-            RUNTIME_LIMITS_V1.total_reference_bases,
-            Cdr3poOperation::ReferenceLoad,
-        )?;
-        let raw = [v_fasta, d_fasta, j_fasta].concat();
+        let parsed = reference_fasta::parse_split(v_fasta, d_fasta, j_fasta, &RUNTIME_LIMITS_V1)?;
+        let (segments, reference_annotations) = records_to_segments(parsed.records);
         let records = segments.len();
-        Self::from_parts(
-            segments,
-            HashMap::new(),
-            ProfileSelection::Custom,
-            RuntimeLimitPolicyId::RuntimeLimitsV1,
-            LoadedReferenceIdentity {
-                kind: ReferenceProvenanceKind::Custom,
-                pack_id: None,
-                raw_sha256: sha256_hex(&raw),
-            },
-            total_bases,
-            records,
-            &RUNTIME_LIMITS_V1,
-        )
-    }
-
-    pub(crate) fn load_legacy_custom_reference(bytes: &[u8]) -> Result<Self, Cdr3poError> {
-        let fasta = decode_reference_fasta(bytes)?.to_string();
-        let (segments, reference_annotations) =
-            parse_combined_fasta_segments_with_annotations(&fasta, None)
-                .map_err(reference_error)?;
-        let records = segments.len();
+        let raw_sha256 = sha256_hex_segments(&[v_fasta, d_fasta, j_fasta]);
         Self::from_parts(
             segments,
             reference_annotations,
@@ -1238,11 +1145,11 @@ impl AnnotationRuntime {
             LoadedReferenceIdentity {
                 kind: ReferenceProvenanceKind::Custom,
                 pack_id: None,
-                raw_sha256: sha256_hex(bytes),
+                raw_sha256,
             },
-            fasta.len(),
+            parsed.total_bases,
             records,
-            &INTERNAL_LEGACY_LIMITS,
+            &RUNTIME_LIMITS_V1,
         )
     }
 
@@ -1419,7 +1326,7 @@ impl AnnotationRuntime {
 }
 
 struct LoadedReference {
-    fasta: String,
+    parsed_records: Vec<reference_fasta::ParsedReferenceRecord>,
     identity: LoadedReferenceIdentity,
     total_bases: usize,
     records: usize,
@@ -1490,25 +1397,24 @@ fn load_verified_pack(
         definition.reference_pack.raw_sha256.to_string(),
         sha256_hex(&raw),
     )?;
-    let validation = validate_strict_fasta(&raw, definition.reference_pack.fasta_policy, limits)?;
+    let parsed =
+        reference_fasta::parse_combined(&raw, definition.reference_pack.fasta_policy, limits)?;
     verify_integrity(
         "record_count",
         definition.reference_pack.records.to_string(),
-        validation.records.to_string(),
+        parsed.source_records.to_string(),
     )?;
     let raw_sha256 = sha256_hex(&raw);
-    let fasta = String::from_utf8(raw)
-        .map_err(|_| format_error(1, "utf8", "reference FASTA is not valid UTF-8"))?;
     Ok(LoadedReference {
-        fasta,
+        parsed_records: parsed.records,
         identity: LoadedReferenceIdentity {
             kind: ReferenceProvenanceKind::Pack,
             pack_id: Some(definition.reference_pack.id.to_string()),
             raw_sha256,
         },
-        total_bases: validation.total_bases,
-        records: validation.records,
-        ignored_records: validation.ignored_records,
+        total_bases: parsed.total_bases,
+        records: parsed.source_records,
+        ignored_records: parsed.ignored_records,
     })
 }
 
@@ -1537,21 +1443,28 @@ fn load_custom_reference(
             decode_single_gzip_member(bytes, limits.decompressed_reference_bytes)?
         }
     };
-    let validation = validate_strict_fasta(&raw, STRICT_CUSTOM_FASTA_POLICY_ID, limits)?;
+    let parsed = reference_fasta::parse_combined(&raw, STRICT_CUSTOM_FASTA_POLICY_ID, limits)?;
     let raw_sha256 = sha256_hex(&raw);
-    let fasta = String::from_utf8(raw)
-        .map_err(|_| format_error(1, "utf8", "reference FASTA is not valid UTF-8"))?;
     Ok(LoadedReference {
-        fasta,
+        parsed_records: parsed.records,
         identity: LoadedReferenceIdentity {
             kind: ReferenceProvenanceKind::Custom,
             pack_id: None,
             raw_sha256,
         },
-        total_bases: validation.total_bases,
-        records: validation.records,
-        ignored_records: validation.ignored_records,
+        total_bases: parsed.total_bases,
+        records: parsed.source_records,
+        ignored_records: parsed.ignored_records,
     })
+}
+
+fn expected_ignored_records(profile: ProfileSelection) -> usize {
+    match profile {
+        ProfileSelection::BuiltIn(ProfileId::MouseBcr) => 1,
+        ProfileSelection::BuiltIn(ProfileId::HumanBcr) | ProfileSelection::Custom => 0,
+        #[cfg(feature = "repository-test-profile")]
+        ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr) => 0,
+    }
 }
 
 fn validate_manifest(
@@ -1677,318 +1590,33 @@ fn decode_single_gzip_member(bytes: &[u8], ceiling: usize) -> Result<Vec<u8>, Cd
     Ok(raw)
 }
 
-struct FastaValidation {
-    records: usize,
-    total_bases: usize,
-    ignored_records: usize,
-}
+fn records_to_segments(
+    records: Vec<reference_fasta::ParsedReferenceRecord>,
+) -> (
+    Vec<GermlineSegment>,
+    HashMap<String, GermlineReferenceAnnotation>,
+) {
+    let mut segments = Vec::with_capacity(records.len());
+    let mut reference_annotations = HashMap::new();
 
-fn validate_strict_fasta(
-    raw: &[u8],
-    policy_id: &str,
-    limits: &RuntimeLimitPolicy,
-) -> Result<FastaValidation, Cdr3poError> {
-    enforce_limit(
-        "decompressed_reference_bytes",
-        raw.len(),
-        limits.decompressed_reference_bytes,
-        Cdr3poOperation::ReferenceLoad,
-    )?;
-    if raw.is_empty() {
-        return Err(format_error(1, "fasta", "reference FASTA is empty"));
-    }
-    if std::str::from_utf8(raw).is_err() {
-        return Err(format_error(
-            1,
-            "utf8",
-            "reference FASTA is not valid UTF-8",
-        ));
-    }
-    if raw.starts_with(&[0xef, 0xbb, 0xbf]) {
-        return Err(format_error(
-            1,
-            "bom",
-            "reference FASTA must not contain a byte-order mark",
-        ));
-    }
-    if raw.contains(&b'\r') {
-        return Err(format_error(
-            1,
-            "line_endings",
-            "reference FASTA must use LF line endings",
-        ));
-    }
-    if !raw.ends_with(b"\n") {
-        return Err(format_error(
-            1,
-            "line_endings",
-            "reference FASTA must end with LF",
-        ));
-    }
-    if raw.iter().any(|byte| *byte < 0x20 && *byte != b'\n') || raw.contains(&0x7f) {
-        return Err(format_error(
-            1,
-            "control_byte",
-            "reference FASTA contains a control byte",
-        ));
-    }
-
-    let duplicate_policy = duplicate_policy(policy_id);
-    let alphabet = alphabet_policy(policy_id);
-    let mut identifiers = HashSet::new();
-    let mut current_identifier: Option<Vec<u8>> = None;
-    let mut current_sequence = Vec::new();
-    let mut records = 0usize;
-    let mut total_bases = 0usize;
-    let mut ignored_records = 0usize;
-
-    for (line_index, line) in raw[..raw.len() - 1]
-        .split(|byte| *byte == b'\n')
-        .enumerate()
-    {
-        let line_number = line_index + 1;
-        if line.is_empty() {
-            return Err(format_error(
-                line_number,
-                "blank_line",
-                "reference FASTA contains a blank line",
-            ));
+    for record in records {
+        let normalized_sequence = crate::normalize_germline_sequence(&record.sequence);
+        let annotation = crate::infer_reference_annotation(
+            record.kind.clone(),
+            &record.sequence,
+            &normalized_sequence,
+        );
+        if annotation != GermlineReferenceAnnotation::default() {
+            reference_annotations.insert(record.identifier.clone(), annotation);
         }
-        if line[0] == b'>' {
-            finalize_fasta_record(
-                line_number,
-                &mut current_identifier,
-                &mut current_sequence,
-                &mut identifiers,
-                duplicate_policy,
-                &mut records,
-                &mut total_bases,
-                &mut ignored_records,
-                limits,
-                policy_id,
-            )?;
-            let header = &line[1..];
-            if header.is_empty() || header[0] == b'#' || header[0] == b';' {
-                return Err(format_error(
-                    line_number,
-                    "header",
-                    "reference FASTA header is invalid",
-                ));
-            }
-            enforce_limit(
-                "header_bytes",
-                header.len(),
-                limits.header_bytes,
-                Cdr3poOperation::ReferenceLoad,
-            )?;
-            let identifier = header
-                .split(|byte| byte.is_ascii_whitespace())
-                .next()
-                .unwrap_or_default();
-            if identifier.is_empty() || !identifier.iter().all(u8::is_ascii_graphic) {
-                return Err(format_error(
-                    line_number,
-                    "identifier",
-                    "reference FASTA identifier is invalid",
-                ));
-            }
-            current_identifier = Some(identifier.to_vec());
-        } else {
-            if current_identifier.is_none() {
-                return Err(format_error(
-                    line_number,
-                    "sequence",
-                    "reference FASTA sequence precedes its first header",
-                ));
-            }
-            if line[0] == b'#' || line[0] == b';' {
-                return Err(format_error(
-                    line_number,
-                    "comment",
-                    "reference FASTA comments are not supported",
-                ));
-            }
-            if let Some(invalid) = line.iter().find(|byte| !alphabet.contains(byte)) {
-                return Err(Cdr3poError::new(
-                    Cdr3poErrorCode::ReferenceFormatInvalid,
-                    Cdr3poOperation::ReferenceLoad,
-                    "reference FASTA contains a nucleotide outside its declared alphabet",
-                    Cdr3poErrorDetails::Format {
-                        line: line_number,
-                        field: format!("alphabet:{:02x}", invalid),
-                    },
-                ));
-            }
-            let next = current_sequence
-                .len()
-                .checked_add(line.len())
-                .ok_or_else(|| {
-                    limit_error(
-                        "reference_record_bases",
-                        u64::MAX,
-                        limits.reference_record_bases as u64,
-                        Cdr3poOperation::ReferenceLoad,
-                    )
-                })?;
-            enforce_limit(
-                "reference_record_bases",
-                next,
-                limits.reference_record_bases,
-                Cdr3poOperation::ReferenceLoad,
-            )?;
-            current_sequence.extend_from_slice(line);
-        }
+        segments.push(GermlineSegment {
+            id: record.identifier,
+            kind: record.kind,
+            sequence: normalized_sequence,
+        });
     }
-    finalize_fasta_record(
-        raw[..raw.len() - 1]
-            .iter()
-            .filter(|byte| **byte == b'\n')
-            .count()
-            + 2,
-        &mut current_identifier,
-        &mut current_sequence,
-        &mut identifiers,
-        duplicate_policy,
-        &mut records,
-        &mut total_bases,
-        &mut ignored_records,
-        limits,
-        policy_id,
-    )?;
-    if records == 0 {
-        return Err(format_error(
-            1,
-            "records",
-            "reference FASTA did not contain records",
-        ));
-    }
-    Ok(FastaValidation {
-        records,
-        total_bases,
-        ignored_records,
-    })
-}
 
-#[derive(Clone, Copy)]
-enum DuplicatePolicy {
-    Unique,
-    AllowAll,
-}
-
-fn duplicate_policy(policy_id: &str) -> DuplicatePolicy {
-    match policy_id {
-        "trust4-human-imgt-c-fasta/1" => DuplicatePolicy::AllowAll,
-        _ => DuplicatePolicy::Unique,
-    }
-}
-
-fn alphabet_policy(policy_id: &str) -> &'static [u8] {
-    match policy_id {
-        "trust4-mouse-imgt-c-fasta/1" => b"ACGTN.y",
-        "trust4-human-imgt-c-fasta/1" => b"ACGTN.",
-        _ => b"ACGTN.",
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn finalize_fasta_record(
-    line: usize,
-    current_identifier: &mut Option<Vec<u8>>,
-    current_sequence: &mut Vec<u8>,
-    identifiers: &mut HashSet<Vec<u8>>,
-    duplicate_policy: DuplicatePolicy,
-    records: &mut usize,
-    total_bases: &mut usize,
-    ignored_records: &mut usize,
-    limits: &RuntimeLimitPolicy,
-    policy_id: &str,
-) -> Result<(), Cdr3poError> {
-    let Some(identifier) = current_identifier.take() else {
-        return Ok(());
-    };
-    if current_sequence.is_empty() {
-        return Err(format_error(
-            line.saturating_sub(1).max(1),
-            "sequence",
-            "reference FASTA record has no sequence",
-        ));
-    }
-    let duplicate_identifier = !identifiers.insert(identifier.clone());
-    match duplicate_policy {
-        DuplicatePolicy::Unique if duplicate_identifier => {
-            return Err(format_error(
-                line.saturating_sub(1).max(1),
-                "duplicate_identifier",
-                "reference FASTA identifier is duplicated",
-            ));
-        }
-        _ => {}
-    }
-    let identifier_str = std::str::from_utf8(&identifier).map_err(|_| {
-        format_error(
-            line,
-            "identifier",
-            "reference FASTA identifier is not UTF-8",
-        )
-    })?;
-    let source_aligned_ignored_pseudogene =
-        policy_id == "trust4-mouse-imgt-c-fasta/1" && identifier_str == "IGLL1*01";
-    if get_gene_type(identifier_str).is_none() && !source_aligned_ignored_pseudogene {
-        return Err(format_error(
-            line,
-            "classification",
-            "reference FASTA identifier cannot be classified as V, D, J, or C",
-        ));
-    }
-    if !source_aligned_ignored_pseudogene && !matches!(get_chain_type(identifier_str), 0..=6) {
-        return Err(format_error(
-            line,
-            "classification",
-            "reference FASTA identifier has an unsupported receptor chain",
-        ));
-    }
-    if source_aligned_ignored_pseudogene {
-        *ignored_records = ignored_records.checked_add(1).ok_or_else(|| {
-            limit_error(
-                "reference_records",
-                u64::MAX,
-                limits.reference_records as u64,
-                Cdr3poOperation::ReferenceLoad,
-            )
-        })?;
-    }
-    *records = records.checked_add(1).ok_or_else(|| {
-        limit_error(
-            "reference_records",
-            u64::MAX,
-            limits.reference_records as u64,
-            Cdr3poOperation::ReferenceLoad,
-        )
-    })?;
-    enforce_limit(
-        "reference_records",
-        *records,
-        limits.reference_records,
-        Cdr3poOperation::ReferenceLoad,
-    )?;
-    *total_bases = total_bases
-        .checked_add(current_sequence.len())
-        .ok_or_else(|| {
-            limit_error(
-                "total_reference_bases",
-                u64::MAX,
-                limits.total_reference_bases as u64,
-                Cdr3poOperation::ReferenceLoad,
-            )
-        })?;
-    enforce_limit(
-        "total_reference_bases",
-        *total_bases,
-        limits.total_reference_bases,
-        Cdr3poOperation::ReferenceLoad,
-    )?;
-    current_sequence.clear();
-    Ok(())
+    (segments, reference_annotations)
 }
 
 fn enforce_retained_context_budget(
@@ -2127,27 +1755,6 @@ fn is_ecmascript_whitespace(character: char) -> bool {
     )
 }
 
-fn decode_reference_fasta(bytes: &[u8]) -> Result<&str, Cdr3poError> {
-    std::str::from_utf8(bytes).map_err(|_| {
-        Cdr3poError::new(
-            Cdr3poErrorCode::ReferenceFormatInvalid,
-            Cdr3poOperation::ReferenceLoad,
-            "reference FASTA is not valid UTF-8",
-            Cdr3poErrorDetails::Format {
-                line: 1,
-                field: "utf8".to_string(),
-            },
-        )
-    })
-}
-
-fn parse_legacy_split_fasta(
-    bytes: &[u8],
-    kind: crate::GeneSegmentKind,
-) -> Result<Vec<GermlineSegment>, Cdr3poError> {
-    crate::parse_fasta_segments(decode_reference_fasta(bytes)?, kind).map_err(reference_error)
-}
-
 fn limit_policy(id: RuntimeLimitPolicyId) -> &'static RuntimeLimitPolicy {
     match id {
         RuntimeLimitPolicyId::RuntimeLimitsV1 => &RUNTIME_LIMITS_V1,
@@ -2216,6 +1823,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+fn sha256_hex_segments(segments: &[&[u8]]) -> String {
+    let mut digest = Sha256::new();
+    for segment in segments {
+        digest.update(segment);
+    }
+    format!("{:x}", digest.finalize())
+}
+
 fn format_error(line: usize, field: &str, message: &str) -> Cdr3poError {
     Cdr3poError::new(
         Cdr3poErrorCode::ReferenceFormatInvalid,
@@ -2225,15 +1840,6 @@ fn format_error(line: usize, field: &str, message: &str) -> Cdr3poError {
             line,
             field: field.to_string(),
         },
-    )
-}
-
-fn reference_error(message: String) -> Cdr3poError {
-    Cdr3poError::new(
-        Cdr3poErrorCode::ReferenceFormatInvalid,
-        Cdr3poOperation::ReferenceLoad,
-        message,
-        Cdr3poErrorDetails::Empty {},
     )
 }
 

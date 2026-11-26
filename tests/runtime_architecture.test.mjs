@@ -75,3 +75,22 @@ test('runtime keeps later profile, limit, and typed-failure seams explicit', asy
   assert.match(runtime, /#\[cfg\(feature = "repository-test-profile"\)\][^]*RepositoryTestBcr/);
   assert.match(manifest, /\[features\][^]*default = \[\][^]*repository-test-profile = \[\]/);
 });
+
+test('strict FASTA parsing has one runtime-owned authority', async () => {
+  const [runtime, parser, library, comparator] = await Promise.all([
+    source('src/runtime.rs'),
+    source('src/runtime/reference_fasta.rs'),
+    source('src/lib.rs'),
+    source('src/compare_trust4.rs'),
+  ]);
+
+  assert.match(runtime, /mod reference_fasta;/);
+  assert.match(parser, /pub\(super\) fn parse_combined/);
+  assert.match(parser, /pub\(super\) fn parse_split/);
+  assert.doesNotMatch(
+    `${runtime}\n${library}`,
+    /parse_fasta_segments|parse_combined_fasta_segments_with_annotations|load_legacy_(?:split_fastas|custom_reference)/,
+  );
+  assert.match(comparator, /AnnotationRuntime::load\(RuntimeConfig/);
+  assert.doesNotMatch(comparator, /load_legacy_custom_reference|read_to_string/);
+});

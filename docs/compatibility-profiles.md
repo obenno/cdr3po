@@ -101,14 +101,27 @@ contains no clock, path, host, request, or publication-rights state.
 
 Caller-provided custom references use the same strict FASTA and bounded loading
 path under `runtime-limits/1`, receive an exact raw SHA-256 identity, and are
-always unqualified. The legacy split-FASTA CLI compatibility path remains a
-migration adapter and cannot bind a profile. The native CLI reads all untrusted
-files through a limit-plus-one sentinel before parsing or runtime construction:
+always unqualified. Combined custom FASTA must classify every identifier as
+V/D/J/C. The three-file CLI form is a strict migration adapter: file position
+supplies the V, D, or J kind, but every file still uses the same byte, syntax,
+identifier, duplicate, alphabet, record, and aggregate limit checks. Its custom
+raw identity is SHA-256 over the exact `V || D || J` byte concatenation in CLI
+argument order; no separator or normalized representation is inserted. It
+cannot bind a Compatibility Profile. The native CLI reads all untrusted files
+through a limit-plus-one sentinel before parsing or runtime construction:
 combined custom FASTA is capped at the decompressed-reference ceiling, split
 V/D/J FASTAs share that same aggregate ceiling across incremental reads, and
 verified gzip and manifest inputs use their own ceilings. File-size metadata is
 not trusted for enforcement, so FIFOs and sparse or misleading-size files remain
 bounded.
+
+The pre-runtime permissive split parser and comparator bypass have been
+removed. The private TRUST4 comparator now sends bounded reference bytes through
+`AnnotationRuntime::load`, so it observes the same strict custom-reference
+contract as Rust, CLI, Direct, and Worker initialization. Existing custom files
+that depended on trimmed blank lines, lowercase bases, comments, pre-header
+sequence, missing final LF, silent identifier classification, or symbol-to-`N`
+coercion must be rewritten before loading.
 
 The repository synthetic verified-pack descriptor is available only behind the
 nondefault `repository-test-profile` Cargo feature used by integration tests. It
@@ -184,8 +197,11 @@ measured peak-memory promise.
 
 All strict policies require UTF-8/ASCII-compatible bytes, LF-only line endings,
 a final LF, no BOM/control/blank/comment lines, one nonempty identifier per
-header, nonempty records, complete TRUST4 V/D/J/C name classification, and no
-loader normalization, reordering, filtering, rewriting, or deduplication.
+header, nonempty records, and no loader normalization, reordering, filtering,
+rewriting, or deduplication. Combined policies additionally require complete
+TRUST4 V/D/J/C name classification and a supported receptor chain. Split input
+uses the explicit V/D/J kind supplied by file position instead of reclassifying
+the identifier.
 
 Controlled inspection of the immutable inputs establishes these pack-specific
 facts:
@@ -199,6 +215,13 @@ facts:
   unsupported pseudogene record; any other silently ignored record fails
   context construction.
 - Strict custom references: alphabet `A C G T N .`; identifiers must be unique.
+
+Strict FASTA failures use the stable `cdr3po.error/1` envelope with operation
+`reference.load`. Malformed content uses `REFERENCE_FORMAT_INVALID` with exact
+`details.line` and `details.field`; ceilings use `RESOURCE_LIMIT_EXCEEDED` with
+policy `runtime-limits/1`, resource, actual, and limit. Rust, combined and split
+CLI, Direct, and Worker tests consume one shared repository-safe malformed FASTA
+matrix so these envelopes cannot drift by adapter.
 
 These are byte-acceptance contracts, not claims that every accepted symbol is a
 qualified query symbol. The query IUPAC decision remains ticket #19.

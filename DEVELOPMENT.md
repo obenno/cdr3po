@@ -1,5 +1,116 @@
 # Development Notes
 
+## November 26, 2026: Ticket #15 Strict Reference Pack FASTA Completion
+
+### Scope
+
+- Replaced the remaining permissive combined, split, and comparator FASTA paths
+  with one strict, bounded Rust parser owned by `AnnotationRuntime`.
+- Added one repository-safe malformed FASTA contract matrix and drove it through
+  the Rust runtime, combined CLI, split CLI where classification is applicable,
+  Direct initialization, and real Worker initialization.
+- Preserved the existing pack-specific Human and Mouse byte policies and
+  source-aligned annotation behavior while removing obsolete parser helpers.
+
+### Key Decisions
+
+- `src/runtime/reference_fasta.rs` is the only FASTA syntax, transport,
+  identifier, classification, duplicate, alphabet, record, and aggregate-limit
+  authority. Callers provide bytes; split input additionally provides the
+  explicit V/D/J kind implied by file position.
+- Combined custom references require every identifier to classify as V, D, J,
+  or C on a supported receptor chain. Split compatibility input deliberately
+  accepts legacy untyped identifiers because the three CLI positions are the
+  segment-kind contract; it does not bypass any other strict rule.
+- Human duplicate identifiers remain accepted because they occur in the exact
+  approved bytes. Mouse identifiers and strict custom/split identifiers remain
+  unique. Mouse `IGLL1*01` remains the sole source-aligned omitted record, and
+  verified Mouse loading requires exactly one such disposition; every other
+  profile and custom mode requires zero omitted records.
+- Parsed records retain the exact accepted raw sequence long enough to infer
+  gapped V/J annotations before source-aligned normalization. Reference
+  provenance continues to hash exact bytes before normalization. Split
+  provenance hashes the exact `V || D || J` byte concatenation in argument
+  order without allocating or inserting separators.
+- The private `compare-trust4` adapter now uses bounded reads and
+  `AnnotationRuntime::load`; `load_legacy_custom_reference`,
+  `load_legacy_split_fastas`, `parse_fasta_segments`, and the permissive
+  combined parser were removed.
+
+### Important Behavior Rules
+
+- Strict input requires valid UTF-8, no BOM or controls, LF-only line endings,
+  a final LF, no blank/comment lines, nonempty identifiers and records, and the
+  declared case-sensitive alphabet. Unsupported symbols are rejected before
+  normalization rather than converted to `N`.
+- Stable failures use the complete `cdr3po.error/1` envelope. Syntax/policy
+  failures are `REFERENCE_FORMAT_INVALID` with exact line/field details; limit
+  failures are `RESOURCE_LIMIT_EXCEEDED` with policy, resource, actual, and
+  limit. The shared matrix pins these values across adapters.
+- The native CLI keeps limit-plus-one file reads. Split files share the one
+  decompressed-reference-byte budget, and the strict parser independently
+  checks the aggregate for non-CLI callers.
+
+### Candidate and Qualification Consequences
+
+- These source and generated-package behavior changes invalidate sealed
+  candidate SHA-256
+  `50c3183c9c23fb08133a9736ddfe55a462253fcede42378a3c3cee2b8339f941`
+  and qualification receipt SHA-256
+  `9d3a9e4e04025069862179fbc289762353a9bf4891148091343037cb08b50f19`
+  for any future release claim.
+- This ticket does not rebuild, reseal, publish, upload, or qualify replacement
+  bytes. Controlled qualification remains blocked pending tickets #16 and #19
+  plus the required replacement #13 run. Repository-safe oracle replay tests
+  may validate workflow contracts but do not create new controlled evidence.
+
+### Validation Performed
+
+- Targeted red/green coverage exercised the shared malformed matrix through the
+  Rust runtime, combined and split CLI, Direct, and Worker seams; split raw-byte
+  identity and strict comparator loading received focused regressions.
+- Exact controlled Human and Mouse sidecars already present under approved
+  local storage were loaded through the changed native profile path solely to
+  verify existing pack policies; no bytes were copied into Git or rebuilt.
+- `pixi run validate` passed on November 26, 2026: formatting; locked all-target,
+  all-feature Rust checks and tests; architecture contracts; repository-safe
+  corpus/oracle workflows; reference/package tests; native and WASM release
+  builds, parity, and lifecycle checks; package build/type/public-seam tests;
+  source-worktree inventory; and browser Worker smoke. The retained native/WASM
+  parity digest remained
+  `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`.
+  The final validation log is
+  `/data/tmp/opencode/cdr3po-ticket15-final-validate.log` with SHA-256
+  `a05eb17d55e5021804eca5341f89f85b9e211623ab295d552506084fdcb3333f`.
+- Final standards/spec review found no blocking issue after replacing the
+  comparator test's shared temporary-file path with a repository fixture.
+  Remote heads were fetched and listed; the integration branch has no remote
+  publication and its current local tip remains
+  `acdd7716dd793a915957dbb43405de1e978a0147`, which is the ticket base and an
+  ancestor of the completed work.
+- No controlled oracle replay, replacement candidate build, sealing,
+  qualification, upload, publication, ticket closure, or ticket merge was
+  performed. Those steps remain blocked as described above.
+
+### Files to Check for Future Changes
+
+- `src/runtime/reference_fasta.rs`
+- `src/runtime.rs`
+- `src/lib.rs`
+- `src/cli.rs`
+- `src/compare_trust4.rs`
+- `TRUST4_PORT.md`
+- `README.md`
+- `tests/fixtures/strict_fasta_malformed.json`
+- `tests/support/strict_fasta_cases.rs`
+- `tests/support/strict_fasta_cases.mjs`
+- `tests/annotation_contract.rs`
+- `tests/annotator_cli.rs`
+- `tests/direct_package.test.mjs`
+- `tests/runtime_architecture.test.mjs`
+- `tests/worker_package.test.mjs`
+- `docs/compatibility-profiles.md`
+
 ## November 22, 2026: Repository Initialization
 
 ### Scope

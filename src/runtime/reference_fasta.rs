@@ -1,0 +1,394 @@
+use std::collections::HashSet;
+
+use crate::trust4::seq_set::get_chain_type;
+use crate::GeneSegmentKind;
+
+use super::{
+    enforce_limit, format_error, limit_error, Cdr3poError, Cdr3poErrorCode, Cdr3poErrorDetails,
+    Cdr3poOperation, RuntimeLimitPolicy, STRICT_CUSTOM_FASTA_POLICY_ID,
+};
+
+pub(super) struct ParsedReferenceFasta {
+    pub(super) records: Vec<ParsedReferenceRecord>,
+    pub(super) source_records: usize,
+    pub(super) total_bases: usize,
+    pub(super) ignored_records: usize,
+}
+
+pub(super) struct ParsedReferenceRecord {
+    pub(super) identifier: String,
+    pub(super) sequence: String,
+    pub(super) kind: GeneSegmentKind,
+}
+
+pub(super) fn parse_combined(
+    raw: &[u8],
+    policy_id: &str,
+    limits: &RuntimeLimitPolicy,
+) -> Result<ParsedReferenceFasta, Cdr3poError> {
+    let mut parser = StrictFastaParser::new(policy_id, limits);
+    parser.parse_file(raw, RecordKind::Combined { policy_id })?;
+    parser.finish()
+}
+
+pub(super) fn parse_split(
+    v_fasta: &[u8],
+    d_fasta: &[u8],
+    j_fasta: &[u8],
+    limits: &RuntimeLimitPolicy,
+) -> Result<ParsedReferenceFasta, Cdr3poError> {
+    let total_input_bytes = v_fasta
+        .len()
+        .checked_add(d_fasta.len())
+        .and_then(|value| value.checked_add(j_fasta.len()))
+        .ok_or_else(|| {
+            limit_error(
+                "decompressed_reference_bytes",
+                u64::MAX,
+                limits.decompressed_reference_bytes as u64,
+                Cdr3poOperation::ReferenceLoad,
+            )
+        })?;
+    enforce_limit(
+        "decompressed_reference_bytes",
+        total_input_bytes,
+        limits.decompressed_reference_bytes,
+        Cdr3poOperation::ReferenceLoad,
+    )?;
+
+    let mut parser = StrictFastaParser::new(STRICT_CUSTOM_FASTA_POLICY_ID, limits);
+    parser.parse_file(v_fasta, RecordKind::Explicit(GeneSegmentKind::V))?;
+    parser.parse_file(d_fasta, RecordKind::Explicit(GeneSegmentKind::D))?;
+    parser.parse_file(j_fasta, RecordKind::Explicit(GeneSegmentKind::J))?;
+    parser.finish()
+}
+
+struct StrictFastaParser<'a> {
+    limits: &'a RuntimeLimitPolicy,
+    duplicate_policy: DuplicatePolicy,
+    alphabet: &'static [u8],
+    identifiers: HashSet<Vec<u8>>,
+    records: Vec<ParsedReferenceRecord>,
+    source_records: usize,
+    total_bases: usize,
+    ignored_records: usize,
+}
+
+impl<'a> StrictFastaParser<'a> {
+    fn new(policy_id: &str, limits: &'a RuntimeLimitPolicy) -> Self {
+        Self {
+            limits,
+            duplicate_policy: duplicate_policy(policy_id),
+            alphabet: alphabet_policy(policy_id),
+            identifiers: HashSet::new(),
+            records: Vec::new(),
+            source_records: 0,
+            total_bases: 0,
+            ignored_records: 0,
+        }
+    }
+
+    fn parse_file(&mut self, raw: &[u8], record_kind: RecordKind<'_>) -> Result<(), Cdr3poError> {
+        validate_transport(raw)?;
+        let mut current_identifier: Option<Vec<u8>> = None;
+        let mut current_header_line = 0usize;
+        let mut current_sequence = Vec::new();
+
+        for (line_index, line) in raw[..raw.len() - 1]
+            .split(|byte| *byte == b'\n')
+            .enumerate()
+        {
+            let line_number = line_index + 1;
+            if line.is_empty() {
+                return Err(format_error(
+                    line_number,
+                    "blank_line",
+                    "reference FASTA contains a blank line",
+                ));
+            }
+            if line[0] == b'>' {
+                self.finish_record(
+                    &mut current_identifier,
+                    current_header_line,
+                    &mut current_sequence,
+                    &record_kind,
+                )?;
+                let header = &line[1..];
+                if header.is_empty() || header[0] == b'#' || header[0] == b';' {
+                    return Err(format_error(
+                        line_number,
+                        "header",
+                        "reference FASTA header is invalid",
+                    ));
+                }
+                enforce_limit(
+                    "header_bytes",
+                    header.len(),
+                    self.limits.header_bytes,
+                    Cdr3poOperation::ReferenceLoad,
+                )?;
+                let identifier = header
+                    .split(|byte| byte.is_ascii_whitespace())
+                    .next()
+                    .unwrap_or_default();
+                if identifier.is_empty() || !identifier.iter().all(u8::is_ascii_graphic) {
+                    return Err(format_error(
+                        line_number,
+                        "identifier",
+                        "reference FASTA identifier is invalid",
+                    ));
+                }
+                current_identifier = Some(identifier.to_vec());
+                current_header_line = line_number;
+                continue;
+            }
+            if current_identifier.is_none() {
+                return Err(format_error(
+                    line_number,
+                    "sequence",
+                    "reference FASTA sequence precedes its first header",
+                ));
+            }
+            if line[0] == b'#' || line[0] == b';' {
+                return Err(format_error(
+                    line_number,
+                    "comment",
+                    "reference FASTA comments are not supported",
+                ));
+            }
+            if let Some(invalid) = line.iter().find(|byte| !self.alphabet.contains(byte)) {
+                return Err(Cdr3poError::new(
+                    Cdr3poErrorCode::ReferenceFormatInvalid,
+                    Cdr3poOperation::ReferenceLoad,
+                    "reference FASTA contains a nucleotide outside its declared alphabet",
+                    Cdr3poErrorDetails::Format {
+                        line: line_number,
+                        field: format!("alphabet:{:02x}", invalid),
+                    },
+                ));
+            }
+            let next = current_sequence
+                .len()
+                .checked_add(line.len())
+                .ok_or_else(|| {
+                    limit_error(
+                        "reference_record_bases",
+                        u64::MAX,
+                        self.limits.reference_record_bases as u64,
+                        Cdr3poOperation::ReferenceLoad,
+                    )
+                })?;
+            enforce_limit(
+                "reference_record_bases",
+                next,
+                self.limits.reference_record_bases,
+                Cdr3poOperation::ReferenceLoad,
+            )?;
+            current_sequence.extend_from_slice(line);
+        }
+        self.finish_record(
+            &mut current_identifier,
+            current_header_line,
+            &mut current_sequence,
+            &record_kind,
+        )
+    }
+
+    fn finish_record(
+        &mut self,
+        current_identifier: &mut Option<Vec<u8>>,
+        header_line: usize,
+        current_sequence: &mut Vec<u8>,
+        record_kind: &RecordKind<'_>,
+    ) -> Result<(), Cdr3poError> {
+        let Some(identifier) = current_identifier.take() else {
+            return Ok(());
+        };
+        if current_sequence.is_empty() {
+            return Err(format_error(
+                header_line.max(1),
+                "sequence",
+                "reference FASTA record has no sequence",
+            ));
+        }
+        if matches!(self.duplicate_policy, DuplicatePolicy::Unique)
+            && !self.identifiers.insert(identifier.clone())
+        {
+            return Err(format_error(
+                header_line.max(1),
+                "duplicate_identifier",
+                "reference FASTA identifier is duplicated",
+            ));
+        }
+
+        let identifier = String::from_utf8(identifier).map_err(|_| {
+            format_error(
+                header_line.max(1),
+                "identifier",
+                "reference FASTA identifier is not UTF-8",
+            )
+        })?;
+        let sequence = String::from_utf8(std::mem::take(current_sequence))
+            .expect("the strict alphabet is ASCII");
+        let kind = match record_kind {
+            RecordKind::Explicit(kind) => Some(kind.clone()),
+            RecordKind::Combined { policy_id } => {
+                self.classify(&identifier, policy_id, header_line)?
+            }
+        };
+
+        self.source_records = self.source_records.checked_add(1).ok_or_else(|| {
+            limit_error(
+                "reference_records",
+                u64::MAX,
+                self.limits.reference_records as u64,
+                Cdr3poOperation::ReferenceLoad,
+            )
+        })?;
+        enforce_limit(
+            "reference_records",
+            self.source_records,
+            self.limits.reference_records,
+            Cdr3poOperation::ReferenceLoad,
+        )?;
+        self.total_bases = self
+            .total_bases
+            .checked_add(sequence.len())
+            .ok_or_else(|| {
+                limit_error(
+                    "total_reference_bases",
+                    u64::MAX,
+                    self.limits.total_reference_bases as u64,
+                    Cdr3poOperation::ReferenceLoad,
+                )
+            })?;
+        enforce_limit(
+            "total_reference_bases",
+            self.total_bases,
+            self.limits.total_reference_bases,
+            Cdr3poOperation::ReferenceLoad,
+        )?;
+
+        if let Some(kind) = kind {
+            self.records.push(ParsedReferenceRecord {
+                identifier,
+                sequence,
+                kind,
+            });
+        } else {
+            self.ignored_records += 1;
+        }
+        Ok(())
+    }
+
+    fn classify(
+        &self,
+        identifier: &str,
+        policy_id: &str,
+        header_line: usize,
+    ) -> Result<Option<GeneSegmentKind>, Cdr3poError> {
+        if policy_id == "trust4-mouse-imgt-c-fasta/1" && identifier == "IGLL1*01" {
+            return Ok(None);
+        }
+        let kind = crate::infer_gene_segment_kind(identifier).ok_or_else(|| {
+            format_error(
+                header_line.max(1),
+                "classification",
+                "reference FASTA identifier cannot be classified as V, D, J, or C",
+            )
+        })?;
+        if !matches!(get_chain_type(identifier), 0..=6) {
+            return Err(format_error(
+                header_line.max(1),
+                "classification",
+                "reference FASTA identifier has an unsupported receptor chain",
+            ));
+        }
+        Ok(Some(kind))
+    }
+
+    fn finish(self) -> Result<ParsedReferenceFasta, Cdr3poError> {
+        if self.source_records == 0 {
+            return Err(format_error(
+                1,
+                "records",
+                "reference FASTA did not contain records",
+            ));
+        }
+        Ok(ParsedReferenceFasta {
+            records: self.records,
+            source_records: self.source_records,
+            total_bases: self.total_bases,
+            ignored_records: self.ignored_records,
+        })
+    }
+}
+
+#[derive(Clone)]
+enum RecordKind<'a> {
+    Combined { policy_id: &'a str },
+    Explicit(GeneSegmentKind),
+}
+
+#[derive(Clone, Copy)]
+enum DuplicatePolicy {
+    Unique,
+    AllowAll,
+}
+
+fn duplicate_policy(policy_id: &str) -> DuplicatePolicy {
+    match policy_id {
+        "trust4-human-imgt-c-fasta/1" => DuplicatePolicy::AllowAll,
+        _ => DuplicatePolicy::Unique,
+    }
+}
+
+fn alphabet_policy(policy_id: &str) -> &'static [u8] {
+    match policy_id {
+        "trust4-mouse-imgt-c-fasta/1" => b"ACGTN.y",
+        "trust4-human-imgt-c-fasta/1" => b"ACGTN.",
+        _ => b"ACGTN.",
+    }
+}
+
+fn validate_transport(raw: &[u8]) -> Result<(), Cdr3poError> {
+    if raw.is_empty() {
+        return Err(format_error(1, "fasta", "reference FASTA is empty"));
+    }
+    if std::str::from_utf8(raw).is_err() {
+        return Err(format_error(
+            1,
+            "utf8",
+            "reference FASTA is not valid UTF-8",
+        ));
+    }
+    if raw.starts_with(&[0xef, 0xbb, 0xbf]) {
+        return Err(format_error(
+            1,
+            "bom",
+            "reference FASTA must not contain a byte-order mark",
+        ));
+    }
+    if raw.contains(&b'\r') {
+        return Err(format_error(
+            1,
+            "line_endings",
+            "reference FASTA must use LF line endings",
+        ));
+    }
+    if !raw.ends_with(b"\n") {
+        return Err(format_error(
+            1,
+            "line_endings",
+            "reference FASTA must end with LF",
+        ));
+    }
+    if raw.iter().any(|byte| *byte < 0x20 && *byte != b'\n') || raw.contains(&0x7f) {
+        return Err(format_error(
+            1,
+            "control_byte",
+            "reference FASTA contains a control byte",
+        ));
+    }
+    Ok(())
+}
