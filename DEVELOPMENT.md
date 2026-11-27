@@ -68,6 +68,12 @@
 - Final Standards review removed the architecture test's assertions on private
   Rust helper names; adapter ownership remains enforced through public behavior
   and by proving the JavaScript sources do not implement prepared-query policy.
+- The same review exposed an overbroad sentence in the candidate-handling guide.
+  The guide now matches the established source-reconciliation contract: packed
+  or qualification-relevant source/toolchain/input drift invalidates a candidate;
+  repository governance, browser harness, and native diagnostic-only changes may
+  retain immutable candidate bytes only when reconciliation proves no qualified
+  annotation or package path changed.
 - Allocation-failure injection verifies retained-runtime creation remains
   atomic and retryable; process tests verify prototype batch rejection and both
   comparator evidence transports at exact/+1 boundaries.

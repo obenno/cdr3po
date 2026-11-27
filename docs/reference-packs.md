@@ -162,8 +162,12 @@ Remove obsolete staging roots, smoke workspaces, unpacked copies, and invalidate
 tarballs with ordinary access-controlled local procedures. Never delete the
 source inputs or accepted evidence solely because a smoke workspace is cleaned.
 
-Any change to source, dependency, toolchain, WASM, declarations, reference,
-compression, manifest, notice, metadata, or package inventory invalidates the
-candidate and dependent evidence. Public or private npm upload—including
-`npm stage publish`—remains prohibited until every item in
+Any change to a packed source or generated package byte, a qualification-relevant
+native source or dependency, the pinned build/qualification toolchain, reference,
+corpus, oracle, manifest, notice, metadata, or package inventory invalidates the
+candidate and dependent evidence. Post-candidate browser tooling, repository
+governance, and native diagnostic-only changes may be reviewed and validated
+against the immutable tarball when source reconciliation proves that they do not
+change any packed or qualified annotation path. Public or private npm
+upload—including `npm stage publish`—remains prohibited until every item in
 `docs/reference-publication-gate.md` is accepted and bound to the exact tarball.
