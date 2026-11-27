@@ -124,11 +124,11 @@ pub(crate) fn run_from_env() -> Result<(), String> {
                 "reference manifest",
             )
             .map_err(BoundedReadError::render_manifest)?;
-            let manifest = ReferencePackManifest::from_bytes(&manifest_bytes)
-                .map_err(|error| error.to_json().unwrap_or_else(|_| error.to_string()))?;
+            let manifest =
+                ReferencePackManifest::from_bytes(&manifest_bytes).map_err(render_typed_error)?;
             let entry = manifest
                 .entry_for_profile(*profile)
-                .map_err(|error| error.to_json().unwrap_or_else(|_| error.to_string()))?;
+                .map_err(render_typed_error)?;
             (
                 AnnotationRuntime::load(RuntimeConfig {
                     reference: ReferenceInput::verified_pack(&compressed, entry),
@@ -247,12 +247,14 @@ fn read_split_fasta_bounded(
 }
 
 fn render_typed_error(error: Cdr3poError) -> String {
-    error.to_json().unwrap_or_else(|_| error.to_string())
+    error
+        .to_json_checked()
+        .unwrap_or_else(|_| error.to_string())
 }
 
 fn render_error(error: Cdr3poError, typed: bool) -> String {
     if typed {
-        error.to_json().unwrap_or_else(|_| error.to_string())
+        render_typed_error(error)
     } else {
         error.to_string()
     }

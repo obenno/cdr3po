@@ -962,6 +962,10 @@ impl Cdr3poError {
         serde_json::to_string_pretty(self).map(|json| format!("{json}\n"))
     }
 
+    pub(crate) fn to_json_checked(&self) -> Result<String, Cdr3poError> {
+        checked::try_serialize_pretty(self, 512, "error_json_bytes", self.operation)
+    }
+
     pub(crate) fn resource_limit(resource: &str, actual: u64, limit: u64) -> Self {
         limit_error(resource, actual, limit, Cdr3poOperation::ReferenceLoad)
     }
@@ -2042,6 +2046,24 @@ mod checked_retained_context_tests {
         assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
         assert_eq!(error.operation(), Cdr3poOperation::Annotation);
         assert!(record.to_json().is_ok());
+    }
+
+    #[test]
+    fn error_json_allocation_failure_is_typed_and_error_remains_reusable() {
+        let error = Cdr3poError::query_invalid("query", "fixture query error");
+        let serialization_error = {
+            let _failure = checked::inject_allocation_failure("error_json_bytes", 1);
+            error
+                .to_json_checked()
+                .expect_err("injected error JSON allocation must fail")
+        };
+
+        assert_eq!(
+            serialization_error.code(),
+            Cdr3poErrorCode::ResourceLimitExceeded
+        );
+        assert_eq!(serialization_error.operation(), Cdr3poOperation::Annotation);
+        assert!(error.to_json_checked().is_ok());
     }
 
     #[test]

@@ -511,7 +511,13 @@ fn load_runtime(reference_bytes: &[u8]) -> Result<AnnotationRuntime, Cdr3poError
 }
 
 fn render_typed_error(error: Cdr3poError) -> String {
-    serde_json::to_string(&error).unwrap_or_else(|_| error.to_string())
+    let mut json = error
+        .to_json_checked()
+        .unwrap_or_else(|_| error.to_string());
+    if json.ends_with('\n') {
+        json.pop();
+    }
+    json
 }
 
 fn run_singleton_comparison(

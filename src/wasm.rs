@@ -550,7 +550,7 @@ fn owned_json(result: Result<String, Cdr3poError>) -> *mut c_char {
         Ok(json) => into_raw_c_string(json),
         Err(error) => into_raw_c_string(
             error
-                .to_json()
+                .to_json_checked()
                 .unwrap_or_else(|_| "{\"schema\":\"cdr3po.error/1\",\"code\":\"RUNTIME_TERMINATED\",\"operation\":\"runtime.lifecycle\",\"message\":\"annotation runtime is not available\",\"details\":{}}\n".to_string()),
         ),
     }
