@@ -21,19 +21,20 @@ import {
 
 const execFileAsync = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const defaultCandidate =
-  '/data/tmp/opencode/cdr3po-ticket16-candidate-4de8ebd/obenno-cdr3po-0.1.0.tgz';
-const defaultReceipt = '/data/tmp/opencode/cdr3po-ticket16-candidate-receipt-4de8ebd.json';
 const defaultContract = resolve(root, 'qualification/browser/candidate.json');
-const defaultWorkspace = '/data/tmp/opencode/cdr3po-ticket16-browser-validation-4de8ebd-default';
 const defaultQueryRoot = '/data/tmp/opencode/cdr3po-candidate-natural-v1-762';
 
 export function browserValidationOptions(options = {}) {
+  if (options.candidatePath !== undefined || options.receiptPath !== undefined || options.workspace !== undefined) {
+    assert.ok(options.candidatePath, 'candidate path is required');
+    assert.ok(options.receiptPath, 'candidate receipt path is required');
+    assert.ok(options.workspace, 'browser validation workspace is required');
+  }
   return Object.freeze({
-    candidatePath: options.candidatePath ?? defaultCandidate,
-    receiptPath: options.receiptPath ?? defaultReceipt,
+    candidatePath: options.candidatePath,
+    receiptPath: options.receiptPath,
     contractPath: options.contractPath ?? defaultContract,
-    workspace: options.workspace ?? defaultWorkspace,
+    workspace: options.workspace,
     queryRoot: options.queryRoot ?? defaultQueryRoot,
   });
 }
@@ -41,6 +42,9 @@ export function browserValidationOptions(options = {}) {
 export async function runBrowserValidation(options = {}) {
   const { candidatePath, receiptPath, contractPath, workspace, queryRoot } =
     browserValidationOptions(options);
+  assert.ok(candidatePath, 'candidate path is required');
+  assert.ok(receiptPath, 'candidate receipt path is required');
+  assert.ok(workspace, 'browser validation workspace is required');
   const workspaceRoot = resolve(workspace);
   const evidenceRoot = resolve(workspaceRoot, 'browser-evidence');
   const contract = JSON.parse(await readFile(contractPath, 'utf8'));

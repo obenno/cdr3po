@@ -720,6 +720,20 @@ mod tests {
     }
 
     #[test]
+    fn global_alignment_does_not_treat_other_iupac_symbols_as_wildcards() {
+        for ambiguity in b"RYSWKMBDHV" {
+            let alignment = global_alignment(b"A", &[*ambiguity]).expect("alignment");
+
+            assert_eq!(
+                alignment.score, SCORE_MISMATCH,
+                "symbol {}",
+                *ambiguity as char
+            );
+            assert_eq!(alignment.edits, vec![Edit::Mismatch]);
+        }
+    }
+
+    #[test]
     fn local_alignment_uses_trust4_local_scores() {
         let alignment = local_alignment(b"TTGGGACGTT", b"CCGGGACGAA")
             .expect("alignment resource checks")
@@ -730,6 +744,29 @@ mod tests {
         assert_eq!(alignment.pattern_start, 2);
         assert!(alignment.score > 0);
         assert!(stats.match_count >= 6);
+    }
+
+    #[test]
+    fn local_alignment_requires_exact_ambiguity_bytes() {
+        for ambiguity in b"RYSWKMBDHV" {
+            let exact = local_alignment(&[*ambiguity], &[*ambiguity])
+                .expect("alignment resource checks")
+                .expect("exact ambiguity should align");
+            assert_eq!(
+                exact.score, SCORE_MATCH_LOCAL,
+                "symbol {}",
+                *ambiguity as char
+            );
+            assert_eq!(exact.edits, vec![Edit::Match]);
+
+            assert!(
+                local_alignment(b"A", &[*ambiguity])
+                    .expect("alignment resource checks")
+                    .is_none(),
+                "symbol {}",
+                *ambiguity as char
+            );
+        }
     }
 
     #[test]

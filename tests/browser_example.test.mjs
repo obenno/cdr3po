@@ -23,23 +23,33 @@ import {
 
 const controlledRoot = '/data/tmp/opencode';
 
-test('browser validation no-argument defaults bind the replacement ticket 16 candidate', () => {
+test('browser validation requires explicit replacement candidate inputs', () => {
   const options = browserValidationOptions();
 
-  assert.equal(
-    options.candidatePath,
-    '/data/tmp/opencode/cdr3po-ticket16-candidate-4de8ebd/obenno-cdr3po-0.1.0.tgz',
-  );
-  assert.equal(
-    options.receiptPath,
-    '/data/tmp/opencode/cdr3po-ticket16-candidate-receipt-4de8ebd.json',
-  );
-  assert.equal(
-    options.workspace,
-    '/data/tmp/opencode/cdr3po-ticket16-browser-validation-4de8ebd-default',
-  );
+  assert.equal(options.candidatePath, undefined);
+  assert.equal(options.receiptPath, undefined);
+  assert.equal(options.workspace, undefined);
   assert.equal(options.contractPath, resolve(import.meta.dirname, '../qualification/browser/candidate.json'));
   assert.equal(options.queryRoot, '/data/tmp/opencode/cdr3po-candidate-natural-v1-762');
+  assert.throws(
+    () => browserValidationOptions({ candidatePath: '/data/tmp/opencode/candidate.tgz' }),
+    /candidate receipt path is required/,
+  );
+});
+
+test('browser validation rejects tracked superseded ticket 16 bindings', async () => {
+  const contract = JSON.parse(
+    await readFile(resolve(import.meta.dirname, '../qualification/browser/candidate.json'), 'utf8'),
+  );
+
+  await assert.rejects(
+    verifyCandidateBinding({
+      candidatePath: resolve(controlledRoot, 'missing-ticket19-candidate.tgz'),
+      receiptPath: resolve(controlledRoot, 'missing-ticket19-receipt.json'),
+      contract,
+    }),
+    /browser candidate contract is superseded historical evidence/,
+  );
 });
 
 test('browser validation binds candidate bytes to an exact receipt', async () => {
@@ -257,7 +267,7 @@ test('browser setup copies only verified installed package assets and creates an
     const inventory = {
       schema: 'cdr3po.browser-installed-inventory/1',
       package: '@obenno/cdr3po',
-      version: '0.1.0',
+      version: '0.2.0',
       candidateSha256: 'test-candidate',
       paths: Object.keys(files).sort(),
       sha256: Object.fromEntries(

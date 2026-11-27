@@ -1,5 +1,6 @@
 {
   "schema": "cdr3po.browser-installed-inventory/1",
+  "status": "SUPERSEDED_HISTORICAL_CANDIDATE_DO_NOT_USE_FOR_TICKET_19",
   "package": "@obenno/cdr3po",
   "version": "0.1.0",
   "candidateSha256": "60669f7a37f864942af915b0dced1a18fe1f64c7dda7274923b1b94522994d0a",

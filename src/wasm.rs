@@ -10,7 +10,7 @@ use crate::{
     AnnotationRuntime, Cdr3poError, Cdr3poOperation, Organism, ProfileId, ProfileSelection,
     QueryScopeEvidence, ReceptorLocus, ReferenceEncoding, ReferenceInput,
     ReferencePackManifestEntry, RuntimeConfig, RuntimeLimitPolicyId, COMPARED_FIELDS,
-    LEGACY_QUERY_PREPARATION_POLICY_ID, RUNTIME_LIMIT_POLICY_ID, STRICT_CUSTOM_FASTA_POLICY_ID,
+    IUPAC_QUERY_PREPARATION_POLICY_ID, RUNTIME_LIMIT_POLICY_ID, STRICT_CUSTOM_FASTA_POLICY_ID,
 };
 
 thread_local! {
@@ -352,7 +352,7 @@ pub extern "C" fn cdr3po_package_metadata_json() -> *mut c_char {
         "runtimeLimits": runtime_limits_v1(),
         "comparedFields": COMPARED_FIELDS,
         "policies": {
-            "queryPreparation": LEGACY_QUERY_PREPARATION_POLICY_ID,
+            "queryPreparation": IUPAC_QUERY_PREPARATION_POLICY_ID,
             "runtimeLimits": RUNTIME_LIMIT_POLICY_ID,
             "strictCustomFasta": STRICT_CUSTOM_FASTA_POLICY_ID,
         },

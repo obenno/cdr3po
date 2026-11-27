@@ -70,6 +70,8 @@ test('runtime keeps later profile, limit, and typed-failure seams explicit', asy
     assert.match(runtime, new RegExp(contract));
   }
   assert.match(runtime, /legacy-query-preparation\/1/);
+  assert.match(runtime, /iupac-query-preparation\/1/);
+  assert.match(runtime, /pub enum QueryPreparationPolicyId/);
   assert.doesNotMatch(runtime, /pub (?:struct|enum) LegacyCustomReference/);
   assert.doesNotMatch(runtime, /pub enum RuntimeLimitPolicyId[^]*LegacyUnbounded/);
   assert.match(runtime, /#\[cfg\(feature = "repository-test-profile"\)\][^]*RepositoryTestBcr/);

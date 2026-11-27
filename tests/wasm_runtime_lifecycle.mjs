@@ -9,6 +9,10 @@ import {
   runtimeLimitCase,
   runtimeLimitFixture,
 } from './support/runtime_limit_cases.mjs';
+import {
+  emptyAfterQueryPreparation,
+  expandedQueryPreparationSuccessCases,
+} from './support/query_preparation_cases.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const wasmPath = resolve(root, 'target/wasm32-unknown-unknown/release/cdr3po.wasm');
@@ -211,6 +215,82 @@ test('compiled retained ABI applies the query limit after whitespace preparation
   assert.equal(result.schema, 'cdr3po.annotation/2');
   assert.equal(result.result.queryLength, 4);
   assert.equal(result.result.airr.sequence, 'ATGC');
+  assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
+});
+
+test('compiled retained ABI preserves the IUPAC query policy', async () => {
+  const { instance } = await WebAssembly.instantiate(await readFile(wasmPath), {});
+  const exports = instance.exports;
+  const reference = await readFile(referencePath);
+  const created = callJson(exports, reference, ({ pointer, length }) =>
+    exports.cdr3po_runtime_create_custom(pointer, length, 0),
+  );
+  const rawQuery = new TextEncoder().encode(' acgtryswkmbdhvn-5\u0085é\n');
+  const result = callJson(exports, rawQuery, ({ pointer, length }) =>
+    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+  );
+
+  assert.equal(result.schema, 'cdr3po.annotation/2');
+  assert.equal(result.result.airr.sequence, 'ACGTRYSWKMBDHVNNNNN');
+  assert.equal(result.provenance.queryPreparationPolicy, 'iupac-query-preparation/1');
+  assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
+});
+
+test('compiled retained ABI applies the shared query preparation matrix repeatedly', async () => {
+  const { instance } = await WebAssembly.instantiate(await readFile(wasmPath), {});
+  const exports = instance.exports;
+  const reference = await readFile(referencePath);
+  const created = callJson(exports, reference, ({ pointer, length }) =>
+    exports.cdr3po_runtime_create_custom(pointer, length, 0),
+  );
+  const encoder = new TextEncoder();
+
+  for (const caseData of expandedQueryPreparationSuccessCases) {
+    for (let run = 0; run < 2; run += 1) {
+      const result = callJson(exports, encoder.encode(caseData.raw), ({ pointer, length }) =>
+        exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+      );
+      assert.equal(result.result.airr.sequence, caseData.prepared, caseData.id);
+    }
+  }
+
+  const error = callJson(exports, encoder.encode(emptyAfterQueryPreparation), ({ pointer, length }) =>
+    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+  );
+  assert.equal(error.code, 'QUERY_REQUIRED');
+  assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
+});
+
+test('compiled retained ABI shared matrix matches complete records and typed errors', async () => {
+  const { instance } = await WebAssembly.instantiate(await readFile(wasmPath), {});
+  const exports = instance.exports;
+  const reference = await readFile(referencePath);
+  const created = callJson(exports, reference, ({ pointer, length }) =>
+    exports.cdr3po_runtime_create_custom(pointer, length, 0),
+  );
+  const encoder = new TextEncoder();
+
+  for (const caseData of expandedQueryPreparationSuccessCases) {
+    const expected = callJson(exports, encoder.encode(caseData.prepared), ({ pointer, length }) =>
+      exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+    );
+    for (let run = 0; run < 2; run += 1) {
+      const actual = callJson(exports, encoder.encode(caseData.raw), ({ pointer, length }) =>
+        exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+      );
+      assert.deepEqual(actual, expected, `${caseData.id} run ${run}`);
+    }
+  }
+
+  const expectedError = callJson(exports, new Uint8Array(0), ({ pointer, length }) =>
+    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+  );
+  for (let run = 0; run < 2; run += 1) {
+    const actualError = callJson(exports, encoder.encode(emptyAfterQueryPreparation), ({ pointer, length }) =>
+      exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+    );
+    assert.deepEqual(actualError, expectedError, `formatting-only run ${run}`);
+  }
   assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
 });
 

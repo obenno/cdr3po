@@ -1,0 +1,2330 @@
+#!/usr/bin/env node
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import { spawnSync } from "node:child_process";
+
+import {
+  decodeUtf8,
+  QUALIFICATION_PROCESS_ENVIRONMENT,
+  reexecWithQualificationEnvironment,
+  runQualificationProcess,
+} from "./subprocess.mjs";
+
+const SCRIPT_PATH = path.resolve(process.argv[1]);
+const CHILD_OUTPUT_MAX_BYTES = 128 * 1024 * 1024;
+const CHILD_TIMEOUT_MS = 30 * 60 * 1000;
+const SURFACE_NAMES = [
+  "rust-library",
+  "native-cli",
+  "direct-annotator",
+  "worker-annotator",
+];
+const COMPARATOR_FIELDS = [
+  "sequence",
+  "rev_comp",
+  "v_call",
+  "d_call",
+  "j_call",
+  "c_call",
+  "v_cigar",
+  "d_cigar",
+  "j_cigar",
+  "c_cigar",
+  "sequence_alignment",
+  "germline_alignment",
+  "cdr1",
+  "cdr2",
+  "junction",
+  "junction_aa",
+  "productive",
+  "v_identity",
+  "j_identity",
+  "complete_vdj",
+];
+const ALLOWED_RESULT_WARNINGS = [
+  "no D segment assigned between V and J calls",
+  "no J segment passed the seed threshold",
+  "no V segment passed the seed threshold",
+];
+const ALLOWED_RESULT_WARNING_SET = new Set(ALLOWED_RESULT_WARNINGS);
+const AMBIGUITY_CODES = [..."RYSWKMBDHVN"];
+const AMBIGUITY_RESULT_ORIENTATION_CLASSES = ["forward-result"];
+const AMBIGUITY_ORGANISM_LOCUS_STRATA = ["human-IGH"];
+const AMBIGUITY_RUN_CLASSES = ["raw-code", "explicit-n", "unchanged-source"];
+const AMBIGUITY_REQUIRED_PLACEMENT_CLASSES = [
+  "unaligned-flank",
+  "v-overlap",
+  "kmer-interior",
+  "kmer-boundary",
+  "cdr1",
+  "cdr2",
+  "junction",
+  "j-overlap",
+];
+const PRODUCTION_CORPUS_ROW_FIELDS = [
+  "id",
+  "locus",
+  "organism",
+  "selection_evidence",
+  "sequence",
+  "sequence_digest",
+  "source",
+  "study",
+];
+
+function fail(message) {
+  throw new Error(message);
+}
+
+reexecWithQualificationEnvironment();
+
+function parseArgs(argv) {
+  const values = new Map();
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index];
+    if (!argument.startsWith("--")) fail(`unexpected argument: ${argument}`);
+    const value = argv[index + 1];
+    if (value === undefined || value.startsWith("--")) fail(`missing value for ${argument}`);
+    if (values.has(argument)) fail(`duplicate argument: ${argument}`);
+    values.set(argument, value);
+    index += 1;
+  }
+  for (const required of ["--contract", "--evidence-root"]) {
+    if (!values.has(required)) fail(`missing required argument: ${required}`);
+  }
+  if (values.size !== 2) {
+    const unknown = [...values.keys()].find(
+      (value) => value !== "--contract" && value !== "--evidence-root",
+    );
+    fail(`unknown option: ${unknown}`);
+  }
+  return {
+    contract: path.resolve(values.get("--contract")),
+    evidenceRoot: path.resolve(values.get("--evidence-root")),
+  };
+}
+
+function sha256(bytes) {
+  return crypto.createHash("sha256").update(bytes).digest("hex");
+}
+
+function digest(bytes, algorithm) {
+  return crypto.createHash(algorithm).update(bytes).digest("hex");
+}
+
+function integritySha512(bytes) {
+  return `sha512-${crypto.createHash("sha512").update(bytes).digest("base64")}`;
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, canonical(value[key])]),
+    );
+  }
+  return value;
+}
+
+function canonicalJson(value) {
+  return `${JSON.stringify(canonical(value), null, 2)}\n`;
+}
+
+function compactCanonicalJson(value) {
+  return `${JSON.stringify(canonical(value))}\n`;
+}
+
+function canonicalBytes(value) {
+  return Buffer.from(canonicalJson(value));
+}
+
+function sameValue(left, right) {
+  return canonicalJson(left) === canonicalJson(right);
+}
+
+function readJson(file, label) {
+  if (!fs.existsSync(file)) fail(`${label} is missing: ${file}`);
+  const bytes = fs.readFileSync(file);
+  const text = decodeUtf8(bytes, label);
+  try {
+    return { bytes, value: JSON.parse(text) };
+  } catch (error) {
+    fail(`${label} is malformed JSON: ${error.message}`);
+  }
+}
+
+function measurement(file) {
+  const bytes = fs.readFileSync(file);
+  return { bytes: bytes.length, sha256: sha256(bytes) };
+}
+
+function verifyMeasurement(file, expected, label) {
+  if (!expected || !Number.isSafeInteger(expected.bytes) || typeof expected.sha256 !== "string") {
+    fail(`${label} contract measurement is malformed`);
+  }
+  if (!fs.existsSync(file)) fail(`${label} is missing: ${file}`);
+  const actual = measurement(file);
+  if (actual.bytes !== expected.bytes || actual.sha256 !== expected.sha256) {
+    fail(
+      `${label} identity drift: expected ${expected.bytes} bytes/${expected.sha256}, got ${actual.bytes} bytes/${actual.sha256}`,
+    );
+  }
+  return actual;
+}
+
+function validateMeasurement(expected, label) {
+  if (
+    !expected ||
+    !Number.isSafeInteger(expected.bytes) ||
+    expected.bytes < 0 ||
+    typeof expected.sha256 !== "string" ||
+    !/^[0-9a-f]{64}$/.test(expected.sha256)
+  ) {
+    fail(`${label} is missing or malformed`);
+  }
+}
+
+function sameMeasurement(left, right) {
+  return left?.bytes === right?.bytes && left?.sha256 === right?.sha256;
+}
+
+function assertExactKeys(value, expected, label) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    fail(`${label} must be an object`);
+  }
+  const actual = Object.keys(value).sort();
+  const wanted = [...expected].sort();
+  if (!sameValue(actual, wanted)) {
+    fail(`${label} fields are malformed: expected ${wanted.join(", ")}, got ${actual.join(", ")}`);
+  }
+}
+
+function assertString(value, label, { allowEmpty = false } = {}) {
+  if (typeof value !== "string" || (!allowEmpty && value.length === 0)) {
+    fail(`${label} must be ${allowEmpty ? "a string" : "a nonempty string"}`);
+  }
+}
+
+function assertBoolean(value, label) {
+  if (typeof value !== "boolean") fail(`${label} must be boolean`);
+}
+
+function isPathWithin(candidate, root) {
+  const relative = path.relative(root, candidate);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+function nearestExistingAncestor(candidate) {
+  let current = candidate;
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) fail(`cannot resolve path ancestor: ${candidate}`);
+    current = parent;
+  }
+  return current;
+}
+
+function rejectSymlinkComponents(root, candidate, label) {
+  const relative = path.relative(root, candidate);
+  let current = root;
+  for (const component of relative.split(path.sep).filter(Boolean)) {
+    current = path.join(current, component);
+    if (!fs.existsSync(current)) break;
+    if (fs.lstatSync(current).isSymbolicLink()) {
+      fail(`${label} contains a symbolic-link component: ${current}`);
+    }
+  }
+}
+
+function verifyControlledEvidenceRoot(evidenceRoot, storage) {
+  if (
+    !storage ||
+    !Array.isArray(storage.approved_evidence_roots) ||
+    storage.approved_evidence_roots.length === 0
+  ) {
+    fail("qualification contract must declare approved controlled evidence roots");
+  }
+  const roots = storage.approved_evidence_roots.map((value) => {
+    const declared = path.resolve(value);
+    if (!fs.existsSync(declared) || !fs.statSync(declared).isDirectory()) {
+      fail(`approved controlled evidence root is missing or not a directory: ${declared}`);
+    }
+    return { declared, real: fs.realpathSync.native(declared) };
+  });
+  const approved = roots
+    .filter(({ declared }) => isPathWithin(evidenceRoot, declared))
+    .sort((left, right) => right.declared.length - left.declared.length)[0];
+  if (!approved) fail(`evidence root is outside approved controlled roots: ${evidenceRoot}`);
+  rejectSymlinkComponents(approved.declared, evidenceRoot, "evidence root");
+  const existing = nearestExistingAncestor(evidenceRoot);
+  if (!isPathWithin(fs.realpathSync.native(existing), approved.real)) {
+    fail(`evidence root escapes its approved controlled root: ${evidenceRoot}`);
+  }
+  if (fs.existsSync(evidenceRoot)) {
+    const metadata = fs.lstatSync(evidenceRoot);
+    if (metadata.isSymbolicLink()) fail(`evidence root must not be a symbolic link: ${evidenceRoot}`);
+    if (!metadata.isDirectory()) fail(`evidence root is not a directory: ${evidenceRoot}`);
+    if (fs.readdirSync(evidenceRoot).length > 0) {
+      fail(`evidence root must be empty: ${evidenceRoot}`);
+    }
+  }
+  const parent = path.dirname(evidenceRoot);
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+  rejectSymlinkComponents(approved.declared, parent, "evidence parent");
+  if (!isPathWithin(fs.realpathSync.native(parent), approved.real)) {
+    fail(`evidence parent escapes its approved controlled root: ${parent}`);
+  }
+  return approved;
+}
+
+function validateContract(contract) {
+  if (contract.schema !== "cdr3po.candidate-qualification-contract/2") {
+    fail(`unsupported qualification contract schema: ${contract.schema}`);
+  }
+  const suiteContracts = validateSuiteSet(contract.suites);
+  for (const suite of suiteContracts) validateSuiteContract(suite);
+  if (!contract.policy?.research_only) fail("qualification must remain research-only");
+  if (
+    contract.policy.publication_status !==
+    "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION"
+  ) {
+    fail("qualification contract does not preserve the Publication Gate");
+  }
+  if (contract.policy.use_limitation !== "not-validated-for-clinical-diagnosis-or-treatment") {
+    fail("qualification contract does not preserve the research-only use limitation");
+  }
+  assertString(contract.candidate?.tarball_path, "candidate tarball path");
+  assertString(contract.candidate?.receipt_path, "candidate receipt path");
+  for (const field of ["commit", "repository", "tree"]) {
+    assertString(contract.source?.[field], `qualification source ${field}`);
+  }
+  validateSourceReconciliation(contract.source_reconciliation, contract.source);
+  validateReferenceContract(contract.references, contract.profiles, contract.policy);
+  validateToolchainContract(contract.toolchain);
+  validateRuntimeContract(contract.runtime);
+  validateProfileContracts(contract.profiles);
+  if (!contract.surfaces || typeof contract.surfaces !== "object") {
+    fail("qualification surface contract is missing");
+  }
+  if (!sameValue(Object.keys(contract.surfaces).sort(), [...SURFACE_NAMES].sort())) {
+    fail("qualification surface set drift");
+  }
+  for (const surface of SURFACE_NAMES) {
+    const descriptor = contract.surfaces[surface];
+    if (!descriptor || !Array.isArray(descriptor.command) || descriptor.command.length === 0) {
+      fail(`qualification command is missing for ${surface}`);
+    }
+    if (!descriptor.command.every((part) => typeof part === "string" && part.length > 0)) {
+      fail(`qualification command is malformed for ${surface}`);
+    }
+    assertString(descriptor.invocation, `qualification invocation for ${surface}`);
+    if (!Array.isArray(descriptor.inputs) || descriptor.inputs.length === 0) {
+      fail(`qualification inputs are missing for ${surface}`);
+    }
+    const inputRoles = new Set();
+    for (const input of descriptor.inputs) {
+      assertExactKeys(
+        input,
+        ["bytes", "path", "role", "sha256"],
+        `${surface} surface input`,
+      );
+      assertString(input.path, `${surface} surface input path`);
+      assertString(input.role, `${surface} surface input role`);
+      if (inputRoles.has(input.role)) {
+        fail(`qualification input role is duplicated for ${surface}: ${input.role}`);
+      }
+      inputRoles.add(input.role);
+      if (!path.isAbsolute(input.path)) {
+        fail(`qualification input path must be absolute for ${surface}: ${input.path}`);
+      }
+      if (!Number.isSafeInteger(input.bytes) || input.bytes < 0) {
+        fail(`qualification input byte length is malformed for ${surface}: ${input.role}`);
+      }
+      if (!/^[0-9a-f]{64}$/.test(input.sha256)) {
+        fail(`qualification input SHA-256 is malformed for ${surface}: ${input.role}`);
+      }
+    }
+    if (!path.isAbsolute(descriptor.command[0])) {
+      fail(`qualification executable must be absolute for ${surface}`);
+    }
+    if (!matchesImplementation(surface, descriptor.implementation)) {
+      fail(`qualification implementation binding is invalid for ${surface}`);
+    }
+  }
+}
+
+function validateSuiteSet(suites) {
+  if (!suites || typeof suites !== "object" || Array.isArray(suites)) {
+    fail("qualification suite contract is missing");
+  }
+  const names = Object.keys(suites).sort();
+  if (!sameValue(names, ["acgt-regression", "ambiguity-conformance"])) {
+    fail("qualification suite set drift");
+  }
+  return names.map((name) => ({ ...suites[name], name }));
+}
+
+function validateSuiteContract(suite) {
+  if (suite.kind !== suite.name) fail(`qualification suite kind drift: ${suite.name}`);
+  if (
+    !suite.comparator ||
+    suite.comparator.schema !== "cdr3po.trust4-oracle-comparator/1" ||
+    !sameValue(suite.comparator.fields, COMPARATOR_FIELDS) ||
+    !sameValue(suite.comparator.numeric_fields, ["v_identity", "j_identity"])
+  ) {
+    fail(`qualification comparator contract drift: ${suite.name}`);
+  }
+  const corpus = suite.corpus;
+  if (!Number.isSafeInteger(corpus?.records) || corpus.records <= 0) {
+    fail(`qualification corpus record count is malformed: ${suite.name}`);
+  }
+  const expectedAlphabet = suite.kind === "ambiguity-conformance" ? "ACGTRYSWKMBDHVN" : "ACGT";
+  if (corpus.alphabet !== expectedAlphabet) {
+    fail(`qualification corpus alphabet drift: ${suite.name}`);
+  }
+  assertString(corpus.id, `${suite.name} corpus ID`);
+  assertString(corpus.manifest_path, `${suite.name} corpus manifest path`);
+  validateMeasurement(corpus.identity, `${suite.name} corpus identity`);
+  if (suite.kind === "acgt-regression") {
+    validateMeasurement(corpus.source_manifest, "qualification corpus source-manifest identity");
+    validateMeasurement(
+      corpus.selection_implementation,
+      "qualification corpus selection implementation identity",
+    );
+  } else {
+    validateAmbiguityCoverage(corpus.coverage);
+  }
+  assertString(suite.oracle?.aggregate_path, `${suite.name} oracle aggregate path`);
+  assertString(suite.oracle?.evidence_path, `${suite.name} oracle evidence path`);
+  validateMeasurement(suite.oracle?.contract, `${suite.name} TRUST4 oracle contract identity`);
+}
+
+function validateAmbiguityCoverage(coverage) {
+  if (!coverage || typeof coverage !== "object" || Array.isArray(coverage)) {
+    fail("ambiguity conformance coverage is missing");
+  }
+  for (const field of [
+    "codes",
+    "organism_locus_strata",
+    "placement_classes",
+    "result_orientation_classes",
+    "run_classes",
+  ]) {
+    if (!Array.isArray(coverage[field]) || coverage[field].length === 0) {
+      fail(`ambiguity conformance coverage ${field} is malformed`);
+    }
+    if (!coverage[field].every((value) => typeof value === "string" && value.length > 0)) {
+      fail(`ambiguity conformance coverage ${field} has malformed values`);
+    }
+    if (new Set(coverage[field]).size !== coverage[field].length) {
+      fail(`ambiguity conformance coverage ${field} has duplicates`);
+    }
+  }
+  if (!Number.isSafeInteger(coverage.groups) || coverage.groups <= 0) {
+    fail("ambiguity conformance coverage group count is malformed");
+  }
+  if (!sameValue(coverage.codes, AMBIGUITY_CODES)) {
+    fail("ambiguity conformance code coverage drift");
+  }
+  if (
+    !sameValue(
+      [...coverage.result_orientation_classes].sort(),
+      [...AMBIGUITY_RESULT_ORIENTATION_CLASSES].sort(),
+    )
+  ) {
+    fail("ambiguity conformance result-orientation coverage drift");
+  }
+  if (
+    !sameValue(
+      [...coverage.organism_locus_strata].sort(),
+      [...AMBIGUITY_ORGANISM_LOCUS_STRATA].sort(),
+    )
+  ) {
+    fail("ambiguity conformance organism/locus coverage drift");
+  }
+  if (!sameValue([...coverage.run_classes].sort(), [...AMBIGUITY_RUN_CLASSES].sort())) {
+    fail("ambiguity conformance control coverage drift");
+  }
+  if (!sameValue(coverage.placement_classes, AMBIGUITY_REQUIRED_PLACEMENT_CLASSES)) {
+    fail("ambiguity conformance required placement coverage drift");
+  }
+}
+
+function validateSourceReconciliation(reconciliation, source) {
+  if (!reconciliation || typeof reconciliation !== "object" || Array.isArray(reconciliation)) {
+    fail("qualification source reconciliation is missing");
+  }
+  if (
+    reconciliation.passed !== true ||
+    reconciliation.candidate_source_ancestor !== true ||
+    reconciliation.candidate_source?.commit !== source.commit ||
+    reconciliation.candidate_source?.tree !== source.tree ||
+    !Array.isArray(reconciliation.qualification_relevant_drift) ||
+    reconciliation.qualification_relevant_drift.length !== 0 ||
+    !Array.isArray(reconciliation.package_source_checks) ||
+    !reconciliation.package_source_checks.every((entry) => entry?.passed === true) ||
+    !Array.isArray(reconciliation.metadata_checks) ||
+    !reconciliation.metadata_checks.every((entry) => entry?.passed === true) ||
+    !Array.isArray(reconciliation.unexpected_integration_changes) ||
+    reconciliation.unexpected_integration_changes.length !== 0
+  ) {
+    fail("qualification source reconciliation drift");
+  }
+  for (const field of ["commit", "tree"]) {
+    assertString(reconciliation.integration_base?.[field], `qualification integration base ${field}`);
+  }
+  if (
+    !Array.isArray(reconciliation.integration_changes) ||
+    !Array.isArray(reconciliation.packaging_metadata_only)
+  ) {
+    fail("qualification integration change inventory is malformed");
+  }
+  assertString(reconciliation.repository_root, "qualification reconciliation repository root");
+}
+
+function verifyCurrentSourceReconciliation(reconciliation, source) {
+  const repositoryRoot = reconciliation.repository_root;
+  assertString(repositoryRoot, "qualification reconciliation repository root");
+  if (!path.isAbsolute(repositoryRoot) || !fs.existsSync(repositoryRoot)) {
+    fail("qualification reconciliation repository root is unavailable");
+  }
+  const integrationCommit = runGit(repositoryRoot, [
+    "rev-parse",
+    `${reconciliation.integration_base.commit}^{commit}`,
+  ]);
+  const integrationTree = runGit(repositoryRoot, [
+    "rev-parse",
+    `${reconciliation.integration_base.commit}^{tree}`,
+  ]);
+  if (
+    integrationCommit !== reconciliation.integration_base.commit ||
+    integrationTree !== reconciliation.integration_base.tree
+  ) {
+    fail("qualification integration base identity drift");
+  }
+  const ancestry = spawnSync(
+    "git",
+    [
+      "-C",
+      repositoryRoot,
+      "merge-base",
+      "--is-ancestor",
+      source.commit,
+      reconciliation.integration_base.commit,
+    ],
+    { encoding: null, env: QUALIFICATION_PROCESS_ENVIRONMENT, maxBuffer: 1024 * 1024 },
+  );
+  if (ancestry.error || ancestry.status !== 0) {
+    fail("candidate source ancestry changed after preparation");
+  }
+  for (const entry of reconciliation.package_source_checks) {
+    const candidate = gitBlobMeasurement(repositoryRoot, source.commit, entry.path);
+    const integration = gitBlobMeasurement(
+      repositoryRoot,
+      reconciliation.integration_base.commit,
+      entry.path,
+    );
+    if (!sameValue(candidate, entry.candidate) || !sameValue(integration, entry.integration)) {
+      fail(`qualification package-source reconciliation drift: ${entry.path}`);
+    }
+  }
+}
+
+function runGit(repositoryRoot, args) {
+  const result = spawnSync("git", ["-C", repositoryRoot, ...args], {
+    encoding: null,
+    env: QUALIFICATION_PROCESS_ENVIRONMENT,
+    maxBuffer: CHILD_OUTPUT_MAX_BYTES,
+  });
+  if (result.error) fail(`git source reconciliation failed: ${result.error.code ?? "could not be started"}`);
+  if (result.signal) fail(`git source reconciliation was terminated by ${result.signal}`);
+  if (result.status !== 0) fail(`git source reconciliation exited ${result.status}`);
+  if (result.stderr?.length > 0) fail("git source reconciliation emitted stderr");
+  return decodeUtf8(Buffer.from(result.stdout ?? []), "git source reconciliation output").trim();
+}
+
+function gitBlobMeasurement(repositoryRoot, commit, relative) {
+  const result = spawnSync("git", ["-C", repositoryRoot, "show", `${commit}:${relative}`], {
+    encoding: null,
+    env: QUALIFICATION_PROCESS_ENVIRONMENT,
+    maxBuffer: CHILD_OUTPUT_MAX_BYTES,
+  });
+  if (result.error) fail(`git package-source reconciliation failed: ${result.error.message}`);
+  if (result.status !== 0) fail(`git package-source reconciliation exited ${result.status}: ${relative}`);
+  const bytes = Buffer.from(result.stdout ?? []);
+  return { bytes: bytes.length, sha256: sha256(bytes) };
+}
+
+function validateReferenceContract(references, profiles, policy) {
+  assertExactKeys(references, ["manifest", "packs"], "qualification reference contract");
+  validateMeasurement(references.manifest, "qualification reference manifest identity");
+  assertExactKeys(references.packs, ["human", "mouse"], "qualification reference packs");
+  for (const organism of ["human", "mouse"]) {
+    const pack = references.packs[organism];
+    assertExactKeys(pack, ["compressed", "id", "raw"], `${organism} reference identity`);
+    assertString(pack.id, `${organism} reference pack ID`);
+    validateMeasurement(pack.compressed, `${organism} compressed reference identity`);
+    validateMeasurement(pack.raw, `${organism} raw reference identity`);
+    if (!Number.isSafeInteger(pack.raw.records) || pack.raw.records <= 0) {
+      fail(`${organism} raw reference record count is malformed`);
+    }
+    if (pack.id !== profiles?.[organism]?.pack_id) {
+      fail(`${organism} reference pack identity drift`);
+    }
+    if (pack.raw.sha256 !== profiles?.[organism]?.raw_sha256) {
+      fail(`${organism} reference identity drift`);
+    }
+  }
+  if (policy.publication_status !== "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION") {
+    fail("qualification reference contract does not preserve the Publication Gate");
+  }
+}
+
+function validateToolchainContract(toolchain) {
+  if (!toolchain || typeof toolchain !== "object" || Array.isArray(toolchain)) {
+    fail("qualification toolchain contract is missing");
+  }
+  for (const name of ["bun", "cargo", "chrome", "node", "npm", "pixi", "rustc", "wasmTools"]) {
+    assertString(toolchain[name], `qualification toolchain ${name}`);
+  }
+}
+
+function validateRuntimeContract(runtime) {
+  assertExactKeys(
+    runtime,
+    [
+      "algorithm",
+      "cdr3po_version",
+      "query_preparation_policy",
+      "runtime_limit_policy",
+      "trust4_baseline",
+    ],
+    "qualification runtime contract",
+  );
+  assertExactKeys(
+    runtime.algorithm,
+    ["id", "source_baseline_commit", "source_baseline_version"],
+    "qualification algorithm contract",
+  );
+  assertExactKeys(
+    runtime.trust4_baseline,
+    ["commit", "version"],
+    "qualification TRUST4 baseline contract",
+  );
+  for (const [field, value] of Object.entries({
+    cdr3po_version: runtime.cdr3po_version,
+    query_preparation_policy: runtime.query_preparation_policy,
+    runtime_limit_policy: runtime.runtime_limit_policy,
+    algorithm_id: runtime.algorithm.id,
+    source_baseline_commit: runtime.algorithm.source_baseline_commit,
+    source_baseline_version: runtime.algorithm.source_baseline_version,
+    trust4_commit: runtime.trust4_baseline.commit,
+    trust4_version: runtime.trust4_baseline.version,
+  })) {
+    assertString(value, `qualification runtime ${field}`);
+  }
+}
+
+function validateProfileContracts(profiles) {
+  assertExactKeys(profiles, ["human", "mouse"], "qualification profile contracts");
+  for (const organism of ["human", "mouse"]) {
+    const profile = profiles[organism];
+    assertExactKeys(
+      profile,
+      ["id", "pack_id", "raw_sha256", "revision"],
+      `${organism} qualification profile contract`,
+    );
+    assertString(profile.id, `${organism} qualification profile ID`);
+    assertString(profile.pack_id, `${organism} qualification pack ID`);
+    if (!/^[0-9a-f]{64}$/.test(profile.raw_sha256)) {
+      fail(`${organism} qualification raw reference SHA-256 is malformed`);
+    }
+    if (!Number.isSafeInteger(profile.revision) || profile.revision < 1) {
+      fail(`${organism} qualification profile revision is malformed`);
+    }
+  }
+}
+
+function matchesImplementation(surface, implementation) {
+  if (surface === "rust-library" || surface === "native-cli") return implementation === "native";
+  return implementation === "sealed-candidate";
+}
+
+function verifySurfaceInputs(contract) {
+  return Object.fromEntries(
+    SURFACE_NAMES.map((surface) => [
+      surface,
+      contract.surfaces[surface].inputs.map((input) => ({
+        ...verifyMeasurement(
+          input.path,
+          input,
+          `${surface} surface input ${input.role}`,
+        ),
+        path: input.path,
+        role: input.role,
+      })),
+    ]),
+  );
+}
+
+function verifyEvidenceModes(contract) {
+  const suites = validateSuiteSet(contract.suites);
+  for (const suite of suites) {
+    if (suite.kind !== "ambiguity-conformance") continue;
+    const evidence = readJson(
+      path.resolve(suite.oracle.evidence_path),
+      "ambiguity TRUST4 oracle evidence",
+    ).value;
+    const fixtureEvidence =
+      evidence.schema === "cdr3po.trust4-ambiguity-oracle-fixture-evidence/1" ||
+      evidence.status === "SYNTHETIC_FIXTURE_EVIDENCE";
+    if (fixtureEvidence && contract.fixture !== true) {
+      fail("synthetic ambiguity oracle evidence requires fixture qualification mode");
+    }
+    if (
+      (evidence.schema === "cdr3po.trust4-ambiguity-oracle-fixture-evidence/1") !==
+      (evidence.status === "SYNTHETIC_FIXTURE_EVIDENCE")
+    ) {
+      fail("ambiguity TRUST4 oracle evidence mode drift");
+    }
+  }
+}
+
+function verifyCandidate(contract) {
+  const candidate = path.resolve(contract.candidate.tarball_path);
+  const receiptPath = path.resolve(contract.candidate.receipt_path);
+  const stageReceiptPath = contract.candidate.stage_receipt_path
+    ? path.resolve(contract.candidate.stage_receipt_path)
+    : null;
+  const candidateMeasurement = verifyMeasurement(
+    candidate,
+    { bytes: contract.candidate.size, sha256: contract.candidate.sha256 },
+    "sealed candidate",
+  );
+  const receiptMeasurement = verifyMeasurement(
+    receiptPath,
+    contract.candidate.receipt,
+    "candidate qualification receipt",
+  );
+  const receipt = readJson(receiptPath, "candidate qualification receipt").value;
+  if (
+    receipt.artifact?.sha256 !== candidateMeasurement.sha256 ||
+    receipt.artifact?.size !== candidateMeasurement.bytes
+  ) {
+    fail("candidate receipt artifact identity drift");
+  }
+  if (
+    receipt.source?.commit !== contract.source.commit ||
+    receipt.source?.tree !== contract.source.tree
+  ) {
+    fail("candidate/source identity mismatch");
+  }
+  if (
+    receipt.policy?.researchOnly !== true ||
+    receipt.policy?.publicationStatus !== contract.policy.publication_status ||
+    receipt.policy?.useLimitation !== contract.policy.use_limitation
+  ) {
+    fail("candidate receipt policy drift");
+  }
+  for (const name of ["bun", "cargo", "chrome", "node", "npm", "pixi", "rustc", "wasmTools"]) {
+    if (receipt.toolchain?.[name] !== contract.toolchain[name]) {
+      fail(`candidate toolchain identity drift: ${name}`);
+    }
+  }
+  let stageReceipt;
+  let stageMeasurement;
+  const declaredStagePath = stageReceiptPath ??
+    (receipt.staging?.receipt ? path.resolve(receipt.staging.receipt) : null);
+  if (declaredStagePath === null) fail("candidate stage receipt path is missing");
+  stageMeasurement = verifyMeasurement(
+    declaredStagePath,
+    contract.candidate.stage_receipt,
+    "candidate stage receipt",
+  );
+  if (receipt.staging?.receiptSha256 !== stageMeasurement.sha256) {
+    fail("candidate receipt stage identity drift");
+  }
+  stageReceipt = readJson(declaredStagePath, "candidate stage receipt").value;
+  if (
+    receipt.artifact?.package !== stageReceipt.package?.name ||
+    receipt.artifact?.version !== stageReceipt.package?.version ||
+    receipt.artifact?.version !== contract.runtime.cdr3po_version
+  ) {
+    fail("candidate package identity drift");
+  }
+
+  const candidateBytes = fs.readFileSync(candidate);
+  const artifactIdentity = {
+    bytes: candidateBytes.length,
+    integrity: integritySha512(candidateBytes),
+    sha1: digest(candidateBytes, "sha1"),
+    sha256: candidateMeasurement.sha256,
+    sha512: digest(candidateBytes, "sha512"),
+  };
+  for (const field of ["integrity", "sha1", "sha256", "sha512"]) {
+    if (receipt.artifact?.[field] !== undefined && receipt.artifact[field] !== artifactIdentity[field]) {
+      fail(`candidate ${field} identity drift`);
+    }
+  }
+
+  let inventory = null;
+  if (contract.fixture === true) {
+    inventory = {
+      files: stageReceipt.files?.length ?? 0,
+      fixture_bypass: true,
+      paths: stageReceipt.paths ?? [],
+    };
+  } else {
+    inventory = verifyPackedInventory(candidateBytes, stageReceipt, receipt);
+    if (!sameValue(inventory.manifest, contract.references.manifest)) {
+      fail("candidate reference manifest identity drift");
+    }
+  }
+  return {
+    artifact: {
+      ...artifactIdentity,
+      entry_count: receipt.artifact?.entryCount,
+      package: receipt.artifact?.package,
+      version: receipt.artifact?.version,
+    },
+    inventory,
+    receipt: receiptMeasurement,
+    policy: {
+      publication_status: receipt.policy.publicationStatus,
+      research_only: receipt.policy.researchOnly,
+      use_limitation: receipt.policy.useLimitation,
+    },
+    source: {
+      commit: receipt.source.commit,
+      repository: receipt.source.repository,
+      tree: receipt.source.tree,
+    },
+    stage_receipt: stageMeasurement,
+  };
+}
+
+function parseTarString(buffer, start, length) {
+  const slice = buffer.subarray(start, start + length);
+  const zero = slice.indexOf(0);
+  return slice.subarray(0, zero === -1 ? slice.length : zero).toString("utf8");
+}
+
+function parseTarNumber(buffer, start, length, label) {
+  const raw = parseTarString(buffer, start, length).trim();
+  if (!/^[0-7]*$/.test(raw)) fail(`candidate tar has invalid ${label}`);
+  return raw === "" ? 0 : Number.parseInt(raw, 8);
+}
+
+function verifyPackedInventory(candidateBytes, stageReceipt, receipt) {
+  let tar;
+  try {
+    tar = zlib.gunzipSync(candidateBytes);
+  } catch (error) {
+    fail(`candidate gzip could not be decoded: ${error.message}`);
+  }
+  const entries = new Map();
+  let offset = 0;
+  while (offset + 512 <= tar.length) {
+    const header = tar.subarray(offset, offset + 512);
+    if (header.every((byte) => byte === 0)) break;
+    const name = parseTarString(header, 0, 100);
+    const prefix = parseTarString(header, 345, 155);
+    const entryPath = prefix ? `${prefix}/${name}` : name;
+    const size = parseTarNumber(header, 124, 12, "entry size");
+    const type = String.fromCharCode(header[156] || 48);
+    const dataStart = offset + 512;
+    const dataEnd = dataStart + size;
+    if (dataEnd > tar.length) fail(`candidate tar entry is truncated: ${entryPath}`);
+    if (type === "0" || type === "\0") {
+      if (entries.has(entryPath)) fail(`candidate tar has duplicate path: ${entryPath}`);
+      entries.set(entryPath, Buffer.from(tar.subarray(dataStart, dataEnd)));
+    } else if (type !== "5") {
+      fail(`candidate tar contains unsupported entry type ${JSON.stringify(type)}: ${entryPath}`);
+    }
+    offset = dataStart + Math.ceil(size / 512) * 512;
+  }
+  const expectedPaths = stageReceipt.paths;
+  if (!Array.isArray(expectedPaths) || !Array.isArray(stageReceipt.files)) {
+    fail("candidate stage receipt inventory is malformed");
+  }
+  const actualPaths = [...entries.keys()]
+    .map((entry) => {
+      if (!entry.startsWith("package/")) fail(`candidate tar path is outside package root: ${entry}`);
+      return entry.slice("package/".length);
+    })
+    .sort();
+  if (!sameValue(actualPaths, [...expectedPaths].sort())) {
+    fail("candidate packed path inventory drift");
+  }
+  const expectedFiles = new Map(stageReceipt.files.map((entry) => [entry.path, entry]));
+  for (const packedPath of expectedPaths) {
+    const expected = expectedFiles.get(packedPath);
+    if (!expected) fail(`candidate stage receipt lacks digest for packed path: ${packedPath}`);
+    const bytes = entries.get(`package/${packedPath}`);
+    const actual = { bytes: bytes.length, sha256: sha256(bytes) };
+    if (actual.bytes !== expected.bytes || actual.sha256 !== expected.sha256) {
+      fail(`candidate packed-file identity drift: ${packedPath}`);
+    }
+  }
+  if (entries.size !== receipt.artifact.entryCount) fail("candidate tar entry-count drift");
+  const packageJson = JSON.parse(entries.get("package/package.json").toString("utf8"));
+  if (
+    packageJson.name !== stageReceipt.package.name ||
+    packageJson.version !== stageReceipt.package.version ||
+    packageJson.cdr3po?.researchOnly !== true ||
+    packageJson.cdr3po?.publicationStatus !== stageReceipt.package.publicationStatus
+  ) {
+    fail("candidate package metadata drift");
+  }
+  const manifest = entries.get("package/references/manifest.json");
+  const wasm = entries.get("package/npm/dist/cdr3po.wasm");
+  if (!manifest || !wasm) fail("candidate is missing manifest or WASM bytes");
+  return {
+    files: entries.size,
+    manifest: { bytes: manifest.length, sha256: sha256(manifest) },
+    paths: actualPaths,
+    wasm: { bytes: wasm.length, sha256: sha256(wasm) },
+  };
+}
+
+function loadCorpus(contract, suite) {
+  const manifestPath = path.resolve(suite.corpus.manifest_path);
+  const manifestMeasurement = verifyMeasurement(
+    manifestPath,
+    suite.corpus.manifest,
+    `${suite.name} corpus manifest`,
+  );
+  const manifest = readJson(manifestPath, `${suite.name} corpus manifest`).value;
+  const ambiguitySuite = suite.kind === "ambiguity-conformance";
+  if (manifest.schema !== (ambiguitySuite
+    ? "cdr3po.ambiguity-conformance-corpus/1"
+    : "cdr3po.qualification-corpus/1")) {
+    fail(`${suite.name} corpus schema drift`);
+  }
+  if (
+    manifest.corpus_id !== suite.corpus.id ||
+    manifest.summary?.records !== suite.corpus.records ||
+    !Array.isArray(manifest.rows) ||
+    manifest.rows.length !== suite.corpus.records
+  ) {
+    fail(`${suite.name} corpus contract drift`);
+  }
+  if (ambiguitySuite) {
+    if (!sameValue(manifest.coverage, suite.corpus.coverage)) {
+      fail("ambiguity conformance coverage identity drift");
+    }
+  } else {
+    if (!sameValue(manifest.summary?.strata, suite.corpus.strata)) {
+      fail("qualification corpus row strata drift");
+    }
+    if (
+      manifest.selection?.source_manifest_sha256 !== suite.corpus.source_manifest.sha256 ||
+      manifest.selection?.implementation?.sha256 !== suite.corpus.selection_implementation.sha256
+    ) {
+      fail("qualification corpus selection identity drift");
+    }
+  }
+  if (!manifest.files || typeof manifest.files !== "object" || Array.isArray(manifest.files)) {
+    fail("qualification corpus FASTA inventory is malformed");
+  }
+  const corpusRoot = path.dirname(manifestPath);
+  const files = Object.fromEntries(
+    Object.entries(manifest.files).map(([name, expected]) => {
+      if (name !== path.basename(name) || !name.endsWith(".fa")) {
+        fail(`${suite.name} corpus FASTA path is malformed: ${name}`);
+      }
+      const file = path.join(corpusRoot, name);
+      return [
+        name,
+        {
+          ...verifyMeasurement(file, expected, `${suite.name} corpus FASTA ${name}`),
+          path: file,
+        },
+      ];
+    }),
+  );
+  const seen = new Set();
+  const strata = {};
+  const expectedFastas = new Map();
+  const ambiguityGroups = new Map();
+  const ambiguityCodes = new Set();
+  const ambiguityOrganismLocusStrata = new Set();
+  const ambiguityPlacements = new Set();
+  const ambiguityResultOrientations = new Set();
+  const ambiguityRunClasses = new Set();
+  const ambiguityCodePlacements = new Set();
+  for (const row of manifest.rows) {
+    assertExactKeys(row, ambiguitySuite
+      ? ["case", "id", "locus", "organism", "sequence", "sequence_digest"]
+      : contract.fixture
+        ? ["id", "locus", "organism", "sequence", "sequence_digest"]
+        : PRODUCTION_CORPUS_ROW_FIELDS,
+    `corpus row ${row?.id ?? "<unknown>"}`);
+    for (const field of ["id", "locus", "organism", "sequence", "sequence_digest"]) {
+      assertString(row[field], `corpus row ${field}`);
+    }
+    if (seen.has(row.id)) fail(`qualification corpus contains duplicate row ID: ${row.id}`);
+    seen.add(row.id);
+    if (sha256(row.sequence) !== row.sequence_digest) {
+      fail(`qualification corpus sequence digest drift: ${row.id}`);
+    }
+    if (!(ambiguitySuite ? /^[ACGTRYSWKMBDHVN]+$/ : /^[ACGT]+$/).test(row.sequence)) {
+      fail(`${suite.name} corpus sequence alphabet drift: ${row.id}`);
+    }
+    if (ambiguitySuite) {
+      validateAmbiguityCase(row.case, row.id);
+      validateAmbiguityRowBindings(row);
+      const group = ambiguityGroups.get(row.case.group_id) ?? {
+        code: row.case.code,
+        explicit_n_sha256: row.case.explicit_n_sha256,
+        mutation_index_zero_based: row.case.mutation_index_zero_based,
+        placement_class: row.case.placement_class,
+        raw_input_sha256: row.case.raw_input_sha256,
+        result_orientation_class: row.case.result_orientation_class,
+        run_classes: new Set(),
+        source_base: row.case.source_base,
+        source_row_id: row.case.source_row_id,
+        source_sequence_sha256: row.case.source_sequence_sha256,
+        unchanged_source_sha256: row.case.unchanged_source_sha256,
+      };
+      if (
+        group.code !== row.case.code ||
+        group.explicit_n_sha256 !== row.case.explicit_n_sha256 ||
+        group.mutation_index_zero_based !== row.case.mutation_index_zero_based ||
+        group.placement_class !== row.case.placement_class ||
+        group.raw_input_sha256 !== row.case.raw_input_sha256 ||
+        group.result_orientation_class !== row.case.result_orientation_class ||
+        group.source_base !== row.case.source_base ||
+        group.source_row_id !== row.case.source_row_id ||
+        group.source_sequence_sha256 !== row.case.source_sequence_sha256 ||
+        group.unchanged_source_sha256 !== row.case.unchanged_source_sha256 ||
+        group.run_classes.has(row.case.run_class)
+      ) {
+        fail(`ambiguity conformance group identity drift: ${row.case.group_id}`);
+      }
+      group.run_classes.add(row.case.run_class);
+      ambiguityGroups.set(row.case.group_id, group);
+      ambiguityCodes.add(row.case.code);
+      ambiguityOrganismLocusStrata.add(`${row.organism}-${row.locus}`);
+      ambiguityPlacements.add(row.case.placement_class);
+      ambiguityResultOrientations.add(row.case.result_orientation_class);
+      ambiguityRunClasses.add(row.case.run_class);
+      ambiguityCodePlacements.add(`${row.case.code}\t${row.case.placement_class}`);
+    }
+    const stratum = `${row.organism}-${row.locus}`;
+    strata[stratum] = (strata[stratum] ?? 0) + 1;
+    const filename = `${row.organism}-${row.locus.toLowerCase()}.fa`;
+    if (!Object.hasOwn(manifest.files, filename)) {
+      fail(`qualification corpus FASTA inventory lacks ${filename}`);
+    }
+    expectedFastas.set(
+      filename,
+      `${expectedFastas.get(filename) ?? ""}>${row.id}\n${row.sequence}\n`,
+    );
+  }
+  if (!ambiguitySuite && !sameValue(strata, suite.corpus.strata)) {
+    fail("qualification corpus row strata drift");
+  }
+  if (ambiguitySuite) {
+    for (const [groupId, group] of ambiguityGroups) {
+      if (!sameValue([...group.run_classes].sort(), [...AMBIGUITY_RUN_CLASSES].sort())) {
+        fail(`ambiguity conformance group control coverage drift: ${groupId}`);
+      }
+    }
+    for (const code of AMBIGUITY_CODES) {
+      for (const placement of AMBIGUITY_REQUIRED_PLACEMENT_CLASSES) {
+        if (!ambiguityCodePlacements.has(`${code}\t${placement}`)) {
+          fail(`ambiguity conformance lacks required code/placement group: ${code}/${placement}`);
+        }
+      }
+    }
+    for (const code of AMBIGUITY_CODES) {
+      const probe = ambiguityGroups.get(`ambiguity-v1-existing-probe-${code.toLowerCase()}`);
+      if (
+        !probe ||
+        probe.source_row_id !== "natural-v1-human-igh-001" ||
+        probe.mutation_index_zero_based !== 250 ||
+        probe.placement_class !== "cdr2"
+      ) {
+        fail(`ambiguity conformance historical index-250 probe binding drift: ${code}`);
+      }
+    }
+    const observedCoverage = {
+      codes: [...ambiguityCodes].sort(
+        (left, right) => AMBIGUITY_CODES.indexOf(left) - AMBIGUITY_CODES.indexOf(right),
+      ),
+      groups: ambiguityGroups.size,
+      organism_locus_strata: [...ambiguityOrganismLocusStrata].sort(),
+      placement_classes: [...ambiguityPlacements].sort(),
+      result_orientation_classes: [...ambiguityResultOrientations].sort(),
+      run_classes: [...ambiguityRunClasses].sort(),
+    };
+    const declaredCoverage = {
+      codes: suite.corpus.coverage.codes,
+      groups: suite.corpus.coverage.groups,
+      organism_locus_strata: [...suite.corpus.coverage.organism_locus_strata].sort(),
+      placement_classes: [...suite.corpus.coverage.placement_classes].sort(),
+      result_orientation_classes: [...suite.corpus.coverage.result_orientation_classes].sort(),
+      run_classes: [...suite.corpus.coverage.run_classes].sort(),
+    };
+    if (!sameValue(observedCoverage, declaredCoverage)) {
+      fail("ambiguity conformance coverage metadata does not match corpus rows");
+    }
+  }
+  if (!sameValue([...expectedFastas.keys()].sort(), Object.keys(manifest.files).sort())) {
+    fail("qualification corpus FASTA inventory does not match manifest row strata");
+  }
+  for (const [filename, expected] of expectedFastas) {
+    const actual = fs.readFileSync(files[filename].path);
+    if (!actual.equals(Buffer.from(expected))) {
+      fail(`qualification corpus FASTA ${filename} does not exactly reproduce manifest rows`);
+    }
+  }
+  return { files, manifest, manifestMeasurement, rows: manifest.rows };
+}
+
+function validateAmbiguityCase(value, id) {
+  assertExactKeys(
+    value,
+    [
+      "code",
+      "explicit_n_sha256",
+      "group_id",
+      "mutation_index_zero_based",
+      "placement_class",
+      "raw_input_sha256",
+      "result_orientation_class",
+      "run_class",
+      "source_base",
+      "source_row_id",
+      "source_sequence_sha256",
+      "unchanged_source_sha256",
+    ],
+    `ambiguity case ${id}`,
+  );
+  for (const field of [
+    "code",
+    "group_id",
+    "placement_class",
+    "result_orientation_class",
+    "run_class",
+    "source_base",
+    "source_row_id",
+  ]) {
+    assertString(value[field], `ambiguity case ${id} ${field}`);
+  }
+  if (!AMBIGUITY_CODES.includes(value.code)) {
+    fail(`ambiguity case ${id} code is unsupported`);
+  }
+  if (!AMBIGUITY_RESULT_ORIENTATION_CLASSES.includes(value.result_orientation_class)) {
+    fail(`ambiguity case ${id} result orientation class is unsupported`);
+  }
+  if (!AMBIGUITY_RUN_CLASSES.includes(value.run_class)) {
+    fail(`ambiguity case ${id} run class is unsupported`);
+  }
+  if (!/^[ACGT]$/.test(value.source_base)) {
+    fail(`ambiguity case ${id} source base is malformed`);
+  }
+  for (const field of [
+    "explicit_n_sha256",
+    "raw_input_sha256",
+    "source_sequence_sha256",
+    "unchanged_source_sha256",
+  ]) {
+    if (!/^[0-9a-f]{64}$/.test(value[field])) {
+      fail(`ambiguity case ${id} ${field} is malformed`);
+    }
+  }
+  if (!Number.isSafeInteger(value.mutation_index_zero_based) || value.mutation_index_zero_based < 0) {
+    fail(`ambiguity case ${id} mutation index is malformed`);
+  }
+}
+
+function validateAmbiguityRowBindings(row) {
+  const mutationIndex = row.case.mutation_index_zero_based;
+  const sequenceBytes = Buffer.from(row.sequence);
+  if (mutationIndex >= sequenceBytes.length) {
+    fail(`ambiguity case ${row.id} mutation index is outside the query`);
+  }
+  const expectedDigest = {
+    "raw-code": row.case.raw_input_sha256,
+    "explicit-n": row.case.explicit_n_sha256,
+    "unchanged-source": row.case.unchanged_source_sha256,
+  }[row.case.run_class];
+  if (row.sequence_digest !== expectedDigest) {
+    fail(`ambiguity case ${row.id} run-class digest binding drift`);
+  }
+  const symbol = row.sequence[mutationIndex];
+  if (row.case.run_class === "raw-code" && symbol !== row.case.code) {
+    fail(`ambiguity case ${row.id} raw-code placement drift`);
+  }
+  if (row.case.run_class === "explicit-n" && symbol !== "N") {
+    fail(`ambiguity case ${row.id} explicit-N placement drift`);
+  }
+  if (row.case.run_class === "unchanged-source" && symbol !== row.case.source_base) {
+    fail(`ambiguity case ${row.id} unchanged-source placement drift`);
+  }
+  const orientedSource = `${row.sequence.slice(0, mutationIndex)}${row.case.source_base}${row.sequence.slice(mutationIndex + 1)}`;
+  if (sha256(orientedSource) !== row.case.unchanged_source_sha256) {
+    fail(`ambiguity case ${row.id} unchanged-source reconstruction drift`);
+  }
+  if (sha256(orientedSource) !== row.case.source_sequence_sha256) {
+    fail(`ambiguity case ${row.id} source-sequence binding drift`);
+  }
+}
+
+function loadOracle(contract, suite, corpus) {
+  const evidencePath = path.resolve(suite.oracle.evidence_path);
+  const aggregatePath = path.resolve(suite.oracle.aggregate_path);
+  const evidenceMeasurement = verifyMeasurement(
+    evidencePath,
+    suite.oracle.evidence,
+    `${suite.name} TRUST4 oracle evidence`,
+  );
+  const aggregateMeasurement = verifyMeasurement(
+    aggregatePath,
+    suite.oracle.aggregate,
+    `${suite.name} TRUST4 oracle aggregate`,
+  );
+  const evidence = readJson(evidencePath, "TRUST4 oracle evidence").value;
+  const acceptedSchemas = suite.kind === "ambiguity-conformance"
+    ? ["cdr3po.trust4-ambiguity-oracle-evidence/1", "cdr3po.trust4-ambiguity-oracle-fixture-evidence/1"]
+    : ["cdr3po.trust4-oracle-evidence/1"];
+  const acceptedStatuses = suite.kind === "ambiguity-conformance"
+    ? ["DETERMINISTIC_AMBIGUITY_ORACLE_EVIDENCE", "SYNTHETIC_FIXTURE_EVIDENCE"]
+    : ["DETERMINISTIC_ORACLE_EVIDENCE"];
+  const fixtureEvidence =
+    evidence.schema === "cdr3po.trust4-ambiguity-oracle-fixture-evidence/1" ||
+    evidence.status === "SYNTHETIC_FIXTURE_EVIDENCE";
+  if (fixtureEvidence && contract.fixture !== true) {
+    fail("synthetic ambiguity oracle evidence requires fixture qualification mode");
+  }
+  if (
+    suite.kind === "ambiguity-conformance" &&
+    (evidence.schema === "cdr3po.trust4-ambiguity-oracle-fixture-evidence/1") !==
+      (evidence.status === "SYNTHETIC_FIXTURE_EVIDENCE")
+  ) {
+    fail("ambiguity TRUST4 oracle evidence mode drift");
+  }
+  if (
+    !acceptedSchemas.includes(evidence.schema) ||
+    !acceptedStatuses.includes(evidence.status) ||
+    evidence.totals?.rows !== suite.corpus.records ||
+    evidence.totals?.runs < 2 ||
+    evidence.totals?.unknown_warnings !== 0 ||
+    evidence.determinism?.byte_identical !== true ||
+    evidence.determinism?.aggregate_sha256 !== aggregateMeasurement.sha256 ||
+    evidence.corpus?.id !== suite.corpus.id ||
+    !sameValue(evidence.comparator, suite.comparator)
+  ) {
+    fail("TRUST4 oracle evidence contract drift");
+  }
+  if (
+    suite.kind === "ambiguity-conformance" &&
+    !sameValue(evidence.corpus?.coverage, suite.corpus.coverage)
+  ) {
+    fail("ambiguity TRUST4 oracle evidence coverage drift");
+  }
+  if (
+    !sameMeasurement(evidence.corpus?.identity, suite.corpus.identity) ||
+    !sameMeasurement(evidence.oracle_contract, suite.oracle.contract)
+  ) {
+    fail("TRUST4 oracle evidence identity drift");
+  }
+  if (
+    !contract.fixture &&
+    (!sameValue(evidence.corpus?.manifest, corpus.manifestMeasurement) ||
+      !sameValue(evidence.corpus?.files, suite.corpus.files))
+  ) {
+    fail("TRUST4 oracle corpus identity drift");
+  }
+  if (evidence.limitations?.publication_authorized !== false) {
+    fail("TRUST4 oracle evidence does not preserve publication prohibition");
+  }
+  if (
+    evidence.oracle?.commit !== contract.runtime.trust4_baseline.commit ||
+    evidence.oracle?.version !== contract.runtime.trust4_baseline.version
+  ) {
+    fail("TRUST4 oracle baseline identity drift");
+  }
+  const referenceOrganisms = suite.kind === "ambiguity-conformance"
+    ? ["human"]
+    : ["human", "mouse"];
+  for (const organism of referenceOrganisms) {
+    const pack = contract.references.packs[organism];
+    const oracleReference = evidence.references?.[pack.id];
+    if (
+      oracleReference?.bytes !== pack.raw.bytes ||
+      oracleReference?.records !== pack.raw.records ||
+      oracleReference?.sha256 !== pack.raw.sha256
+    ) {
+      fail(`${organism} TRUST4 oracle reference identity drift`);
+    }
+  }
+  const text = decodeUtf8(fs.readFileSync(aggregatePath), "TRUST4 oracle aggregate");
+  if (!text.endsWith("\n")) fail("TRUST4 oracle aggregate is not LF-terminated");
+  const lines = text.slice(0, -1).split("\n");
+  if (lines.length !== suite.corpus.records) fail("TRUST4 oracle aggregate row-count drift");
+  const rows = lines.map((line, index) => {
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch (error) {
+      fail(`TRUST4 oracle aggregate row ${index + 1} is malformed: ${error.message}`);
+    }
+    assertExactKeys(row, ["fields", "id", "schema"], `oracle row ${index + 1}`);
+    if (
+      row.schema !== suite.comparator.schema ||
+      row.id !== corpus.rows[index].id ||
+      !sameValue(Object.keys(row.fields).sort(), [...COMPARATOR_FIELDS].sort())
+    ) {
+      fail(`TRUST4 oracle aggregate row contract drift: ${corpus.rows[index].id}`);
+    }
+    return row;
+  });
+  return { aggregateMeasurement, evidence, evidenceMeasurement, rows };
+}
+
+function expandCommand(command, values) {
+  return command.map((part) =>
+    part.replaceAll("{corpus_manifest}", values.corpusManifest)
+      .replaceAll("{surface}", values.surface)
+      .replaceAll("{run}", String(values.run)),
+  );
+}
+
+function runSurfaces(contract, suite, corpus, oracle, stagingRoot) {
+  const surfacesRoot = path.join(stagingRoot, "suites", suite.name, "surfaces");
+  fs.mkdirSync(surfacesRoot, { recursive: true, mode: 0o700 });
+  const surfaceResults = [];
+  for (const surface of SURFACE_NAMES) {
+    const surfaceRoot = path.join(surfacesRoot, surface);
+    fs.mkdirSync(surfaceRoot, { mode: 0o700 });
+    const runs = [];
+    for (let run = 1; run <= 2; run += 1) {
+      runs.push(runSurface(contract, suite, corpus, oracle, surface, run, surfaceRoot));
+    }
+    compareSurfaceRuns(surface, runs[0], runs[1]);
+    surfaceResults.push({ descriptor: contract.surfaces[surface], name: surface, runs });
+  }
+  compareSurfaces(surfaceResults, corpus.rows);
+  return surfaceResults;
+}
+
+function runSurface(contract, suite, corpus, oracle, surface, runNumber, surfaceRoot) {
+  const command = expandCommand(contract.surfaces[surface].command, {
+    corpusManifest: path.resolve(suite.corpus.manifest_path),
+    run: runNumber,
+    surface,
+  });
+  const result = runQualificationProcess(command[0], command.slice(1), {
+    cwd: path.dirname(command[0]),
+    label: `${surface} run ${runNumber}`,
+    maxBuffer: CHILD_OUTPUT_MAX_BYTES,
+    timeout: CHILD_TIMEOUT_MS,
+  });
+  const stdout = result.stdout;
+  const text = decodeUtf8(stdout, `${surface} run ${runNumber} output`);
+  let output;
+  try {
+    output = JSON.parse(text);
+  } catch (error) {
+    fail(`${surface} run ${runNumber} output is malformed JSON: ${error.message}`);
+  }
+  validateSurfaceOutput(output, surface, corpus, oracle, contract, suite);
+  const runFile = path.join(surfaceRoot, `run-${runNumber}.json`);
+  const canonicalOutput = Buffer.from(canonicalJson(output));
+  writeControlledFile(runFile, canonicalOutput);
+  const records = output.records.map((entry) => entry.record);
+  const recordsBytes = Buffer.from(
+    `${output.records.map((entry) => JSON.stringify(canonical(entry))).join("\n")}\n`,
+  );
+  writeControlledFile(path.join(surfaceRoot, `run-${runNumber}.records.jsonl`), recordsBytes);
+  return {
+    canonicalOutput,
+    lifecycle: output.lifecycle,
+    output,
+    records,
+    recordsMeasurement: { bytes: recordsBytes.length, sha256: sha256(recordsBytes) },
+    runMeasurement: { bytes: canonicalOutput.length, sha256: sha256(canonicalOutput) },
+  };
+}
+
+function validateSurfaceOutput(output, surface, corpus, oracle, contract, suite) {
+  assertExactKeys(
+    output,
+    ["lifecycle", "records", "schema", "surface", "warnings"],
+    `${surface} output`,
+  );
+  if (output.schema !== "cdr3po.qualification-surface-run/1" || output.surface !== surface) {
+    fail(`${surface} output envelope drift`);
+  }
+  if (!Array.isArray(output.warnings) || output.warnings.length !== 0) {
+    fail(`${surface} emitted unknown warnings`);
+  }
+  validateLifecycle(output.lifecycle, surface);
+  if (!Array.isArray(output.records) || output.records.length !== corpus.rows.length) {
+    fail(`${surface} output row-count drift`);
+  }
+  const seen = new Set();
+  for (let index = 0; index < corpus.rows.length; index += 1) {
+    const entry = output.records[index];
+    assertExactKeys(entry, ["id", "record"], `${surface} record ${index + 1}`);
+    const corpusRow = corpus.rows[index];
+    if (entry.id !== corpusRow.id) fail(`${surface} row identity/order drift: ${corpusRow.id}`);
+    if (seen.has(entry.id)) fail(`${surface} contains duplicate row ID: ${entry.id}`);
+    seen.add(entry.id);
+    validateAnnotationRecord(entry.record, corpusRow, surface, contract);
+    const actual = comparatorFields(entry.record, entry.id);
+    const expected = oracle.rows[index].fields;
+    for (const field of COMPARATOR_FIELDS) {
+      if (!sameValue(actual[field], expected[field])) {
+        fail(`${suite.name} ${surface} TRUST4 oracle mismatch for ${entry.id} field ${field}`);
+      }
+    }
+  }
+}
+
+function validateLifecycle(lifecycle, surface) {
+  assertExactKeys(
+    lifecycle,
+    ["completed", "disposed", "failures", "initialized", "unsettled"],
+    `${surface} lifecycle`,
+  );
+  for (const field of ["completed", "disposed", "initialized"]) {
+    assertBoolean(lifecycle[field], `${surface} lifecycle ${field}`);
+    if (!lifecycle[field]) fail(`${surface} lifecycle did not ${field}`);
+  }
+  if (lifecycle.unsettled !== 0) fail(`${surface} lifecycle left unsettled work`);
+  if (!Array.isArray(lifecycle.failures) || lifecycle.failures.length !== 0) {
+    fail(`${surface} lifecycle reported cleanup failures`);
+  }
+}
+
+function validateAnnotationRecord(record, row, surface, contract) {
+  assertExactKeys(record, ["provenance", "result", "schema"], `${surface} ${row.id} record`);
+  if (record.schema !== "cdr3po.annotation/2") fail(`${surface} ${row.id} record schema drift`);
+  validateResult(record.result, row, surface);
+  validateProvenance(record.provenance, row, surface, contract);
+}
+
+function validateResult(result, row, surface) {
+  assertExactKeys(
+    result,
+    [
+      "airr",
+      "cCall",
+      "dCall",
+      "engine",
+      "jCall",
+      "junction",
+      "queryLength",
+      "revComp",
+      "vCall",
+      "warnings",
+    ],
+    `${surface} ${row.id} result`,
+  );
+  if (result.engine !== "trust4-port") fail(`${surface} ${row.id} engine drift`);
+  if (result.queryLength !== Buffer.byteLength(row.sequence)) {
+    fail(`${surface} ${row.id} query length drift`);
+  }
+  if (!matchesFlag(result.revComp)) fail(`${surface} ${row.id} revComp is malformed`);
+  if (!Array.isArray(result.warnings) || !result.warnings.every((value) => typeof value === "string")) {
+    fail(`${surface} ${row.id} warnings are malformed`);
+  }
+  for (const warning of result.warnings) {
+    if (!ALLOWED_RESULT_WARNING_SET.has(warning)) {
+      fail(`${surface} ${row.id} emitted unknown result warning: ${warning}`);
+    }
+  }
+  for (const field of ["vCall", "dCall", "jCall", "cCall"]) {
+    validateGeneCall(result[field], result.queryLength, `${surface} ${row.id} ${field}`);
+  }
+  validateJunction(result.junction, result.queryLength, `${surface} ${row.id} junction`);
+  validateAirr(result.airr, row, surface);
+}
+
+function matchesFlag(value) {
+  return value === "T" || value === "F" || value === "";
+}
+
+function validateGeneCall(call, queryLength, label) {
+  if (call === null) return;
+  assertExactKeys(
+    call,
+    ["id", "queryEnd", "queryStart", "referenceEnd", "referenceStart"],
+    label,
+  );
+  assertString(call.id, `${label} ID`);
+  for (const field of ["queryStart", "queryEnd", "referenceStart", "referenceEnd"]) {
+    if (!Number.isSafeInteger(call[field]) || call[field] < 1) fail(`${label} ${field} is out of range`);
+  }
+  if (call.queryStart > call.queryEnd || call.queryEnd > queryLength) {
+    fail(`${label} query coordinates are inconsistent`);
+  }
+  if (call.referenceStart > call.referenceEnd) fail(`${label} reference coordinates are inconsistent`);
+}
+
+function validateJunction(junction, queryLength, label) {
+  if (junction === null) return;
+  assertExactKeys(
+    junction,
+    ["aminoAcids", "productive", "queryEnd", "queryStart", "sequence"],
+    label,
+  );
+  assertString(junction.sequence, `${label} sequence`, { allowEmpty: true });
+  assertString(junction.aminoAcids, `${label} amino acids`, { allowEmpty: true });
+  if (![true, false, null].includes(junction.productive)) fail(`${label} productive is malformed`);
+  const coordinatesNull = junction.queryStart === null && junction.queryEnd === null;
+  const coordinatesPresent =
+    Number.isSafeInteger(junction.queryStart) &&
+    Number.isSafeInteger(junction.queryEnd) &&
+    junction.queryStart >= 1 &&
+    junction.queryStart <= junction.queryEnd &&
+    junction.queryEnd <= queryLength;
+  if (!coordinatesNull && !coordinatesPresent) fail(`${label} coordinates are inconsistent`);
+}
+
+function validateAirr(airr, row, surface) {
+  const fields = [
+    "cCigar",
+    "cdr1",
+    "cdr2",
+    "completeVdj",
+    "dCigar",
+    "germlineAlignment",
+    "jCigar",
+    "jIdentity",
+    "sequence",
+    "sequenceAlignment",
+    "vCigar",
+    "vIdentity",
+  ];
+  assertExactKeys(airr, fields, `${surface} ${row.id} AIRR`);
+  for (const field of fields) assertString(airr[field], `${surface} ${row.id} AIRR ${field}`, { allowEmpty: true });
+  if (airr.sequence !== row.sequence) fail(`${surface} ${row.id} AIRR sequence drift`);
+  if (!matchesFlag(airr.completeVdj)) fail(`${surface} ${row.id} completeVdj is malformed`);
+  for (const field of ["vIdentity", "jIdentity"]) {
+    if (airr[field] !== "") canonicalDecimal(airr[field], field, row.id);
+  }
+}
+
+function validateProvenance(provenance, row, surface, contract) {
+  assertExactKeys(
+    provenance,
+    [
+      "algorithm",
+      "cdr3poVersion",
+      "compatibilityProfile",
+      "qualification",
+      "queryPreparationPolicy",
+      "reference",
+      "runtimeLimitPolicy",
+      "schema",
+      "trust4Baseline",
+    ],
+    `${surface} ${row.id} provenance`,
+  );
+  if (provenance.schema !== "cdr3po.annotation-provenance/1") {
+    fail(`${surface} ${row.id} provenance schema drift`);
+  }
+  for (const field of ["cdr3poVersion", "queryPreparationPolicy", "runtimeLimitPolicy"]) {
+    assertString(provenance[field], `${surface} ${row.id} provenance ${field}`);
+  }
+  if (provenance.cdr3poVersion !== contract.runtime.cdr3po_version) {
+    fail(`${surface} ${row.id} cdr3po version provenance drift`);
+  }
+  if (provenance.queryPreparationPolicy !== contract.runtime.query_preparation_policy) {
+    fail(`${surface} ${row.id} query-preparation provenance drift`);
+  }
+  if (provenance.runtimeLimitPolicy !== contract.runtime.runtime_limit_policy) {
+    fail(`${surface} ${row.id} runtime-limit provenance drift`);
+  }
+  assertExactKeys(
+    provenance.algorithm,
+    ["id", "sourceBaselineCommit", "sourceBaselineVersion"],
+    `${surface} ${row.id} algorithm provenance`,
+  );
+  for (const value of Object.values(provenance.algorithm)) {
+    assertString(value, `${surface} ${row.id} algorithm provenance value`);
+  }
+  if (
+    provenance.algorithm.id !== contract.runtime.algorithm.id ||
+    provenance.algorithm.sourceBaselineCommit !==
+      contract.runtime.algorithm.source_baseline_commit ||
+    provenance.algorithm.sourceBaselineVersion !==
+      contract.runtime.algorithm.source_baseline_version
+  ) {
+    fail(`${surface} ${row.id} algorithm provenance drift`);
+  }
+  assertExactKeys(
+    provenance.compatibilityProfile,
+    ["id", "revision"],
+    `${surface} ${row.id} profile provenance`,
+  );
+  assertString(provenance.compatibilityProfile.id, `${surface} ${row.id} profile ID`);
+  if (!Number.isSafeInteger(provenance.compatibilityProfile.revision) || provenance.compatibilityProfile.revision < 1) {
+    fail(`${surface} ${row.id} profile revision is malformed`);
+  }
+  const profile = contract.profiles[row.organism];
+  if (
+    provenance.compatibilityProfile.id !== profile.id ||
+    provenance.compatibilityProfile.revision !== profile.revision
+  ) {
+    fail(`${surface} ${row.id} compatibility-profile provenance drift`);
+  }
+  assertExactKeys(
+    provenance.reference,
+    ["kind", "packId", "rawSha256"],
+    `${surface} ${row.id} reference provenance`,
+  );
+  if (provenance.reference.kind !== "pack") fail(`${surface} ${row.id} reference is not an exact pack`);
+  assertString(provenance.reference.packId, `${surface} ${row.id} pack ID`);
+  if (!/^[0-9a-f]{64}$/.test(provenance.reference.rawSha256)) {
+    fail(`${surface} ${row.id} raw reference digest is malformed`);
+  }
+  if (
+    provenance.reference.packId !== profile.pack_id ||
+    provenance.reference.rawSha256 !== profile.raw_sha256
+  ) {
+    fail(`${surface} ${row.id} reference provenance drift`);
+  }
+  assertExactKeys(
+    provenance.trust4Baseline,
+    ["commit", "version"],
+    `${surface} ${row.id} TRUST4 baseline provenance`,
+  );
+  assertString(provenance.trust4Baseline.commit, `${surface} ${row.id} TRUST4 commit`);
+  assertString(provenance.trust4Baseline.version, `${surface} ${row.id} TRUST4 version`);
+  if (
+    provenance.trust4Baseline.commit !== contract.runtime.trust4_baseline.commit ||
+    provenance.trust4Baseline.version !== contract.runtime.trust4_baseline.version
+  ) {
+    fail(`${surface} ${row.id} TRUST4 baseline provenance drift`);
+  }
+  assertExactKeys(
+    provenance.qualification,
+    ["evidenceId", "reason", "status"],
+    `${surface} ${row.id} qualification provenance`,
+  );
+  if (
+    provenance.qualification.status !== "unqualified" ||
+    provenance.qualification.evidenceId !== null ||
+    provenance.qualification.reason !== "PROFILE_NOT_QUALIFIED"
+  ) {
+    fail(`${surface} ${row.id} candidate qualification provenance drift`);
+  }
+}
+
+function comparatorFields(record, id) {
+  const result = record.result;
+  return {
+    sequence: emptyToNull(result.airr.sequence),
+    rev_comp: emptyToNull(result.revComp),
+    v_call: result.vCall?.id ?? null,
+    d_call: result.dCall?.id ?? null,
+    j_call: result.jCall?.id ?? null,
+    c_call: result.cCall?.id ?? null,
+    v_cigar: emptyToNull(result.airr.vCigar),
+    d_cigar: emptyToNull(result.airr.dCigar),
+    j_cigar: emptyToNull(result.airr.jCigar),
+    c_cigar: emptyToNull(result.airr.cCigar),
+    sequence_alignment: emptyToNull(result.airr.sequenceAlignment),
+    germline_alignment: emptyToNull(result.airr.germlineAlignment),
+    cdr1: emptyToNull(result.airr.cdr1),
+    cdr2: emptyToNull(result.airr.cdr2),
+    junction: result.junction ? emptyToNull(result.junction.sequence) : null,
+    junction_aa: result.junction ? emptyToNull(result.junction.aminoAcids) : null,
+    productive:
+      result.junction?.productive === true
+        ? "T"
+        : result.junction?.productive === false
+          ? "F"
+          : null,
+    v_identity:
+      result.airr.vIdentity === ""
+        ? null
+        : { kind: "decimal", value: canonicalDecimal(result.airr.vIdentity, "v_identity", id) },
+    j_identity:
+      result.airr.jIdentity === ""
+        ? null
+        : { kind: "decimal", value: canonicalDecimal(result.airr.jIdentity, "j_identity", id) },
+    complete_vdj: emptyToNull(result.airr.completeVdj),
+  };
+}
+
+function emptyToNull(value) {
+  return value === "" ? null : value;
+}
+
+function canonicalDecimal(value, field, id) {
+  if (!/^(?:0|[1-9]\d*|0\d+)(?:\.\d+)?$/.test(value)) {
+    fail(`invalid canonical decimal value for ${id} ${field}: ${value}`);
+  }
+  let [integer, fraction = ""] = value.split(".");
+  integer = integer.replace(/^0+(?=\d)/, "");
+  fraction = fraction.replace(/0+$/, "");
+  return fraction ? `${integer}.${fraction}` : integer;
+}
+
+function compareSurfaceRuns(surface, first, second) {
+  if (!first.canonicalOutput.equals(second.canonicalOutput)) {
+    fail(`${surface} repeated execution is nondeterministic`);
+  }
+}
+
+function compareSurfaces(surfaces, rows) {
+  const baseline = surfaces[0].runs[0].output.records;
+  for (const surface of surfaces.slice(1)) {
+    const records = surface.runs[0].output.records;
+    for (let index = 0; index < rows.length; index += 1) {
+      if (!canonicalBytes(baseline[index].record).equals(canonicalBytes(records[index].record))) {
+        fail(
+          `complete Annotation Record conformance mismatch for ${rows[index].id}: ${surfaces[0].name} vs ${surface.name}`,
+        );
+      }
+    }
+  }
+}
+
+function buildSuiteReport(
+  contract,
+  suite,
+  corpus,
+  oracle,
+  surfaces,
+  surfaceInputs,
+) {
+  const rows = corpus.rows.length;
+  const observedWarnings = {};
+  for (const surface of surfaces) {
+    for (const run of surface.runs) {
+      for (const record of run.records) {
+        for (const warning of record.result.warnings) {
+          observedWarnings[warning] = (observedWarnings[warning] ?? 0) + 1;
+        }
+      }
+    }
+  }
+  const knownWarningOccurrences = Object.values(observedWarnings).reduce(
+    (total, count) => total + count,
+    0,
+  );
+  const surfaceSummaries = Object.fromEntries(
+    surfaces.map((surface) => [
+      surface.name,
+      {
+        implementation: surface.descriptor.implementation,
+        inputs: surfaceInputs[surface.name],
+        invocation: surface.descriptor.invocation,
+        command: surface.descriptor.command,
+        lifecycle: surface.runs[0].lifecycle,
+        records: rows,
+        runs: surface.runs.map((run, index) => ({
+          record_aggregate: run.recordsMeasurement,
+          run: index + 1,
+          run_output: run.runMeasurement,
+        })),
+      },
+    ]),
+  );
+  return {
+    comparator: suite.comparator,
+    corpus: {
+      id: suite.corpus.id,
+      identity: suite.corpus.identity,
+      manifest: corpus.manifestMeasurement,
+      records: rows,
+      ...(suite.kind === "ambiguity-conformance"
+        ? { coverage: suite.corpus.coverage }
+        : {
+            selection_implementation: suite.corpus.selection_implementation,
+            source_manifest: suite.corpus.source_manifest,
+            strata: suite.corpus.strata,
+          }),
+    },
+    coverage: suite.kind === "ambiguity-conformance" ? suite.corpus.coverage : null,
+    cross_target_conformance: {
+      complete_records_byte_identical: true,
+      passed: true,
+      provenance_byte_identical: true,
+    },
+    determinism: {
+      all_surfaces_byte_identical: true,
+      oracle_runs: oracle.evidence.totals.runs,
+      oracle_runs_byte_identical: oracle.evidence.determinism.byte_identical,
+      runs_per_surface: 2,
+    },
+    kind: suite.kind,
+    name: suite.name,
+    oracle: {
+      aggregate: oracle.aggregateMeasurement,
+      canonical_evidence_identity: oracle.evidence.determinism.canonical_evidence_identity,
+      comparator: oracle.evidence.comparator,
+      contract: suite.oracle.contract,
+      evidence: oracle.evidenceMeasurement,
+      invocation: oracle.evidence.invocation,
+      trust4: oracle.evidence.oracle ?? null,
+    },
+    surfaces: surfaceSummaries,
+    totals: {
+      field_comparisons: rows * SURFACE_NAMES.length * COMPARATOR_FIELDS.length,
+      known_warning_occurrences: knownWarningOccurrences,
+      mismatches: 0,
+      rows,
+      runs_per_surface: 2,
+      strata: suite.kind === "acgt-regression" ? Object.keys(suite.corpus.strata).length : 0,
+      surfaces: SURFACE_NAMES.length,
+      unknown_warnings: 0,
+    },
+    trust4_oracle_parity: {
+      all_rows_all_fields_match: true,
+      compared_fields: COMPARATOR_FIELDS,
+      numeric_fields: suite.comparator.numeric_fields,
+      passed: true,
+      schema: suite.comparator.schema,
+      ...(suite.comparator.typed_absence === undefined
+        ? {}
+        : { typed_absence: suite.comparator.typed_absence }),
+    },
+    warning_policy: {
+      allowed_result_warnings: ALLOWED_RESULT_WARNINGS,
+      observed_result_warnings: observedWarnings,
+      unknown_warnings: [],
+    },
+  };
+}
+
+function buildReport(
+  contract,
+  contractMeasurement,
+  candidate,
+  suiteReports,
+  surfaceInputs,
+) {
+  const fixture = contract.fixture === true;
+  const suiteEntries = Object.entries(suiteReports);
+  const primary = suiteReports["acgt-regression"] ?? suiteEntries[0][1];
+  const rows = primary.totals.rows;
+  const knownWarningOccurrences = suiteEntries.reduce(
+    (total, [, suite]) => total + suite.totals.known_warning_occurrences,
+    0,
+  );
+  const fieldComparisons = suiteEntries.reduce(
+    (total, [, suite]) => total + suite.totals.field_comparisons,
+    0,
+  );
+  const suiteRows = suiteEntries.reduce((total, [, suite]) => total + suite.totals.rows, 0);
+  return {
+    authorization: {
+      publication_authorized: false,
+      publication_status: contract.policy.publication_status,
+      redistribution_authorized: false,
+    },
+    candidate,
+    contract: contractMeasurement,
+    contract_validation: {
+      all_records_checked: true,
+      malformed_records: 0,
+      passed: true,
+    },
+    corpus: primary.corpus,
+    cross_target_conformance: {
+      complete_records_byte_identical: true,
+      passed: true,
+      provenance_byte_identical: true,
+    },
+    determinism: {
+      all_surfaces_byte_identical: true,
+      runs_per_surface: 2,
+    },
+    distribution_qualification: {
+      established: false,
+      reason: "CLEAN_CONSUMER_ENVIRONMENT_VALIDATION_REQUIRED",
+    },
+    sealed_candidate_execution: {
+      passed: true,
+      sealed_candidate_surfaces: ["direct-annotator", "worker-annotator"],
+      sealed_candidate_surfaces_passed: true,
+    },
+    execution_limits: {
+      child_output_max_bytes_per_stream: CHILD_OUTPUT_MAX_BYTES,
+      child_timeout_ms: CHILD_TIMEOUT_MS,
+    },
+    fixture,
+    invalidation: {
+      rule:
+        "Any source, dependency, toolchain, reference, compression, manifest, notice, metadata, declaration, WASM, corpus, comparator, qualification configuration, or package-byte change creates a new candidate requiring a complete rerun.",
+    },
+    limitations: {
+      clinical_use_validated: false,
+      publication_authorized: false,
+      research_only: true,
+      use_limitation: contract.policy.use_limitation,
+      ...(fixture ? { production_qualification_established: false } : {}),
+    },
+    oracle: primary.oracle,
+    profiles: contract.profiles,
+    references: contract.references,
+    runtime: contract.runtime,
+    schema: fixture
+      ? "cdr3po.candidate-qualification-fixture-evidence/1"
+      : "cdr3po.candidate-qualification-evidence/1",
+    source: contract.source,
+    source_reconciliation: contract.source_reconciliation,
+    status: fixture ? "SYNTHETIC_FIXTURE_EVIDENCE" : "QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED",
+    suites: suiteReports,
+    surfaces: primary.surfaces,
+    tooling: {
+      qualify_source: measurement(SCRIPT_PATH),
+      ...contract.toolchain,
+    },
+    totals: {
+      field_comparisons: fieldComparisons,
+      known_warning_occurrences: knownWarningOccurrences,
+      mismatches: 0,
+      rows,
+      runs_per_surface: 2,
+      strata: primary.totals.strata,
+      suite_rows: suiteRows,
+      suites: suiteEntries.length,
+      surfaces: SURFACE_NAMES.length,
+      unknown_warnings: 0,
+    },
+    trust4_oracle_parity: {
+      all_rows_all_fields_match: true,
+      compared_fields: COMPARATOR_FIELDS,
+      numeric_fields: primary.comparator.numeric_fields,
+      passed: true,
+      schema: primary.comparator.schema,
+      ...(primary.comparator.typed_absence === undefined
+        ? {}
+        : { typed_absence: primary.comparator.typed_absence }),
+    },
+    warning_policy: {
+      allowed_result_warnings: ALLOWED_RESULT_WARNINGS,
+      observed_result_warnings: primary.warning_policy.observed_result_warnings,
+      unknown_warnings: [],
+    },
+  };
+}
+
+function humanSummary(report) {
+  const fixtureNotice = report.fixture
+    ? "\n> **Synthetic fixture evidence only.** This validates the qualification gate itself and does not establish production qualification, TRUST4 Oracle Parity, Cross-target Conformance, or Distribution Qualification for the sealed candidate.\n"
+    : "";
+  const toolchains = ["rustc", "cargo", "node", "npm", "bun", "chrome", "wasmTools", "pixi"]
+    .map((name) => `- ${name}: \`${report.tooling[name]}\``)
+    .join("\n");
+  const commandTemplate = ["annotator", ...report.oracle.invocation.arguments]
+    .map((value) => (value.includes(" ") ? JSON.stringify(value) : value))
+    .join(" ");
+  const invocationEnvironment = Object.entries(report.oracle.invocation.environment)
+    .map(([name, value]) => `\`${name}=${value}\``)
+    .join(", ");
+  const comparatorFields = report.trust4_oracle_parity.compared_fields
+    .map((field) => `\`${field}\``)
+    .join(", ");
+  const references = Object.entries(report.references.packs)
+    .map(
+      ([organism, pack]) =>
+        `| ${organism} | \`${pack.id}\` | ${pack.raw.bytes} | ${pack.raw.records} | \`${pack.raw.sha256}\` | ${pack.compressed.bytes} | \`${pack.compressed.sha256}\` |`,
+    )
+    .join("\n");
+  const strata = Object.entries(report.corpus.strata)
+    .map(([name, count]) => `\`${name}\`=${count}`)
+    .join(", ");
+  const surfaces = Object.entries(report.surfaces)
+    .map(
+      ([name, value]) =>
+        `| \`${name}\` | ${value.implementation} | ${value.invocation} | ${value.records} | ${value.runs.length} | \`${value.runs[0].record_aggregate.sha256}\` | \`${value.runs[1].record_aggregate.sha256}\` | pass |`,
+    )
+    .join("\n");
+  const surfaceCommands = Object.entries(report.surfaces)
+    .map(
+      ([name, value]) =>
+        `- \`${name}\`: ${value.command.map((part) => `\`${part}\``).join(" ")}`,
+    )
+    .join("\n");
+  const surfaceInputs = Object.entries(report.surfaces)
+    .flatMap(([name, value]) =>
+      value.inputs.map(
+        (input) =>
+          `| \`${name}\` | \`${input.role}\` | ${input.bytes} | \`${input.sha256}\` |`,
+      ),
+    )
+    .join("\n");
+  const allowedWarnings = report.warning_policy.allowed_result_warnings
+    .map((warning) => `\`${warning}\``)
+    .join(", ");
+  const observedWarnings = Object.entries(report.warning_policy.observed_result_warnings)
+    .map(([warning, count]) => `\`${warning}\`=${count}`)
+    .join(", ");
+  const suiteSections = Object.values(report.suites)
+    .map((suite) => {
+      const suiteStrata = suite.corpus.strata
+        ? Object.entries(suite.corpus.strata)
+            .map(([name, count]) => `\`${name}\`=${count}`)
+            .join(", ")
+        : "not applicable";
+      const coverage = suite.coverage
+        ? `- Ambiguity codes: ${suite.coverage.codes.map((code) => `\`${code}\``).join(", ")}\n- Result orientation classes: ${suite.coverage.result_orientation_classes.map((value) => `\`${value}\``).join(", ")}\n- Organism/locus strata: ${suite.coverage.organism_locus_strata.map((value) => `\`${value}\``).join(", ")}\n- Placement classes: ${suite.coverage.placement_classes.map((value) => `\`${value}\``).join(", ")}\n- Run classes: ${suite.coverage.run_classes.map((value) => `\`${value}\``).join(", ")}\n- Control groups: ${suite.coverage.groups}`
+        : `- Strata: ${suite.totals.strata} (${suiteStrata})\n- Qualification alphabet: exact A/C/G/T regression corpus only.`;
+      const surfaceRows = Object.entries(suite.surfaces)
+        .map(
+          ([name, value]) =>
+            `| \`${name}\` | ${value.implementation} | ${value.records} | ${value.runs.length} | \`${value.runs[0].record_aggregate.sha256}\` | \`${value.runs[1].record_aggregate.sha256}\` | pass |`,
+        )
+        .join("\n");
+      return `### ${suite.name}
+
+- Kind: \`${suite.kind}\`
+- Corpus: \`${suite.corpus.id}\`, ${suite.totals.rows} rows
+- Manifest: ${suite.corpus.manifest.bytes} bytes, SHA-256 \`${suite.corpus.manifest.sha256}\`
+- Frozen identity: ${suite.corpus.identity.bytes} bytes, SHA-256 \`${suite.corpus.identity.sha256}\`
+${coverage}
+- Oracle contract SHA-256: \`${suite.oracle.contract.sha256}\`
+- Oracle evidence SHA-256: \`${suite.oracle.evidence.sha256}\`
+- Oracle aggregate SHA-256: \`${suite.oracle.aggregate.sha256}\`
+- Deterministic repetitions: ${suite.totals.runs_per_surface} per surface
+- Field comparisons: ${suite.totals.field_comparisons}; mismatches: ${suite.totals.mismatches}
+
+| Surface | Implementation | Rows | Runs | Run 1 record aggregate SHA-256 | Run 2 record aggregate SHA-256 | Result |
+|---|---|---:|---:|---|---|---|
+${surfaceRows}`;
+    })
+    .join("\n\n");
+  return `# cdr3po exact-candidate qualification
+
+Status: **${report.status}**
+${fixtureNotice}
+
+## Candidate and source
+
+- Package: \`${report.candidate.artifact.package}\` version \`${report.candidate.artifact.version}\`
+- Candidate bytes: ${report.candidate.artifact.bytes}; packed entries: ${report.candidate.artifact.entry_count}
+- SHA-256: \`${report.candidate.artifact.sha256}\`
+- npm integrity: \`${report.candidate.artifact.integrity}\`
+- Candidate receipt SHA-256: \`${report.candidate.receipt.sha256}\`; stage receipt SHA-256: \`${report.candidate.stage_receipt.sha256}\`
+- Packed manifest SHA-256: \`${report.candidate.inventory.manifest?.sha256 ?? report.references.manifest.sha256}\`; packed WASM SHA-256: \`${report.candidate.inventory.wasm?.sha256 ?? "fixture-bypass"}\`
+- Source repository: \`${report.source.repository}\`
+- Source commit/tree: \`${report.source.commit}\` / \`${report.source.tree}\`
+- Fixed integration base commit/tree: \`${report.source_reconciliation.integration_base.commit}\` / \`${report.source_reconciliation.integration_base.tree}\`
+- Candidate source is an ancestor of the fixed integration base: **${report.source_reconciliation.candidate_source_ancestor ? "yes" : "no"}**
+- Qualification-relevant source drift: ${report.source_reconciliation.qualification_relevant_drift.length}; package-source identity checks: ${report.source_reconciliation.package_source_checks.length}/${report.source_reconciliation.package_source_checks.length} passed
+- Build-metadata reconciliation checks: ${report.source_reconciliation.metadata_checks.length}/${report.source_reconciliation.metadata_checks.length} passed; unexpected integration paths: ${report.source_reconciliation.unexpected_integration_changes.length}
+- Integration change inventory: ${report.source_reconciliation.integration_changes.map((entry) => `\`${entry}\``).join(", ") || "none"}
+- Packaging/tooling metadata changed without candidate-qualified byte drift: ${report.source_reconciliation.packaging_metadata_only.map((entry) => `\`${entry}\``).join(", ") || "none"}
+
+## Toolchains and runtimes
+
+${toolchains}
+- Preparation script SHA-256: \`${report.tooling.preparation_script.sha256}\`
+- Qualification builder SHA-256: \`${report.tooling.qualification_builder.sha256}\`
+- Qualification subprocess helper SHA-256: \`${report.tooling.subprocess_helper.sha256}\`
+- Qualification gate source SHA-256: \`${report.tooling.qualify_source.sha256}\`
+- cdr3po runtime version: \`${report.runtime.cdr3po_version}\`
+- Algorithm: \`${report.runtime.algorithm.id}\`, source baseline \`${report.runtime.algorithm.source_baseline_version}\` / \`${report.runtime.algorithm.source_baseline_commit}\`
+- Query preparation: \`${report.runtime.query_preparation_policy}\`; runtime limits: \`${report.runtime.runtime_limit_policy}\`
+
+## TRUST4 oracle
+
+- TRUST4: \`${report.oracle.trust4.version}\`, commit \`${report.oracle.trust4.commit}\`, tag \`${report.oracle.trust4.source.tag}\`
+- Executable: ${report.oracle.trust4.executable.bytes} bytes, SHA-256 \`${report.oracle.trust4.executable.sha256}\`
+- TRUST4 environment manifest SHA-256: \`${report.oracle.trust4.environment.manifest.sha256}\`; lock SHA-256: \`${report.oracle.trust4.environment.lock.sha256}\`
+- TRUST4 package: \`${report.oracle.trust4.environment.package.version}\` build \`${report.oracle.trust4.environment.package.build}\`, SHA-256 \`${report.oracle.trust4.environment.package.sha256}\`
+- Host: \`${report.oracle.trust4.environment.host.platform}\` / \`${report.oracle.trust4.environment.host.architecture}\`, kernel \`${report.oracle.trust4.environment.host.kernel_release}\`, libc \`${report.oracle.trust4.environment.host.libc}\`
+- Invocation: \`${commandTemplate}\`
+- Environment: ${invocationEnvironment}; isolation: ${report.oracle.invocation.isolation}; threads: ${report.oracle.invocation.threads}; stdout: ${report.oracle.invocation.stdout}
+
+## Reference Packs
+
+- Reference manifest: ${report.references.manifest.bytes} bytes, SHA-256 \`${report.references.manifest.sha256}\`
+
+| Organism | Pack | Raw bytes | Raw records | Raw SHA-256 | Gzip bytes | Gzip SHA-256 |
+|---|---|---:|---:|---|---:|---|
+${references}
+
+## Qualification Corpus
+
+- Regression corpus: \`${report.corpus.id}\`, ${report.totals.rows} rows across ${report.totals.strata} strata (${strata})
+- Manifest: ${report.corpus.manifest.bytes} bytes, SHA-256 \`${report.corpus.manifest.sha256}\`
+- Frozen identity: ${report.corpus.identity.bytes} bytes, SHA-256 \`${report.corpus.identity.sha256}\`
+- Source manifest SHA-256: \`${report.corpus.source_manifest.sha256}\`
+- Selection implementation SHA-256: \`${report.corpus.selection_implementation.sha256}\`
+- Regression alphabet: exact A/C/G/T only. Ambiguity compatibility is established only by the separate exact ambiguity-conformance suite below.
+
+## Qualification suites
+
+- Suites: ${report.totals.suites}; total suite rows: ${report.totals.suite_rows}
+
+${suiteSections}
+
+## Expected oracle and frozen comparator
+
+- Oracle contract: ${report.oracle.contract.bytes} bytes, SHA-256 \`${report.oracle.contract.sha256}\`
+- Oracle evidence: ${report.oracle.evidence.bytes} bytes, SHA-256 \`${report.oracle.evidence.sha256}\`
+- Oracle aggregate: ${report.oracle.aggregate.bytes} bytes, SHA-256 \`${report.oracle.aggregate.sha256}\`
+- Canonical oracle evidence identity: ${report.oracle.canonical_evidence_identity.bytes} bytes, SHA-256 \`${report.oracle.canonical_evidence_identity.sha256}\`
+- Comparator: ${report.trust4_oracle_parity.compared_fields.length} frozen AIRR fields, no tolerance or waiver: ${comparatorFields}
+- Numeric fields: ${report.trust4_oracle_parity.numeric_fields.map((field) => `\`${field}\``).join(", ")}; typed absence: ${JSON.stringify(report.trust4_oracle_parity.typed_absence)}
+
+## Surface results
+
+- Surface executions: ${report.totals.surfaces} surfaces × ${report.totals.runs_per_surface} runs
+- Field comparisons: ${report.totals.field_comparisons}; mismatches: ${report.totals.mismatches}
+- Known warning occurrences: ${report.totals.known_warning_occurrences}; unknown warnings: ${report.totals.unknown_warnings}; lifecycle residue: 0
+
+| Surface | Implementation | Invocation | Rows | Runs | Run 1 record aggregate SHA-256 | Run 2 record aggregate SHA-256 | Result |
+|---|---|---|---:|---:|---|---|---|
+${surfaces}
+
+### Exact surface commands
+
+${surfaceCommands}
+
+### Surface input identities
+
+| Surface | Input role | Bytes | SHA-256 |
+|---|---|---:|---|
+${surfaceInputs}
+
+### Warning policy
+
+- Allowed cdr3po result warnings: ${allowedWarnings || "none"}
+- Observed cdr3po result warnings: ${observedWarnings || "none"}
+- Known warning occurrences: ${report.totals.known_warning_occurrences}; unknown warnings: ${report.totals.unknown_warnings}
+
+## Evidence classes
+
+- **Contract Validation:** passed for every complete Annotation Record.
+- **Cross-target Conformance:** complete result and Annotation Provenance bytes agree across Rust library, native CLI, Direct Annotator, and Worker Annotator.
+- **TRUST4 Oracle Parity:** every row agrees on all 20 frozen AIRR fields.
+- **Sealed-candidate execution:** the Direct and Worker surfaces passed without rebuilding or mutating candidate bytes.
+- **Distribution Qualification:** not established by this report; clean npm, Bun, and localhost-browser consumer validation remains separate.
+- **Redistribution authorization:** not granted. Technical qualification does not clear the Publication Gate.
+
+## Rights and continuing limits
+
+- Research use only; not validated for clinical diagnosis or treatment.
+- Publication authorized: **no**.
+- Redistribution authorized: **no**.
+- Publication and redistribution remain blocked under \`${report.authorization.publication_status}\`.
+- ${report.invalidation.rule}
+`;
+}
+
+function validateHumanSummary(report, summary) {
+  const requiredHeadings = [
+    "## Candidate and source",
+    "## Toolchains and runtimes",
+    "## TRUST4 oracle",
+    "## Reference Packs",
+    "## Qualification Corpus",
+    "## Qualification suites",
+    "## Expected oracle and frozen comparator",
+    "## Surface results",
+    "## Rights and continuing limits",
+  ];
+  for (const heading of requiredHeadings) {
+    if (!summary.includes(`${heading}\n`)) {
+      fail(`human summary contract violation: missing section ${heading}`);
+    }
+  }
+  const requiredValues = [
+    report.candidate.artifact.package,
+    report.candidate.artifact.version,
+    report.candidate.artifact.sha256,
+    report.candidate.artifact.integrity,
+    report.source.repository,
+    report.source.commit,
+    report.source.tree,
+    report.source_reconciliation.integration_base.commit,
+    report.source_reconciliation.integration_base.tree,
+    ...report.source_reconciliation.integration_changes,
+    ...report.source_reconciliation.packaging_metadata_only,
+    ...["rustc", "cargo", "node", "npm", "bun", "chrome", "wasmTools", "pixi"].map(
+      (name) => report.tooling[name],
+    ),
+    report.tooling.preparation_script.sha256,
+    report.tooling.qualification_builder.sha256,
+    report.tooling.subprocess_helper.sha256,
+    report.tooling.qualify_source.sha256,
+    report.oracle.trust4.version,
+    report.oracle.trust4.commit,
+    report.oracle.trust4.executable.sha256,
+    report.oracle.trust4.environment.manifest.sha256,
+    report.oracle.trust4.environment.lock.sha256,
+    ...report.oracle.invocation.arguments,
+    ...Object.entries(report.oracle.invocation.environment).flat(),
+    report.references.manifest.sha256,
+    ...Object.values(report.references.packs).flatMap((pack) => [
+      pack.id,
+      pack.raw.sha256,
+      pack.compressed.sha256,
+    ]),
+    report.corpus.id,
+    report.corpus.manifest.sha256,
+    report.corpus.identity.sha256,
+    report.corpus.source_manifest.sha256,
+    report.corpus.selection_implementation.sha256,
+    ...Object.values(report.suites).flatMap((suite) => [
+      suite.name,
+      suite.kind,
+      suite.corpus.id,
+      suite.corpus.manifest.sha256,
+      suite.corpus.identity.sha256,
+      suite.oracle.contract.sha256,
+      suite.oracle.evidence.sha256,
+      suite.oracle.aggregate.sha256,
+      String(suite.totals.rows),
+      String(suite.totals.runs_per_surface),
+      String(suite.totals.field_comparisons),
+      ...(suite.coverage
+        ? [
+            ...suite.coverage.codes,
+            ...suite.coverage.result_orientation_classes,
+            ...suite.coverage.organism_locus_strata,
+            ...suite.coverage.placement_classes,
+            ...suite.coverage.run_classes,
+            String(suite.coverage.groups),
+          ]
+        : []),
+      ...Object.values(suite.surfaces).flatMap((surface) =>
+        surface.runs.map((run) => run.record_aggregate.sha256),
+      ),
+    ]),
+    report.oracle.contract.sha256,
+    report.oracle.evidence.sha256,
+    report.oracle.aggregate.sha256,
+    report.oracle.canonical_evidence_identity.sha256,
+    ...report.trust4_oracle_parity.compared_fields,
+    ...Object.keys(report.surfaces),
+    ...Object.values(report.surfaces).flatMap((surface) => surface.command),
+    ...Object.values(report.surfaces).flatMap((surface) =>
+      surface.inputs.flatMap((input) => [input.role, input.sha256]),
+    ),
+    ...report.warning_policy.allowed_result_warnings,
+    ...Object.entries(report.warning_policy.observed_result_warnings).flat(),
+    String(report.totals.rows),
+    String(report.totals.surfaces),
+    String(report.totals.runs_per_surface),
+    String(report.totals.field_comparisons),
+    report.authorization.publication_status,
+  ];
+  for (const value of requiredValues) {
+    if (!summary.includes(String(value))) {
+      fail(`human summary contract violation: missing report value ${String(value)}`);
+    }
+  }
+  for (const text of [
+    "Research use only; not validated for clinical diagnosis or treatment.",
+    "Publication authorized: **no**.",
+    "Redistribution authorized: **no**.",
+  ]) {
+    if (!summary.includes(text)) fail(`human summary contract violation: missing statement ${text}`);
+  }
+}
+
+function writeControlledFile(file, bytes) {
+  fs.writeFileSync(file, bytes, { mode: 0o600 });
+}
+
+function writeCanonicalJson(file, value) {
+  writeControlledFile(file, canonicalJson(value));
+}
+
+function publish(evidenceRoot, stagingRoot) {
+  if (fs.existsSync(evidenceRoot)) fs.rmdirSync(evidenceRoot);
+  fs.renameSync(stagingRoot, evidenceRoot);
+}
+
+function makeImmutable(root) {
+  const entries = fs.readdirSync(root, { withFileTypes: true });
+  for (const entry of entries) {
+    const target = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      makeImmutable(target);
+      fs.chmodSync(target, 0o555);
+    } else {
+      fs.chmodSync(target, 0o444);
+    }
+  }
+  fs.chmodSync(root, 0o555);
+}
+
+function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const contractRead = readJson(args.contract, "qualification contract");
+  const contract = contractRead.value;
+  validateContract(contract);
+  verifyEvidenceModes(contract);
+  verifyCurrentSourceReconciliation(contract.source_reconciliation, contract.source);
+  verifyControlledEvidenceRoot(args.evidenceRoot, contract.storage);
+  const surfaceInputsBefore = verifySurfaceInputs(contract);
+  const candidateBefore = verifyCandidate(contract);
+  const suites = validateSuiteSet(contract.suites);
+  const stagingRoot = fs.mkdtempSync(
+    path.join(path.dirname(args.evidenceRoot), `.${path.basename(args.evidenceRoot)}.staging-`),
+  );
+  try {
+    const suiteReports = {};
+    for (const suite of suites) {
+      const corpus = loadCorpus(contract, suite);
+      const oracle = loadOracle(contract, suite, corpus);
+      const surfaces = runSurfaces(contract, suite, corpus, oracle, stagingRoot);
+      suiteReports[suite.name] = buildSuiteReport(
+        contract,
+        suite,
+        corpus,
+        oracle,
+        surfaces,
+        surfaceInputsBefore,
+      );
+    }
+    const surfaceInputsAfter = verifySurfaceInputs(contract);
+    if (!sameValue(surfaceInputsBefore, surfaceInputsAfter)) {
+      fail("qualification surface input identity changed during execution");
+    }
+    const candidateAfter = verifyCandidate(contract);
+    if (!sameValue(candidateBefore, candidateAfter)) fail("sealed candidate identity changed during qualification");
+    verifyCurrentSourceReconciliation(contract.source_reconciliation, contract.source);
+    const report = buildReport(
+      contract,
+      { bytes: contractRead.bytes.length, sha256: sha256(contractRead.bytes) },
+      candidateBefore,
+      suiteReports,
+      surfaceInputsBefore,
+    );
+    const reportBytes = canonicalBytes(report);
+    const summary = humanSummary(report);
+    validateHumanSummary(report, summary);
+    writeControlledFile(path.join(stagingRoot, "qualification-report.json"), reportBytes);
+    writeControlledFile(path.join(stagingRoot, "SUMMARY.md"), summary);
+    writeControlledFile(
+      path.join(stagingRoot, "qualification-report.json.sha256"),
+      `${sha256(reportBytes)}  qualification-report.json\n`,
+    );
+    publish(args.evidenceRoot, stagingRoot);
+    makeImmutable(args.evidenceRoot);
+    process.stdout.write(
+      `qualified ${report.totals.suite_rows} suite rows across ${report.totals.suites} suites and ${report.totals.surfaces} surfaces at ${args.evidenceRoot}\n`,
+    );
+  } catch (error) {
+    fs.rmSync(stagingRoot, { force: true, recursive: true });
+    throw error;
+  }
+}
+
+try {
+  main();
+} catch (error) {
+  process.stderr.write(`candidate qualification failed: ${error.message}\n`);
+  process.exitCode = 1;
+}

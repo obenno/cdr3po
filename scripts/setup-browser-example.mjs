@@ -26,7 +26,12 @@ export async function verifyInstalledPackageInventory(installedRootInput, invent
     'invalid browser installed-package inventory',
   );
   assert.equal(inventory.package, '@obenno/cdr3po', 'installed package name mismatch');
-  assert.equal(inventory.version, '0.1.0', 'installed package version mismatch');
+  assert.equal(inventory.version, '0.2.0', 'installed package version mismatch');
+  assert.notEqual(
+    inventory.status,
+    'SUPERSEDED_HISTORICAL_CANDIDATE_DO_NOT_USE_FOR_TICKET_19',
+    'installed-package inventory is superseded historical evidence',
+  );
   assert.deepEqual(
     Object.keys(inventory.sha256).sort(),
     [...inventory.paths].sort(),

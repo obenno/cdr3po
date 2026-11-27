@@ -96,14 +96,16 @@ pub struct AnnotationResult {
 }
 
 impl AnnotationResult {
-    pub fn validate_for_query(
+    /// Validates this result against the exact prepared query used for execution.
+    ///
+    /// Callers that start from raw input must prepare it through the Annotation
+    /// Runtime's query policy before invoking this method. This checker does not
+    /// apply query preparation independently.
+    pub fn validate_for_prepared_query(
         &self,
-        query: &str,
+        prepared_query: &str,
         engine: AnnotationEngine,
     ) -> Result<(), AnnotationResultError> {
-        let normalized_query = crate::runtime::normalize_annotation_query(query)
-            .map_err(AnnotationResultError::from)?;
-
         if self.engine != engine {
             return Err(AnnotationResultError::new(
                 AnnotationResultErrorCode::EngineMismatch,
@@ -113,17 +115,17 @@ impl AnnotationResult {
                 ),
             ));
         }
-        if self.query_length != normalized_query.len() {
+        if self.query_length != prepared_query.len() {
             return Err(AnnotationResultError::new(
                 AnnotationResultErrorCode::QueryLengthMismatch,
                 format!(
                     "annotation query length mismatch: expected {}, received {}",
-                    normalized_query.len(),
+                    prepared_query.len(),
                     self.query_length
                 ),
             ));
         }
-        if self.airr.sequence != normalized_query {
+        if self.airr.sequence != prepared_query {
             return Err(AnnotationResultError::new(
                 AnnotationResultErrorCode::AirrSequenceMismatch,
                 "annotation AIRR sequence mismatch",
@@ -164,9 +166,10 @@ impl AnnotationResult {
             .map_err(AnnotationResultError::from)
     }
 
-    pub fn from_json_for_query(
+    /// Parses and validates a result against the exact prepared execution query.
+    pub fn from_json_for_prepared_query(
         json: &str,
-        query: &str,
+        prepared_query: &str,
         engine: AnnotationEngine,
     ) -> Result<Self, AnnotationResultError> {
         let value: serde_json::Value = serde_json::from_str(json).map_err(|error| {
@@ -182,7 +185,7 @@ impl AnnotationResult {
                 format!("annotation result JSON is malformed: {error}"),
             )
         })?;
-        result.validate_for_query(query, engine)?;
+        result.validate_for_prepared_query(prepared_query, engine)?;
         Ok(result)
     }
 }
@@ -443,23 +446,16 @@ mod tests {
 }"#;
 
     #[test]
-    fn query_normalization_allocation_failure_is_recoverable() {
+    fn prepared_query_validation_does_not_reprepare_or_allocate() {
         let result: AnnotationResult =
             serde_json::from_str(VALID_RESULT_JSON).expect("fixture result should parse");
 
-        let error = {
-            let _failure =
-                checked::inject_allocation_failure("annotation_query_normalization_bytes", 1);
+        {
+            let _failure = checked::inject_allocation_failure("query_bytes", 1);
             result
-                .validate_for_query("A", AnnotationEngine::Trust4Port)
-                .expect_err("query normalization allocation failure must be returned")
-        };
-
-        assert_eq!(
-            error.code(),
-            AnnotationResultErrorCode::ResourceLimitExceeded
-        );
-        assert_eq!(error.to_string(), "runtime resource limit exceeded");
+                .validate_for_prepared_query("A", AnnotationEngine::Trust4Port)
+                .expect("prepared-query validation must not run query preparation")
+        }
     }
 
     #[test]
@@ -467,7 +463,7 @@ mod tests {
         let error = {
             let _failure =
                 checked::inject_allocation_failure("annotation_contract_root_key_bytes", 1);
-            AnnotationResult::from_json_for_query(
+            AnnotationResult::from_json_for_prepared_query(
                 VALID_RESULT_JSON,
                 "A",
                 AnnotationEngine::Trust4Port,
@@ -492,7 +488,7 @@ mod tests {
         let error = {
             let _failure =
                 checked::inject_allocation_failure("annotation_contract_junction_key_bytes", 1);
-            AnnotationResult::from_json_for_query(&json, "A", AnnotationEngine::Trust4Port)
+            AnnotationResult::from_json_for_prepared_query(&json, "A", AnnotationEngine::Trust4Port)
                 .expect_err("junction-key collection allocation failure must be returned")
         };
 

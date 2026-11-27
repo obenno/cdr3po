@@ -925,9 +925,7 @@ fn validate_expected_row_order(
             ));
         }
 
-        let expected_sequence = crate::runtime::normalize_annotation_query(&query.sequence)
-            .map_err(|error| error.to_string())?;
-        if row.sequence != expected_sequence {
+        if row.sequence != query.sequence {
             return Err(format!(
                 "singleton TRUST4 sequence mismatch at row {} for sequence_id {}",
                 index + 1,
@@ -1863,6 +1861,19 @@ mod tests {
         ]))
         .expect("rows should parse");
         assert!(validate_expected_row_order(&reordered, &queries).is_err());
+    }
+
+    #[test]
+    fn expected_row_binding_requires_exact_prepared_sequence_bytes() {
+        let queries = vec![expected_query("fixture-1", "RYSWKMBDHVN")];
+        let exact = parse_airr_rows(&airr_tsv(&[airr_row("fixture-1", "RYSWKMBDHVN")]))
+            .expect("row should parse");
+        validate_expected_row_order(&exact, &queries)
+            .expect("exact prepared ambiguity sequence should bind");
+
+        let collapsed = parse_airr_rows(&airr_tsv(&[airr_row("fixture-1", "NNNNNNNNNNN")]))
+            .expect("row should parse");
+        assert!(validate_expected_row_order(&collapsed, &queries).is_err());
     }
 
     #[test]

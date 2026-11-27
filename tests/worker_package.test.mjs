@@ -12,6 +12,10 @@ import {
   runtimeLimitCase,
   runtimeLimitFixture,
 } from './support/runtime_limit_cases.mjs';
+import {
+  emptyAfterQueryPreparation,
+  expandedQueryPreparationSuccessCases,
+} from './support/query_preparation_cases.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const directEntry = pathToFileURL(resolve(root, 'npm/dist/direct.js')).href;
@@ -22,6 +26,15 @@ const harnessUrl = pathToFileURL(resolve(root, 'tests/worker-thread-browser-harn
 const query =
   'ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG';
 const runtimeLimits = await runtimeLimitFixture(root);
+
+function caughtError(callback) {
+  try {
+    callback();
+  } catch (error) {
+    return error;
+  }
+  assert.fail('expected callback to throw');
+}
 
 test('worker export import is inert until creation', async () => {
   const original = globalThis.Worker;
@@ -64,6 +77,107 @@ test('worker annotator asynchronously preserves Direct records and disposes sync
     }
 
     await assert.rejects(worker.annotate(query), (error) => error?.code === 'ANNOTATOR_DISPOSED');
+  });
+});
+
+test('worker and Direct preserve the same IUPAC query policy record', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createDirectAnnotator } = await import(directEntry);
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const direct = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    const worker = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    const rawQuery = ' acgtryswkmbdhvn-5\u0085é\n';
+
+    try {
+      const directRecord = direct.annotate(rawQuery);
+      const workerRecord = await worker.annotate(rawQuery);
+      assert.deepEqual(workerRecord, directRecord);
+      assert.equal(workerRecord.result.airr.sequence, 'ACGTRYSWKMBDHVNNNNN');
+      assert.equal(workerRecord.provenance.queryPreparationPolicy, 'iupac-query-preparation/1');
+    } finally {
+      worker.dispose();
+      direct.dispose();
+    }
+  });
+});
+
+test('worker and Direct apply the shared query preparation matrix repeatedly', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createDirectAnnotator } = await import(directEntry);
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const direct = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    const worker = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+
+    try {
+      for (const caseData of expandedQueryPreparationSuccessCases) {
+        for (let run = 0; run < 2; run += 1) {
+          const directRecord = direct.annotate(caseData.raw);
+          const workerRecord = await worker.annotate(caseData.raw);
+          assert.deepEqual(workerRecord, directRecord, caseData.id);
+          assert.equal(workerRecord.result.airr.sequence, caseData.prepared, caseData.id);
+        }
+      }
+      assert.throws(
+        () => direct.annotate(emptyAfterQueryPreparation),
+        (error) => error?.code === 'QUERY_REQUIRED',
+      );
+      await assert.rejects(
+        worker.annotate(emptyAfterQueryPreparation),
+        (error) => error?.code === 'QUERY_REQUIRED',
+      );
+    } finally {
+      worker.dispose();
+      direct.dispose();
+    }
+  });
+});
+
+test('Worker shared matrix exactly matches Direct complete records and typed errors', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createDirectAnnotator } = await import(directEntry);
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const direct = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    const worker = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+
+    try {
+      for (const caseData of expandedQueryPreparationSuccessCases) {
+        const expected = direct.annotate(caseData.prepared);
+        for (let run = 0; run < 2; run += 1) {
+          assert.deepEqual(
+            await worker.annotate(caseData.raw),
+            expected,
+            `${caseData.id} run ${run}`,
+          );
+        }
+      }
+
+      const directError = caughtError(() => direct.annotate(''));
+      for (let run = 0; run < 2; run += 1) {
+        const workerError = await worker.annotate(emptyAfterQueryPreparation).catch((error) => error);
+        assert.deepEqual(workerError.toJSON(), directError.toJSON(), `formatting-only run ${run}`);
+      }
+    } finally {
+      worker.dispose();
+      direct.dispose();
+    }
   });
 });
 

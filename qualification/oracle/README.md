@@ -42,6 +42,23 @@ for each piped output stream: a valid one-row AIRR response and short stderr
 trace are far smaller, while a runaway process fails before it can exhaust
 replay memory.
 
+`build-ambiguity-corpus.mjs` and `ambiguity-replay.mjs` are the sibling ticket
+#19 workflow. They preserve the frozen `replay.mjs` bytes while generating and
+replaying a separate controlled ambiguity corpus. The corpus records remain
+outside Git; tracked source contains deterministic selection/mutation rules and
+repository-safe tests. The workflow binds every `RYSWKMBDHVN` class at each of
+eight required placement classes with raw-code/explicit-`N`/unchanged-source
+triplets. The production contract is exactly 88 Human IGH groups and 264 rows,
+and accepts only `forward-result` oracle output. Reverse-result ambiguity,
+reverse-oriented inputs, Mouse ambiguity, and IGK/IGL ambiguity remain outside
+this qualification scope.
+
+`ambiguity-contract.json` is the repository-safe identity for that controlled
+experiment. It records only contracts, coverage classes, byte counts, and
+SHA-256 identities for the generator, replay, corpus, controlled oracle
+contract, and deterministic evidence. Controlled paths, queries, generated
+sequences, references, and row-level oracle outputs remain outside Git.
+
 ## Controlled inputs
 
 Use only approved local, self-hosted, or organization-controlled storage. The
@@ -51,7 +68,7 @@ required inputs are intentionally outside Git and npm:
   `/data/tmp/opencode/cdr3po-trust4-pixi-inspect/.pixi/envs/default/bin/annotator`;
 - exact human reference:
   `/data/tmp/opencode/cdr3po-research/TRUST4-v1.1.10/human_IMGT+C.fa`;
-- exact mouse reference:
+- exact mouse reference for the frozen 300-row replay:
   `/data/tmp/opencode/cdr3po-research/TRUST4-v1.1.10/mouse/mouse_IMGT+C.fa`;
 - canonical ticket #11 corpus directory containing `manifest.json` and six
   FASTA files, for example
@@ -77,6 +94,11 @@ pixi run node qualification/oracle/replay.mjs \
   --mouse-reference /data/tmp/opencode/cdr3po-research/TRUST4-v1.1.10/mouse/mouse_IMGT+C.fa \
   --evidence-root /data/tmp/opencode/cdr3po-ticket12-oracle
 ```
+
+The ticket #19 ambiguity replay uses the same executable and exact human
+reference with `ambiguity-replay.mjs`, its controlled ambiguity contract, and
+its generated Human IGH corpus. It does not accept or attest a Mouse reference;
+Mouse ambiguity is outside the accepted qualification scope.
 
 Successful evidence contains:
 
@@ -110,6 +132,7 @@ evidence identity.
 
 ```bash
 pixi run oracle-replay-test
+pixi run ambiguity-oracle-replay-test
 ```
 
 Tests use generated synthetic analogues at the public CLI seam. They cover the
@@ -121,6 +144,14 @@ identity, controlled-root and symbolic-link enforcement, clean staging, input
 identity drift, and deliberate AIRR/stderr nondeterminism. Fixture runs use a
 separate schema/status and carry an explicit synthetic-only warning; they cannot
 be mistaken for production oracle evidence.
+
+The ambiguity replay tests additionally cover the extended FASTA alphabet,
+complete triplets and exact code-by-placement coverage, result-orientation
+rejection, deterministic evidence identity, failed-child and rejected-stderr
+redaction, and sequence non-disclosure. Child stdout/stderr is written only to
+the controlled staging tree before status or content validation; public failures
+carry status and digests, never child payload text, and failed staging remains
+only under the approved controlled root for diagnosis.
 
 ## Claim and publication boundary
 

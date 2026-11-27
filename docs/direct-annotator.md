@@ -100,6 +100,10 @@ custom reference cannot inherit `human-bcr` or `mouse-bcr` qualification.
   above 4,096 bytes before WASM allocation. It does not remove whitespace or
   enforce the 1,024-byte prepared-query ceiling; the Rust Annotation Runtime is
   the sole owner of Query Preparation Policy and reports prepared-query errors.
+- The runtime's `iupac-query-preparation/1` policy removes exact ECMAScript
+  whitespace, preserves uppercase `ACGTRYSWKMBDHVN`, and maps each other
+  non-whitespace Unicode scalar to one `N`. Preserved ambiguity symbols follow
+  pinned TRUST4 behavior and are not general IUPAC wildcards.
 - `dispose()` is synchronous and idempotent.
 - Calling `annotate()` after disposal throws `Cdr3poError` with code
   `ANNOTATOR_DISPOSED` without touching WebAssembly memory.

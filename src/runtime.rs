@@ -22,6 +22,7 @@ pub(crate) mod checked;
 mod reference_fasta;
 
 pub const LEGACY_QUERY_PREPARATION_POLICY_ID: &str = "legacy-query-preparation/1";
+pub const IUPAC_QUERY_PREPARATION_POLICY_ID: &str = "iupac-query-preparation/1";
 pub const STRICT_CUSTOM_FASTA_POLICY_ID: &str = "strict-custom-reference-fasta/1";
 pub const RUNTIME_LIMIT_POLICY_ID: &str = "runtime-limits/1";
 const ANNOTATION_SCHEMA: &str = "cdr3po.annotation/2";
@@ -380,6 +381,44 @@ pub enum RuntimeLimitPolicyId {
     RuntimeLimitsV1,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueryPreparationPolicyId {
+    IupacQueryPreparationV1,
+}
+
+impl QueryPreparationPolicyId {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::IupacQueryPreparationV1 => IUPAC_QUERY_PREPARATION_POLICY_ID,
+        }
+    }
+
+    pub(crate) fn prepare(
+        self,
+        query: &str,
+        limits: &RuntimeLimitPolicy,
+    ) -> Result<PreparedQuery, Cdr3poError> {
+        let _ = self;
+        prepare_iupac_query(query, limits)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PreparedQuery(String);
+
+impl PreparedQuery {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for PreparedQuery {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
 impl RuntimeLimitPolicyId {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -669,7 +708,7 @@ pub const fn compatibility_profiles() -> &'static [CompatibilityProfileDescripto
 const HUMAN_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescriptor {
     schema: PROFILE_DESCRIPTOR_SCHEMA,
     id: ProfileId::HumanBcr,
-    revision: 1,
+    revision: 2,
     organism: Organism::Human,
     loci: &BCR_LOCI,
     reference_pack: HUMAN_PACK,
@@ -680,7 +719,7 @@ const HUMAN_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescri
     qualification_corpus: CORPUS,
     invocation: INVOCATION,
     compared_fields: &COMPARED_FIELDS,
-    query_preparation_policy: LEGACY_QUERY_PREPARATION_POLICY_ID,
+    query_preparation_policy: IUPAC_QUERY_PREPARATION_POLICY_ID,
     runtime_limit_policy: RUNTIME_LIMIT_POLICY_ID,
     qualification_state: "pending",
     qualification_evidence_id: None,
@@ -691,7 +730,7 @@ const HUMAN_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescri
 const MOUSE_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescriptor {
     schema: PROFILE_DESCRIPTOR_SCHEMA,
     id: ProfileId::MouseBcr,
-    revision: 1,
+    revision: 2,
     organism: Organism::Mouse,
     loci: &BCR_LOCI,
     reference_pack: MOUSE_PACK,
@@ -702,7 +741,7 @@ const MOUSE_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescri
     qualification_corpus: CORPUS,
     invocation: INVOCATION,
     compared_fields: &COMPARED_FIELDS,
-    query_preparation_policy: LEGACY_QUERY_PREPARATION_POLICY_ID,
+    query_preparation_policy: IUPAC_QUERY_PREPARATION_POLICY_ID,
     runtime_limit_policy: RUNTIME_LIMIT_POLICY_ID,
     qualification_state: "pending",
     qualification_evidence_id: None,
@@ -716,7 +755,7 @@ const PUBLIC_PROFILES: [CompatibilityProfileDescriptor; 2] = [HUMAN_PROFILE, MOU
 const REPOSITORY_TEST_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescriptor {
     schema: PROFILE_DESCRIPTOR_SCHEMA,
     id: ProfileId::RepositoryTestBcr,
-    revision: 1,
+    revision: 2,
     organism: Organism::Human,
     loci: &BCR_LOCI,
     reference_pack: REPOSITORY_TEST_PACK,
@@ -727,7 +766,7 @@ const REPOSITORY_TEST_PROFILE: CompatibilityProfileDescriptor = CompatibilityPro
     qualification_corpus: CORPUS,
     invocation: INVOCATION,
     compared_fields: &COMPARED_FIELDS,
-    query_preparation_policy: LEGACY_QUERY_PREPARATION_POLICY_ID,
+    query_preparation_policy: IUPAC_QUERY_PREPARATION_POLICY_ID,
     runtime_limit_policy: RUNTIME_LIMIT_POLICY_ID,
     qualification_state: "fixture-only",
     qualification_evidence_id: None,
@@ -1134,6 +1173,7 @@ pub struct AnnotationRuntime {
     legacy_database: GermlineDatabase,
     options: AnnotationOptions,
     profile: ProfileSelection,
+    query_preparation: QueryPreparationPolicyId,
     limits: RuntimeLimitPolicyId,
     reference_identity: LoadedReferenceIdentity,
 }
@@ -1143,6 +1183,7 @@ impl fmt::Debug for AnnotationRuntime {
         formatter
             .debug_struct("AnnotationRuntime")
             .field("profile", &self.profile)
+            .field("query_preparation", &self.query_preparation)
             .field("limits", &self.limits)
             .field("reference", &self.reference_identity)
             .finish_non_exhaustive()
@@ -1194,11 +1235,13 @@ impl AnnotationRuntime {
         request: AnnotationRequest<'_>,
     ) -> Result<AnnotationRecord, Cdr3poError> {
         let scope_qualification = self.validate_scope(request.scope)?;
-        let prepared_query = prepare_annotation_query(request.sequence, limit_policy(self.limits))?;
+        let prepared_query = self
+            .query_preparation
+            .prepare(request.sequence, limit_policy(self.limits))?;
         let annotation = annotate_trust4_port_sequence(&prepared_query, &self.context)?;
         let result = annotation_to_result(&annotation, &self.context)?;
         result
-            .validate_for_query(&prepared_query, AnnotationEngine::Trust4Port)
+            .validate_for_prepared_query(prepared_query.as_str(), AnnotationEngine::Trust4Port)
             .map_err(|error| {
                 Cdr3poError::new(
                     Cdr3poErrorCode::ResultContractViolation,
@@ -1297,6 +1340,7 @@ impl AnnotationRuntime {
             legacy_database: database,
             options,
             profile,
+            query_preparation: QueryPreparationPolicyId::IupacQueryPreparationV1,
             limits,
             reference_identity,
         })
@@ -1394,7 +1438,7 @@ impl AnnotationRuntime {
                 source_baseline_version: copy(SOURCE_BASELINE_VERSION)?,
                 source_baseline_commit: copy(SOURCE_BASELINE_COMMIT)?,
             },
-            query_preparation_policy: copy(LEGACY_QUERY_PREPARATION_POLICY_ID)?,
+            query_preparation_policy: copy(self.query_preparation.as_str())?,
             runtime_limit_policy: copy(self.limits.as_str())?,
             compatibility_profile: profile_provenance,
             reference: ReferenceProvenance {
@@ -1435,7 +1479,7 @@ impl AnnotationRuntime {
         for sequence in sequences {
             checked::try_push(
                 &mut prepared,
-                prepare_annotation_query(sequence, policy)?,
+                self.query_preparation.prepare(sequence, policy)?,
                 "diagnostic_batch_query_bytes",
                 Cdr3poOperation::Annotation,
             )?;
@@ -1451,16 +1495,20 @@ impl AnnotationRuntime {
         &self,
         sequence: &str,
     ) -> Result<PrototypeAnnotationResult, Cdr3poError> {
-        let prepared = prepare_annotation_query(sequence, limit_policy(self.limits))?;
-        annotate_sequence(&prepared, &self.legacy_database, &self.options)
+        let prepared = self
+            .query_preparation
+            .prepare(sequence, limit_policy(self.limits))?;
+        annotate_sequence(prepared.as_str(), &self.legacy_database, &self.options)
     }
 
     pub(crate) fn prototype_diagnostics(
         &self,
         sequence: &str,
     ) -> Result<AnnotationDiagnostics, Cdr3poError> {
-        let prepared = prepare_annotation_query(sequence, limit_policy(self.limits))?;
-        diagnose_sequence(&prepared, &self.legacy_database, &self.options)
+        let prepared = self
+            .query_preparation
+            .prepare(sequence, limit_policy(self.limits))?;
+        diagnose_sequence(prepared.as_str(), &self.legacy_database, &self.options)
     }
 }
 
@@ -2117,31 +2165,46 @@ mod checked_retained_context_tests {
         assert_eq!(error.operation(), Cdr3poOperation::Annotation);
         assert!(runtime.annotate(request).is_ok());
     }
-}
 
-pub(crate) fn normalize_annotation_query(query: &str) -> Result<String, Cdr3poError> {
-    let mut normalized = checked::try_string_with_capacity(
-        query.len(),
-        "annotation_query_normalization_bytes",
-        Cdr3poOperation::Annotation,
-    )?;
-    for character in query.chars() {
-        if !is_ecmascript_whitespace(character) {
-            checked::try_string_push(
-                &mut normalized,
-                normalize_annotation_base(character),
-                "annotation_query_normalization_bytes",
-                Cdr3poOperation::Annotation,
-            )?;
-        }
+    #[test]
+    fn prototype_diagnostics_receive_the_preserved_query_without_a_second_normalization_pass() {
+        let reference = include_bytes!("../tests/fixtures/trust4_port_toy.fa");
+        let runtime = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect("fixture runtime should load");
+
+        let prepared_len = "ACGTRYSWKMBDHVN".len();
+        assert_eq!(
+            runtime
+                .prototype_annotation(" acgtryswkmbdhvn\n")
+                .expect("prototype annotation should accept the prepared alphabet")
+                .query_length,
+            prepared_len
+        );
+        assert_eq!(
+            runtime
+                .prototype_diagnostics(" acgtryswkmbdhvn\n")
+                .expect("prototype diagnostics should accept the prepared alphabet")
+                .result
+                .query_length,
+            prepared_len
+        );
     }
-    Ok(normalized)
 }
 
-fn prepare_annotation_query(
+fn prepare_iupac_query(
     query: &str,
     limits: &RuntimeLimitPolicy,
-) -> Result<String, Cdr3poError> {
+) -> Result<PreparedQuery, Cdr3poError> {
+    enforce_limit(
+        "query_transport_bytes",
+        query.len(),
+        limits.query_transport_bytes,
+        Cdr3poOperation::Annotation,
+    )?;
     let mut normalized_query = checked::try_string_with_capacity(
         query.len().min(limits.query_bytes),
         "query_bytes",
@@ -2152,7 +2215,7 @@ fn prepare_annotation_query(
         if is_ecmascript_whitespace(character) {
             continue;
         }
-        let normalized = normalize_annotation_base(character);
+        let normalized = normalize_iupac_query_base(character);
         let next = prepared_bytes
             .checked_add(normalized.len_utf8())
             .ok_or_else(|| {
@@ -2195,12 +2258,13 @@ fn prepare_annotation_query(
             Cdr3poOperation::Annotation,
         ));
     }
-    Ok(normalized_query)
+    Ok(PreparedQuery(normalized_query))
 }
 
-fn normalize_annotation_base(base: char) -> char {
+fn normalize_iupac_query_base(base: char) -> char {
     match base.to_ascii_uppercase() {
-        'A' | 'T' | 'C' | 'G' => base.to_ascii_uppercase(),
+        supported @ ('A' | 'C' | 'G' | 'T' | 'R' | 'Y' | 'S' | 'W' | 'K' | 'M' | 'B' | 'D'
+        | 'H' | 'V' | 'N') => supported,
         _ => 'N',
     }
 }

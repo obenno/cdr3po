@@ -4,7 +4,7 @@ use super::seq_set::{
     annotate_read, annotation_tie_break, annotation_to_airr_string, dna_to_aa, CdrInfo, GeneType,
     KmerIndex, Overlap, OverlapDiscoveryConfig, SeqWrapper,
 };
-use crate::runtime::checked;
+use crate::runtime::{checked, PreparedQuery};
 use crate::{AnnotationOptions, Cdr3poError, Cdr3poOperation, GeneSegmentKind, GermlineDatabase};
 
 #[derive(Debug)]
@@ -140,11 +140,11 @@ pub fn build_trust4_port_context(
 }
 
 pub fn annotate_trust4_port_sequence(
-    sequence: &str,
+    sequence: &PreparedQuery,
     context: &Trust4PortContext,
 ) -> Result<Trust4PortAnnotationResult, Cdr3poError> {
     let normalized = checked::try_string_from_str(
-        sequence,
+        sequence.as_str(),
         "annotation_read_bytes",
         Cdr3poOperation::Annotation,
     )?;
@@ -155,7 +155,7 @@ pub fn annotate_trust4_port_sequence(
 }
 
 pub fn annotate_trust4_port_sequences(
-    sequences: &[String],
+    sequences: &[PreparedQuery],
     context: &Trust4PortContext,
 ) -> Result<Vec<Trust4PortAnnotationResult>, Cdr3poError> {
     let mut results = checked::try_vec_with_capacity(
@@ -192,7 +192,7 @@ pub fn annotate_trust4_port_sequences(
     for sequence in sequences {
         checked::try_push(
             &mut sequence_weights,
-            trust4_sequence_weight(sequence),
+            trust4_sequence_weight(sequence.as_str()),
             "diagnostic_batch_bytes",
             Cdr3poOperation::Annotation,
         )?;
@@ -533,7 +533,14 @@ fn overlap_name<'a>(overlap: &Overlap, seqs: &'a [SeqWrapper]) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::{runtime_limits_v1, QueryPreparationPolicyId};
     use crate::GermlineSegment;
+
+    fn prepared(query: &str) -> PreparedQuery {
+        QueryPreparationPolicyId::IupacQueryPreparationV1
+            .prepare(query, runtime_limits_v1())
+            .expect("test query should prepare")
+    }
 
     fn toy_database() -> GermlineDatabase {
         GermlineDatabase::new(vec![
@@ -562,7 +569,8 @@ mod tests {
         let database = toy_database();
         let context = build_trust4_port_context(&database, &AnnotationOptions::default())
             .expect("context should build");
-        let result = annotate_trust4_port_sequence(query, &context)
+        let query = prepared(query);
+        let result = annotate_trust4_port_sequence(&query, &context)
             .expect("annotation should not exhaust resources");
         let calls = trust4_port_annotation_to_calls(&result, &context)
             .expect("call conversion should not exhaust resources");
@@ -579,7 +587,8 @@ mod tests {
         let database = toy_database();
         let context = build_trust4_port_context(&database, &AnnotationOptions::default())
             .expect("context should build");
-        let result = annotate_trust4_port_sequence(query, &context)
+        let prepared_query = prepared(query);
+        let result = annotate_trust4_port_sequence(&prepared_query, &context)
             .expect("annotation should not exhaust resources");
         let airr = trust4_port_annotation_to_airr_result(&result, &context)
             .expect("AIRR fields should render");
@@ -596,7 +605,8 @@ mod tests {
         let database = toy_database();
         let context = build_trust4_port_context(&database, &AnnotationOptions::default())
             .expect("context should build");
-        let annotation = annotate_trust4_port_sequence(query, &context)
+        let prepared_query = prepared(query);
+        let annotation = annotate_trust4_port_sequence(&prepared_query, &context)
             .expect("annotation should not exhaust resources");
 
         let error = {
@@ -620,7 +630,8 @@ mod tests {
         let database = toy_database();
         let context = build_trust4_port_context(&database, &AnnotationOptions::default())
             .expect("context should build");
-        let annotation = annotate_trust4_port_sequence(query, &context)
+        let prepared_query = prepared(query);
+        let annotation = annotate_trust4_port_sequence(&prepared_query, &context)
             .expect("annotation should not exhaust resources");
 
         let error = {
@@ -648,15 +659,88 @@ mod tests {
         let error = {
             let _failure =
                 checked::inject_allocation_failure("diagnostic_annotation_copy_bytes", 1);
-            annotate_trust4_port_sequences(&[query.to_string()], &context)
+            annotate_trust4_port_sequences(&[prepared(query)], &context)
                 .expect_err("injected diagnostic annotation copy must fail")
         };
 
         assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
         assert_eq!(error.operation(), Cdr3poOperation::Annotation);
 
-        let results = annotate_trust4_port_sequences(&[query.to_string()], &context)
+        let results = annotate_trust4_port_sequences(&[prepared(query)], &context)
             .expect("context should remain reusable after diagnostic copy failure");
         assert_eq!(results.len(), 1);
+    }
+
+    #[test]
+    fn diagnostic_weight_counts_only_canonical_bases() {
+        assert_eq!(trust4_sequence_weight("ACGT"), 1.0);
+        assert_eq!(trust4_sequence_weight("RYSWKMBDHVN"), 0.0);
+        assert_eq!(trust4_sequence_weight("ACGTRYSWKMBDHVN"), 4.0 / 15.0);
+    }
+
+    #[test]
+    fn complete_vdj_rejects_literal_n_but_not_other_ambiguity_symbols() {
+        let seqs = vec![
+            seq_wrapper("IGHV-test*01", "AAAA", None),
+            seq_wrapper("IGHJ-test*01", "TTTT", None),
+        ];
+        let result = complete_vdj_result();
+
+        assert!(trust4_port_complete_vdj(b"AARATT", &result, &seqs));
+        assert!(!trust4_port_complete_vdj(b"AANATT", &result, &seqs));
+    }
+
+    fn seq_wrapper(name: &str, consensus: &str, cdr3_start: Option<usize>) -> SeqWrapper {
+        SeqWrapper {
+            name: name.to_string(),
+            consensus: consensus.as_bytes().to_vec(),
+            is_ref: true,
+            info: [
+                CdrInfo::default(),
+                CdrInfo::default(),
+                CdrInfo {
+                    start: cdr3_start,
+                    end: cdr3_start.map(|start| start + 2),
+                },
+            ],
+        }
+    }
+
+    fn complete_vdj_result() -> super::super::seq_set::AnnotateReadResult {
+        let mut gene_overlaps: [Overlap; 4] = std::array::from_fn(|_| Overlap::default());
+        gene_overlaps[GeneType::V as usize] = Overlap {
+            seq_idx: Some(0),
+            read_start: 0,
+            read_end: 2,
+            seq_start: 0,
+            seq_end: 2,
+            ..Overlap::default()
+        };
+        gene_overlaps[GeneType::J as usize] = Overlap {
+            seq_idx: Some(1),
+            read_start: 3,
+            read_end: 5,
+            seq_start: 1,
+            seq_end: 3,
+            ..Overlap::default()
+        };
+        let mut cdr: [Overlap; 3] = std::array::from_fn(|_| Overlap::default());
+        cdr[2] = Overlap {
+            seq_idx: Some(0),
+            read_start: 2,
+            read_end: 3,
+            ..Overlap::default()
+        };
+
+        super::super::seq_set::AnnotateReadResult {
+            success: true,
+            contigs: Vec::new(),
+            contig_overlaps: Vec::new(),
+            filtered_overlaps: Vec::new(),
+            all_overlaps: Vec::new(),
+            gene_overlaps,
+            cdr,
+            secondary_gene_overlaps: Vec::new(),
+        }
     }
 }

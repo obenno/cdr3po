@@ -34,6 +34,14 @@ implementation, private germline database types, and raw result-conversion
 helpers remain implementation details; no permissive reference-FASTA bypass
 remains.
 
+The current `iupac-query-preparation/1` policy removes exactly ECMAScript
+whitespace, uppercases and preserves `ACGTRYSWKMBDHVN`, maps every other
+non-whitespace Unicode scalar one-for-one to `N`, rejects an empty prepared
+query, and caps the prepared value at 1,024 bytes. These preserved ambiguity
+symbols follow pinned TRUST4 `v1.1.10` behavior; they are not general IUPAC
+wildcards or set matches. Raw length-bearing transports remain capped at 4,096
+complete UTF-8 bytes before preparation.
+
 The exported immutable Human BCR and Mouse BCR descriptors bind exact pack
 identities, TRUST4 baseline, corpus/invocation evidence, and the ordered 20-field
 contract. Both remain pending and cannot self-qualify. Known out-of-profile
@@ -80,6 +88,10 @@ pixi run architecture-contract-test
 pixi run runtime-architecture-test
 pixi run corpus-replay-test
 pixi run oracle-replay-test
+pixi run candidate-native-build-test
+pixi run candidate-preparation-test
+pixi run candidate-qualification-test
+pixi run candidate-surface-runners-test
 # or run every pinned gate:
 pixi run validate
 ```

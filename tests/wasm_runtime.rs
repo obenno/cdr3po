@@ -4,6 +4,8 @@ const QUERY: &str =
     "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
 const REFERENCE: &[u8] = include_bytes!("fixtures/trust4_port_toy.fa");
 
+#[path = "support/query_preparation_cases.rs"]
+mod query_preparation_cases;
 #[path = "support/runtime_limit_cases.rs"]
 mod runtime_limit_cases;
 
@@ -66,6 +68,75 @@ fn retained_runtime_returns_annotation_2_and_reuses_one_context() {
     assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
     assert_eq!(cdr3po::wasm::cdr3po_runtime_live_count(), 0);
     assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 0);
+}
+
+#[test]
+fn retained_runtime_preserves_the_iupac_query_policy() {
+    let created = create_custom(REFERENCE);
+    let handle = created["handle"].as_u64().expect("runtime handle") as u32;
+    let raw_query = " acgtryswkmbdhvn-5\u{0085}é\n";
+
+    let result = annotate(handle, raw_query.as_bytes());
+    assert_eq!(result["schema"], "cdr3po.annotation/2");
+    assert_eq!(result["result"]["airr"]["sequence"], "ACGTRYSWKMBDHVNNNNN");
+    assert_eq!(
+        result["provenance"]["queryPreparationPolicy"],
+        "iupac-query-preparation/1"
+    );
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
+}
+
+#[test]
+fn retained_runtime_applies_the_shared_query_preparation_matrix() {
+    let created = create_custom(REFERENCE);
+    let handle = created["handle"].as_u64().expect("runtime handle") as u32;
+
+    for case in query_preparation_cases::expanded_success_cases() {
+        let result = annotate(handle, case.raw.as_bytes());
+        assert_eq!(
+            result["result"]["airr"]["sequence"], case.prepared,
+            "case {}",
+            case.id
+        );
+    }
+
+    let error = annotate(
+        handle,
+        query_preparation_cases::EMPTY_AFTER_REMOVAL.as_bytes(),
+    );
+    assert_eq!(error["code"], "QUERY_REQUIRED");
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
+}
+
+#[test]
+fn retained_runtime_shared_matrix_matches_complete_records_and_typed_errors() {
+    let created = create_custom(REFERENCE);
+    let handle = created["handle"].as_u64().expect("runtime handle") as u32;
+
+    for case in query_preparation_cases::expanded_success_cases() {
+        let expected = annotate(handle, case.prepared.as_bytes());
+        for run in 0..2 {
+            assert_eq!(
+                annotate(handle, case.raw.as_bytes()),
+                expected,
+                "case {} run {run}",
+                case.id,
+            );
+        }
+    }
+
+    let expected_error = annotate(handle, b"");
+    for run in 0..2 {
+        assert_eq!(
+            annotate(
+                handle,
+                query_preparation_cases::EMPTY_AFTER_REMOVAL.as_bytes(),
+            ),
+            expected_error,
+            "formatting-only run {run}",
+        );
+    }
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
 }
 
 #[test]
@@ -276,6 +347,48 @@ fn retained_runtime_uses_the_generated_runtime_limit_fixture() {
         annotate(handle, &query_bytes),
         runtime_limit_cases::expected_error(query)
     );
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
+}
+
+#[test]
+fn retained_runtime_applies_the_shared_query_limit_matrix() {
+    let limits = cdr3po::runtime_limits_v1();
+    let created = create_custom(REFERENCE);
+    let handle = created["handle"].as_u64().expect("runtime handle") as u32;
+
+    for case in
+        query_preparation_cases::limit_cases(limits.query_bytes, limits.query_transport_bytes)
+    {
+        let value = annotate(handle, case.raw.as_bytes());
+        match case.expectation {
+            query_preparation_cases::QueryLimitExpectation::Success => {
+                let expected = case
+                    .raw
+                    .chars()
+                    .filter(|character| *character != ' ')
+                    .count();
+                assert_eq!(value["schema"], "cdr3po.annotation/2", "case {}", case.id);
+                assert_eq!(value["result"]["queryLength"], expected, "case {}", case.id);
+                assert_eq!(
+                    value["result"]["airr"]["sequence"].as_str().map(str::len),
+                    Some(expected),
+                    "case {}",
+                    case.id,
+                );
+            }
+            query_preparation_cases::QueryLimitExpectation::ResourceLimitExceeded {
+                resource,
+                actual,
+                limit,
+            } => {
+                assert_eq!(value["code"], "RESOURCE_LIMIT_EXCEEDED", "case {}", case.id);
+                assert_eq!(value["details"]["resource"], resource, "case {}", case.id);
+                assert_eq!(value["details"]["actual"], actual, "case {}", case.id);
+                assert_eq!(value["details"]["limit"], limit, "case {}", case.id);
+            }
+        }
+    }
+
     assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
 }
 

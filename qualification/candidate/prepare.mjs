@@ -1,0 +1,1401 @@
+#!/usr/bin/env node
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import { spawnSync } from "node:child_process";
+
+import {
+  decodeUtf8,
+  QUALIFICATION_PROCESS_ENVIRONMENT,
+  reexecWithQualificationEnvironment,
+  runQualificationProcess,
+} from "./subprocess.mjs";
+
+const PUBLICATION_STATUS = "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION";
+const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment";
+const COMPARATOR_FIELDS = [
+  "sequence",
+  "rev_comp",
+  "v_call",
+  "d_call",
+  "j_call",
+  "c_call",
+  "v_cigar",
+  "d_cigar",
+  "j_cigar",
+  "c_cigar",
+  "sequence_alignment",
+  "germline_alignment",
+  "cdr1",
+  "cdr2",
+  "junction",
+  "junction_aa",
+  "productive",
+  "v_identity",
+  "j_identity",
+  "complete_vdj",
+];
+const SOURCE_BASELINE_COMMIT = "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c";
+const SOURCE_BASELINE_VERSION = "v1.1.10";
+const QUERY_PREPARATION_POLICY = "iupac-query-preparation/1";
+const PROFILE_REVISION = 2;
+const PRODUCTION_BUILDER = path.join(path.dirname(new URL(import.meta.url).pathname), "build-native.mjs");
+const AMBIGUITY_CODES = [..."RYSWKMBDHVN"];
+const AMBIGUITY_RESULT_ORIENTATION_CLASSES = ["forward-result"];
+const AMBIGUITY_ORGANISM_LOCUS_STRATA = ["human-IGH"];
+const AMBIGUITY_RUN_CLASSES = ["raw-code", "explicit-n", "unchanged-source"];
+const AMBIGUITY_REQUIRED_PLACEMENT_CLASSES = [
+  "unaligned-flank",
+  "v-overlap",
+  "kmer-interior",
+  "kmer-boundary",
+  "cdr1",
+  "cdr2",
+  "junction",
+  "j-overlap",
+];
+
+function fail(message) {
+  throw new Error(message);
+}
+
+reexecWithQualificationEnvironment();
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
+  }
+  return value;
+}
+
+function canonicalJson(value) {
+  return `${JSON.stringify(canonical(value), null, 2)}\n`;
+}
+
+function sha256(bytes) {
+  return crypto.createHash("sha256").update(bytes).digest("hex");
+}
+
+function measurement(file) {
+  const bytes = fs.readFileSync(file);
+  return { bytes: bytes.length, sha256: sha256(bytes) };
+}
+
+function readJson(file, label) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (error) {
+    fail(`${label} could not be read: ${error.message}`);
+  }
+}
+
+function writeJson(file, value) {
+  fs.writeFileSync(file, canonicalJson(value), { mode: 0o600 });
+}
+
+function parseArgs(argv) {
+  let fixture = false;
+  const values = new Map();
+  for (let index = 0; index < argv.length; index += 1) {
+    const option = argv[index];
+    if (option === "--fixture") {
+      if (fixture) fail("duplicate argument: --fixture");
+      fixture = true;
+      continue;
+    }
+    if (!option.startsWith("--")) fail(`unexpected argument: ${option}`);
+    const value = argv[index + 1];
+    if (value === undefined || value.startsWith("--")) fail(`missing value for ${option}`);
+    if (values.has(option)) fail(`duplicate argument: ${option}`);
+    values.set(option, value);
+    index += 1;
+  }
+  const commonRequired = [
+    "--candidate",
+    "--candidate-receipt",
+    "--integration-base",
+    "--output-root",
+    "--source-repository",
+    "--stage-receipt",
+    "--tooling-root",
+  ];
+  const dualSuites = [
+    "--ambiguity-corpus-identity",
+    "--ambiguity-corpus-manifest",
+    "--ambiguity-oracle-aggregate",
+    "--ambiguity-oracle-contract",
+    "--ambiguity-oracle-evidence",
+    "--regression-corpus-identity",
+    "--regression-corpus-manifest",
+    "--regression-corpus-selection",
+    "--regression-corpus-sources",
+    "--regression-oracle-aggregate",
+    "--regression-oracle-contract",
+    "--regression-oracle-evidence",
+  ];
+  for (const option of commonRequired) {
+    if (!values.has(option)) fail(`missing required argument: ${option}`);
+  }
+  for (const option of dualSuites) {
+    if (!values.has(option)) fail(`missing required argument: ${option}`);
+  }
+  const allowed = new Set([...commonRequired, ...dualSuites, "--fixture-builder"]);
+  for (const option of values.keys()) {
+    if (!allowed.has(option)) fail(`unknown argument: ${option}`);
+  }
+  if (fixture !== values.has("--fixture-builder")) {
+    fail("--fixture and --fixture-builder must be supplied together");
+  }
+  const resolved = Object.fromEntries(
+    [...values].map(([option, value]) => [
+      option.slice(2).replaceAll("-", "_"),
+      option === "--integration-base" ? value : path.resolve(value),
+    ]),
+  );
+  return { ...resolved, fixture };
+}
+
+function run(command, args, options = {}) {
+  if (options.env !== undefined) fail("qualification subprocess environment overrides are unsupported");
+  const result = runQualificationProcess(command, args, {
+    cwd: options.cwd,
+    input: options.input,
+    label: options.label ?? command,
+    maxBuffer: options.maxBuffer ?? 256 * 1024 * 1024,
+    stdio: options.stdio ?? ["ignore", "pipe", "pipe"],
+    timeout: options.timeout,
+  });
+  if (options.encoding === null) return result;
+  return {
+    ...result,
+    stderr: decodeUtf8(result.stderr, `${options.label ?? command} stderr`),
+    stdout: decodeUtf8(result.stdout, `${options.label ?? command} output`),
+  };
+}
+
+function runStatus(command, args, label) {
+  const result = spawnSync(command, args, {
+    encoding: null,
+    env: QUALIFICATION_PROCESS_ENVIRONMENT,
+    maxBuffer: 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (result.error) fail(`${label} failed: ${result.error.code ?? "could not be started"}`);
+  if (result.signal) fail(`${label} was terminated by ${result.signal}`);
+  return result.status;
+}
+
+function pinnedPixiExecutable(toolingRoot) {
+  const candidates = [
+    path.join(toolingRoot, ".pixi", "bin", "pixi"),
+    path.join(path.dirname(toolingRoot), ".pixi", "bin", "pixi"),
+  ];
+  const executable = candidates.find(
+    (candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile(),
+  );
+  if (!executable) {
+    fail(`pinned Pixi executable is missing: ${candidates.join(" or ")}`);
+  }
+  return executable;
+}
+
+function isWithin(candidate, root) {
+  const relative = path.relative(root, candidate);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+function overlaps(left, right) {
+  return isWithin(left, right) || isWithin(right, left);
+}
+
+function rejectSymlinkComponents(candidate, label) {
+  const absolute = path.resolve(candidate);
+  const root = path.parse(absolute).root;
+  let current = root;
+  for (const component of path.relative(root, absolute).split(path.sep).filter(Boolean)) {
+    current = path.join(current, component);
+    if (!fs.existsSync(current)) break;
+    if (fs.lstatSync(current).isSymbolicLink()) fail(`${label} contains a symbolic-link component: ${current}`);
+  }
+}
+
+function verifyPaths(args) {
+  if (!args.fixture && !isWithin(args.output_root, "/data/tmp/opencode")) {
+    fail(`production preparation output must remain under /data/tmp/opencode: ${args.output_root}`);
+  }
+  rejectSymlinkComponents(args.output_root, "preparation output");
+  const inputs = {
+    candidate: args.candidate,
+    candidate_receipt: args.candidate_receipt,
+    integration_base_repository: args.source_repository,
+    source_repository: args.source_repository,
+    stage_receipt: args.stage_receipt,
+    tooling_root: args.tooling_root,
+  };
+  Object.assign(inputs, {
+    ambiguity_corpus_identity: args.ambiguity_corpus_identity,
+    ambiguity_corpus_manifest: args.ambiguity_corpus_manifest,
+    ambiguity_oracle_aggregate: args.ambiguity_oracle_aggregate,
+    ambiguity_oracle_contract: args.ambiguity_oracle_contract,
+    ambiguity_oracle_evidence: args.ambiguity_oracle_evidence,
+    regression_corpus_identity: args.regression_corpus_identity,
+    regression_corpus_manifest: args.regression_corpus_manifest,
+    regression_corpus_selection: args.regression_corpus_selection,
+    regression_corpus_sources: args.regression_corpus_sources,
+    regression_oracle_aggregate: args.regression_oracle_aggregate,
+    regression_oracle_contract: args.regression_oracle_contract,
+    regression_oracle_evidence: args.regression_oracle_evidence,
+  });
+  for (const [name, value] of Object.entries(inputs)) {
+    if (!fs.existsSync(value)) fail(`${name.replaceAll("_", " ")} is missing: ${value}`);
+    rejectSymlinkComponents(value, name.replaceAll("_", " "));
+    if (overlaps(args.output_root, value)) {
+      fail(`preparation output must be disjoint from ${name.replaceAll("_", " ")}: ${value}`);
+    }
+  }
+  if (!args.fixture && !fs.existsSync(path.join(args.tooling_root, ".pixi", "envs", "default", "bin", "node"))) {
+    fail(`pinned tooling environment is missing under tooling root: ${args.tooling_root}`);
+  }
+  if (fs.existsSync(args.output_root)) {
+    if (!fs.statSync(args.output_root).isDirectory()) fail(`output root is not a directory: ${args.output_root}`);
+    if (fs.readdirSync(args.output_root).length > 0) fail(`output root must be empty: ${args.output_root}`);
+  }
+  fs.mkdirSync(path.dirname(args.output_root), { recursive: true, mode: 0o700 });
+}
+
+function verifyCandidate(args) {
+  const receipt = readJson(args.candidate_receipt, "candidate receipt");
+  const stageReceipt = readJson(args.stage_receipt, "candidate stage receipt");
+  const candidate = measurement(args.candidate);
+  if (candidate.bytes !== receipt.artifact?.size || candidate.sha256 !== receipt.artifact?.sha256) {
+    fail("sealed candidate identity drift");
+  }
+  const candidateBytes = fs.readFileSync(args.candidate);
+  const integrity = `sha512-${crypto.createHash("sha512").update(candidateBytes).digest("base64")}`;
+  if (receipt.artifact?.integrity !== undefined && receipt.artifact.integrity !== integrity) {
+    fail("sealed candidate npm integrity drift");
+  }
+  const stage = measurement(args.stage_receipt);
+  if (stage.sha256 !== receipt.staging?.receiptSha256) fail("candidate stage receipt identity drift");
+  if (
+    stageReceipt.schema !== "cdr3po.controlled-package-stage/1" ||
+    stageReceipt.package?.publicationStatus !== PUBLICATION_STATUS ||
+    stageReceipt.package?.researchOnly !== true ||
+    !Array.isArray(stageReceipt.paths) ||
+    !Array.isArray(stageReceipt.files)
+  ) {
+    fail("candidate stage receipt contract drift");
+  }
+  if (
+    receipt.policy?.publicationStatus !== PUBLICATION_STATUS ||
+    receipt.policy?.researchOnly !== true ||
+    receipt.policy?.useLimitation !== USE_LIMITATION
+  ) {
+    fail("candidate receipt policy drift");
+  }
+  return { candidate, receipt, stage, stageReceipt };
+}
+
+function git(repository, args, label) {
+  return run("git", ["-C", repository, ...args], { label }).stdout.trim();
+}
+
+function gitFile(repository, commit, relative) {
+  return run("git", ["-C", repository, "show", `${commit}:${relative}`], {
+    encoding: null,
+    label: `source file ${relative}`,
+  }).stdout;
+}
+
+function buildRelevantCargoManifest(text) {
+  return `${text
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*exclude\s*=/.test(line))
+    .filter((line) => !/^\s*"(?:docs\/browser-example\.md|examples\/browser\/\*\*|qualification\/browser\/\*\*|tests\/browser_example[^\"]*)",?\s*$/.test(line))
+    .join("\n")}\n`;
+}
+
+function defaultPixiLock(text) {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^  default:\s*$/.test(line));
+  const end = lines.findIndex((line, index) => index > start && /^packages:\s*$/.test(line));
+  if (start < 0 && end < 0) return text.endsWith("\n") ? text : `${text}\n`;
+  if (start < 0 || end < 0) fail("could not isolate default Pixi lock environment");
+  return `${lines.slice(start, end).join("\n")}\n`;
+}
+
+function buildRelevantPixiManifest(text) {
+  const lines = text.split(/\r?\n/);
+  const retained = [];
+  let section = "";
+  for (const line of lines) {
+    const sectionMatch = line.match(/^\[([^\]]+)\]\s*$/);
+    if (sectionMatch) section = sectionMatch[1];
+    if (section.startsWith("feature.browser") || section === "environments") continue;
+    if (/^browser-example-(?:test|validate)\s*=/.test(line)) continue;
+    if (/^validate\s*=/.test(line)) continue;
+    retained.push(line);
+  }
+  return `${retained.join("\n").replace(/\n+$/, "")}\n`;
+}
+
+function integrationChangePaths(entry) {
+  const fields = entry.split("\t");
+  const status = fields.shift() ?? "";
+  if (/^[RC]\d*$/.test(status)) {
+    if (fields.length !== 2) fail(`malformed integration rename/copy record: ${entry}`);
+    return fields;
+  }
+  if (fields.length !== 1) fail(`malformed integration change record: ${entry}`);
+  return fields;
+}
+
+function verifySourceReconciliation(args, candidateSource, repository, stageReceipt) {
+  const integrationCommit = git(
+    args.source_repository,
+    ["rev-parse", `${args.integration_base}^{commit}`],
+    "integration base commit verification",
+  );
+  if (integrationCommit !== args.integration_base) fail("integration base commit identity drift");
+  const integrationTree = git(
+    args.source_repository,
+    ["rev-parse", `${integrationCommit}^{tree}`],
+    "integration base tree verification",
+  );
+  const ancestry = spawnSync(
+    "git",
+    ["-C", args.source_repository, "merge-base", "--is-ancestor", candidateSource.commit, integrationCommit],
+    { encoding: null, env: QUALIFICATION_PROCESS_ENVIRONMENT, maxBuffer: 1024 * 1024 },
+  );
+  if (ancestry.error) fail(`candidate/integration ancestry check failed: ${ancestry.error.message}`);
+  if (ancestry.stderr?.length > 0) fail("candidate/integration ancestry check emitted stderr");
+  const candidateSourceAncestor = ancestry.status === 0;
+  if (!candidateSourceAncestor) fail("candidate source is not an ancestor of the fixed integration base");
+
+  const packageSourcePaths = stageReceipt.paths.filter(
+    (relative) => !relative.startsWith("npm/dist/") && !relative.startsWith("references/"),
+  );
+  const packageSourceChecks = packageSourcePaths.map((relative) => {
+    const candidateBytes = run(
+      "git",
+      ["-C", repository, "show", `${candidateSource.commit}:${relative}`],
+      { encoding: null, label: `candidate package source ${relative}` },
+    ).stdout;
+    const integrationBytes = run(
+      "git",
+      ["-C", repository, "show", `${integrationCommit}:${relative}`],
+      { encoding: null, label: `integration package source ${relative}` },
+    ).stdout;
+    const candidate = { bytes: candidateBytes.length, sha256: sha256(candidateBytes) };
+    const integration = { bytes: integrationBytes.length, sha256: sha256(integrationBytes) };
+    return {
+      candidate,
+      integration,
+      path: relative,
+      passed: JSON.stringify(candidate) === JSON.stringify(integration),
+    };
+  });
+
+  const relevantPaths = [
+    ...packageSourcePaths,
+    "Cargo.lock",
+    "src",
+    "npm/src",
+    "scripts/build-package.mjs",
+    "tsconfig.package.json",
+  ].filter((relative) => {
+    return runStatus(
+      "git",
+      ["-C", args.source_repository, "cat-file", "-e", `${candidateSource.commit}:${relative}`],
+      `source path verification for ${relative}`,
+    ) === 0;
+  });
+  const qualificationRelevantDrift = git(
+    args.source_repository,
+    ["diff", "--name-only", `${candidateSource.commit}..${integrationCommit}`, "--", ...relevantPaths],
+    "qualification-relevant source comparison",
+  )
+    .split("\n")
+    .filter(Boolean);
+  const integrationChanges = git(
+    args.source_repository,
+    ["diff", "--name-status", `${candidateSource.commit}..${integrationCommit}`],
+    "integration source change inventory",
+  )
+    .split("\n")
+    .filter(Boolean);
+  const allowedIntegrationFiles = new Set([
+    ".aoci/baseline.json",
+    "DEVELOPMENT.md",
+    "PRODUCT.md",
+    "aoci.code.txt",
+    "Cargo.toml",
+    "pixi.lock",
+    "pixi.toml",
+    "docs/browser-example.md",
+    "scripts/browser-build-contract.mjs",
+    "scripts/browser-validation-lib.mjs",
+    "scripts/run-browser-example-validation.mjs",
+    "scripts/serve-browser-example.mjs",
+    "scripts/setup-browser-example.mjs",
+    "tests/browser_example.test.mjs",
+    "tests/browser_example_smoke.mjs",
+    "tests/browser_example_playwright.py",
+  ]);
+  const allowedIntegrationDirectories = ["examples/browser", "qualification/browser"];
+  const allowedIntegrationPath = (relative) =>
+    allowedIntegrationFiles.has(relative) ||
+    allowedIntegrationDirectories.some((directory) => relative.startsWith(`${directory}/`));
+  const unexpectedIntegrationChanges = integrationChanges
+    .flatMap(integrationChangePaths)
+    .filter((relative) => !allowedIntegrationPath(relative));
+  const metadataChecks = [
+    {
+      candidate: sha256(buildRelevantCargoManifest(gitFile(repository, candidateSource.commit, "Cargo.toml").toString("utf8"))),
+      integration: sha256(buildRelevantCargoManifest(gitFile(repository, integrationCommit, "Cargo.toml").toString("utf8"))),
+      path: "Cargo.toml",
+      scope: "all non-browser-exclusion content",
+    },
+    {
+      candidate: sha256(defaultPixiLock(gitFile(repository, candidateSource.commit, "pixi.lock").toString("utf8"))),
+      integration: sha256(defaultPixiLock(gitFile(repository, integrationCommit, "pixi.lock").toString("utf8"))),
+      path: "pixi.lock",
+      scope: "default environment binding",
+    },
+    {
+      candidate: sha256(buildRelevantPixiManifest(gitFile(repository, candidateSource.commit, "pixi.toml").toString("utf8"))),
+      integration: sha256(buildRelevantPixiManifest(gitFile(repository, integrationCommit, "pixi.toml").toString("utf8"))),
+      path: "pixi.toml",
+      scope: "default dependencies and non-browser tasks",
+    },
+  ].map((entry) => ({ ...entry, passed: entry.candidate === entry.integration }));
+  const changedIntegrationPaths = new Set(integrationChanges.flatMap(integrationChangePaths));
+  const packagingMetadataOnly = metadataChecks
+    .filter((entry) => entry.passed && changedIntegrationPaths.has(entry.path))
+    .map((entry) => entry.path);
+  const allPackageSourceChecksPassed = packageSourceChecks.every((entry) => entry.passed);
+  if (
+    !allPackageSourceChecksPassed ||
+    !metadataChecks.every((entry) => entry.passed) ||
+    qualificationRelevantDrift.length !== 0 ||
+    unexpectedIntegrationChanges.length !== 0
+  ) {
+    fail("sealed candidate is stale against qualification-relevant integration source");
+  }
+  return {
+    candidate_source: candidateSource,
+    candidate_source_ancestor: candidateSourceAncestor,
+    integration_base: { commit: integrationCommit, tree: integrationTree },
+    integration_changes: integrationChanges,
+    metadata_checks: metadataChecks,
+    package_source_checks: packageSourceChecks,
+    packaging_metadata_only: packagingMetadataOnly,
+    passed: true,
+    qualification_relevant_drift: qualificationRelevantDrift,
+    repository_root: fs.realpathSync.native(repository),
+    unexpected_integration_changes: unexpectedIntegrationChanges,
+  };
+}
+
+function tarString(buffer, start, length) {
+  const bytes = buffer.subarray(start, start + length);
+  const zero = bytes.indexOf(0);
+  return bytes.subarray(0, zero === -1 ? bytes.length : zero).toString("utf8");
+}
+
+function tarNumber(buffer, start, length, label) {
+  const raw = tarString(buffer, start, length).trim();
+  if (!/^[0-7]*$/.test(raw)) fail(`candidate archive has invalid ${label}`);
+  return raw === "" ? 0 : Number.parseInt(raw, 8);
+}
+
+function extractCandidate(candidateFile, stageReceipt, outputRoot) {
+  let tar;
+  try {
+    tar = zlib.gunzipSync(fs.readFileSync(candidateFile));
+  } catch (error) {
+    fail(`sealed candidate could not be decoded: ${error.message}`);
+  }
+  const entries = new Map();
+  let offset = 0;
+  while (offset + 512 <= tar.length) {
+    const header = tar.subarray(offset, offset + 512);
+    if (header.every((byte) => byte === 0)) break;
+    const name = tarString(header, 0, 100);
+    const prefix = tarString(header, 345, 155);
+    const archivePath = prefix ? `${prefix}/${name}` : name;
+    const size = tarNumber(header, 124, 12, "entry size");
+    const type = String.fromCharCode(header[156] || 48);
+    const dataStart = offset + 512;
+    const dataEnd = dataStart + size;
+    if (dataEnd > tar.length) fail(`candidate archive entry is truncated: ${archivePath}`);
+    if (type === "0" || type === "\0") {
+      if (!archivePath.startsWith("package/")) fail(`candidate archive path is outside package/: ${archivePath}`);
+      const relative = archivePath.slice("package/".length);
+      if (!safeRelative(relative)) fail(`candidate archive path is unsafe: ${archivePath}`);
+      if (entries.has(relative)) fail(`candidate archive path is duplicated: ${relative}`);
+      entries.set(relative, Buffer.from(tar.subarray(dataStart, dataEnd)));
+    } else if (type !== "5") {
+      fail(`candidate archive entry type is unsupported: ${archivePath}`);
+    }
+    offset = dataStart + Math.ceil(size / 512) * 512;
+  }
+  const expectedPaths = [...stageReceipt.paths].sort();
+  const actualPaths = [...entries.keys()].sort();
+  if (JSON.stringify(actualPaths) !== JSON.stringify(expectedPaths)) {
+    fail("candidate packed path inventory drift");
+  }
+  const expected = new Map(stageReceipt.files.map((entry) => [entry.path, entry]));
+  for (const relative of expectedPaths) {
+    const contract = expected.get(relative);
+    const bytes = entries.get(relative);
+    if (!contract || bytes.length !== contract.bytes || sha256(bytes) !== contract.sha256) {
+      fail(`candidate packed-file identity drift: ${relative}`);
+    }
+    const destination = path.join(outputRoot, relative);
+    fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(destination, bytes, { mode: 0o600 });
+  }
+}
+
+function safeRelative(value) {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    !path.isAbsolute(value) &&
+    !value.includes("\\") &&
+    value.split("/").every((part) => part !== "" && part !== "." && part !== "..")
+  );
+}
+
+function archiveSource(repository, commit, tree, destination, scratchRoot) {
+  const actualCommit = run("git", ["-C", repository, "rev-parse", `${commit}^{commit}`], {
+    label: "source commit verification",
+  }).stdout.trim();
+  const actualTree = run("git", ["-C", repository, "rev-parse", `${commit}^{tree}`], {
+    label: "source tree verification",
+  }).stdout.trim();
+  if (actualCommit !== commit || actualTree !== tree) fail("candidate source commit/tree identity drift");
+  fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
+  const archive = path.join(scratchRoot, "source.tar");
+  run("git", ["-C", repository, "archive", "--format=tar", "--output", archive, commit], {
+    label: "exact source archive",
+  });
+  run("tar", ["-xf", archive, "-C", destination], { label: "exact source extraction" });
+  fs.rmSync(archive);
+  return { commit: actualCommit, tree: actualTree };
+}
+
+function invokeBuilder(args, sourceRoot, buildRoot) {
+  const builder = args.fixture ? args.fixture_builder : PRODUCTION_BUILDER;
+  if (!fs.existsSync(builder)) fail(`qualification builder is missing: ${builder}`);
+  const harness = path.join(args.tooling_root, "qualification", "candidate", "rust-library-runner.rs");
+  const subprocessHelper = path.join(args.tooling_root, "qualification", "candidate", "subprocess.mjs");
+  if (!fs.existsSync(subprocessHelper)) {
+    fail(`qualification subprocess helper is missing: ${subprocessHelper}`);
+  }
+  run(
+    process.execPath,
+    [
+      builder,
+      "--source-root",
+      sourceRoot,
+      "--output-root",
+      buildRoot,
+      "--harness-source",
+      harness,
+      ...(args.fixture
+        ? []
+        : [
+            "--pixi-executable",
+            pinnedPixiExecutable(args.tooling_root),
+            "--tooling-root",
+            args.tooling_root,
+          ]),
+    ],
+    { label: args.fixture ? "synthetic qualification build" : "exact native qualification build" },
+  );
+  const artifacts = {
+    native: path.join(buildRoot, "bin", "cdr3po"),
+    rust_harness: path.join(buildRoot, "bin", "rust-library-runner"),
+    rlib: path.join(buildRoot, "lib", "libcdr3po.rlib"),
+  };
+  for (const [role, file] of Object.entries(artifacts)) {
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) fail(`builder did not produce ${role}: ${file}`);
+  }
+  return { artifacts, builder, subprocessHelper };
+}
+
+function finalPath(stagingRoot, outputRoot, file) {
+  if (!isWithin(file, stagingRoot)) return file;
+  return path.join(outputRoot, path.relative(stagingRoot, file));
+}
+
+function measuredInput(stagingRoot, outputRoot, file, role) {
+  return { ...measurement(file), path: finalPath(stagingRoot, outputRoot, file), role };
+}
+
+function loadRegressionCorpus(file) {
+  const manifest = readJson(file, "qualification corpus manifest");
+  if (
+    manifest.schema !== "cdr3po.qualification-corpus/1" ||
+    typeof manifest.corpus_id !== "string" ||
+    !Number.isSafeInteger(manifest.summary?.records) ||
+    !manifest.summary?.strata ||
+    !Array.isArray(manifest.rows)
+  ) {
+    fail("qualification corpus manifest contract drift");
+  }
+  if (!manifest.rows.every((row) => typeof row.sequence === "string" && /^[ACGT]+$/.test(row.sequence))) {
+    fail("qualification corpus is not restricted to the ACGT qualification alphabet");
+  }
+  return manifest;
+}
+
+function verifyRegressionCorpusIdentities(inputs, corpus) {
+  const identity = readJson(inputs.identity, "qualification corpus identity");
+  if (
+    identity.schema !== "cdr3po.qualification-corpus-identity/1" ||
+    identity.corpus_id !== corpus.corpus_id ||
+    identity.records !== corpus.summary.records ||
+    JSON.stringify(identity.strata) !== JSON.stringify(corpus.summary.strata) ||
+    identity.source_manifest_sha256 !== measurement(inputs.sources).sha256 ||
+    identity.selection_implementation_sha256 !== measurement(inputs.selection).sha256 ||
+    corpus.selection?.source_manifest_sha256 !== identity.source_manifest_sha256 ||
+    corpus.selection?.implementation?.sha256 !== identity.selection_implementation_sha256
+  ) {
+    fail("qualification corpus identity drift");
+  }
+}
+
+function loadRegressionOracle(file, inputs, corpus) {
+  const evidence = readJson(file, "TRUST4 oracle evidence");
+  const aggregate = measurement(inputs.oracle_aggregate);
+  if (
+    evidence.schema !== "cdr3po.trust4-oracle-evidence/1" ||
+    evidence.status !== "DETERMINISTIC_ORACLE_EVIDENCE" ||
+    JSON.stringify(evidence.comparator?.fields) !== JSON.stringify(COMPARATOR_FIELDS) ||
+    JSON.stringify(evidence.comparator?.numeric_fields) !==
+    JSON.stringify(["v_identity", "j_identity"]) ||
+    evidence.corpus?.id !== corpus.corpus_id ||
+    !sameMeasurement(evidence.corpus?.identity, measurement(inputs.identity)) ||
+    !sameMeasurement(evidence.oracle_contract, measurement(inputs.oracle_contract)) ||
+    evidence.totals?.rows !== corpus.summary.records ||
+    evidence.totals?.runs < 2 ||
+    evidence.totals?.unknown_warnings !== 0 ||
+    evidence.determinism?.byte_identical !== true ||
+    evidence.determinism?.aggregate_sha256 !== aggregate.sha256
+  ) {
+    fail("TRUST4 oracle evidence contract drift");
+  }
+  return evidence;
+}
+
+function loadAmbiguityCorpus(file) {
+  const manifest = readJson(file, "ambiguity conformance corpus manifest");
+  if (
+    manifest.schema !== "cdr3po.ambiguity-conformance-corpus/1" ||
+    typeof manifest.corpus_id !== "string" ||
+    !Number.isSafeInteger(manifest.summary?.records) ||
+    !manifest.coverage ||
+    !Array.isArray(manifest.rows) ||
+    manifest.rows.length !== manifest.summary.records
+  ) {
+    fail("ambiguity conformance corpus manifest contract drift");
+  }
+  for (const field of [
+    "codes",
+    "organism_locus_strata",
+    "placement_classes",
+    "result_orientation_classes",
+    "run_classes",
+  ]) {
+    if (
+      !Array.isArray(manifest.coverage[field]) ||
+      manifest.coverage[field].length === 0 ||
+      !manifest.coverage[field].every((value) => typeof value === "string" && value.length > 0) ||
+      new Set(manifest.coverage[field]).size !== manifest.coverage[field].length
+    ) {
+      fail(`ambiguity conformance corpus coverage ${field} is malformed`);
+    }
+  }
+  const groups = new Map();
+  const observedCodes = new Set();
+  const observedOrganismLocusStrata = new Set();
+  const observedPlacements = new Set();
+  const observedResultOrientations = new Set();
+  const observedRunClasses = new Set();
+  const observedCodePlacements = new Set();
+  for (const row of manifest.rows) {
+    if (
+      typeof row.id !== "string" ||
+      typeof row.sequence !== "string" ||
+      typeof row.sequence_digest !== "string" ||
+      !/^[ACGTRYSWKMBDHVN]+$/.test(row.sequence) ||
+      sha256(row.sequence) !== row.sequence_digest ||
+      !row.case ||
+      typeof row.case.group_id !== "string" ||
+      !AMBIGUITY_CODES.includes(row.case.code) ||
+      !AMBIGUITY_RESULT_ORIENTATION_CLASSES.includes(row.case.result_orientation_class) ||
+      typeof row.case.placement_class !== "string" ||
+      row.case.placement_class.length === 0 ||
+      !AMBIGUITY_RUN_CLASSES.includes(row.case.run_class) ||
+      row.organism !== "human" ||
+      row.locus !== "IGH"
+    ) {
+      fail("ambiguity conformance corpus row contract drift");
+    }
+    const mutationIndex = row.case.mutation_index_zero_based;
+    if (!Number.isSafeInteger(mutationIndex) || mutationIndex < 0 || mutationIndex >= row.sequence.length) {
+      fail("ambiguity conformance corpus mutation-index drift");
+    }
+    const expectedDigest = {
+      "raw-code": row.case.raw_input_sha256,
+      "explicit-n": row.case.explicit_n_sha256,
+      "unchanged-source": row.case.unchanged_source_sha256,
+    }[row.case.run_class];
+    const symbol = row.sequence[mutationIndex];
+    if (
+      expectedDigest !== row.sequence_digest ||
+      (row.case.run_class === "raw-code" && symbol !== row.case.code) ||
+      (row.case.run_class === "explicit-n" && symbol !== "N") ||
+      (row.case.run_class === "unchanged-source" && symbol !== row.case.source_base)
+    ) {
+      fail("ambiguity conformance corpus run-class binding drift");
+    }
+    const orientedSource = `${row.sequence.slice(0, mutationIndex)}${row.case.source_base}${row.sequence.slice(mutationIndex + 1)}`;
+    if (sha256(orientedSource) !== row.case.unchanged_source_sha256) {
+      fail("ambiguity conformance corpus unchanged-source reconstruction drift");
+    }
+    if (sha256(orientedSource) !== row.case.source_sequence_sha256) {
+      fail("ambiguity conformance corpus source-sequence binding drift");
+    }
+    const group = groups.get(row.case.group_id) ?? {
+      code: row.case.code,
+      explicit_n_sha256: row.case.explicit_n_sha256,
+      mutation_index_zero_based: row.case.mutation_index_zero_based,
+      placement_class: row.case.placement_class,
+      raw_input_sha256: row.case.raw_input_sha256,
+      result_orientation_class: row.case.result_orientation_class,
+      runs: new Set(),
+      source_base: row.case.source_base,
+      source_row_id: row.case.source_row_id,
+      source_sequence_sha256: row.case.source_sequence_sha256,
+      unchanged_source_sha256: row.case.unchanged_source_sha256,
+    };
+    if (
+      group.code !== row.case.code ||
+      group.explicit_n_sha256 !== row.case.explicit_n_sha256 ||
+      group.mutation_index_zero_based !== row.case.mutation_index_zero_based ||
+      group.placement_class !== row.case.placement_class ||
+      group.raw_input_sha256 !== row.case.raw_input_sha256 ||
+      group.result_orientation_class !== row.case.result_orientation_class ||
+      group.source_base !== row.case.source_base ||
+      group.source_row_id !== row.case.source_row_id ||
+      group.source_sequence_sha256 !== row.case.source_sequence_sha256 ||
+      group.unchanged_source_sha256 !== row.case.unchanged_source_sha256 ||
+      group.runs.has(row.case.run_class)
+    ) {
+      fail("ambiguity conformance corpus group identity drift");
+    }
+    group.runs.add(row.case.run_class);
+    groups.set(row.case.group_id, group);
+    observedCodes.add(row.case.code);
+    observedOrganismLocusStrata.add(`${row.organism}-${row.locus}`);
+    observedPlacements.add(row.case.placement_class);
+    observedResultOrientations.add(row.case.result_orientation_class);
+    observedRunClasses.add(row.case.run_class);
+    observedCodePlacements.add(`${row.case.code}\t${row.case.placement_class}`);
+  }
+  for (const group of groups.values()) {
+    if (JSON.stringify([...group.runs].sort()) !== JSON.stringify([...AMBIGUITY_RUN_CLASSES].sort())) {
+      fail("ambiguity conformance corpus control coverage drift");
+    }
+  }
+  for (const code of AMBIGUITY_CODES) {
+    for (const placement of AMBIGUITY_REQUIRED_PLACEMENT_CLASSES) {
+      if (!observedCodePlacements.has(`${code}\t${placement}`)) {
+        fail(`ambiguity conformance corpus lacks required code/placement group: ${code}/${placement}`);
+      }
+    }
+  }
+  for (const code of AMBIGUITY_CODES) {
+    const probe = groups.get(`ambiguity-v1-existing-probe-${code.toLowerCase()}`);
+    if (
+      !probe ||
+      probe.source_row_id !== "natural-v1-human-igh-001" ||
+      probe.mutation_index_zero_based !== 250 ||
+      probe.placement_class !== "cdr2"
+    ) {
+      fail(`ambiguity conformance corpus historical index-250 probe binding drift: ${code}`);
+    }
+  }
+  const observedCoverage = {
+    codes: [...observedCodes].sort(
+      (left, right) => AMBIGUITY_CODES.indexOf(left) - AMBIGUITY_CODES.indexOf(right),
+    ),
+    groups: groups.size,
+    organism_locus_strata: [...observedOrganismLocusStrata].sort(),
+    placement_classes: [...observedPlacements].sort(),
+    result_orientation_classes: [...observedResultOrientations].sort(),
+    run_classes: [...observedRunClasses].sort(),
+  };
+  const declaredCoverage = {
+    codes: manifest.coverage.codes,
+    groups: manifest.coverage.groups,
+    organism_locus_strata: [...manifest.coverage.organism_locus_strata].sort(),
+    placement_classes: [...manifest.coverage.placement_classes].sort(),
+    result_orientation_classes: [...manifest.coverage.result_orientation_classes].sort(),
+    run_classes: [...manifest.coverage.run_classes].sort(),
+  };
+  if (JSON.stringify(observedCoverage) !== JSON.stringify(declaredCoverage)) {
+    fail("ambiguity conformance corpus coverage metadata drift");
+  }
+  if (JSON.stringify(manifest.coverage.codes) !== JSON.stringify(AMBIGUITY_CODES)) {
+    fail("ambiguity conformance corpus code coverage drift");
+  }
+  if (
+    JSON.stringify([...manifest.coverage.result_orientation_classes].sort()) !==
+    JSON.stringify([...AMBIGUITY_RESULT_ORIENTATION_CLASSES].sort())
+  ) {
+    fail("ambiguity conformance corpus result-orientation coverage drift");
+  }
+  if (
+    JSON.stringify([...manifest.coverage.organism_locus_strata].sort()) !==
+    JSON.stringify([...AMBIGUITY_ORGANISM_LOCUS_STRATA].sort())
+  ) {
+    fail("ambiguity conformance corpus organism/locus coverage drift");
+  }
+  if (JSON.stringify(manifest.coverage.placement_classes) !== JSON.stringify(AMBIGUITY_REQUIRED_PLACEMENT_CLASSES)) {
+    fail("ambiguity conformance corpus required placement coverage drift");
+  }
+  return manifest;
+}
+
+function verifyAmbiguityCorpusIdentity(file, corpus) {
+  const identity = readJson(file, "ambiguity conformance corpus identity");
+  if (
+    identity.schema !== "cdr3po.ambiguity-conformance-identity/1" ||
+    identity.corpus_id !== corpus.corpus_id ||
+    identity.records !== corpus.summary.records ||
+    JSON.stringify(identity.coverage) !== JSON.stringify(corpus.coverage) ||
+    !sameMeasurement(identity.files?.["manifest.json"], measurement(corpus.manifest_path))
+  ) {
+    fail("ambiguity conformance corpus identity drift");
+  }
+  for (const [filename, expected] of Object.entries(corpus.files ?? {})) {
+    const fasta = path.join(path.dirname(corpus.manifest_path), filename);
+    if (!sameMeasurement(expected, measurement(fasta))) {
+      fail(`ambiguity conformance corpus FASTA identity drift: ${filename}`);
+    }
+    if (!sameMeasurement(identity.files?.[filename], expected)) {
+      fail(`ambiguity conformance FASTA identity drift: ${filename}`);
+    }
+  }
+}
+
+function loadAmbiguityOracle(file, inputs, corpus, fixture) {
+  const evidence = readJson(file, "ambiguity TRUST4 oracle evidence");
+  const aggregate = measurement(inputs.oracle_aggregate);
+  const fixtureEvidence =
+    evidence.schema === "cdr3po.trust4-ambiguity-oracle-fixture-evidence/1" ||
+    evidence.status === "SYNTHETIC_FIXTURE_EVIDENCE";
+  if (fixtureEvidence && !fixture) {
+    fail("synthetic ambiguity oracle evidence requires explicit fixture preparation");
+  }
+  if (
+    (evidence.schema === "cdr3po.trust4-ambiguity-oracle-fixture-evidence/1") !==
+    (evidence.status === "SYNTHETIC_FIXTURE_EVIDENCE")
+  ) {
+    fail("ambiguity TRUST4 oracle evidence mode drift");
+  }
+  if (
+    !["cdr3po.trust4-ambiguity-oracle-evidence/1", "cdr3po.trust4-ambiguity-oracle-fixture-evidence/1"].includes(evidence.schema) ||
+    !["DETERMINISTIC_AMBIGUITY_ORACLE_EVIDENCE", "SYNTHETIC_FIXTURE_EVIDENCE"].includes(evidence.status) ||
+    JSON.stringify(evidence.comparator?.fields) !== JSON.stringify(COMPARATOR_FIELDS) ||
+    JSON.stringify(evidence.comparator?.numeric_fields) !== JSON.stringify(["v_identity", "j_identity"]) ||
+    evidence.corpus?.id !== corpus.corpus_id ||
+    !sameMeasurement(evidence.corpus?.identity, measurement(inputs.identity)) ||
+    !sameMeasurement(evidence.oracle_contract, measurement(inputs.oracle_contract)) ||
+    JSON.stringify(evidence.corpus?.coverage) !== JSON.stringify(corpus.coverage) ||
+    evidence.totals?.rows !== corpus.summary.records ||
+    evidence.totals?.runs < 2 ||
+    evidence.totals?.unknown_warnings !== 0 ||
+    evidence.determinism?.byte_identical !== true ||
+    evidence.determinism?.aggregate_sha256 !== aggregate.sha256
+  ) {
+    fail("ambiguity TRUST4 oracle evidence contract drift");
+  }
+  if (!sameMeasurement(evidence.corpus?.manifest, measurement(inputs.manifest))) {
+    fail("ambiguity TRUST4 oracle corpus manifest identity drift");
+  }
+  for (const [filename, expected] of Object.entries(corpus.files ?? {})) {
+    if (!sameMeasurement(evidence.corpus?.files?.[filename], expected)) {
+      fail(`ambiguity TRUST4 oracle corpus FASTA identity drift: ${filename}`);
+    }
+  }
+  return evidence;
+}
+
+function loadSuites(args) {
+  const ambiguityInputs = {
+    identity: args.ambiguity_corpus_identity,
+    manifest: args.ambiguity_corpus_manifest,
+    oracle_aggregate: args.ambiguity_oracle_aggregate,
+    oracle_contract: args.ambiguity_oracle_contract,
+    oracle_evidence: args.ambiguity_oracle_evidence,
+  };
+  const regressionInputs = {
+    identity: args.regression_corpus_identity,
+    manifest: args.regression_corpus_manifest,
+    oracle_aggregate: args.regression_oracle_aggregate,
+    oracle_contract: args.regression_oracle_contract,
+    oracle_evidence: args.regression_oracle_evidence,
+    selection: args.regression_corpus_selection,
+    sources: args.regression_corpus_sources,
+  };
+  const ambiguityCorpus = loadAmbiguityCorpus(ambiguityInputs.manifest);
+  ambiguityCorpus.manifest_path = ambiguityInputs.manifest;
+  verifyAmbiguityCorpusIdentity(ambiguityInputs.identity, ambiguityCorpus);
+  const regressionCorpus = loadRegressionCorpus(regressionInputs.manifest);
+  verifyRegressionCorpusIdentities(regressionInputs, regressionCorpus);
+  return {
+    suites: {
+      "ambiguity-conformance": {
+        corpus: ambiguityCorpus,
+        inputs: ambiguityInputs,
+        kind: "ambiguity-conformance",
+        oracle: loadAmbiguityOracle(
+          ambiguityInputs.oracle_evidence,
+          ambiguityInputs,
+          ambiguityCorpus,
+          args.fixture,
+        ),
+      },
+      "acgt-regression": {
+        corpus: regressionCorpus,
+        inputs: regressionInputs,
+        kind: "acgt-regression",
+        oracle: loadRegressionOracle(regressionInputs.oracle_evidence, regressionInputs, regressionCorpus),
+      },
+    },
+  };
+}
+
+function sameMeasurement(left, right) {
+  return left?.bytes === right.bytes && left?.sha256 === right.sha256;
+}
+
+function packageProfiles(packageRoot, fixture) {
+  const manifest = readJson(path.join(packageRoot, "references", "manifest.json"), "candidate reference manifest");
+  const byProfile = new Map((manifest.packs ?? []).map((entry) => [entry.profile, entry]));
+  const profile = (organism, id, fallback) => {
+    const entry = byProfile.get(id);
+    if (!entry && !fixture) fail(`candidate reference manifest lacks ${id}`);
+    return {
+      id,
+      pack_id: entry?.id ?? `${organism}-bcr@1`,
+      raw_sha256: entry?.raw?.sha256 ?? fallback,
+      revision: PROFILE_REVISION,
+    };
+  };
+  return {
+    human: profile("human", "human-bcr", "1".repeat(64)),
+    mouse: profile("mouse", "mouse-bcr", "2".repeat(64)),
+  };
+}
+
+function packageReferences(packageRoot, profiles) {
+  const manifestPath = path.join(packageRoot, "references", "manifest.json");
+  const manifest = readJson(manifestPath, "candidate reference manifest");
+  if (
+    manifest.schema !== "cdr3po.reference-manifest/1" ||
+    manifest.publication?.researchOnly !== true ||
+    manifest.publication?.status !== PUBLICATION_STATUS ||
+    manifest.package?.name !== "@obenno/cdr3po" ||
+    !Array.isArray(manifest.packs)
+  ) {
+    fail("candidate reference manifest contract drift");
+  }
+  const byProfile = new Map(manifest.packs.map((entry) => [entry.profile, entry]));
+  const packs = Object.fromEntries(
+    ["human", "mouse"].map((organism) => {
+      const profile = profiles[organism];
+      const entry = byProfile.get(profile.id);
+      if (
+        !entry ||
+        entry.id !== profile.pack_id ||
+        entry.raw?.sha256 !== profile.raw_sha256 ||
+        entry.researchOnly !== true ||
+        entry.rightsDecision !== PUBLICATION_STATUS ||
+        !Number.isSafeInteger(entry.raw?.bytes) ||
+        !Number.isSafeInteger(entry.raw?.records) ||
+        !Number.isSafeInteger(entry.compressed?.bytes) ||
+        typeof entry.compressed?.sha256 !== "string"
+      ) {
+        fail(`${organism} candidate reference identity drift`);
+      }
+      return [
+        organism,
+        {
+          compressed: entry.compressed,
+          id: entry.id,
+          raw: entry.raw,
+        },
+      ];
+    }),
+  );
+  return { manifest: measurement(manifestPath), packs };
+}
+
+function surfaceInputs({ args, build, packageRoot, stageReceipt, stagingRoot }) {
+  const outputRoot = args.output_root;
+  const tooling = path.join(args.tooling_root, "qualification", "candidate");
+  const commonSource = ["Cargo.lock", "Cargo.toml", "pixi.lock", "pixi.toml"]
+    .map((name) => path.join(stagingRoot, "source", name))
+    .filter((file) => fs.existsSync(file));
+  const nodeExecutable = args.fixture
+    ? process.execPath
+    : path.join(args.tooling_root, ".pixi", "envs", "default", "bin", "node");
+  if (!fs.existsSync(nodeExecutable)) fail(`pinned Node executable is missing after build: ${nodeExecutable}`);
+  const common = [
+    measuredInput(stagingRoot, outputRoot, nodeExecutable, "node-runtime"),
+    ...commonSource.map((file) => measuredInput(stagingRoot, outputRoot, file, `source:${path.basename(file)}`)),
+  ];
+  const packageFiles = stageReceipt.paths.map((relative) =>
+    measuredInput(stagingRoot, outputRoot, path.join(packageRoot, relative), `installed:${relative}`),
+  );
+  const runner = (name) => path.join(tooling, name);
+  return {
+    nodeExecutable: finalPath(stagingRoot, outputRoot, nodeExecutable),
+    inputs: {
+      "rust-library": [
+        ...common,
+        measuredInput(stagingRoot, outputRoot, build.subprocessHelper, "subprocess-helper"),
+        measuredInput(stagingRoot, outputRoot, runner("run-rust-library.mjs"), "surface-runner"),
+        measuredInput(stagingRoot, outputRoot, build.artifacts.rust_harness, "rust-library-harness"),
+        measuredInput(stagingRoot, outputRoot, build.artifacts.rlib, "cdr3po-rlib"),
+      ],
+      "native-cli": [
+        ...common,
+        measuredInput(stagingRoot, outputRoot, build.subprocessHelper, "subprocess-helper"),
+        measuredInput(stagingRoot, outputRoot, runner("run-native-cli.mjs"), "surface-runner"),
+        measuredInput(stagingRoot, outputRoot, build.artifacts.native, "native-cli-binary"),
+      ],
+      "direct-annotator": [
+        ...common,
+        measuredInput(stagingRoot, outputRoot, build.subprocessHelper, "subprocess-helper"),
+        measuredInput(stagingRoot, outputRoot, runner("run-package.mjs"), "surface-runner"),
+        measuredInput(stagingRoot, outputRoot, args.stage_receipt, "candidate-stage-receipt"),
+        ...packageFiles,
+      ],
+      "worker-annotator": [
+        ...common,
+        measuredInput(stagingRoot, outputRoot, build.subprocessHelper, "subprocess-helper"),
+        measuredInput(stagingRoot, outputRoot, runner("run-package.mjs"), "surface-runner"),
+        measuredInput(stagingRoot, outputRoot, runner("worker-node-host.mjs"), "node-worker-host"),
+        measuredInput(stagingRoot, outputRoot, args.stage_receipt, "candidate-stage-receipt"),
+        ...packageFiles,
+      ],
+    },
+  };
+}
+
+function suiteContract(args, suite) {
+  const { corpus, inputs, kind, oracle } = suite;
+  const comparator = args.fixture
+    ? { fields: COMPARATOR_FIELDS, numeric_fields: ["v_identity", "j_identity"], schema: "cdr3po.trust4-oracle-comparator/1" }
+    : oracle.comparator;
+  const corpusContract = {
+    alphabet: kind === "ambiguity-conformance" ? "ACGTRYSWKMBDHVN" : "ACGT",
+    files: corpus.files,
+    id: corpus.corpus_id,
+    identity: measurement(inputs.identity),
+    manifest: measurement(inputs.manifest),
+    manifest_path: inputs.manifest,
+    records: corpus.summary.records,
+    ...(kind === "ambiguity-conformance"
+      ? { coverage: corpus.coverage }
+      : {
+          selection_implementation: measurement(inputs.selection),
+          source_manifest: measurement(inputs.sources),
+          strata: corpus.summary.strata,
+        }),
+  };
+  return {
+    comparator,
+    corpus: corpusContract,
+    kind,
+    oracle: {
+      aggregate: measurement(inputs.oracle_aggregate),
+      aggregate_path: inputs.oracle_aggregate,
+      contract: measurement(inputs.oracle_contract),
+      evidence: measurement(inputs.oracle_evidence),
+      evidence_path: inputs.oracle_evidence,
+    },
+  };
+}
+
+function buildContract(context) {
+  const {
+    args,
+    candidate,
+    packageRoot,
+    profiles,
+    references,
+    sourceReconciliation,
+    stageReceipt,
+    stagingRoot,
+  } = context;
+  const build = context.build;
+  const suiteContracts = Object.fromEntries(
+    Object.entries(context.suiteBundle.suites).map(([name, suite]) => [
+      name,
+      suiteContract(args, suite),
+    ]),
+  );
+  const regressionSuite = suiteContracts["acgt-regression"];
+  const comparator = regressionSuite.comparator;
+  const { nodeExecutable, inputs } = surfaceInputs(context);
+  const packageFinal = finalPath(stagingRoot, args.output_root, packageRoot);
+  const buildFinal = finalPath(stagingRoot, args.output_root, path.join(stagingRoot, "build"));
+  const runner = (name) => path.join(args.tooling_root, "qualification", "candidate", name);
+  const referenceManifest = path.join(packageFinal, "references", "manifest.json");
+  const humanPack = path.join(packageFinal, "references", "human-bcr@1.fa.gz");
+  const mousePack = path.join(packageFinal, "references", "mouse-bcr@1.fa.gz");
+  return {
+    candidate: {
+      receipt: measurement(args.candidate_receipt),
+      receipt_path: args.candidate_receipt,
+      sha256: candidate.candidate.sha256,
+      size: candidate.candidate.bytes,
+      stage_receipt: candidate.stage,
+      stage_receipt_path: args.stage_receipt,
+      tarball_path: args.candidate,
+    },
+    comparator,
+    suites: suiteContracts,
+    ...(args.fixture ? { fixture: true } : {}),
+    policy: {
+      publication_status: PUBLICATION_STATUS,
+      research_only: true,
+      use_limitation: USE_LIMITATION,
+    },
+    profiles,
+    references,
+    runtime: {
+      algorithm: {
+        id: "trust4-standalone-port",
+        source_baseline_commit: SOURCE_BASELINE_COMMIT,
+        source_baseline_version: SOURCE_BASELINE_VERSION,
+      },
+      cdr3po_version: candidate.receipt.artifact.version,
+      query_preparation_policy: QUERY_PREPARATION_POLICY,
+      runtime_limit_policy: "runtime-limits/1",
+      trust4_baseline: { commit: SOURCE_BASELINE_COMMIT, version: SOURCE_BASELINE_VERSION },
+    },
+    schema: "cdr3po.candidate-qualification-contract/2",
+    source: {
+      commit: candidate.receipt.source.commit,
+      repository: candidate.receipt.source.repository,
+      tree: candidate.receipt.source.tree,
+    },
+    source_reconciliation: sourceReconciliation,
+    storage: {
+      approved_evidence_roots: args.fixture ? [path.dirname(args.output_root)] : ["/data/tmp/opencode"],
+    },
+    surfaces: {
+      "rust-library": {
+        command: [
+          nodeExecutable,
+          runner("run-rust-library.mjs"),
+          "--binary",
+          path.join(buildFinal, "bin", "rust-library-runner"),
+          "--corpus-manifest",
+          "{corpus_manifest}",
+          "--human-pack",
+          humanPack,
+          "--manifest",
+          referenceManifest,
+          "--mouse-pack",
+          mousePack,
+        ],
+        implementation: "native",
+        inputs: inputs["rust-library"],
+        invocation: "one retained public AnnotationRuntime process over all manifest rows",
+      },
+      "native-cli": {
+        command: [
+          nodeExecutable,
+          runner("run-native-cli.mjs"),
+          "--binary",
+          path.join(buildFinal, "bin", "cdr3po"),
+          "--corpus-manifest",
+          "{corpus_manifest}",
+          "--human-pack",
+          humanPack,
+          "--manifest",
+          referenceManifest,
+          "--mouse-pack",
+          mousePack,
+        ],
+        implementation: "native",
+        inputs: inputs["native-cli"],
+        invocation: "one public native CLI process per manifest row",
+      },
+      "direct-annotator": {
+        command: [
+          nodeExecutable,
+          runner("run-package.mjs"),
+          "--corpus-manifest",
+          "{corpus_manifest}",
+          "--package-root",
+          packageFinal,
+          "--stage-receipt",
+          args.stage_receipt,
+          "--surface",
+          "direct-annotator",
+        ],
+        implementation: "sealed-candidate",
+        inputs: inputs["direct-annotator"],
+        invocation: "sealed candidate Direct Annotator with retained Human and Mouse profile runtimes",
+      },
+      "worker-annotator": {
+        command: [
+          nodeExecutable,
+          runner("run-package.mjs"),
+          "--corpus-manifest",
+          "{corpus_manifest}",
+          "--package-root",
+          packageFinal,
+          "--stage-receipt",
+          args.stage_receipt,
+          "--surface",
+          "worker-annotator",
+        ],
+        implementation: "sealed-candidate",
+        inputs: inputs["worker-annotator"],
+        invocation: "sealed candidate Worker Annotator through a Node module-worker host",
+      },
+    },
+    toolchain: {
+      ...candidate.receipt.toolchain,
+      preparation_script: measurement(path.resolve(process.argv[1])),
+      qualification_builder: measurement(build.builder),
+      subprocess_helper: measurement(build.subprocessHelper),
+    },
+  };
+}
+
+function makeReadOnly(root) {
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const target = path.join(root, entry.name);
+    if (entry.isDirectory()) makeReadOnly(target);
+    else if (entry.isFile()) {
+      const executable = (fs.statSync(target).mode & 0o111) !== 0;
+      fs.chmodSync(target, executable ? 0o555 : 0o444);
+    }
+  }
+}
+
+function main() {
+  const args = parseArgs(process.argv.slice(2));
+  verifyPaths(args);
+  const candidate = verifyCandidate(args);
+  const suiteBundle = loadSuites(args);
+  const stagingRoot = fs.mkdtempSync(
+    path.join(path.dirname(args.output_root), `.${path.basename(args.output_root)}.staging-`),
+  );
+  try {
+    const sourceRoot = path.join(stagingRoot, "source");
+    const packageRoot = path.join(stagingRoot, "package");
+    const buildRoot = path.join(stagingRoot, "build");
+    const candidateSource = {
+      commit: candidate.receipt.source.commit,
+      tree: candidate.receipt.source.tree,
+    };
+    const sourceReconciliation = verifySourceReconciliation(
+      args,
+      candidateSource,
+      args.source_repository,
+      candidate.stageReceipt,
+    );
+    const source = archiveSource(
+      args.source_repository,
+      candidate.receipt.source.commit,
+      candidate.receipt.source.tree,
+      sourceRoot,
+      stagingRoot,
+    );
+    fs.mkdirSync(packageRoot, { mode: 0o700 });
+    extractCandidate(args.candidate, candidate.stageReceipt, packageRoot);
+    const build = invokeBuilder(args, sourceRoot, buildRoot);
+    const profiles = packageProfiles(packageRoot, args.fixture);
+    const references = packageReferences(packageRoot, profiles);
+    const context = {
+      args,
+      build,
+      candidate,
+      packageRoot,
+      profiles,
+      references,
+      source,
+      sourceReconciliation,
+      stageReceipt: candidate.stageReceipt,
+      stagingRoot,
+      suiteBundle,
+    };
+    const contract = buildContract(context);
+    const contractFile = path.join(stagingRoot, "qualification-contract.json");
+    writeJson(contractFile, contract);
+    const preparationReceipt = {
+      build: Object.fromEntries(
+        Object.entries(build.artifacts).map(([name, file]) => [name, measurement(file)]),
+      ),
+      candidate: {
+        artifact: candidate.candidate,
+        receipt: measurement(args.candidate_receipt),
+        stage_receipt: candidate.stage,
+      },
+      contract: measurement(contractFile),
+      fixture: args.fixture,
+      package: {
+        files: candidate.stageReceipt.paths.length,
+        manifest: measurement(path.join(packageRoot, "references", "manifest.json")),
+        wasm: measurement(path.join(packageRoot, "npm", "dist", "cdr3po.wasm")),
+      },
+      policy: {
+        publication_status: PUBLICATION_STATUS,
+        research_only: true,
+        use_limitation: USE_LIMITATION,
+      },
+      schema: "cdr3po.candidate-qualification-preparation/1",
+      source,
+      source_reconciliation: sourceReconciliation,
+      status: args.fixture ? "SYNTHETIC_PREPARATION_READY" : "EXACT_CANDIDATE_PREPARATION_READY",
+      tooling: {
+        builder: measurement(build.builder),
+        prepare: measurement(path.resolve(process.argv[1])),
+      },
+    };
+    writeJson(path.join(stagingRoot, "preparation-receipt.json"), preparationReceipt);
+    makeReadOnly(packageRoot);
+    makeReadOnly(buildRoot);
+    if (fs.existsSync(args.output_root)) fs.rmdirSync(args.output_root);
+    fs.renameSync(stagingRoot, args.output_root);
+    process.stdout.write(`prepared exact candidate qualification workspace at ${args.output_root}\n`);
+  } catch (error) {
+    fs.rmSync(stagingRoot, { force: true, recursive: true });
+    throw error;
+  }
+}
+
+try {
+  main();
+} catch (error) {
+  process.stderr.write(`candidate qualification preparation failed: ${error.message}\n`);
+  process.exitCode = 1;
+}

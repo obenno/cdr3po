@@ -14,12 +14,13 @@ Each descriptor binds the exact raw Reference Pack SHA-256, deterministic gzip
 transport identity, TRUST4 `v1.1.10` commit, `qualification-natural-v1` corpus
 source/selection/manifest identities plus all six FASTA byte/digest identities,
 isolated oracle invocation, ordered 20-field comparator contract,
-query-preparation policy, and `runtime-limits/1`. The corrected exact local
-candidate identified by SHA-256
+query-preparation policy, and `runtime-limits/1`. The historical revision-1
+local candidate identified by SHA-256
 `60669f7a37f864942af915b0dced1a18fe1f64c7dda7274923b1b94522994d0a`
 passed the complete 300-row × 20-field Rust-library, native-CLI, Direct, and
 Worker qualification twice with zero mismatches, then passed clean npm, Bun,
-and localhost-browser consumer checks. The immutable controlled report is
+and localhost-browser consumer checks for those historical bytes. The immutable
+controlled report is
 `/data/tmp/opencode/cdr3po-ticket16-qualification-4de8ebd-v1/qualification-report.json`
 with SHA-256
 `0780c990579f0f34c4f4588f4cd27a76df9c1101eb862d327b3747d4dff81532`.
@@ -43,6 +44,31 @@ profile comparator baseline both identify TRUST4 `v1.1.10` commit
 
 The exact sidecars are deliberately absent from Git. They remain subject to the
 open Publication Gate in `docs/reference-publication-gate.md`.
+
+## Query Preparation Policy
+
+Human and Mouse Compatibility Profile revision 2 bind
+`iupac-query-preparation/1`. The policy is owned and applied once by the Rust
+Annotation Runtime:
+
+- remove exactly ECMAScript whitespace, including BOM;
+- uppercase and preserve `A C G T R Y S W K M B D H V N`;
+- map every other non-whitespace Unicode scalar one-for-one to `N`;
+- reject a query empty after formatting removal; and
+- enforce the 1,024-byte prepared-query ceiling after preparation.
+
+`legacy-query-preparation/1` remains the immutable historical identity for the
+revision-1 behavior that collapsed every non-`ACGT` symbol to `N`. No public
+policy selector is exposed. Preserved ambiguity symbols reproduce the pinned
+TRUST4 `v1.1.10` standalone mechanics; only literal `N` receives the global
+alignment wildcard rule. cdr3po does not interpret the other symbols as IUPAC
+sets, complements, or wildcards.
+
+The revision-2 descriptors remain `pending` and Annotation Provenance remains
+unqualified until replacement controlled ambiguity evidence and the fresh
+300-row `ACGT` regression are bound to the exact candidate bytes. The prior
+candidate and its report qualify only their historical revision-1 bytes and
+`ACGT` corpus; they do not qualify `iupac-query-preparation/1`.
 
 ## Loading a verified pack in Rust
 
@@ -214,6 +240,8 @@ or `postMessage`. Those JavaScript preflights compute the complete raw UTF-8 byt
 length so `details.actual` matches Rust/WASM even well beyond the boundary. Rust
 still exclusively owns query preparation, and the 1,024-byte biological limit
 is measured after ECMAScript whitespace removal.
+The prepared value uses the revision-2 alphabet and unsupported-scalar mapping
+described above; Direct and Worker never reproduce that biological policy.
 The limits admit the approved exact packs (39,860 compressed bytes maximum,
 369,194 raw bytes maximum, 1,146 records, 2,751 bases in the longest record,
 and 348,279 total sequence symbols) and the frozen qualification queries
@@ -282,5 +310,6 @@ policy `runtime-limits/1`, resource, actual, and limit. Rust, combined and split
 CLI, Direct, and Worker tests consume one shared repository-safe malformed FASTA
 matrix so these envelopes cannot drift by adapter.
 
-These are byte-acceptance contracts, not claims that every accepted symbol is a
-qualified query symbol. The query IUPAC decision remains ticket #19.
+These are reference byte-acceptance contracts, separate from the public query
+alphabet. Acceptance in a Reference Pack does not establish a broader query or
+biological compatibility claim.

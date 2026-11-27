@@ -1,7 +1,9 @@
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 
 use cdr3po::{AnnotationEngine, AnnotationResult};
 
+#[path = "support/query_preparation_cases.rs"]
+mod query_preparation_cases;
 #[path = "support/runtime_limit_cases.rs"]
 mod runtime_limit_cases;
 
@@ -33,8 +35,9 @@ fn wasm_abi_returns_the_checked_annotation_contract() {
         .to_string();
     unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
 
-    let result = AnnotationResult::from_json_for_query(&json, QUERY, AnnotationEngine::Trust4Port)
-        .expect("WASM ABI result should satisfy the checked contract");
+    let result =
+        AnnotationResult::from_json_for_prepared_query(&json, QUERY, AnnotationEngine::Trust4Port)
+            .expect("WASM ABI result should satisfy the checked contract");
     assert_eq!(
         result.v_call.as_ref().map(|call| call.id.as_str()),
         Some("IGHV-port*01")
@@ -85,10 +88,187 @@ fn wasm_abi_ignores_query_whitespace_at_the_public_boundary() {
         .to_string();
     unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
 
-    let result = AnnotationResult::from_json_for_query(&json, QUERY, AnnotationEngine::Trust4Port)
-        .expect("WASM ABI should return the canonical query result");
+    let result =
+        AnnotationResult::from_json_for_prepared_query(&json, QUERY, AnnotationEngine::Trust4Port)
+            .expect("WASM ABI should return the canonical query result");
     assert_eq!(result.query_length, QUERY.len());
     assert_eq!(result.airr.sequence, QUERY);
+}
+
+#[test]
+fn bounded_wasm_abi_preserves_the_iupac_query_policy() {
+    let raw_query = " acgtryswkmbdhvn-5\u{0085}é\n";
+    let pointer = annotate_bounded(raw_query.as_bytes(), REFERENCE.as_bytes(), b"trust4-port");
+    assert!(!pointer.is_null());
+
+    let json = unsafe { CStr::from_ptr(pointer) }
+        .to_str()
+        .expect("WASM result should be UTF-8")
+        .to_string();
+    unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
+
+    let result = AnnotationResult::from_json_for_prepared_query(
+        &json,
+        "ACGTRYSWKMBDHVNNNNN",
+        AnnotationEngine::Trust4Port,
+    )
+    .expect("WASM ABI result should use the preserving policy");
+    assert_eq!(result.airr.sequence, "ACGTRYSWKMBDHVNNNNN");
+}
+
+#[test]
+#[allow(deprecated)]
+fn nul_terminated_compatibility_abi_preserves_representable_iupac_input() {
+    let raw_query = CString::new(" acgtryswkmbdhvn-5\u{0085}é\n").expect("query CString");
+    let reference = CString::new(REFERENCE).expect("reference CString");
+    let engine = CString::new("trust4-port").expect("engine CString");
+    let pointer = unsafe {
+        cdr3po::wasm::cdr3po_annotate_json(raw_query.as_ptr(), reference.as_ptr(), engine.as_ptr())
+    };
+    assert!(!pointer.is_null());
+
+    let json = unsafe { CStr::from_ptr(pointer) }
+        .to_str()
+        .expect("compatibility result should be UTF-8")
+        .to_string();
+    unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
+
+    let result = AnnotationResult::from_json_for_prepared_query(
+        &json,
+        "ACGTRYSWKMBDHVNNNNN",
+        AnnotationEngine::Trust4Port,
+    )
+    .expect("representable compatibility input should use the preserving policy");
+    assert_eq!(result.airr.sequence, "ACGTRYSWKMBDHVNNNNN");
+}
+
+#[test]
+fn bounded_wasm_abi_applies_the_shared_query_preparation_matrix() {
+    for case in query_preparation_cases::expanded_success_cases() {
+        let pointer = annotate_bounded(case.raw.as_bytes(), REFERENCE.as_bytes(), b"trust4-port");
+        let json = unsafe { CStr::from_ptr(pointer) }
+            .to_str()
+            .expect("bounded ABI result should be UTF-8")
+            .to_string();
+        unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
+
+        let result = AnnotationResult::from_json_for_prepared_query(
+            &json,
+            case.prepared,
+            AnnotationEngine::Trust4Port,
+        )
+        .unwrap_or_else(|error| panic!("case {} failed: {error}", case.id));
+        assert_eq!(result.airr.sequence, case.prepared, "case {}", case.id);
+    }
+
+    let pointer = annotate_bounded(
+        query_preparation_cases::EMPTY_AFTER_REMOVAL.as_bytes(),
+        REFERENCE.as_bytes(),
+        b"trust4-port",
+    );
+    let error: serde_json::Value = serde_json::from_str(
+        unsafe { CStr::from_ptr(pointer) }
+            .to_str()
+            .expect("bounded ABI error should be UTF-8"),
+    )
+    .expect("bounded ABI error should be JSON");
+    unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
+    assert_eq!(error["code"], "QUERY_REQUIRED");
+}
+
+#[test]
+#[allow(deprecated)]
+fn nul_terminated_compatibility_abi_applies_the_shared_representable_matrix() {
+    let reference = CString::new(REFERENCE).expect("reference CString");
+    let engine = CString::new("trust4-port").expect("engine CString");
+
+    for case in query_preparation_cases::expanded_success_cases() {
+        let query = CString::new(case.raw).expect("matrix input should be representable");
+        let pointer = unsafe {
+            cdr3po::wasm::cdr3po_annotate_json(query.as_ptr(), reference.as_ptr(), engine.as_ptr())
+        };
+        let json = unsafe { CStr::from_ptr(pointer) }
+            .to_str()
+            .expect("compatibility ABI result should be UTF-8")
+            .to_string();
+        unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
+
+        let result = AnnotationResult::from_json_for_prepared_query(
+            &json,
+            case.prepared,
+            AnnotationEngine::Trust4Port,
+        )
+        .unwrap_or_else(|error| panic!("case {} failed: {error}", case.id));
+        assert_eq!(result.airr.sequence, case.prepared, "case {}", case.id);
+    }
+}
+
+#[test]
+fn bounded_wasm_abi_shared_matrix_matches_complete_results_and_typed_errors() {
+    let call = |query: &str| {
+        let pointer = annotate_bounded(query.as_bytes(), REFERENCE.as_bytes(), b"trust4-port");
+        let value: serde_json::Value = serde_json::from_str(
+            unsafe { CStr::from_ptr(pointer) }
+                .to_str()
+                .expect("bounded ABI response should be UTF-8"),
+        )
+        .expect("bounded ABI response should be JSON");
+        unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
+        value
+    };
+
+    for case in query_preparation_cases::expanded_success_cases() {
+        let expected = call(case.prepared);
+        for run in 0..2 {
+            assert_eq!(call(case.raw), expected, "case {} run {run}", case.id);
+        }
+    }
+
+    let expected_error = call("");
+    for run in 0..2 {
+        assert_eq!(
+            call(query_preparation_cases::EMPTY_AFTER_REMOVAL),
+            expected_error,
+            "formatting-only run {run}",
+        );
+    }
+}
+
+#[test]
+#[allow(deprecated)]
+fn nul_terminated_compatibility_abi_shared_matrix_matches_complete_results_and_errors() {
+    let reference = CString::new(REFERENCE).expect("reference CString");
+    let engine = CString::new("trust4-port").expect("engine CString");
+    let call = |query: &str| {
+        let query = CString::new(query).expect("matrix input should be NUL-free");
+        let pointer = unsafe {
+            cdr3po::wasm::cdr3po_annotate_json(query.as_ptr(), reference.as_ptr(), engine.as_ptr())
+        };
+        let value: serde_json::Value = serde_json::from_str(
+            unsafe { CStr::from_ptr(pointer) }
+                .to_str()
+                .expect("compatibility ABI response should be UTF-8"),
+        )
+        .expect("compatibility ABI response should be JSON");
+        unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
+        value
+    };
+
+    for case in query_preparation_cases::expanded_success_cases() {
+        let expected = call(case.prepared);
+        for run in 0..2 {
+            assert_eq!(call(case.raw), expected, "case {} run {run}", case.id);
+        }
+    }
+
+    let expected_error = call("");
+    for run in 0..2 {
+        assert_eq!(
+            call(query_preparation_cases::EMPTY_AFTER_REMOVAL),
+            expected_error,
+            "formatting-only run {run}",
+        );
+    }
 }
 
 #[test]
@@ -107,8 +287,9 @@ fn bounded_wasm_abi_applies_the_query_limit_after_whitespace_preparation() {
         .to_string();
     unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
 
-    let result = AnnotationResult::from_json_for_query(&json, QUERY, AnnotationEngine::Trust4Port)
-        .expect("raw whitespace must not consume the prepared query budget");
+    let result =
+        AnnotationResult::from_json_for_prepared_query(&json, QUERY, AnnotationEngine::Trust4Port)
+            .expect("raw whitespace must not consume the prepared query budget");
     assert_eq!(result.query_length, QUERY.len());
     assert_eq!(result.airr.sequence, QUERY);
 }
@@ -291,8 +472,9 @@ fn bounded_wasm_abi_accepts_the_exact_raw_query_transport_boundary() {
         .to_string();
     unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
 
-    let result = AnnotationResult::from_json_for_query(&json, QUERY, AnnotationEngine::Trust4Port)
-        .expect("exact raw transport boundary should annotate");
+    let result =
+        AnnotationResult::from_json_for_prepared_query(&json, QUERY, AnnotationEngine::Trust4Port)
+            .expect("exact raw transport boundary should annotate");
     assert_eq!(result.airr.sequence, QUERY);
 }
 
@@ -330,6 +512,130 @@ fn bounded_wasm_abi_uses_the_generated_runtime_limit_fixture() {
     .expect("error should be JSON");
     unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
     assert_eq!(value, runtime_limit_cases::expected_error(query));
+}
+
+#[test]
+fn bounded_wasm_abi_applies_the_shared_query_limit_matrix() {
+    let limits = cdr3po::runtime_limits_v1();
+
+    for case in
+        query_preparation_cases::limit_cases(limits.query_bytes, limits.query_transport_bytes)
+    {
+        let pointer = annotate_bounded(case.raw.as_bytes(), REFERENCE.as_bytes(), b"trust4-port");
+        let value: serde_json::Value = serde_json::from_str(
+            unsafe { CStr::from_ptr(pointer) }
+                .to_str()
+                .expect("bounded ABI response should be UTF-8"),
+        )
+        .expect("bounded ABI response should be JSON");
+        unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
+
+        match case.expectation {
+            query_preparation_cases::QueryLimitExpectation::Success => {
+                let expected = case
+                    .raw
+                    .chars()
+                    .filter(|character| *character != ' ')
+                    .count();
+                assert_eq!(value["engine"], "trust4-port", "case {}", case.id);
+                assert_eq!(value["queryLength"], expected, "case {}", case.id);
+                assert_eq!(
+                    value["airr"]["sequence"].as_str().map(str::len),
+                    Some(expected),
+                    "case {}",
+                    case.id,
+                );
+            }
+            query_preparation_cases::QueryLimitExpectation::ResourceLimitExceeded {
+                resource,
+                actual,
+                limit,
+            } => {
+                assert_eq!(
+                    value,
+                    serde_json::json!({
+                        "schema": "cdr3po.error/1",
+                        "code": "RESOURCE_LIMIT_EXCEEDED",
+                        "operation": "annotation.annotate",
+                        "message": "runtime resource limit exceeded",
+                        "details": {
+                            "policy": "runtime-limits/1",
+                            "resource": resource,
+                            "actual": actual,
+                            "limit": limit,
+                        },
+                    }),
+                    "case {}",
+                    case.id,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[allow(deprecated)]
+fn nul_terminated_compatibility_abi_applies_the_representable_query_limit_matrix() {
+    let limits = cdr3po::runtime_limits_v1();
+    let reference = CString::new(REFERENCE).expect("reference CString");
+    let engine = CString::new("trust4-port").expect("engine CString");
+
+    for case in
+        query_preparation_cases::limit_cases(limits.query_bytes, limits.query_transport_bytes)
+    {
+        if matches!(
+            case.expectation,
+            query_preparation_cases::QueryLimitExpectation::ResourceLimitExceeded {
+                resource: "query_transport_bytes",
+                ..
+            }
+        ) {
+            continue;
+        }
+        let query = CString::new(case.raw.as_str()).expect("limit case should be NUL-free");
+        let pointer = unsafe {
+            cdr3po::wasm::cdr3po_annotate_json(query.as_ptr(), reference.as_ptr(), engine.as_ptr())
+        };
+        let value: serde_json::Value = serde_json::from_str(
+            unsafe { CStr::from_ptr(pointer) }
+                .to_str()
+                .expect("compatibility ABI response should be UTF-8"),
+        )
+        .expect("compatibility ABI response should be JSON");
+        unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
+
+        match case.expectation {
+            query_preparation_cases::QueryLimitExpectation::Success => {
+                let expected = case
+                    .raw
+                    .chars()
+                    .filter(|character| *character != ' ')
+                    .count();
+                assert_eq!(value["engine"], "trust4-port", "case {}", case.id);
+                assert_eq!(value["queryLength"], expected, "case {}", case.id);
+                assert_eq!(
+                    value["airr"]["sequence"].as_str().map(str::len),
+                    Some(expected),
+                    "case {}",
+                    case.id,
+                );
+            }
+            query_preparation_cases::QueryLimitExpectation::ResourceLimitExceeded {
+                resource: _,
+                actual: _,
+                limit: _,
+            } => {
+                assert_eq!(
+                    value,
+                    serde_json::json!({
+                        "error": "runtime resource limit exceeded",
+                    }),
+                    "case {}",
+                    case.id,
+                );
+            }
+        }
+    }
 }
 
 #[test]

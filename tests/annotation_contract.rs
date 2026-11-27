@@ -13,6 +13,8 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use sha2::{Digest, Sha256};
 
+#[path = "support/query_preparation_cases.rs"]
+mod query_preparation_cases;
 #[path = "support/runtime_limit_cases.rs"]
 mod runtime_limit_cases;
 #[path = "support/strict_fasta_cases.rs"]
@@ -165,6 +167,10 @@ fn verified_fixture_runtime() -> AnnotationRuntime {
 fn profile_descriptors_bind_the_approved_compatibility_contract() {
     let human = compatibility_profile(ProfileId::HumanBcr);
     assert_eq!(human.id, ProfileId::HumanBcr);
+    assert_eq!(human.revision, 2);
+    assert_eq!(human.query_preparation_policy, "iupac-query-preparation/1");
+    assert_eq!(human.qualification_state, "pending");
+    assert_eq!(human.qualification_evidence_id, None);
     assert_eq!(human.organism, Organism::Human);
     assert_eq!(
         human.loci,
@@ -227,6 +233,10 @@ fn profile_descriptors_bind_the_approved_compatibility_contract() {
     );
 
     let mouse = compatibility_profile(ProfileId::MouseBcr);
+    assert_eq!(mouse.revision, 2);
+    assert_eq!(mouse.query_preparation_policy, "iupac-query-preparation/1");
+    assert_eq!(mouse.qualification_state, "pending");
+    assert_eq!(mouse.qualification_evidence_id, None);
     assert_eq!(mouse.organism, Organism::Mouse);
     assert_eq!(mouse.reference_pack.id, "mouse-bcr@1");
     assert_eq!(
@@ -271,6 +281,18 @@ fn verified_profile_annotation_returns_deterministic_annotation_2_provenance() {
     assert_eq!(
         first.provenance().reference.pack_id.as_deref(),
         Some("repository-test-bcr@1")
+    );
+    assert_eq!(
+        first.provenance().query_preparation_policy,
+        "iupac-query-preparation/1"
+    );
+    assert_eq!(
+        first
+            .provenance()
+            .compatibility_profile
+            .as_ref()
+            .map(|profile| profile.revision),
+        Some(2)
     );
     assert_eq!(
         first.provenance().qualification.status,
@@ -318,7 +340,7 @@ fn runtime_manifest_parses_rights_metadata_without_using_it_as_loading_policy() 
 fn prepared_query_limit_counts_only_normalized_non_whitespace_bytes() {
     let runtime = verified_fixture_runtime();
     let limit = cdr3po::runtime_limits_v1().query_bytes;
-    let formatted = format!("{}{}", " \n\t\u{feff}".repeat(limit + 1), "A".repeat(limit));
+    let formatted = format!("{}{}", " \n\t\u{feff}".repeat(100), "A".repeat(limit));
     let record = runtime
         .annotate(AnnotationRequest {
             sequence: &formatted,
@@ -335,6 +357,197 @@ fn prepared_query_limit_counts_only_normalized_non_whitespace_bytes() {
         })
         .expect_err("one additional prepared base must exceed the limit");
     assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+}
+
+#[test]
+fn runtime_preserves_the_supported_iupac_alphabet_and_maps_unsupported_scalars_once() {
+    let runtime = verified_fixture_runtime();
+    let raw_query = "\u{feff} acgtryswkmbdhvn-5\u{0085}é\n";
+    let expected = "ACGTRYSWKMBDHVNNNNN";
+
+    let record = runtime
+        .annotate(AnnotationRequest {
+            sequence: raw_query,
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .expect("the runtime should apply the preserving query preparation policy");
+
+    assert_eq!(record.result().airr.sequence, expected);
+    assert_eq!(record.result().query_length, expected.len());
+    assert_eq!(
+        record.provenance().query_preparation_policy,
+        "iupac-query-preparation/1"
+    );
+}
+
+#[test]
+fn rust_runtime_applies_the_shared_query_preparation_matrix() {
+    let runtime = verified_fixture_runtime();
+
+    for case in query_preparation_cases::expanded_success_cases() {
+        let record = runtime
+            .annotate(AnnotationRequest {
+                sequence: case.raw,
+                scope: QueryScopeEvidence::Unspecified,
+            })
+            .unwrap_or_else(|error| panic!("case {} failed: {error}", case.id));
+        assert_eq!(
+            record.result().airr.sequence,
+            case.prepared,
+            "case {}",
+            case.id
+        );
+        assert_eq!(
+            record.result().query_length,
+            case.prepared.len(),
+            "case {}",
+            case.id
+        );
+    }
+
+    let error = runtime
+        .annotate(AnnotationRequest {
+            sequence: query_preparation_cases::EMPTY_AFTER_REMOVAL,
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .expect_err("formatting-only input should be rejected");
+    assert_eq!(error.code(), Cdr3poErrorCode::QueryRequired);
+}
+
+#[test]
+fn rust_runtime_applies_the_shared_query_limit_matrix() {
+    let runtime = verified_fixture_runtime();
+    let limits = cdr3po::runtime_limits_v1();
+
+    for case in
+        query_preparation_cases::limit_cases(limits.query_bytes, limits.query_transport_bytes)
+    {
+        let result = runtime.annotate(AnnotationRequest {
+            sequence: &case.raw,
+            scope: QueryScopeEvidence::Unspecified,
+        });
+        match case.expectation {
+            query_preparation_cases::QueryLimitExpectation::Success => {
+                let record =
+                    result.unwrap_or_else(|error| panic!("case {} failed: {error}", case.id));
+                let expected = case
+                    .raw
+                    .chars()
+                    .filter(|character| *character != ' ')
+                    .count();
+                assert_eq!(record.result().query_length, expected, "case {}", case.id);
+                assert_eq!(
+                    record.result().airr.sequence.len(),
+                    expected,
+                    "case {}",
+                    case.id
+                );
+            }
+            query_preparation_cases::QueryLimitExpectation::ResourceLimitExceeded {
+                resource,
+                actual,
+                limit,
+            } => {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error.code(),
+                    Cdr3poErrorCode::ResourceLimitExceeded,
+                    "case {}",
+                    case.id
+                );
+                assert_eq!(
+                    serde_json::to_value(&error).expect("error should serialize")["details"],
+                    serde_json::json!({
+                        "policy": "runtime-limits/1",
+                        "resource": resource,
+                        "actual": actual,
+                        "limit": limit,
+                    }),
+                    "case {}",
+                    case.id,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn public_result_checker_requires_the_exact_prepared_query() {
+    let raw_query = "acgtryswkmbdhvn";
+    let prepared_query = "ACGTRYSWKMBDHVN";
+    let mut result = annotation_result();
+    result.query_length = prepared_query.len();
+    result.airr.sequence = prepared_query.to_string();
+    result.v_call = None;
+    result.d_call = None;
+    result.j_call = None;
+    result.c_call = None;
+    result.junction = None;
+
+    result
+        .validate_for_prepared_query(prepared_query, AnnotationEngine::Trust4Port)
+        .expect("the public checker should accept the exact prepared query");
+
+    assert_eq!(
+        result
+            .validate_for_prepared_query(raw_query, AnnotationEngine::Trust4Port)
+            .expect_err("the checker must not prepare raw input independently")
+            .code(),
+        AnnotationResultErrorCode::AirrSequenceMismatch
+    );
+
+    result.airr.sequence = "ACGTNNNNNNNNNNN".to_string();
+    assert_eq!(
+        result
+            .validate_for_prepared_query(prepared_query, AnnotationEngine::Trust4Port)
+            .expect_err("collapsed ambiguity must not validate")
+            .code(),
+        AnnotationResultErrorCode::AirrSequenceMismatch
+    );
+}
+
+#[test]
+fn rust_runtime_shared_matrix_matches_complete_records_and_typed_errors() {
+    let runtime = verified_fixture_runtime();
+
+    for case in query_preparation_cases::expanded_success_cases() {
+        let expected = runtime
+            .annotate(AnnotationRequest {
+                sequence: case.prepared,
+                scope: QueryScopeEvidence::Unspecified,
+            })
+            .unwrap_or_else(|error| panic!("prepared case {} failed: {error}", case.id));
+
+        for run in 0..2 {
+            let actual = runtime
+                .annotate(AnnotationRequest {
+                    sequence: case.raw,
+                    scope: QueryScopeEvidence::Unspecified,
+                })
+                .unwrap_or_else(|error| panic!("raw case {} run {run} failed: {error}", case.id));
+            assert_eq!(actual, expected, "case {} run {run}", case.id);
+        }
+    }
+
+    let expected_error = runtime
+        .annotate(AnnotationRequest {
+            sequence: "",
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .expect_err("empty input should fail");
+    for run in 0..2 {
+        let actual_error = runtime
+            .annotate(AnnotationRequest {
+                sequence: query_preparation_cases::EMPTY_AFTER_REMOVAL,
+                scope: QueryScopeEvidence::Unspecified,
+            })
+            .expect_err("formatting-only input should fail");
+        assert_eq!(
+            serde_json::to_value(actual_error).expect("typed error should serialize"),
+            serde_json::to_value(&expected_error).expect("typed error should serialize"),
+            "formatting-only run {run}",
+        );
+    }
 }
 
 #[test]
@@ -864,7 +1077,7 @@ fn runtime_loads_a_custom_reference_and_returns_a_checked_singleton_record() {
     assert_eq!(record.result().airr.sequence, QUERY);
     record
         .result()
-        .validate_for_query(QUERY, AnnotationEngine::Trust4Port)
+        .validate_for_prepared_query(QUERY, AnnotationEngine::Trust4Port)
         .expect("runtime output should satisfy the checked result contract");
 }
 
@@ -966,7 +1179,7 @@ fn library_annotates_through_the_product_neutral_interface() {
     assert_eq!(result.airr.sequence, QUERY);
     assert_eq!(result.airr.complete_vdj, "T");
     result
-        .validate_for_query(QUERY, AnnotationEngine::Trust4Port)
+        .validate_for_prepared_query(QUERY, AnnotationEngine::Trust4Port)
         .expect("generated result should satisfy its public contract");
 }
 
@@ -974,8 +1187,9 @@ fn library_annotates_through_the_product_neutral_interface() {
 fn result_json_round_trips_through_the_checked_contract() {
     let result = annotation_result();
     let json = result.to_json().expect("result should serialize");
-    let parsed = AnnotationResult::from_json_for_query(&json, QUERY, AnnotationEngine::Trust4Port)
-        .expect("serialized result should validate");
+    let parsed =
+        AnnotationResult::from_json_for_prepared_query(&json, QUERY, AnnotationEngine::Trust4Port)
+            .expect("serialized result should validate");
 
     assert_eq!(parsed, result);
 }
@@ -985,14 +1199,14 @@ fn result_checker_rejects_query_and_engine_mismatches() {
     let result = annotation_result();
 
     let error = result
-        .validate_for_query("ATGC", AnnotationEngine::Trust4Port)
+        .validate_for_prepared_query("ATGC", AnnotationEngine::Trust4Port)
         .expect_err("query length mismatch must fail");
     assert_eq!(error.code(), AnnotationResultErrorCode::QueryLengthMismatch);
 
     let mut wrong_sequence = result.clone();
     wrong_sequence.airr.sequence = "TACG".to_string();
     let error = wrong_sequence
-        .validate_for_query(QUERY, AnnotationEngine::Trust4Port)
+        .validate_for_prepared_query(QUERY, AnnotationEngine::Trust4Port)
         .expect_err("AIRR sequence mismatch must fail");
     assert_eq!(
         error.code(),
@@ -1003,13 +1217,14 @@ fn result_checker_rejects_query_and_engine_mismatches() {
         .to_json()
         .expect("result should serialize")
         .replace("\"trust4-port\"", "\"prototype\"");
-    let error = AnnotationResult::from_json_for_query(&json, QUERY, AnnotationEngine::Trust4Port)
-        .expect_err("wrong engine must fail");
+    let error =
+        AnnotationResult::from_json_for_prepared_query(&json, QUERY, AnnotationEngine::Trust4Port)
+            .expect_err("wrong engine must fail");
     assert_eq!(error.code(), AnnotationResultErrorCode::EngineMismatch);
 }
 
 #[test]
-fn result_checker_uses_the_engine_normalized_query() {
+fn result_checker_accepts_the_runtime_prepared_query() {
     let reference =
         fs::read_to_string(fixture_path("trust4_port_toy.fa")).expect("fixture should be readable");
     let annotator = Annotator::from_combined_fasta(&reference).expect("reference should load");
@@ -1020,8 +1235,8 @@ fn result_checker_uses_the_engine_normalized_query() {
 
     assert_eq!(result.airr.sequence, QUERY);
     result
-        .validate_for_query(&lower_query, AnnotationEngine::Trust4Port)
-        .expect("validation should normalize the query like the engine");
+        .validate_for_prepared_query(QUERY, AnnotationEngine::Trust4Port)
+        .expect("validation should use the runtime-prepared query");
 }
 
 #[test]
@@ -1040,8 +1255,8 @@ fn library_ignores_query_whitespace_at_the_public_boundary() {
 
     assert_eq!(normalized, canonical);
     normalized
-        .validate_for_query(&query_with_whitespace, AnnotationEngine::Trust4Port)
-        .expect("validation should use the same public query normalization");
+        .validate_for_prepared_query(QUERY, AnnotationEngine::Trust4Port)
+        .expect("validation should use the exact prepared value returned by the runtime");
 }
 
 #[test]
@@ -1081,7 +1296,7 @@ fn result_checker_rejects_malformed_gene_and_junction_coordinates() {
         .expect("fixture should have a V call");
     v_call.query_start = v_call.query_end + 1;
     let error = result
-        .validate_for_query(QUERY, AnnotationEngine::Trust4Port)
+        .validate_for_prepared_query(QUERY, AnnotationEngine::Trust4Port)
         .expect_err("reversed gene coordinates must fail");
     assert_eq!(error.code(), AnnotationResultErrorCode::GeneCallCoordinates);
 
@@ -1092,7 +1307,7 @@ fn result_checker_rejects_malformed_gene_and_junction_coordinates() {
         .expect("fixture should have a J call");
     j_call.query_end = QUERY.len() + 1;
     let error = result
-        .validate_for_query(QUERY, AnnotationEngine::Trust4Port)
+        .validate_for_prepared_query(QUERY, AnnotationEngine::Trust4Port)
         .expect_err("out-of-range gene coordinates must fail");
     assert_eq!(error.code(), AnnotationResultErrorCode::GeneCallCoordinates);
 
@@ -1103,7 +1318,7 @@ fn result_checker_rejects_malformed_gene_and_junction_coordinates() {
         .expect("fixture should have a junction");
     junction.query_end = Some(QUERY.len() + 1);
     let error = result
-        .validate_for_query(QUERY, AnnotationEngine::Trust4Port)
+        .validate_for_prepared_query(QUERY, AnnotationEngine::Trust4Port)
         .expect_err("out-of-range junction coordinates must fail");
     assert_eq!(error.code(), AnnotationResultErrorCode::JunctionCoordinates);
 
@@ -1114,7 +1329,7 @@ fn result_checker_rejects_malformed_gene_and_junction_coordinates() {
         .expect("fixture should have a junction");
     junction.query_end = None;
     let error = result
-        .validate_for_query(QUERY, AnnotationEngine::Trust4Port)
+        .validate_for_prepared_query(QUERY, AnnotationEngine::Trust4Port)
         .expect_err("incomplete junction coordinates must fail");
     assert_eq!(error.code(), AnnotationResultErrorCode::JunctionCoordinates);
 
@@ -1125,7 +1340,7 @@ fn result_checker_rejects_malformed_gene_and_junction_coordinates() {
         .expect("fixture should have a junction");
     junction.query_start = junction.query_end.map(|end| end + 1);
     let error = result
-        .validate_for_query(QUERY, AnnotationEngine::Trust4Port)
+        .validate_for_prepared_query(QUERY, AnnotationEngine::Trust4Port)
         .expect_err("reversed junction coordinates must fail");
     assert_eq!(error.code(), AnnotationResultErrorCode::JunctionCoordinates);
 }
@@ -1138,7 +1353,7 @@ fn result_checker_rejects_missing_or_extra_contract_fields() {
         .as_object_mut()
         .expect("result should be an object")
         .remove("airr");
-    let error = AnnotationResult::from_json_for_query(
+    let error = AnnotationResult::from_json_for_prepared_query(
         &value.to_string(),
         QUERY,
         AnnotationEngine::Trust4Port,
@@ -1152,7 +1367,7 @@ fn result_checker_rejects_missing_or_extra_contract_fields() {
         .as_object_mut()
         .expect("result should be an object")
         .insert("unexpected".to_string(), serde_json::Value::Bool(true));
-    let error = AnnotationResult::from_json_for_query(
+    let error = AnnotationResult::from_json_for_prepared_query(
         &value.to_string(),
         QUERY,
         AnnotationEngine::Trust4Port,
@@ -1166,7 +1381,7 @@ fn result_checker_rejects_missing_or_extra_contract_fields() {
         .as_object_mut()
         .expect("AIRR fields should be an object")
         .remove("vCigar");
-    let error = AnnotationResult::from_json_for_query(
+    let error = AnnotationResult::from_json_for_prepared_query(
         &value.to_string(),
         QUERY,
         AnnotationEngine::Trust4Port,
@@ -1183,7 +1398,7 @@ fn result_checker_rejects_missing_or_extra_contract_fields() {
             "unexpected".to_string(),
             serde_json::Value::String(String::new()),
         );
-    let error = AnnotationResult::from_json_for_query(
+    let error = AnnotationResult::from_json_for_prepared_query(
         &value.to_string(),
         QUERY,
         AnnotationEngine::Trust4Port,
@@ -1197,7 +1412,7 @@ fn result_checker_rejects_missing_or_extra_contract_fields() {
         .as_object_mut()
         .expect("junction should be an object")
         .remove("productive");
-    let error = AnnotationResult::from_json_for_query(
+    let error = AnnotationResult::from_json_for_prepared_query(
         &value.to_string(),
         QUERY,
         AnnotationEngine::Trust4Port,
@@ -1211,7 +1426,7 @@ fn result_checker_rejects_missing_or_extra_contract_fields() {
         .as_object_mut()
         .expect("junction should be an object")
         .insert("unexpected".to_string(), serde_json::Value::Bool(true));
-    let error = AnnotationResult::from_json_for_query(
+    let error = AnnotationResult::from_json_for_prepared_query(
         &value.to_string(),
         QUERY,
         AnnotationEngine::Trust4Port,

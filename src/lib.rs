@@ -19,13 +19,14 @@ pub use runtime::{
     CompatibilityProfileDescriptor, CompatibilityProfileProvenance, ComponentRightsDescriptor,
     CompressionDescriptor, OracleInvocationDescriptor, Organism, ProfileId, ProfileSelection,
     QualificationCorpusDescriptor, QualificationCorpusFileDescriptor, QualificationProvenance,
-    QualificationStatus, QueryScopeEvidence, RawReferenceDigest, ReceptorLocus, ReferenceEncoding,
-    ReferenceInput, ReferenceManifestPackageDescriptor, ReferenceManifestPublicationDescriptor,
-    ReferencePackDescriptor, ReferencePackManifest, ReferencePackManifestEntry,
-    ReferenceProvenance, ReferenceProvenanceKind, RuntimeConfig, RuntimeLimitPolicy,
-    RuntimeLimitPolicyId, SpeciesDescriptor, Trust4BaselineDescriptor, Trust4BaselineProvenance,
-    UpstreamReferenceDescriptor, COMPARED_FIELDS, LEGACY_QUERY_PREPARATION_POLICY_ID,
-    RUNTIME_LIMIT_POLICY_ID, STRICT_CUSTOM_FASTA_POLICY_ID,
+    QualificationStatus, QueryPreparationPolicyId, QueryScopeEvidence, RawReferenceDigest,
+    ReceptorLocus, ReferenceEncoding, ReferenceInput, ReferenceManifestPackageDescriptor,
+    ReferenceManifestPublicationDescriptor, ReferencePackDescriptor, ReferencePackManifest,
+    ReferencePackManifestEntry, ReferenceProvenance, ReferenceProvenanceKind, RuntimeConfig,
+    RuntimeLimitPolicy, RuntimeLimitPolicyId, SpeciesDescriptor, Trust4BaselineDescriptor,
+    Trust4BaselineProvenance, UpstreamReferenceDescriptor, COMPARED_FIELDS,
+    IUPAC_QUERY_PREPARATION_POLICY_ID, LEGACY_QUERY_PREPARATION_POLICY_ID, RUNTIME_LIMIT_POLICY_ID,
+    STRICT_CUSTOM_FASTA_POLICY_ID,
 };
 
 mod trust4;
@@ -277,11 +278,8 @@ pub(crate) fn annotate_sequence(
     database: &GermlineDatabase,
     options: &AnnotationOptions,
 ) -> Result<PrototypeAnnotationResult, Cdr3poError> {
-    let normalized_query =
-        normalize_dna_checked(query, "annotation_query_bytes", Cdr3poOperation::Annotation)?;
-
-    let forward_result = annotate_oriented_sequence(&normalized_query, database, options, false)?;
-    let reverse_complemented_query = reverse_complement_checked(&normalized_query)?;
+    let forward_result = annotate_oriented_sequence(query, database, options, false)?;
+    let reverse_complemented_query = reverse_complement_checked(query)?;
     let reverse_result =
         annotate_oriented_sequence(&reverse_complemented_query, database, options, true)?;
 
@@ -297,11 +295,8 @@ pub(crate) fn diagnose_sequence(
     database: &GermlineDatabase,
     options: &AnnotationOptions,
 ) -> Result<AnnotationDiagnostics, Cdr3poError> {
-    let normalized_query =
-        normalize_dna_checked(query, "annotation_query_bytes", Cdr3poOperation::Annotation)?;
-
-    let forward = diagnose_oriented_sequence(&normalized_query, database, options, false)?;
-    let reverse_complemented_query = reverse_complement_checked(&normalized_query)?;
+    let forward = diagnose_oriented_sequence(query, database, options, false)?;
+    let reverse_complemented_query = reverse_complement_checked(query)?;
     let reverse = diagnose_oriented_sequence(&reverse_complemented_query, database, options, true)?;
 
     if orientation_score(&reverse.result) > orientation_score(&forward.result) {
@@ -697,7 +692,8 @@ fn complement_base(base: char) -> char {
         'T' => 'A',
         'C' => 'G',
         'G' => 'C',
-        _ => 'N',
+        'N' => 'N',
+        _ => '\0',
     }
 }
 

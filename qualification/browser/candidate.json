@@ -18,6 +18,7 @@
     "status": "CANDIDATE_SEALED_LOCAL_BYTES_PUBLICATION_BLOCKED"
   },
   "schema": "cdr3po.browser-candidate-contract/1",
+  "status": "SUPERSEDED_HISTORICAL_CANDIDATE_DO_NOT_USE_FOR_TICKET_19",
   "source": {
     "repository": "obenno/cdr3po",
     "branch": "ticket/16-runtime-limits-followup",

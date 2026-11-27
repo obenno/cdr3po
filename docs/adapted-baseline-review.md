@@ -58,25 +58,26 @@ directly, which converted spaces, tabs, and newlines into `N`. The same formatte
 query therefore changed length, coordinates, junction calls, and complete-VDJ
 state.
 
-cdr3po now has one canonical public-query normalization helper that removes the
-ECMAScript whitespace set used by AbStitcher's JavaScript `\s` boundary,
-including a byte-order mark, and then applies inherited DNA normalization;
-other Unicode separators retain inherited conversion to `N`. The retained
-`Annotator`, checked-result validator, CLI/segment path, and low-level WASM path
-all use that rule. Public-seam regression tests prove that a whitespace-formatted
-query produces the exact canonical result through Rust, CLI, native C/WASM ABI,
-and compiled native/WASM surfaces. This restores the adapted boundary behavior
-without changing the source-aligned TRUST4 modules or making a new parity claim.
-The same shared boundary now rejects a query that is empty after canonical
-whitespace removal, matching AbStitcher's required-sequence check instead of
-returning a successful zero-length annotation.
+cdr3po now applies one typed runtime-owned `iupac-query-preparation/1` policy.
+It removes the ECMAScript whitespace set used by AbStitcher's JavaScript `\s`
+boundary, including BOM; uppercases and preserves `ACGTRYSWKMBDHVN`; maps every
+other non-whitespace Unicode scalar one-for-one to `N`; and rejects an empty
+prepared query. Execution, checked-result validation, provenance, CLI, native
+ABI, compiled WASM, Direct, and Worker all consume that same prepared value.
 
-This correction is deliberately limited to whitespace and required-sequence
-handling. AbStitcher's TypeScript normalizer preserves IUPAC ambiguity codes
-`RYSWKMBDHVN`, while the inherited Rust `normalize_dna` keeps only `ATCG` and
-collapses every other symbol to `N`. That remaining annotation-affecting drift
-requires an explicit alphabet decision and oracle evidence; it is tracked in
-[#19](https://github.com/obenno/cdr3po/issues/19).
+The active TRUST4 port no longer performs a second collapse. Its ambiguity-
+sensitive helpers reproduce the pinned `v1.1.10` source behavior safely: only
+literal `N` is a global-alignment wildcard or k-mer invalidator; local,
+extension, and anchor comparisons remain exact; non-`N` ambiguity k-mers use
+the pinned masked `-1` code; reverse-complement internals use a safe zero-byte
+representation; and literal-`N` contig, D-gene, and complete-VDJ guards are not
+broadened. This is a narrow source-aligned compatibility behavior, not generic
+IUPAC set, wildcard, or complement semantics.
+
+Repository-safe tests establish the complete public-surface preparation
+contract. Final compatibility remains limited to the controlled ambiguity
+corpus and fresh 300-row `ACGT` regression bound to exact candidate bytes; the
+earlier single-position decision evidence is not final qualification.
 
 ## Findings
 
@@ -141,15 +142,12 @@ profile/reference work, and formal qualification tracked under #3 through #14.
    [#18](https://github.com/obenno/cdr3po/issues/18); release qualification
    remains owned by #12–#14.
 
-6. **Public query normalization collapses supported IUPAC ambiguity codes.**
-   AbStitcher's request preparation preserves `RYSWKMBDHVN`, but cdr3po's
-   inherited Rust normalizer converts those symbols to `N` before annotation and
-   validates the result against that collapsed query. This can alter exact-match,
-   alignment, coordinate, and AIRR behavior for ambiguous input. Changing it is
-   parity-sensitive and requires a defined runtime alphabet plus pinned oracle
-   comparison. Tracked in
-   [#19](https://github.com/obenno/cdr3po/issues/19) and architecturally owned by
-   #3/#4/#12/#13.
+6. **Resolved in #19: public query preparation now preserves the approved
+   ambiguity alphabet.** `iupac-query-preparation/1` preserves
+   `RYSWKMBDHVN`, binds execution and validation to one prepared query, and uses
+   source-aligned TRUST4 helper behavior rather than generic IUPAC semantics.
+   Profile revision 2 remains pending until the exact controlled ambiguity and
+   `ACGT` regression evidence chain completes.
 
 ### Suggestions
 
@@ -180,9 +178,9 @@ profile/reference work, and formal qualification tracked under #3 through #14.
   checked for nonzero ordering but cannot yet be bounded against a retained
   public reference descriptor; the planned runtime/profile provenance should
   supply that authority.
-- Public normalization is deterministic but not yet semantically equivalent to
-  AbStitcher for IUPAC ambiguity codes; #19 owns the required evidence and
-  cross-target contract decision.
+- Public preparation now matches the approved AbStitcher ambiguity alphabet and
+  all repository-safe target seams share one contract. Controlled TRUST4
+  evidence still determines the narrow final compatibility claim.
 
 ## Test-Gap Consequences
 

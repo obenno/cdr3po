@@ -44,7 +44,7 @@ type PackageMetadata = DeepReadonly<{
 }>;
 
 export const PACKAGE_NAME = "@obenno/cdr3po" as const;
-export const VERSION = "0.1.0" as const;
+export const VERSION = "0.2.0" as const;
 export const RESEARCH_ONLY = true as const;
 export const PUBLICATION_STATUS =
   "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION" as const;
@@ -194,7 +194,7 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
   {
     schema: "cdr3po.compatibility-profile/1",
     id: "human-bcr",
-    revision: 1,
+    revision: 2,
     organism: "human",
     loci: ["IGH", "IGK", "IGL"] as const,
     referencePack: HUMAN_PACK,
@@ -202,7 +202,7 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
     qualificationCorpus: CORPUS,
     invocation: INVOCATION,
     comparedFields: COMPARED_FIELDS,
-    queryPreparationPolicy: "legacy-query-preparation/1",
+    queryPreparationPolicy: "iupac-query-preparation/1",
     runtimeLimitPolicy: "runtime-limits/1",
     qualificationState: "pending",
     qualificationEvidenceId: null,
@@ -212,7 +212,7 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
   {
     schema: "cdr3po.compatibility-profile/1",
     id: "mouse-bcr",
-    revision: 1,
+    revision: 2,
     organism: "mouse",
     loci: ["IGH", "IGK", "IGL"] as const,
     referencePack: MOUSE_PACK,
@@ -220,7 +220,7 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
     qualificationCorpus: CORPUS,
     invocation: INVOCATION,
     comparedFields: COMPARED_FIELDS,
-    queryPreparationPolicy: "legacy-query-preparation/1",
+    queryPreparationPolicy: "iupac-query-preparation/1",
     runtimeLimitPolicy: "runtime-limits/1",
     qualificationState: "pending",
     qualificationEvidenceId: null,

@@ -11,6 +11,10 @@ import {
   runtimeLimitCase,
   runtimeLimitFixture,
 } from './support/runtime_limit_cases.mjs';
+import {
+  emptyAfterQueryPreparation,
+  expandedQueryPreparationSuccessCases,
+} from './support/query_preparation_cases.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const rootEntry = pathToFileURL(resolve(root, 'npm/dist/index.js')).href;
@@ -22,6 +26,15 @@ const fixture = await readFile(fixtureUrl);
 const query =
   'ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG';
 const runtimeLimits = await runtimeLimitFixture(root);
+
+function caughtError(callback) {
+  try {
+    callback();
+  } catch (error) {
+    return error;
+  }
+  assert.fail('expected callback to throw');
+}
 
 test('root import is metadata-only and side-effect-free', async () => {
   const originalInstantiate = WebAssembly.instantiate;
@@ -39,8 +52,13 @@ test('root import is metadata-only and side-effect-free', async () => {
   try {
     const rootModule = await import(`${rootEntry}?root-side-effects=${Date.now()}`);
     assert.equal(rootModule.PACKAGE_NAME, '@obenno/cdr3po');
-    assert.equal(rootModule.VERSION, '0.1.0');
+    assert.equal(rootModule.VERSION, '0.2.0');
     assert.equal(rootModule.COMPATIBILITY_PROFILES.length, 2);
+    assert.equal(rootModule.COMPATIBILITY_PROFILES[0].revision, 2);
+    assert.equal(
+      rootModule.COMPATIBILITY_PROFILES[0].queryPreparationPolicy,
+      'iupac-query-preparation/1',
+    );
     assert.equal(rootModule.REFERENCE_PACKS.length, 2);
     assert.equal(rootModule.PACKAGE_METADATA.license, 'SEE LICENSE IN LICENSES.md');
     assert.equal(
@@ -86,6 +104,7 @@ test('root metadata descriptors match the Rust-generated WASM projection', async
   assert.deepEqual(metadata.comparedFields, rootModule.COMPARED_FIELDS);
   assert.deepEqual(metadata.compatibilityProfiles, rootModule.COMPATIBILITY_PROFILES);
   assert.deepEqual(metadata.runtimeLimits, rootModule.RUNTIME_LIMITS);
+  assert.equal(metadata.policies.queryPreparation, 'iupac-query-preparation/1');
   assert.deepEqual(rootModule.RUNTIME_LIMITS, {
     compressedReferenceBytes: runtimeLimits.limits.compressedReferenceBytes,
     decompressedReferenceBytes: runtimeLimits.limits.decompressedReferenceBytes,
@@ -310,6 +329,72 @@ test('direct annotator initializes asynchronously and annotates synchronously', 
     () => annotator.annotate(query),
     (error) => error?.code === 'ANNOTATOR_DISPOSED' && error?.operation === 'annotator.lifecycle',
   );
+});
+
+test('direct annotator delegates the preserving IUPAC query policy to Rust', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const annotator = await createDirectAnnotator({
+    reference: { kind: 'custom', bytes: fixture, encoding: 'fasta' },
+    locateAsset: () => wasmUrl,
+  });
+
+  const record = annotator.annotate(' acgtryswkmbdhvn-5\u0085é\n');
+  assert.equal(record.result.airr.sequence, 'ACGTRYSWKMBDHVNNNNN');
+  assert.equal(record.provenance.queryPreparationPolicy, 'iupac-query-preparation/1');
+
+  annotator.dispose();
+});
+
+test('direct annotator applies the shared query preparation matrix repeatedly', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const annotator = await createDirectAnnotator({
+    reference: { kind: 'custom', bytes: fixture, encoding: 'fasta' },
+    locateAsset: () => wasmUrl,
+  });
+
+  try {
+    for (const caseData of expandedQueryPreparationSuccessCases) {
+      for (let run = 0; run < 2; run += 1) {
+        const record = annotator.annotate(caseData.raw);
+        assert.equal(record.result.airr.sequence, caseData.prepared, caseData.id);
+        assert.equal(record.result.queryLength, caseData.prepared.length, caseData.id);
+      }
+    }
+    assert.throws(
+      () => annotator.annotate(emptyAfterQueryPreparation),
+      (error) => error?.code === 'QUERY_REQUIRED',
+    );
+  } finally {
+    annotator.dispose();
+  }
+});
+
+test('Direct shared matrix matches complete records and typed errors', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const annotator = await createDirectAnnotator({
+    reference: { kind: 'custom', bytes: fixture, encoding: 'fasta' },
+    locateAsset: () => wasmUrl,
+  });
+
+  try {
+    for (const caseData of expandedQueryPreparationSuccessCases) {
+      const expected = annotator.annotate(caseData.prepared);
+      for (let run = 0; run < 2; run += 1) {
+        assert.deepEqual(annotator.annotate(caseData.raw), expected, `${caseData.id} run ${run}`);
+      }
+    }
+
+    const expectedError = caughtError(() => annotator.annotate(''));
+    for (let run = 0; run < 2; run += 1) {
+      assert.deepEqual(
+        caughtError(() => annotator.annotate(emptyAfterQueryPreparation)).toJSON(),
+        expectedError.toJSON(),
+        `formatting-only run ${run}`,
+      );
+    }
+  } finally {
+    annotator.dispose();
+  }
 });
 
 test('relative string asset locations resolve against the direct module', async () => {
@@ -1152,13 +1237,13 @@ function minimalAnnotationRecord(sequence) {
     },
     provenance: {
       schema: 'cdr3po.annotation-provenance/1',
-      cdr3poVersion: '0.1.0',
+      cdr3poVersion: '0.2.0',
       algorithm: {
         id: 'trust4-standalone-port',
         sourceBaselineVersion: 'v1.1.10',
         sourceBaselineCommit: '4032f90b82b3cca6d56aaa7645cc7ee51dd3889c',
       },
-      queryPreparationPolicy: 'legacy-query-preparation/1',
+      queryPreparationPolicy: 'iupac-query-preparation/1',
       runtimeLimitPolicy: 'runtime-limits/1',
       profileId: null,
       reference: { packId: null, rawSha256: 'fixture' },

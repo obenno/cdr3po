@@ -1,5 +1,141 @@
 # Development Notes
 
+## November 27, 2026: Ticket #19 IUPAC Query Preparation
+
+### Scope
+
+- Replaced the active collapse-to-`N` query boundary with the versioned
+  `iupac-query-preparation/1` policy across Rust, CLI, native ABI, compiled
+  WASM, Direct, Worker, diagnostics, result validation, provenance, and package
+  metadata.
+- Reconciled ambiguity-sensitive helpers with pinned TRUST4 `v1.1.10` source
+  behavior and added repository-safe shared public-surface cases.
+
+### Key Decisions
+
+- The prepared alphabet is exactly uppercase `ACGTRYSWKMBDHVN`. Exact
+  ECMAScript whitespace is removed; every other non-whitespace Unicode scalar
+  maps one-for-one to `N`; formatting-only input remains `QUERY_REQUIRED`.
+- `legacy-query-preparation/1` remains the immutable historical revision-1
+  identity. Human, Mouse, and repository-test profiles bind revision 2 to
+  `iupac-query-preparation/1`; no caller-selectable policy switch was added.
+- `PreparedQuery` is produced once by the runtime and is the value used for
+  execution, validation, provenance, prototype diagnostics, and diagnostic
+  batches. Active and prototype paths no longer perform a second query
+  normalization pass.
+- Preserved ambiguity symbols do not gain generic IUPAC set, wildcard, or
+  complement semantics. Literal `N` remains the only global-alignment wildcard
+  and k-mer invalidator. Other ambiguity symbols use pinned numeric/k-mer,
+  exact-comparison, contig, D-gene, complete-VDJ, translation, and diagnostic
+  weighting behavior.
+- Reverse-complement ambiguity uses a private zero-byte representation matching
+  pinned zero-filled `numToNuc` behavior without exposing NUL-containing public
+  Rust strings.
+
+### Important Behavior Rules
+
+- Raw length-bearing transport remains capped at 4,096 complete UTF-8 bytes;
+  prepared queries remain capped at 1,024 bytes. Rust solely decides formatting
+  removal, symbol preservation/mapping, and prepared length.
+- Public success results preserve the prepared value in `airr.sequence` and
+  `queryLength`. The checked result contract validates against that exact value.
+- Local alignment and extension/anchor comparisons remain exact for
+  `RYSWKMBDHV`; no ambiguity symbol inherits literal-`N` guards.
+- The 300-row historical corpus is `ACGT`-only. Its prior report does not
+  qualify the new policy; replacement ambiguity evidence and a fresh `ACGT`
+  regression must be bound to exact replacement candidate bytes.
+- Candidate qualification records exact Direct/Worker execution against sealed
+  bytes, but does not call that result Distribution Qualification. Clean npm,
+  Bun, and localhost-browser consumer validation establishes the separate
+  distribution gate.
+- Candidate source reconciliation treats file allowlist entries as exact paths,
+  directory entries as slash-bounded prefixes, and validates both sides of
+  rename/copy records. Packaging/tooling metadata is reported as changed only
+  when the integration diff actually contains that path.
+- Ambiguity-oracle child stdout/stderr is written to approved controlled staging
+  before status/content validation. Public failures contain only status and
+  digests; failed staging remains controlled for diagnosis and never copies raw
+  child text into repository-safe logs.
+
+### Validation Performed
+
+- Focused Rust library tests pass for policy preparation, single preparation,
+  numeric/k-mer mapping, reverse complement, global/local alignment, exact
+  extension/anchor comparison, contig splitting, D/complete-VDJ guards, low
+  complexity, translation, and diagnostic weighting.
+- Shared repository-safe preparation cases cover canonical/lowercase bases,
+  uppercase/lowercase ambiguity classes, the mixed supported alphabet,
+  unsupported ASCII and non-ASCII scalars, every ECMAScript whitespace class,
+  a non-ECMAScript separator, formatting-only input, repeated calls, and
+  cleanup across Rust, CLI, native one-shot/retained ABI, compiled WASM,
+  Direct, and real Worker seams.
+- The nested no-default-feature CLI regression build is serialized with
+  `CARGO_BUILD_JOBS=1`; this keeps its isolated target from failing under host
+  temporary-space pressure without changing the binary or test contract.
+- Final post-review source validation passed in the pinned environment before
+  candidate sealing: 150 library tests, 36 contract tests, 30 CLI tests, eight
+  comparator tests, 21 ABI tests, 15 retained-runtime tests, all repository-safe
+  Node qualification/oracle tests, native and WASM builds/parity/lifecycle, 68
+  package tests, exact inventory, and browser Worker smoke. The retained log is
+  92,142 bytes with SHA-256
+  `19502f4011102a442bfb44902ef5e2e15fc66f5c36b9bd89292f6a000c1ea850`.
+- Exact-candidate ambiguity qualification, fresh 300-row `ACGT` regression,
+  clean npm/Bun installs, and browser validation are recorded only after the
+  exact source is committed and the candidate is sealed.
+- The controlled ambiguity workflow uses a separate replay/contract rather than
+  changing the frozen 300-row oracle replay. Its production contract requires
+  264 rows in 88 complete control triplets: every one of the 11 supported
+  ambiguity codes at each of eight placement classes, with raw-code,
+  explicit-`N`, and unchanged-source controls. It is Human IGH and
+  forward-result-only, accepts and attests only the Human reference, and
+  reproduces the historical
+  `natural-v1-human-igh-001` index-250 probe. Reverse-result ambiguity,
+  reverse-oriented inputs, Mouse ambiguity, and IGK/IGL ambiguity remain
+  explicitly outside this qualification scope.
+- The accepted 264-row corpus was regenerated independently twice with
+  byte-identical identity, manifest, and FASTA bytes. Pinned TRUST4 replay then
+  produced byte-identical aggregate, command-index, row-index, stderr-index,
+  and canonical-evidence bytes across both internal runs and both independent
+  corpus roots, with zero unknown warnings. The repository-safe ambiguity
+  contract records only the controlled contract, corpus, and evidence
+  identities; upstream oracle evidence remains distinct from exact-candidate
+  cdr3po parity.
+- Repository-safe identities: controlled contract
+  `4d28af4f373050ff33ef8f766ce9bbfbc9b46a9f044a77325457a79569c4b1ee`,
+  corpus identity
+  `6720da1469919919ed0a45bbb36f853550dac7729ab79a0fca660561884f20d9`,
+  corpus manifest
+  `c786b112134bde7903864415094aaeee8223da9e1ea55ec7e09c5927815bad03`,
+  deterministic aggregate
+  `bc3c7932bad4fee30f7739c7db47c20c1d66b2d16aafa471e4ad780cacfe0bb9`,
+  and evidence manifest
+  `ab8346db7f3b7c4eb9545123c4f15033f1e5bbf2a7d26ea754fc6c2e5c1bed3b`.
+  The replay-source identity is
+  `b92b7a40b54fb81d6776fea0988decc1b9f32f75078d3732bffe6feb4239e4e5`.
+
+### Invalidation and Release State
+
+- The prior `0.1.0` candidate SHA-256
+  `60669f7a37f864942af915b0dced1a18fe1f64c7dda7274923b1b94522994d0a`,
+  its receipt/inventories, and its profile-revision-1 qualification remain
+  historical evidence only and cannot qualify ticket #19 bytes.
+- Replacement inventory and browser identities must be generated from the
+  exact committed source. External publication and redistribution remain
+  blocked independently by Written Redistribution Clarification and Component
+  Rights Closure.
+
+### Files to Check for Future Changes
+
+- `src/runtime.rs`, `src/contract.rs`, `src/lib.rs`, `src/trust4/`, and
+  `src/wasm.rs` own preparation, execution, validation, pinned helper behavior,
+  provenance, and low-level metadata.
+- `tests/support/query_preparation_cases.*` is the shared repository-safe case
+  source for Rust and JavaScript public seams.
+- `qualification/candidate/` owns exact-candidate preparation and controlled
+  four-surface qualification; its contracts must remain policy/profile-aware.
+- `docs/compatibility-profiles.md`, `docs/adapted-baseline-review.md`, and
+  `TRUST4_PORT.md` define the public claim boundary and source mapping.
+
 ## November 27, 2026: Ticket #16 Adapter Limit Follow-up
 
 ### Scope

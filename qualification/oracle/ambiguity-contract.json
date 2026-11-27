@@ -1,0 +1,83 @@
+{
+  "controlled_contract": {
+    "bytes": 10459,
+    "sha256": "4d28af4f373050ff33ef8f766ce9bbfbc9b46a9f044a77325457a79569c4b1ee"
+  },
+  "corpus": {
+    "id": "ambiguity-conformance-v1",
+    "identity": {
+      "bytes": 1286,
+      "sha256": "6720da1469919919ed0a45bbb36f853550dac7729ab79a0fca660561884f20d9"
+    },
+    "manifest": {
+      "bytes": 417754,
+      "sha256": "c786b112134bde7903864415094aaeee8223da9e1ea55ec7e09c5927815bad03"
+    },
+    "records": 264
+  },
+  "coverage": {
+    "codes": [
+      "R",
+      "Y",
+      "S",
+      "W",
+      "K",
+      "M",
+      "B",
+      "D",
+      "H",
+      "V",
+      "N"
+    ],
+    "groups": 88,
+    "organism_locus_strata": [
+      "human-IGH"
+    ],
+    "placement_classes": [
+      "unaligned-flank",
+      "v-overlap",
+      "kmer-interior",
+      "kmer-boundary",
+      "cdr1",
+      "cdr2",
+      "junction",
+      "j-overlap"
+    ],
+    "result_orientation_classes": [
+      "forward-result"
+    ],
+    "run_classes": [
+      "raw-code",
+      "explicit-n",
+      "unchanged-source"
+    ]
+  },
+  "generator": {
+    "source": {
+      "bytes": 14862,
+      "sha256": "2de2db75b132b533bb0b4652db8f51862adf1f9a57dc3cee4f1f5e8a0ee4f440"
+    }
+  },
+  "oracle": {
+    "deterministic_aggregate": {
+      "sha256": "bc3c7932bad4fee30f7739c7db47c20c1d66b2d16aafa471e4ad780cacfe0bb9"
+    },
+    "evidence": {
+      "bytes": 140658,
+      "sha256": "ab8346db7f3b7c4eb9545123c4f15033f1e5bbf2a7d26ea754fc6c2e5c1bed3b"
+    },
+    "status": "DETERMINISTIC_AMBIGUITY_ORACLE_EVIDENCE"
+  },
+  "policy": {
+    "controlled_inputs_tracked": false,
+    "publication_authorized": false,
+    "research_only": true
+  },
+  "replay": {
+    "source": {
+      "bytes": 41616,
+      "sha256": "b92b7a40b54fb81d6776fea0988decc1b9f32f75078d3732bffe6feb4239e4e5"
+    }
+  },
+  "schema": "cdr3po.ambiguity-contract-identity/1"
+}

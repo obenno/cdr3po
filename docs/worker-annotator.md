@@ -66,6 +66,10 @@ initialization does not clear the Publication Gate.
   UTF-8 query length and rejects values above 4,096 bytes. Prepared-query
   whitespace removal and the 1,024-byte biological ceiling remain exclusively
   owned by the Rust Annotation Runtime inside the worker.
+- That runtime applies `iupac-query-preparation/1`: exact ECMAScript whitespace
+  is removed, `ACGTRYSWKMBDHVN` is uppercased/preserved, and each unsupported
+  non-whitespace scalar maps to one `N`. The worker does not implement or infer
+  ambiguity semantics.
 - The host posts only the normalized `{ sequence, scope }` request projection,
   including only validated primitive scope discriminant fields; undeclared or
   invalid caller properties cannot cross the Worker boundary.

@@ -4,6 +4,27 @@ This file tracks one-to-one Rust ports of TRUST4 functions used by the standalon
 
 The current source-alignment baseline is TRUST4 `v1.1.10`, commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`. The inherited starting point was AbStitcher source commit `71105c308ebff1a711f6b348ee6fe9dee29a4ec0`, aligned to TRUST4 `v1.1.9` commit `40373e451152750c8bd4371bc6458685223f1800`. cdr3po reviewed the complete upstream delta between those exact commits and ported the one active default-invocation annotation behavior described below. Controlled oracle evidence remains separate from repository-safe tests; no broad oracle parity or qualification pass is claimed by this source reconciliation alone.
 
+## Ambiguity-sensitive source mapping
+
+`iupac-query-preparation/1` preserves `ACGTRYSWKMBDHVN` before the active port.
+The port reproduces these pinned `v1.1.10` mechanics without introducing general
+IUPAC semantics:
+
+| Pinned source behavior | Rust behavior |
+| --- | --- |
+| `nucToNum`: `A/N→0`, `C→1`, `G→2`, `T→3`, other uppercase letters→`-1` | Explicit signed mapping; k-mer code masks the value with `& 3` instead of relying on a Rust cast accident. |
+| `KmerCode::Append` invalidates only literal `N` | Literal `N` invalidates; `RYSWKMBDHV` remain code-bearing with value 3. |
+| Global alignment treats literal `N` as equal; local and extension/anchor comparisons use byte equality | Global wildcard remains limited to `N`; exact comparison tests cover every other ambiguity class. |
+| `ReverseComplement` indexes zero-filled `numToNuc` entries for non-`N` ambiguity | A zero byte is retained in private byte vectors as the safe source-equivalent representation; it is never exposed as public UTF-8 text. |
+| Seven literal `N` symbols split contigs; D-gene and complete-VDJ guards special-case literal `N`/gap `M` | Other ambiguity symbols do not inherit those guards. |
+| Low-complexity indexing receives the unknown-symbol zero bucket | Explicit safe bucket selection avoids negative indexing. |
+| `DnaToAa` special-cases `N` and `M`, then follows the pinned numeric table | Preserved symbols use the same source-equivalent numeric behavior with repository-safe tests. |
+| Diagnostic weight counts only `ACGT` | Singleton annotation stays independent; private batch weighting retains the canonical-base fraction. |
+
+These mechanics support only the exact controlled ambiguity conformance corpus,
+references, invocation, fields, and targets. They do not claim biological set
+matching, IUPAC complement behavior, or all possible ambiguity placements.
+
 ## `v1.1.9` to `v1.1.10` Delta Review
 
 The review used exact Git objects, not floating tags:

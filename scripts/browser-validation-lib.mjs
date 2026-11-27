@@ -14,6 +14,11 @@ export async function sha256File(path) {
 
 export async function verifyCandidateBinding({ candidatePath, receiptPath, contract }) {
   assert.equal(contract?.schema, 'cdr3po.browser-candidate-contract/1', 'invalid browser contract');
+  assert.notEqual(
+    contract.status,
+    'SUPERSEDED_HISTORICAL_CANDIDATE_DO_NOT_USE_FOR_TICKET_19',
+    'browser candidate contract is superseded historical evidence',
+  );
   const candidate = resolve(candidatePath);
   const receiptFile = resolve(receiptPath);
   await requireControlledReadPath(candidate, 'candidate');

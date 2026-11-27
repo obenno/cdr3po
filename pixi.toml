@@ -1,6 +1,6 @@
 [workspace]
 name = "cdr3po"
-version = "0.1.0"
+version = "0.2.0"
 description = "Native and WebAssembly V(D)J annotation engine aligned with the TRUST4 standalone path."
 channels = ["conda-forge"]
 platforms = ["linux-64"]
@@ -40,8 +40,13 @@ reference-pack-test = "npm run test:reference-packs"
 wasm-runtime-lifecycle = { cmd = "node --test tests/wasm_runtime_lifecycle.mjs", depends-on = ["wasm-build"] }
 corpus-replay-test = "node --test tests/qualification_corpus_replay.test.mjs"
 oracle-replay-test = "node --test tests/qualification_oracle.test.mjs"
+ambiguity-oracle-replay-test = "node --test tests/qualification_ambiguity_oracle.test.mjs"
+candidate-native-build-test = "node --test tests/candidate_native_build.test.mjs"
+candidate-preparation-test = "node --test tests/candidate_preparation.test.mjs"
+candidate-qualification-test = "node --test tests/candidate_qualification.test.mjs"
+candidate-surface-runners-test = "node --test tests/candidate_surface_runners.test.mjs"
 architecture-contract-test = "node --test tests/architecture_contract.test.mjs"
 runtime-architecture-test = "node --test tests/runtime_architecture.test.mjs"
-validate = { depends-on = ["fmt", "check", "test", "architecture-contract-test", "runtime-architecture-test", "browser-example-test", "corpus-replay-test", "oracle-replay-test", "reference-pack-test", "build", "wasm-build", "wasm-parity", "wasm-runtime-lifecycle", "package-inventory", "worker-browser-smoke"] }
+validate = { depends-on = ["fmt", "check", "test", "architecture-contract-test", "runtime-architecture-test", "browser-example-test", "corpus-replay-test", "oracle-replay-test", "ambiguity-oracle-replay-test", "candidate-native-build-test", "candidate-preparation-test", "candidate-qualification-test", "candidate-surface-runners-test", "reference-pack-test", "build", "wasm-build", "wasm-parity", "wasm-runtime-lifecycle", "package-inventory", "worker-browser-smoke"] }
 annotate = "cargo run --locked --bin cdr3po --"
 compare-trust4 = "cargo run --locked --bin compare-trust4 --"

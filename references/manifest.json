@@ -7,9 +7,9 @@
   ],
   "package": {
     "name": "@obenno/cdr3po",
-    "version": "0.1.0"
+    "version": "0.2.0"
   },
-  "packageVersion": "0.1.0",
+  "packageVersion": "0.2.0",
   "packs": [
     {
       "asset": "references/human-bcr@1.fa.gz",

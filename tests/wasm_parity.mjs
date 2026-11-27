@@ -5,6 +5,10 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import {
+  emptyAfterQueryPreparation,
+  expandedQueryPreparationSuccessCases,
+} from './support/query_preparation_cases.mjs';
 
 const execFileAsync = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -40,13 +44,23 @@ assert.deepEqual(
   wasm,
   'WASM query whitespace must not alter the canonical result',
 );
+for (const caseData of expandedQueryPreparationSuccessCases) {
+  const nativePrepared = await runNative(caseData.raw);
+  const wasmPrepared = await runWasm(caseData.raw);
+  assert.deepEqual(
+    wasmPrepared,
+    nativePrepared,
+    `native and compiled WASM must agree for ${caseData.id}`,
+  );
+  assert.equal(nativePrepared.airr.sequence, caseData.prepared, caseData.id);
+}
 assert.deepEqual(
-  await runNative('\uFEFF \n\t', { expectFailure: true }),
+  await runNative(emptyAfterQueryPreparation, { expectFailure: true }),
   { error: 'annotation sequence is required' },
   'native must reject a query empty after public normalization',
 );
 assert.deepEqual(
-  await runWasm('\uFEFF \n\t'),
+  await runWasm(emptyAfterQueryPreparation),
   {
     schema: 'cdr3po.error/1',
     code: 'QUERY_REQUIRED',

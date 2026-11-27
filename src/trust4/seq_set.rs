@@ -227,7 +227,7 @@ impl KmerCode {
             *invalid_pos += 1;
         }
 
-        self.code = ((self.code << 2) & self.mask) | u64::from(nuc_to_num(base) & 3);
+        self.code = ((self.code << 2) & self.mask) | u64::from(nuc_to_kmer_code(base));
 
         if base == b'N' {
             self.invalid_pos = Some(0);
@@ -6651,7 +6651,7 @@ fn is_overlap_low_complex(read: &[u8], overlap: &Overlap) -> bool {
         if *base == b'N' {
             continue;
         }
-        counts[nuc_to_num(*base) as usize] += 1;
+        counts[nuc_to_count_index(*base)] += 1;
     }
 
     let mut low_count = 0usize;
@@ -6710,17 +6710,31 @@ fn complement_base(base: u8) -> u8 {
         b'C' => b'G',
         b'G' => b'C',
         b'T' => b'A',
-        _ => b'N',
+        b'N' => b'N',
+        _ => 0,
     }
 }
 
-fn nuc_to_num(base: u8) -> u8 {
+fn nuc_to_num(base: u8) -> i8 {
     match base {
-        b'A' => 0,
+        b'A' | b'N' => 0,
         b'C' => 1,
         b'G' => 2,
         b'T' => 3,
-        _ => 0,
+        _ => -1,
+    }
+}
+
+fn nuc_to_kmer_code(base: u8) -> u8 {
+    (nuc_to_num(base) as u8) & 3
+}
+
+fn nuc_to_count_index(base: u8) -> usize {
+    let numeric = nuc_to_num(base);
+    if numeric < 0 {
+        0
+    } else {
+        numeric as usize
     }
 }
 
@@ -7510,6 +7524,14 @@ mod tests {
         );
         assert_eq!(get_contig_idx(14, &contigs), 1);
         assert_eq!(get_contig_idx(8, &contigs), 0);
+    }
+
+    #[test]
+    fn ambiguity_symbols_do_not_split_contigs_like_literal_n() {
+        let contigs = get_contig_intervals(b"AAARRRRRRRGGG")
+            .expect("contig splitting should not exhaust resources");
+
+        assert_eq!(contigs, vec![ContigInterval { start: 0, end: 12 }]);
     }
 
     #[test]
@@ -9103,6 +9125,124 @@ mod tests {
         assert_eq!(dna_to_aa(b'T', b'A', b'A'), '_');
         assert_eq!(dna_to_aa(b'N', b'A', b'G'), '?');
         assert_eq!(dna_to_aa(b'M', b'A', b'G'), '?');
+        for ambiguity in b"RYSWKBDHV" {
+            assert_eq!(dna_to_aa(*ambiguity, b'A', b'G'), '_');
+            assert_eq!(dna_to_aa(b'A', *ambiguity, b'G'), 'M');
+        }
+    }
+
+    #[test]
+    fn ambiguity_numeric_and_reverse_complement_helpers_match_pinned_trust4() {
+        assert_eq!(nuc_to_num(b'A'), 0);
+        assert_eq!(nuc_to_num(b'N'), 0);
+        assert_eq!(nuc_to_num(b'C'), 1);
+        assert_eq!(nuc_to_num(b'G'), 2);
+        assert_eq!(nuc_to_num(b'T'), 3);
+        for ambiguity in b"RYSWKMBDHV" {
+            assert_eq!(nuc_to_num(*ambiguity), -1, "symbol {}", *ambiguity as char);
+        }
+
+        let reverse = reverse_complement_bytes(b"ANRYSWKMBDHV")
+            .expect("reverse complement should stay memory safe");
+        assert_eq!(
+            reverse,
+            vec![0; 10]
+                .into_iter()
+                .chain([b'N', b'T'])
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn ambiguity_kmers_use_the_pinned_masked_minus_one_code_while_n_invalidates() {
+        for ambiguity in b"RYSWKMBDHV" {
+            let mut code = KmerCode::new(1);
+            code.append(*ambiguity);
+            assert!(code.is_valid(), "symbol {}", *ambiguity as char);
+            assert_eq!(code.code(), 3, "symbol {}", *ambiguity as char);
+        }
+
+        let mut code = KmerCode::new(1);
+        code.append(b'N');
+        assert!(!code.is_valid());
+        assert_eq!(code.code(), 0);
+    }
+
+    #[test]
+    fn ambiguity_low_complexity_counting_uses_the_safe_pinned_zero_bucket() {
+        let overlap = Overlap {
+            read_start: 0,
+            read_end: 7,
+            ..Overlap::default()
+        };
+
+        assert!(is_overlap_low_complex(b"RRRRRRRR", &overlap));
+        assert!(is_overlap_low_complex(b"NNNNNNNN", &overlap));
+    }
+
+    #[test]
+    fn d_gene_guard_special_cases_only_literal_n_and_gap_marker_m() {
+        for ambiguity in b"RYSWKBDHV" {
+            let cdr3 = [b'A', *ambiguity, b'A', *ambiguity];
+            assert!(
+                cdr3_allows_d_gene_annotation(&cdr3),
+                "symbol {}",
+                *ambiguity as char
+            );
+        }
+        assert!(cdr3_allows_d_gene_annotation(b"ANAA"));
+        assert!(!cdr3_allows_d_gene_annotation(b"ANAN"));
+        assert!(!cdr3_allows_d_gene_annotation(b"AMAA"));
+    }
+
+    #[test]
+    fn overlap_extension_and_anchor_checks_require_exact_ambiguity_bytes() {
+        let reference = seq("IGHV-test*01", "RRRAAACCCRRR", Some(3));
+        let overlap = Overlap {
+            seq_idx: Some(0),
+            read_start: 3,
+            read_end: 8,
+            seq_start: 3,
+            seq_end: 8,
+            match_count: 12,
+            similarity: 1.0,
+            ..Overlap::default()
+        };
+        let config = OverlapDiscoveryConfig {
+            kmer_length: 3,
+            ..OverlapDiscoveryConfig::default()
+        };
+
+        let (valid, extended) = extend_overlap(b"RRRAAACCCRRR", &reference, 1.0, &overlap, config)
+            .expect("exact ambiguity overhangs should extend");
+        assert!(valid);
+        assert_eq!((extended.read_start, extended.read_end), (0, 11));
+
+        let (valid, extended) = extend_overlap(b"YYYAAACCCYYY", &reference, 1.0, &overlap, config)
+            .expect("different ambiguity overhangs should be safe mismatches");
+        assert!(!valid);
+        assert_eq!((extended.read_start, extended.read_end), (3, 8));
+
+        assert!(cdr3_v_anchor_matches_across_gap(
+            b"RRRRRRRRRRR",
+            5,
+            &Overlap {
+                seq_idx: Some(0),
+                ..Overlap::default()
+            },
+            &[seq("IGHV-test*01", "RRRRRRRRRRR", Some(5))]
+        )
+        .expect("exact anchor comparison should be safe"));
+        assert!(!cdr3_v_anchor_matches_across_gap(
+            b"YYYYYYYYYYY",
+            5,
+            &Overlap {
+                seq_idx: Some(0),
+                ..Overlap::default()
+            },
+            &[seq("IGHV-test*01", "RRRRRRRRRRR", Some(5))]
+        )
+        .expect("different ambiguity anchor comparison should be safe"));
     }
 
     #[test]

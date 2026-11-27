@@ -103,15 +103,15 @@ pinned TypeScript compiler rather than an ambient host installation.
 node scripts/check-package-inventory.mjs \
   --package-root /data/tmp/opencode/cdr3po-ticket9-package-root \
   --contract qualification/reference-packs/package-inventory.json \
-  --tarball /data/tmp/opencode/CONTROLLED/cdr3po-0.1.0.tgz
+  --tarball /data/tmp/opencode/CONTROLLED/cdr3po-0.2.0.tgz
 
 node scripts/smoke-packed-consumer.mjs npm \
-  /data/tmp/opencode/CONTROLLED/cdr3po-0.1.0.tgz \
+  /data/tmp/opencode/CONTROLLED/cdr3po-0.2.0.tgz \
   /data/tmp/opencode/cdr3po-ticket9-npm-smoke \
   --exact-query-root /data/tmp/opencode/cdr3po-candidate-natural-v1-762
 
 node scripts/smoke-packed-consumer.mjs bun \
-  /data/tmp/opencode/CONTROLLED/cdr3po-0.1.0.tgz \
+  /data/tmp/opencode/CONTROLLED/cdr3po-0.2.0.tgz \
   /data/tmp/opencode/cdr3po-ticket9-bun-smoke \
   --exact-query-root /data/tmp/opencode/cdr3po-candidate-natural-v1-762
 ```

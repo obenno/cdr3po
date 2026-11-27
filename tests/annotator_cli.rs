@@ -13,6 +13,8 @@ use cdr3po::{AnnotationEngine, AnnotationResult};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+#[path = "support/query_preparation_cases.rs"]
+mod query_preparation_cases;
 #[path = "support/runtime_limit_cases.rs"]
 mod runtime_limit_cases;
 #[path = "support/strict_fasta_cases.rs"]
@@ -643,6 +645,74 @@ fn cli_uses_the_generated_runtime_limit_fixture_for_reference_and_query_rejectio
 }
 
 #[test]
+fn cli_applies_the_shared_query_limit_matrix() {
+    let limits = cdr3po::runtime_limits_v1();
+    let reference = fixture_path("trust4_port_toy.fa");
+
+    for case in
+        query_preparation_cases::limit_cases(limits.query_bytes, limits.query_transport_bytes)
+    {
+        let output = run_annotator_output(&[
+            "--record",
+            &case.raw,
+            reference.to_str().expect("UTF-8 path"),
+        ]);
+        match case.expectation {
+            query_preparation_cases::QueryLimitExpectation::Success => {
+                assert!(
+                    output.status.success(),
+                    "case {}: {}",
+                    case.id,
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert!(output.stderr.is_empty(), "case {}", case.id);
+                let record: Value =
+                    serde_json::from_slice(&output.stdout).expect("record should be JSON");
+                let expected = case
+                    .raw
+                    .chars()
+                    .filter(|character| *character != ' ')
+                    .count();
+                assert_eq!(
+                    record["result"]["queryLength"], expected,
+                    "case {}",
+                    case.id
+                );
+                assert_eq!(
+                    record["result"]["airr"]["sequence"].as_str().map(str::len),
+                    Some(expected),
+                    "case {}",
+                    case.id
+                );
+            }
+            query_preparation_cases::QueryLimitExpectation::ResourceLimitExceeded {
+                resource,
+                actual,
+                limit,
+            } => {
+                assert_eq!(
+                    typed_error(&output),
+                    serde_json::json!({
+                        "schema": "cdr3po.error/1",
+                        "code": "RESOURCE_LIMIT_EXCEEDED",
+                        "operation": "annotation.annotate",
+                        "message": "runtime resource limit exceeded",
+                        "details": {
+                            "policy": "runtime-limits/1",
+                            "resource": resource,
+                            "actual": actual,
+                            "limit": limit,
+                        },
+                    }),
+                    "case {}",
+                    case.id,
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn cli_manifest_transport_and_utf8_failures_use_the_typed_error_contract() {
     let directory = temporary_directory("cli-manifest-transport-errors");
     let missing_manifest = directory.join("missing.json");
@@ -733,8 +803,12 @@ fn cli_defaults_to_trust4_port_engine() {
     assert_eq!(result["airr"]["sequence"], QUERY);
     assert_eq!(result["airr"]["completeVdj"], "T");
 
-    AnnotationResult::from_json_for_query(&result.to_string(), QUERY, AnnotationEngine::Trust4Port)
-        .expect("CLI result should satisfy the checked contract");
+    AnnotationResult::from_json_for_prepared_query(
+        &result.to_string(),
+        QUERY,
+        AnnotationEngine::Trust4Port,
+    )
+    .expect("CLI result should satisfy the checked contract");
 }
 
 #[test]
@@ -965,6 +1039,72 @@ fn cli_record_mode_emits_annotation_2_for_strict_custom_references() {
 }
 
 #[test]
+fn cli_record_mode_preserves_the_iupac_query_policy() {
+    let reference_path = fixture_path("trust4_port_toy.fa");
+    let raw_query = " acgtryswkmbdhvn-5\u{0085}é\n";
+    let record = run_annotator(&[
+        "--record",
+        raw_query,
+        reference_path.to_str().expect("UTF-8 fixture path"),
+    ]);
+
+    assert_eq!(record["result"]["airr"]["sequence"], "ACGTRYSWKMBDHVNNNNN");
+    assert_eq!(
+        record["provenance"]["queryPreparationPolicy"],
+        "iupac-query-preparation/1"
+    );
+}
+
+#[test]
+fn cli_record_mode_applies_the_shared_query_preparation_matrix() {
+    let reference_path = fixture_path("trust4_port_toy.fa");
+    let reference_path = reference_path.to_str().expect("UTF-8 fixture path");
+
+    for case in query_preparation_cases::expanded_success_cases() {
+        let record = run_annotator(&["--record", case.raw, reference_path]);
+        assert_eq!(
+            record["result"]["airr"]["sequence"], case.prepared,
+            "case {}",
+            case.id
+        );
+    }
+
+    let output = run_annotator_output(&[
+        "--record",
+        query_preparation_cases::EMPTY_AFTER_REMOVAL,
+        reference_path,
+    ]);
+    assert!(!output.status.success());
+    let error: Value =
+        serde_json::from_slice(&output.stderr).expect("typed CLI error should be JSON");
+    assert_eq!(error["code"], "QUERY_REQUIRED");
+}
+
+#[test]
+fn cli_shared_matrix_matches_complete_records_and_typed_errors() {
+    let reference_path = fixture_path("trust4_port_toy.fa");
+    let reference_path = reference_path.to_str().expect("UTF-8 fixture path");
+
+    for case in query_preparation_cases::expanded_success_cases() {
+        let expected = run_annotator(&["--record", case.prepared, reference_path]);
+        for run in 0..2 {
+            let actual = run_annotator(&["--record", case.raw, reference_path]);
+            assert_eq!(actual, expected, "case {} run {run}", case.id);
+        }
+    }
+
+    let expected_error = typed_error(&run_annotator_output(&["--record", "", reference_path]));
+    for run in 0..2 {
+        let actual_error = typed_error(&run_annotator_output(&[
+            "--record",
+            query_preparation_cases::EMPTY_AFTER_REMOVAL,
+            reference_path,
+        ]));
+        assert_eq!(actual_error, expected_error, "formatting-only run {run}");
+    }
+}
+
+#[test]
 fn cli_profile_path_emits_typed_scope_errors_before_annotation() {
     let suffix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1141,8 +1281,11 @@ fn cli_profile_path_rejects_a_manifest_without_the_selected_pack() {
 
 #[test]
 fn default_cli_build_rejects_the_repository_test_profile() {
+    let target_directory = temporary_directory("default-cli-target");
     let output = Command::new(env!("CARGO"))
         .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("CARGO_TARGET_DIR", &target_directory)
+        .env("CARGO_BUILD_JOBS", "1")
         .args([
             "run",
             "--quiet",
@@ -1161,6 +1304,7 @@ fn default_cli_build_rejects_the_repository_test_profile() {
         ])
         .output()
         .expect("default-feature CLI should run");
+    fs::remove_dir_all(&target_directory).expect("temporary target directory should be removed");
 
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
