@@ -111,6 +111,11 @@
   bytes, but they cannot satisfy corrected #16 acceptance. A new committed
   packed-byte source, exactly one new successful real `npm pack`, and complete
   four-surface qualification are required after this correction.
+- Replacement source commit `10a6ef8` includes the retained-output correction,
+  the private-helper test decoupling, and the clarified source-reconciliation
+  rule. The generated WASM digest changed from `4230c4ab...` to `1bfb97dc...`;
+  both controlled package inventories were refreshed before final source
+  validation and candidate creation.
 - Replacement packed-byte source commit
   `2e61a45e2a9842c05efe441a6ce0fc80f44ecd02` / tree
   `e982a50aaccc8a21565b2210333da7bb1d1f6120` was staged with 35 packed
