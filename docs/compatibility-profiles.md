@@ -14,18 +14,18 @@ Each descriptor binds the exact raw Reference Pack SHA-256, deterministic gzip
 transport identity, TRUST4 `v1.1.10` commit, `qualification-natural-v1` corpus
 source/selection/manifest identities plus all six FASTA byte/digest identities,
 isolated oracle invocation, ordered 20-field comparator contract,
-query-preparation policy, and `runtime-limits/1`. The historical exact local
+query-preparation policy, and `runtime-limits/1`. The corrected exact local
 candidate identified by SHA-256
-`f04f6022588327af1320c0a2f1deaa5f7e48873700875be30b351aa02a11eb79`
+`f2e4e4081ed5b298017ba18dceb118bd513b51040a713fb098f5915e28b524e9`
 passed the complete 300-row × 20-field Rust-library, native-CLI, Direct, and
 Worker qualification twice with zero mismatches, then passed clean npm, Bun,
 and localhost-browser consumer checks. The immutable controlled report is
-`/data/tmp/opencode/cdr3po-ticket16-qualification-1baf66b-v1/qualification-report.json`
+`/data/tmp/opencode/cdr3po-ticket16-qualification-2e61a45-v1/qualification-report.json`
 with SHA-256
-`272ef92a0030ce67b102a9208595735130ec1bbaf267a4909b3c8bf1fa61d174`.
-That evidence remains immutable for those historical bytes but does not qualify
-the corrected source or a replacement candidate. Any replacement must complete
-the same four-surface qualification and clean-consumer checks.
+`1b8555306205769e0ade864abf6095d2a4d7074ab43608276fb2bdac6c3ed93b`.
+The superseded candidate SHA-256
+`f04f6022588327af1320c0a2f1deaa5f7e48873700875be30b351aa02a11eb79`
+and its evidence remain immutable only for those historical bytes.
 
 The candidate's embedded descriptors remain `pending` and its Annotation
 Provenance remains `PROFILE_NOT_QUALIFIED`, because changing those packed bytes
@@ -39,8 +39,8 @@ Following the ticket #5 reconciliation, implementation provenance and the
 profile comparator baseline both identify TRUST4 `v1.1.10` commit
 `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`.
 
-The exact historical sidecars are deliberately absent from Git. They remain
-subject to the open Publication Gate in `docs/reference-publication-gate.md`.
+The exact sidecars are deliberately absent from Git. They remain subject to the
+open Publication Gate in `docs/reference-publication-gate.md`.
 
 ## Loading a verified pack in Rust
 

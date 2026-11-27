@@ -67,9 +67,59 @@
 ### Candidate Invalidation
 
 - The historical #16 candidate from source `1baf66b` remains immutable evidence
-  for its own bytes but is superseded by these adapter source changes. A
-  replacement candidate requires exact committed source, complete validation,
-  four-surface qualification, clean npm/Bun/browser checks, and fresh review.
+  for its own bytes but is superseded by these adapter source changes.
+- Replacement packed-byte source commit
+  `2e61a45e2a9842c05efe441a6ce0fc80f44ecd02` / tree
+  `e982a50aaccc8a21565b2210333da7bb1d1f6120` was staged with 35 packed
+  files plus three staging-only gates. The stage receipt is 7,514 bytes with
+  SHA-256
+  `5788127d3a4b67915a4923b6ef0c073d1e30a2a3ffc424db7d35ccb3b4fa3685`;
+  dry-run and exact-tarball inventories both passed at 35 files and 861,819
+  unpacked bytes.
+- Exactly one successful real `npm pack --json` created the immutable
+  338,287-byte tarball
+  `/data/tmp/opencode/cdr3po-ticket16-candidate-2e61a45/obenno-cdr3po-0.1.0.tgz`.
+  Its SHA-256 is
+  `f2e4e4081ed5b298017ba18dceb118bd513b51040a713fb098f5915e28b524e9`,
+  SHA-1 is `facb2f76f889371a0622b187e8d64a05cb4e6152`, and npm integrity is
+  `sha512-p0vIiXSuIG+LaDYIHupbfobAiTIrnEJ+p8iiTME3oTsHW3pE5oL/OerwOk/qkyWFY/I7txbPR33r1sX4R6X+yA==`.
+  The tarball is mode `0444` in a mode-`0555` single-entry directory. Its
+  candidate receipt is 5,582 bytes with SHA-256
+  `6a395a1ea3a3daaec671491885d0b2d1553f8520601b027d76292b98304b0475`.
+- Clean installs from that exact tarball passed with npm and Bun. Preparation is
+  retained at `/data/tmp/opencode/cdr3po-ticket16-prepared-2e61a45-v1`;
+  preparation receipt SHA-256 is
+  `a5068d5649414f2d6bfc24f502db3281d29a1bcad038c31dc2015bf658638c20`
+  and qualification contract SHA-256 is
+  `ae9e005ed54aa795931920087fbebb8b6f2cc458378178ba2a194dfcdd8854f3`.
+- Controlled qualification is retained at
+  `/data/tmp/opencode/cdr3po-ticket16-qualification-2e61a45-v1`.
+  `qualification-report.json` SHA-256 is
+  `1b8555306205769e0ade864abf6095d2a4d7074ab43608276fb2bdac6c3ed93b`;
+  `SUMMARY.md` SHA-256 is
+  `5304d62fcced4ead4909eebd95a989bd173d699129d8f7ef92dad3be759a1ecc`.
+  Rust library, native CLI, sealed Direct, and sealed Worker each ran all 300
+  rows twice. All 24,000 exact comparisons across the frozen 20 fields passed
+  with zero mismatches, known or unknown warnings, nondeterminism, or lifecycle
+  residue. Every surface/run produced canonical record aggregate SHA-256
+  `7ba55a9b0478404bb9214409be6a6692e96859d8ba4ffdac2c13343a5680ea87`.
+- Localhost browser validation passed against the unchanged tarball after one
+  non-qualifying transient Chrome `net::ERR_ABORTED` observation on a 200
+  mouse-pack response; the immediate fresh controlled rerun passed with zero
+  failed requests, page errors, or console warnings/errors. Passing evidence is
+  retained at
+  `/data/tmp/opencode/cdr3po-ticket16-browser-validation-2e61a45-rerun`.
+  Machine-summary SHA-256 is
+  `e1a071d80e234deb0245da3d698b35d8c355e03fcc3971fb38b9893596df9e75`,
+  Playwright-report SHA-256 is
+  `dd0023dc718c80fca42bc78507d53a6ea97ccae1012e3f10b723fa3e97b7351a`,
+  and screenshot SHA-256 is
+  `87b48c9ffb48fa7b3f7f8fd06ae81fb60e4df94efb5af748c40c2b5d49001a39`.
+- These exact replacement bytes establish Contract Validation, Cross-target
+  Conformance, TRUST4 Oracle Parity for `qualification-natural-v1`, and local
+  Distribution Qualification. Packed descriptors intentionally remain
+  `pending`, and result provenance remains `PROFILE_NOT_QUALIFIED`; changing
+  embedded metadata would create a new candidate requiring complete rerun.
 - Publication and redistribution remain blocked pending Written Redistribution
   Clarification and Component Rights Closure. No candidate or controlled
   evidence may be uploaded, published, externally hosted, or attached.
