@@ -20,17 +20,17 @@ full requalification.
 The default controlled inputs are:
 
 - candidate:
-  `/data/tmp/opencode/cdr3po-ticket8-final-candidate/obenno-cdr3po-0.1.0.tgz`;
+  `/data/tmp/opencode/cdr3po-ticket16-candidate-2e61a45/obenno-cdr3po-0.1.0.tgz`;
 - candidate SHA-256:
-  `50c3183c9c23fb08133a9736ddfe55a462253fcede42378a3c3cee2b8339f941`;
-- qualification receipt:
-  `/data/tmp/opencode/cdr3po-ticket8-final-qualification-receipt.json`;
+  `f2e4e4081ed5b298017ba18dceb118bd513b51040a713fb098f5915e28b524e9`;
+- candidate receipt:
+  `/data/tmp/opencode/cdr3po-ticket16-candidate-receipt-2e61a45.json`;
 - receipt SHA-256:
-  `9d3a9e4e04025069862179fbc289762353a9bf4891148091343037cb08b50f19`;
+  `6a395a1ea3a3daaec671491885d0b2d1553f8520601b027d76292b98304b0475`;
 - controlled query root:
   `/data/tmp/opencode/cdr3po-candidate-natural-v1-762`; and
 - generated workspace:
-  `/data/tmp/opencode/cdr3po-ticket10-browser-validation`.
+  `/data/tmp/opencode/cdr3po-ticket16-browser-validation-2e61a45-default`.
 
 Run:
 

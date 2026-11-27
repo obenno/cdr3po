@@ -22,10 +22,10 @@ import {
 const execFileAsync = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const defaultCandidate =
-  '/data/tmp/opencode/cdr3po-ticket8-final-candidate/obenno-cdr3po-0.1.0.tgz';
-const defaultReceipt = '/data/tmp/opencode/cdr3po-ticket8-final-qualification-receipt.json';
+  '/data/tmp/opencode/cdr3po-ticket16-candidate-2e61a45/obenno-cdr3po-0.1.0.tgz';
+const defaultReceipt = '/data/tmp/opencode/cdr3po-ticket16-candidate-receipt-2e61a45.json';
 const defaultContract = resolve(root, 'qualification/browser/candidate.json');
-const defaultWorkspace = '/data/tmp/opencode/cdr3po-ticket10-browser-validation';
+const defaultWorkspace = '/data/tmp/opencode/cdr3po-ticket16-browser-validation-2e61a45-default';
 const defaultQueryRoot = '/data/tmp/opencode/cdr3po-candidate-natural-v1-762';
 
 export async function runBrowserValidation({

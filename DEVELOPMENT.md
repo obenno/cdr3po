@@ -115,6 +115,22 @@
   `dd0023dc718c80fca42bc78507d53a6ea97ccae1012e3f10b723fa3e97b7351a`,
   and screenshot SHA-256 is
   `87b48c9ffb48fa7b3f7f8fd06ae81fb60e4df94efb5af748c40c2b5d49001a39`.
+- Post-qualification integration review found the no-argument
+  `browser-example-validate` task still defaulted to the superseded ticket #8
+  candidate and receipt, so the documented command failed against the corrected
+  tracked candidate contract. The unpaced browser harness and
+  `docs/browser-example.md` now default to this replacement candidate, receipt,
+  and a fresh controlled workspace. This tooling/documentation-only repair does
+  not alter any packed source or candidate byte; the exact sealed tarball is
+  rerun rather than rebuilt. The repaired no-argument task passed with candidate
+  SHA-256 unchanged; its log SHA-256 is
+  `b76b2b68a5c611cc419a86eb341420625439644f020c8943e0fc075730dc3860`,
+  machine-summary SHA-256 is
+  `79804579373d58929f7708d39cee4ece0428553a47910eaba68f996c920ee163`,
+  Playwright-report SHA-256 is
+  `8fc2c840eae76e07cb1551c09dd7f225e30d9cf5b5050d8c6125ed1b4cedc73b`,
+  and screenshot SHA-256 remains
+  `87b48c9ffb48fa7b3f7f8fd06ae81fb60e4df94efb5af748c40c2b5d49001a39`.
 - These exact replacement bytes establish Contract Validation, Cross-target
   Conformance, TRUST4 Oracle Parity for `qualification-natural-v1`, and local
   Distribution Qualification. Packed descriptors intentionally remain
