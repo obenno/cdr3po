@@ -10,7 +10,7 @@ import {
   errorFromEnvelope,
   isCdr3poErrorEnvelope
 } from "./errors.js";
-import { profileDescriptor } from "./metadata.js";
+import { RUNTIME_LIMITS, profileDescriptor } from "./metadata.js";
 import {
   WORKER_PROTOCOL_SCHEMA,
   type ResolvedAssetLocation,
@@ -167,6 +167,10 @@ export async function createWorkerAnnotator(
       if (state === "disposed") return rejected(disposalFailure);
       if (state === "terminal") return rejected(terminalFailure ?? terminatedError());
       if (state !== "ready") return rejected(startError());
+      const transportLimitFailure = rawQueryTransportLimitFailure(request);
+      if (transportLimitFailure !== null) return rejected(transportLimitFailure);
+      const queryLimitFailure = preparedQueryLimitFailure(request);
+      if (queryLimitFailure !== null) return rejected(queryLimitFailure);
       if (pending.size >= maxPending) {
         return rejected(capacityError(pending.size, maxPending));
       }
@@ -218,18 +222,27 @@ function validateOptions(options: CreateWorkerAnnotatorOptions): void {
   } catch {
     throw initializationFieldError("reference.bytes", "custom reference bytes must be attached");
   }
+  const encoding =
+    "encoding" in reference && reference.encoding !== undefined ? reference.encoding : "fasta";
   if (
-    "encoding" in reference &&
-    reference.encoding !== undefined &&
-    reference.encoding !== "fasta" &&
-    reference.encoding !== "gzip"
+    encoding !== "fasta" &&
+    encoding !== "gzip"
   ) {
     throw new Cdr3poError({
       code: "REFERENCE_FORMAT_INVALID",
       operation: "reference.load",
       message: "reference encoding is unsupported",
-      details: Object.freeze({ field: "encoding", value: reference.encoding })
+      details: Object.freeze({ field: "encoding", value: encoding })
     });
+  }
+  const resource =
+    encoding === "gzip" ? "compressed_reference_bytes" : "decompressed_reference_bytes";
+  const limit =
+    encoding === "gzip"
+      ? RUNTIME_LIMITS.compressedReferenceBytes
+      : RUNTIME_LIMITS.decompressedReferenceBytes;
+  if (reference.bytes.byteLength > limit) {
+    throw resourceLimitError(resource, reference.bytes.byteLength, limit);
   }
 }
 
@@ -302,23 +315,145 @@ async function resolveAssets(options: CreateWorkerAnnotatorOptions): Promise<rea
 
 function workerReference(reference: CreateDirectAnnotatorOptions["reference"]): WorkerReferenceSource {
   if (reference.kind === "profile") return Object.freeze({ ...reference });
-  const bytes = copyBufferSource(reference.bytes);
+  const encoding = reference.encoding ?? "fasta";
+  const resource =
+    encoding === "gzip" ? "compressed_reference_bytes" : "decompressed_reference_bytes";
+  const limit =
+    encoding === "gzip"
+      ? RUNTIME_LIMITS.compressedReferenceBytes
+      : RUNTIME_LIMITS.decompressedReferenceBytes;
+  const bytes = copyBufferSource(reference.bytes, resource, limit);
   return Object.freeze({
     kind: "custom",
     bytes: bytes.buffer,
-    encoding: reference.encoding ?? "fasta"
+    encoding
   });
 }
 
-function copyBufferSource(source: BufferSource): Uint8Array<ArrayBuffer> {
+function copyBufferSource(
+  source: BufferSource,
+  resource: string,
+  limit: number
+): Uint8Array<ArrayBuffer> {
   try {
+    const length = source.byteLength;
+    if (length > limit) throw resourceLimitError(resource, length, limit);
     if (source instanceof ArrayBuffer) return new Uint8Array(source.slice(0));
     const copy = new Uint8Array(source.byteLength);
     copy.set(new Uint8Array(source.buffer, source.byteOffset, source.byteLength));
     return copy;
-  } catch {
+  } catch (error) {
+    if (error instanceof Cdr3poError) throw error;
     throw initializationFieldError("reference.bytes", "custom reference bytes must be attached");
   }
+}
+
+function resourceLimitError(resource: string, actual: number, limit: number): Cdr3poError {
+  return new Cdr3poError({
+    code: "RESOURCE_LIMIT_EXCEEDED",
+    operation: "reference.load",
+    message: "runtime resource limit exceeded",
+    details: Object.freeze({
+      policy: "runtime-limits/1",
+      resource,
+      actual,
+      limit
+    })
+  });
+}
+
+function preparedQueryLimitFailure(request: AnnotationRequest | string): Cdr3poError | null {
+  const sequence = requestSequence(request);
+  if (sequence === null) return null;
+
+  let preparedBytes = 0;
+  for (const character of sequence) {
+    if (isEcmascriptWhitespace(character)) continue;
+    preparedBytes += 1;
+    if (preparedBytes > RUNTIME_LIMITS.queryBytes) {
+      return new Cdr3poError({
+        code: "RESOURCE_LIMIT_EXCEEDED",
+        operation: "annotation.annotate",
+        message: "runtime resource limit exceeded",
+        details: Object.freeze({
+          policy: "runtime-limits/1",
+          resource: "query_bytes",
+          actual: preparedBytes,
+          limit: RUNTIME_LIMITS.queryBytes
+        })
+      });
+    }
+  }
+  return null;
+}
+
+function rawQueryTransportLimitFailure(request: AnnotationRequest | string): Cdr3poError | null {
+  const sequence = requestSequence(request);
+  if (sequence === null) return null;
+
+  let transportBytes = 0;
+  for (const character of sequence) {
+    transportBytes += utf8ByteLength(character);
+    if (transportBytes > RUNTIME_LIMITS.queryTransportBytes) {
+      return annotationResourceLimitError(
+        "query_transport_bytes",
+        transportBytes,
+        RUNTIME_LIMITS.queryTransportBytes
+      );
+    }
+  }
+  return null;
+}
+
+function requestSequence(request: AnnotationRequest | string): string | null {
+  return typeof request === "string"
+    ? request
+    : typeof request === "object" && request !== null && typeof request.sequence === "string"
+      ? request.sequence
+      : null;
+}
+
+function utf8ByteLength(character: string): number {
+  const codePoint = character.codePointAt(0);
+  if (codePoint === undefined || codePoint <= 0x7f) return 1;
+  if (codePoint <= 0x7ff) return 2;
+  if (codePoint <= 0xffff) return 3;
+  return 4;
+}
+
+function annotationResourceLimitError(resource: string, actual: number, limit: number): Cdr3poError {
+  return new Cdr3poError({
+    code: "RESOURCE_LIMIT_EXCEEDED",
+    operation: "annotation.annotate",
+    message: "runtime resource limit exceeded",
+    details: Object.freeze({
+      policy: "runtime-limits/1",
+      resource,
+      actual,
+      limit
+    })
+  });
+}
+
+function isEcmascriptWhitespace(character: string): boolean {
+  const codePoint = character.codePointAt(0);
+  return (
+    codePoint === 0x0009 ||
+    codePoint === 0x000a ||
+    codePoint === 0x000b ||
+    codePoint === 0x000c ||
+    codePoint === 0x000d ||
+    codePoint === 0x0020 ||
+    codePoint === 0x00a0 ||
+    codePoint === 0x1680 ||
+    (codePoint !== undefined && codePoint >= 0x2000 && codePoint <= 0x200a) ||
+    codePoint === 0x2028 ||
+    codePoint === 0x2029 ||
+    codePoint === 0x202f ||
+    codePoint === 0x205f ||
+    codePoint === 0x3000 ||
+    codePoint === 0xfeff
+  );
 }
 
 function isHostResponse(value: unknown): value is WorkerHostResponse {

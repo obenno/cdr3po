@@ -15,7 +15,7 @@ import {
   type LocateAsset
 } from "./assets.js";
 import { Cdr3poError, errorFromEnvelope, isCdr3poError } from "./errors.js";
-import { manifestEntryForProfile, profileDescriptor } from "./metadata.js";
+import { RUNTIME_LIMITS, manifestEntryForProfile, profileDescriptor } from "./metadata.js";
 
 export type { AssetId, AssetLocation, LocateAsset } from "./assets.js";
 export type ReferenceEncoding = "fasta" | "gzip";
@@ -131,6 +131,8 @@ export async function createDirectAnnotator(
       if (state === "disposed") throw disposedError();
       if (state === "terminated") throw runtimeTerminatedError();
       const normalized = normalizeRequest(request);
+      enforceRawQueryTransportLimit(normalized.sequence);
+      enforcePreparedQueryLimit(normalized.sequence);
       const query = encoder.encode(normalized.sequence);
       const scope = encodeScope(normalized.scope);
       try {
@@ -185,9 +187,15 @@ async function createRuntime(
   locateAsset: LocateAsset
 ): Promise<number> {
   if (reference.kind === "custom") {
-    const bytes = copyBufferSource(reference.bytes);
     const encoding = reference.encoding ?? "fasta";
     const encodingWire = referenceEncodingCode(encoding);
+    const resource =
+      encoding === "gzip" ? "compressed_reference_bytes" : "decompressed_reference_bytes";
+    const limit =
+      encoding === "gzip"
+        ? RUNTIME_LIMITS.compressedReferenceBytes
+        : RUNTIME_LIMITS.decompressedReferenceBytes;
+    const bytes = copyBufferSource(reference.bytes, resource, limit);
     const output = callWithAllocation(
       exports,
       bytes,
@@ -211,7 +219,11 @@ async function createRuntime(
     }
     const asset = descriptor.referencePack.id;
     const location = await resolveAssetLocation(locateAsset, asset);
-    const compressed = await loadAssetBytes(location, asset);
+    const compressed = await loadAssetBytes(location, asset, {
+      policy: "runtime-limits/1",
+      resource: "compressed_reference_bytes",
+      bytes: RUNTIME_LIMITS.compressedReferenceBytes
+    });
     const manifest = encoder.encode(JSON.stringify(manifestEntry));
     const output = callWithAllocations(
       exports,
@@ -526,13 +538,16 @@ function locusCode(locus: ReceptorLocus): number {
   });
 }
 
-function copyBufferSource(source: BufferSource): Uint8Array {
+function copyBufferSource(source: BufferSource, resource: string, limit: number): Uint8Array {
   try {
+    const length = source.byteLength;
+    enforceResourceLimit(resource, length, limit, "reference.load");
     if (source instanceof ArrayBuffer) return new Uint8Array(source.slice(0));
     const copy = new Uint8Array(source.byteLength);
     copy.set(new Uint8Array(source.buffer, source.byteOffset, source.byteLength));
     return copy;
-  } catch {
+  } catch (error) {
+    if (isCdr3poError(error)) throw error;
     throw referenceBytesError("custom reference bytes must be attached");
   }
 }
@@ -558,6 +573,18 @@ function validateReferenceSource(reference: unknown): asserts reference is Direc
   } catch {
     throw referenceBytesError("custom reference bytes must be attached");
   }
+  const encoding =
+    "encoding" in reference && reference.encoding !== undefined
+      ? (reference.encoding as ReferenceEncoding)
+      : "fasta";
+  referenceEncodingCode(encoding);
+  const resource =
+    encoding === "gzip" ? "compressed_reference_bytes" : "decompressed_reference_bytes";
+  const limit =
+    encoding === "gzip"
+      ? RUNTIME_LIMITS.compressedReferenceBytes
+      : RUNTIME_LIMITS.decompressedReferenceBytes;
+  enforceResourceLimit(resource, reference.bytes.byteLength, limit, "reference.load");
   if ("encoding" in reference && reference.encoding !== undefined) {
     referenceEncodingCode(reference.encoding as ReferenceEncoding);
   }
@@ -574,6 +601,82 @@ function referenceBytesError(message: string): Cdr3poError {
     message,
     details: Object.freeze({ field: "reference.bytes" })
   });
+}
+
+function enforceResourceLimit(
+  resource: string,
+  actual: number,
+  limit: number,
+  operation: "reference.load" | "annotation.annotate"
+): void {
+  if (actual <= limit) return;
+  throw new Cdr3poError({
+    code: "RESOURCE_LIMIT_EXCEEDED",
+    operation,
+    message: "runtime resource limit exceeded",
+    details: Object.freeze({
+      policy: "runtime-limits/1",
+      resource,
+      actual,
+      limit
+    })
+  });
+}
+
+function enforcePreparedQueryLimit(sequence: string): void {
+  let preparedBytes = 0;
+  for (const character of sequence) {
+    if (isEcmascriptWhitespace(character)) continue;
+    preparedBytes += 1;
+    enforceResourceLimit(
+      "query_bytes",
+      preparedBytes,
+      RUNTIME_LIMITS.queryBytes,
+      "annotation.annotate"
+    );
+  }
+}
+
+function enforceRawQueryTransportLimit(sequence: string): void {
+  let transportBytes = 0;
+  for (const character of sequence) {
+    transportBytes += utf8ByteLength(character);
+    enforceResourceLimit(
+      "query_transport_bytes",
+      transportBytes,
+      RUNTIME_LIMITS.queryTransportBytes,
+      "annotation.annotate"
+    );
+  }
+}
+
+function utf8ByteLength(character: string): number {
+  const codePoint = character.codePointAt(0);
+  if (codePoint === undefined || codePoint <= 0x7f) return 1;
+  if (codePoint <= 0x7ff) return 2;
+  if (codePoint <= 0xffff) return 3;
+  return 4;
+}
+
+function isEcmascriptWhitespace(character: string): boolean {
+  const codePoint = character.codePointAt(0);
+  return (
+    codePoint === 0x0009 ||
+    codePoint === 0x000a ||
+    codePoint === 0x000b ||
+    codePoint === 0x000c ||
+    codePoint === 0x000d ||
+    codePoint === 0x0020 ||
+    codePoint === 0x00a0 ||
+    codePoint === 0x1680 ||
+    (codePoint !== undefined && codePoint >= 0x2000 && codePoint <= 0x200a) ||
+    codePoint === 0x2028 ||
+    codePoint === 0x2029 ||
+    codePoint === 0x202f ||
+    codePoint === 0x205f ||
+    codePoint === 0x3000 ||
+    codePoint === 0xfeff
+  );
 }
 
 function lifecycleError(

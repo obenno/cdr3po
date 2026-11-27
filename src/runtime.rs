@@ -18,6 +18,7 @@ use crate::{
     GermlineSegment, Junction, PrototypeAnnotationResult,
 };
 
+pub(crate) mod checked;
 mod reference_fasta;
 
 pub const LEGACY_QUERY_PREPARATION_POLICY_ID: &str = "legacy-query-preparation/1";
@@ -46,6 +47,8 @@ const PROFILE_NOT_QUALIFIED: &str = "PROFILE_NOT_QUALIFIED";
 const ALGORITHM_BASELINE_MISMATCH: &str = "ALGORITHM_BASELINE_MISMATCH";
 const SCOPE_UNVERIFIED: &str = "SCOPE_UNVERIFIED";
 const CUSTOM_REFERENCE: &str = "CUSTOM_REFERENCE";
+pub(crate) const DIAGNOSTIC_BATCH_SIZE_LIMIT: usize = 2_048;
+pub(crate) const QUERY_TRANSPORT_BYTES_LIMIT: usize = 4 * 1_024;
 
 pub const COMPARED_FIELDS: [&str; 20] = [
     "sequence",
@@ -301,6 +304,12 @@ impl ReferencePackManifest {
             ));
         }
         let mut ids = HashSet::new();
+        checked::try_hash_set_reserve(
+            &mut ids,
+            manifest.packs.len(),
+            "reference_manifest_pack_ids",
+            Cdr3poOperation::ReferenceLoad,
+        )?;
         if manifest
             .packs
             .iter()
@@ -390,6 +399,7 @@ pub struct RuntimeLimitPolicy {
     pub reference_record_bases: usize,
     pub total_reference_bases: usize,
     pub query_bytes: usize,
+    pub query_transport_bytes: usize,
     pub public_batch_size: usize,
     pub retained_context_estimated_bytes: usize,
 }
@@ -407,9 +417,13 @@ const RUNTIME_LIMITS_V1: RuntimeLimitPolicy = RuntimeLimitPolicy {
     reference_record_bases: 4_096,
     total_reference_bases: 380_000,
     query_bytes: 1_024,
+    query_transport_bytes: QUERY_TRANSPORT_BYTES_LIMIT,
     public_batch_size: 1,
     retained_context_estimated_bytes: 64 * 1024 * 1024,
 };
+
+const RETAINED_CONTEXT_BYTES_PER_RECORD: usize = 1_024;
+const RETAINED_CONTEXT_BYTES_PER_BASE: usize = 168;
 
 #[derive(Clone, Copy, Debug)]
 pub struct RuntimeConfig<'a> {
@@ -821,8 +835,13 @@ impl AnnotationRecord {
         self.result
     }
 
-    pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self).map(|json| format!("{json}\n"))
+    pub fn to_json(&self) -> Result<String, Cdr3poError> {
+        checked::try_serialize_pretty(
+            self,
+            annotation_json_capacity(&self.result)?,
+            "annotation_json_bytes",
+            Cdr3poOperation::Annotation,
+        )
     }
 }
 
@@ -943,8 +962,21 @@ impl Cdr3poError {
         serde_json::to_string_pretty(self).map(|json| format!("{json}\n"))
     }
 
+    pub(crate) fn to_json_checked(&self) -> Result<String, Cdr3poError> {
+        checked::try_serialize_pretty(self, 512, "error_json_bytes", self.operation)
+    }
+
     pub(crate) fn resource_limit(resource: &str, actual: u64, limit: u64) -> Self {
         limit_error(resource, actual, limit, Cdr3poOperation::ReferenceLoad)
+    }
+
+    pub(crate) fn resource_limit_for_operation(
+        resource: &str,
+        actual: u64,
+        limit: u64,
+        operation: Cdr3poOperation,
+    ) -> Self {
+        limit_error(resource, actual, limit, operation)
     }
 
     pub(crate) fn reference_manifest_invalid(field: &str, message: &str) -> Self {
@@ -1025,6 +1057,61 @@ impl Cdr3poError {
             Cdr3poErrorDetails::Empty {},
         )
     }
+
+    pub(crate) fn context_build_failed(message: impl Into<String>) -> Self {
+        Self::new(
+            Cdr3poErrorCode::ContextBuildFailed,
+            Cdr3poOperation::ReferenceLoad,
+            message,
+            Cdr3poErrorDetails::Empty {},
+        )
+    }
+
+    pub(crate) fn annotation_failed(message: impl Into<String>) -> Self {
+        Self::new(
+            Cdr3poErrorCode::AnnotationFailed,
+            Cdr3poOperation::Annotation,
+            message,
+            Cdr3poErrorDetails::Empty {},
+        )
+    }
+
+    pub(crate) fn annotation_invalid(field: &str, message: impl Into<String>) -> Self {
+        Self::new(
+            Cdr3poErrorCode::AnnotationFailed,
+            Cdr3poOperation::Annotation,
+            message,
+            Cdr3poErrorDetails::Manifest {
+                field: field.to_string(),
+            },
+        )
+    }
+}
+
+pub(crate) fn serialize_annotation_result_checked(
+    result: &AnnotationResult,
+) -> Result<String, Cdr3poError> {
+    checked::try_serialize_pretty(
+        result,
+        annotation_json_capacity(result)?,
+        "annotation_json_bytes",
+        Cdr3poOperation::Annotation,
+    )
+}
+
+fn annotation_json_capacity(result: &AnnotationResult) -> Result<usize, Cdr3poError> {
+    let sequence_capacity = checked::checked_mul(
+        result.airr.sequence.len(),
+        4,
+        "annotation_json_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    checked::checked_add(
+        sequence_capacity,
+        8 * 1024,
+        "annotation_json_bytes",
+        Cdr3poOperation::Annotation,
+    )
 }
 
 impl fmt::Display for Cdr3poError {
@@ -1089,7 +1176,7 @@ impl AnnotationRuntime {
                 },
             ));
         }
-        let (segments, reference_annotations) = records_to_segments(loaded.parsed_records);
+        let (segments, reference_annotations) = records_to_segments(loaded.parsed_records)?;
         Self::from_parts(
             segments,
             reference_annotations,
@@ -1108,7 +1195,7 @@ impl AnnotationRuntime {
     ) -> Result<AnnotationRecord, Cdr3poError> {
         let scope_qualification = self.validate_scope(request.scope)?;
         let prepared_query = prepare_annotation_query(request.sequence, limit_policy(self.limits))?;
-        let annotation = annotate_trust4_port_sequence(&prepared_query, &self.context);
+        let annotation = annotate_trust4_port_sequence(&prepared_query, &self.context)?;
         let result = annotation_to_result(&annotation, &self.context)?;
         result
             .validate_for_query(&prepared_query, AnnotationEngine::Trust4Port)
@@ -1122,10 +1209,46 @@ impl AnnotationRuntime {
             })?;
 
         Ok(AnnotationRecord {
-            schema: ANNOTATION_SCHEMA.to_string(),
+            schema: checked::try_string_from_str(
+                ANNOTATION_SCHEMA,
+                "annotation_result_bytes",
+                Cdr3poOperation::Annotation,
+            )?,
             result,
-            provenance: self.provenance(scope_qualification),
+            provenance: self.provenance(scope_qualification)?,
         })
+    }
+
+    pub fn annotate_batch<'a, I>(&self, requests: I) -> Result<Vec<AnnotationRecord>, Cdr3poError>
+    where
+        I: IntoIterator<Item = AnnotationRequest<'a>>,
+    {
+        let mut records = checked::try_vec_with_capacity(
+            limit_policy(self.limits).public_batch_size,
+            "public_batch_result_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+        for request in requests {
+            let next = checked::checked_add(
+                records.len(),
+                1,
+                "public_batch_size",
+                Cdr3poOperation::Annotation,
+            )?;
+            enforce_limit(
+                "public_batch_size",
+                next,
+                limit_policy(self.limits).public_batch_size,
+                Cdr3poOperation::Annotation,
+            )?;
+            checked::try_push(
+                &mut records,
+                self.annotate(request)?,
+                "public_batch_result_bytes",
+                Cdr3poOperation::Annotation,
+            )?;
+        }
+        Ok(records)
     }
 
     pub(crate) fn load_strict_split_fastas(
@@ -1134,7 +1257,7 @@ impl AnnotationRuntime {
         j_fasta: &[u8],
     ) -> Result<Self, Cdr3poError> {
         let parsed = reference_fasta::parse_split(v_fasta, d_fasta, j_fasta, &RUNTIME_LIMITS_V1)?;
-        let (segments, reference_annotations) = records_to_segments(parsed.records);
+        let (segments, reference_annotations) = records_to_segments(parsed.records)?;
         let records = segments.len();
         let raw_sha256 = sha256_hex_segments(&[v_fasta, d_fasta, j_fasta]);
         Self::from_parts(
@@ -1164,13 +1287,10 @@ impl AnnotationRuntime {
         policy: &RuntimeLimitPolicy,
     ) -> Result<Self, Cdr3poError> {
         enforce_retained_context_budget(records, total_bases, policy)?;
-        let database = GermlineDatabase::new_with_reference_annotations(
-            segments,
-            reference_annotations.clone(),
-        )
-        .map_err(context_error)?;
+        let database =
+            GermlineDatabase::new_with_reference_annotations(segments, reference_annotations)?;
         let options = AnnotationOptions::default();
-        let context = build_trust4_port_context(&database, &reference_annotations, &options);
+        let context = build_trust4_port_context(&database, &options)?;
 
         Ok(Self {
             context,
@@ -1220,7 +1340,14 @@ impl AnnotationRuntime {
         }
     }
 
-    fn provenance(&self, scope_verified: bool) -> AnnotationProvenance {
+    fn provenance(&self, scope_verified: bool) -> Result<AnnotationProvenance, Cdr3poError> {
+        let copy = |value: &str| {
+            checked::try_string_from_str(
+                value,
+                "annotation_provenance_bytes",
+                Cdr3poOperation::Annotation,
+            )
+        };
         let profile_provenance = match self.profile {
             ProfileSelection::BuiltIn(profile) => {
                 let definition = compatibility_profile(profile);
@@ -1235,8 +1362,8 @@ impl AnnotationRuntime {
             ProfileSelection::BuiltIn(profile) => {
                 let baseline = compatibility_profile(profile).trust4_baseline;
                 Some(Trust4BaselineProvenance {
-                    version: baseline.version.to_string(),
-                    commit: baseline.commit.to_string(),
+                    version: copy(baseline.version)?,
+                    commit: copy(baseline.commit)?,
                 })
             }
             ProfileSelection::Custom => None,
@@ -1253,35 +1380,40 @@ impl AnnotationRuntime {
                 } else {
                     (
                         PROFILE_NOT_QUALIFIED,
-                        definition.qualification_evidence_id.map(str::to_string),
+                        definition.qualification_evidence_id.map(copy).transpose()?,
                     )
                 }
             }
         };
 
-        AnnotationProvenance {
-            schema: PROVENANCE_SCHEMA.to_string(),
-            cdr3po_version: env!("CARGO_PKG_VERSION").to_string(),
+        Ok(AnnotationProvenance {
+            schema: copy(PROVENANCE_SCHEMA)?,
+            cdr3po_version: copy(env!("CARGO_PKG_VERSION"))?,
             algorithm: AlgorithmProvenance {
-                id: ACTUAL_ALGORITHM_ID.to_string(),
-                source_baseline_version: SOURCE_BASELINE_VERSION.to_string(),
-                source_baseline_commit: SOURCE_BASELINE_COMMIT.to_string(),
+                id: copy(ACTUAL_ALGORITHM_ID)?,
+                source_baseline_version: copy(SOURCE_BASELINE_VERSION)?,
+                source_baseline_commit: copy(SOURCE_BASELINE_COMMIT)?,
             },
-            query_preparation_policy: LEGACY_QUERY_PREPARATION_POLICY_ID.to_string(),
-            runtime_limit_policy: self.limits.as_str().to_string(),
+            query_preparation_policy: copy(LEGACY_QUERY_PREPARATION_POLICY_ID)?,
+            runtime_limit_policy: copy(self.limits.as_str())?,
             compatibility_profile: profile_provenance,
             reference: ReferenceProvenance {
                 kind: self.reference_identity.kind,
-                pack_id: self.reference_identity.pack_id.clone(),
-                raw_sha256: self.reference_identity.raw_sha256.clone(),
+                pack_id: self
+                    .reference_identity
+                    .pack_id
+                    .as_deref()
+                    .map(copy)
+                    .transpose()?,
+                raw_sha256: copy(&self.reference_identity.raw_sha256)?,
             },
             trust4_baseline,
             qualification: QualificationProvenance {
                 status: QualificationStatus::Unqualified,
                 evidence_id,
-                reason: Some(reason.to_string()),
+                reason: Some(copy(reason)?),
             },
-        }
+        })
     }
 
     pub(crate) fn diagnostic_batch(
@@ -1289,11 +1421,26 @@ impl AnnotationRuntime {
         sequences: &[String],
     ) -> Result<Vec<Trust4PortAnnotationResult>, Cdr3poError> {
         let policy = limit_policy(self.limits);
-        let prepared = sequences
-            .iter()
-            .map(|sequence| prepare_annotation_query(sequence, policy))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(annotate_trust4_port_sequences(&prepared, &self.context))
+        enforce_limit(
+            "diagnostic_batch_size",
+            sequences.len(),
+            DIAGNOSTIC_BATCH_SIZE_LIMIT,
+            Cdr3poOperation::Annotation,
+        )?;
+        let mut prepared = checked::try_vec_with_capacity(
+            sequences.len(),
+            "diagnostic_batch_query_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+        for sequence in sequences {
+            checked::try_push(
+                &mut prepared,
+                prepare_annotation_query(sequence, policy)?,
+                "diagnostic_batch_query_bytes",
+                Cdr3poOperation::Annotation,
+            )?;
+        }
+        annotate_trust4_port_sequences(&prepared, &self.context)
     }
 
     pub(crate) fn diagnostic_context(&self) -> &Trust4PortContext {
@@ -1305,11 +1452,7 @@ impl AnnotationRuntime {
         sequence: &str,
     ) -> Result<PrototypeAnnotationResult, Cdr3poError> {
         let prepared = prepare_annotation_query(sequence, limit_policy(self.limits))?;
-        Ok(annotate_sequence(
-            &prepared,
-            &self.legacy_database,
-            &self.options,
-        ))
+        annotate_sequence(&prepared, &self.legacy_database, &self.options)
     }
 
     pub(crate) fn prototype_diagnostics(
@@ -1317,11 +1460,7 @@ impl AnnotationRuntime {
         sequence: &str,
     ) -> Result<AnnotationDiagnostics, Cdr3poError> {
         let prepared = prepare_annotation_query(sequence, limit_policy(self.limits))?;
-        Ok(diagnose_sequence(
-            &prepared,
-            &self.legacy_database,
-            &self.options,
-        ))
+        diagnose_sequence(&prepared, &self.legacy_database, &self.options)
     }
 }
 
@@ -1431,7 +1570,11 @@ fn load_custom_reference(
                 limits.decompressed_reference_bytes,
                 Cdr3poOperation::ReferenceLoad,
             )?;
-            bytes.to_vec()
+            checked::try_vec_from_slice(
+                bytes,
+                "decompressed_reference_bytes",
+                Cdr3poOperation::ReferenceLoad,
+            )?
         }
         ReferenceEncoding::Gzip => {
             enforce_limit(
@@ -1535,7 +1678,11 @@ fn validate_deterministic_gzip_header(bytes: &[u8]) -> Result<(), Cdr3poError> {
 fn decode_single_gzip_member(bytes: &[u8], ceiling: usize) -> Result<Vec<u8>, Cdr3poError> {
     let reader = BufReader::with_capacity(1, Cursor::new(bytes));
     let mut decoder = GzDecoder::new(reader);
-    let mut raw = Vec::with_capacity(ceiling.min(512 * 1024));
+    let mut raw = checked::try_vec_with_capacity(
+        ceiling.min(512 * 1024),
+        "decompressed_reference_bytes",
+        Cdr3poOperation::ReferenceLoad,
+    )?;
     let mut chunk = [0u8; 16 * 1024];
     loop {
         let count = decoder.read(&mut chunk).map_err(|_| {
@@ -1553,19 +1700,24 @@ fn decode_single_gzip_member(bytes: &[u8], ceiling: usize) -> Result<Vec<u8>, Cd
             limit_error(
                 "decompressed_reference_bytes",
                 u64::MAX,
-                ceiling as u64,
+                checked::usize_as_u64(ceiling),
                 Cdr3poOperation::ReferenceLoad,
             )
         })?;
         if next > ceiling {
             return Err(limit_error(
                 "decompressed_reference_bytes",
-                next as u64,
-                ceiling as u64,
+                checked::usize_as_u64(next),
+                checked::usize_as_u64(ceiling),
                 Cdr3poOperation::ReferenceLoad,
             ));
         }
-        raw.extend_from_slice(&chunk[..count]);
+        checked::try_extend_from_slice(
+            &mut raw,
+            &chunk[..count],
+            "decompressed_reference_bytes",
+            Cdr3poOperation::ReferenceLoad,
+        )?;
     }
     let mut reader = decoder.into_inner();
     if !reader
@@ -1592,31 +1744,70 @@ fn decode_single_gzip_member(bytes: &[u8], ceiling: usize) -> Result<Vec<u8>, Cd
 
 fn records_to_segments(
     records: Vec<reference_fasta::ParsedReferenceRecord>,
-) -> (
-    Vec<GermlineSegment>,
-    HashMap<String, GermlineReferenceAnnotation>,
-) {
-    let mut segments = Vec::with_capacity(records.len());
+) -> Result<
+    (
+        Vec<GermlineSegment>,
+        HashMap<String, GermlineReferenceAnnotation>,
+    ),
+    Cdr3poError,
+> {
+    let mut segments = checked::try_vec_with_capacity(
+        records.len(),
+        "reference_segment_bytes",
+        Cdr3poOperation::ReferenceLoad,
+    )?;
     let mut reference_annotations = HashMap::new();
+    checked::try_hash_map_reserve(
+        &mut reference_annotations,
+        records.len(),
+        "reference_annotation_bytes",
+        Cdr3poOperation::ReferenceLoad,
+    )?;
 
     for record in records {
-        let normalized_sequence = crate::normalize_germline_sequence(&record.sequence);
-        let annotation = crate::infer_reference_annotation(
-            record.kind.clone(),
-            &record.sequence,
-            &normalized_sequence,
-        );
+        let normalized_sequence = normalize_germline_sequence_checked(&record.sequence)?;
+        let annotation =
+            crate::infer_reference_annotation(record.kind, &record.sequence, &normalized_sequence);
         if annotation != GermlineReferenceAnnotation::default() {
-            reference_annotations.insert(record.identifier.clone(), annotation);
+            let identifier = checked::try_string_from_str(
+                &record.identifier,
+                "reference_annotation_bytes",
+                Cdr3poOperation::ReferenceLoad,
+            )?;
+            reference_annotations.insert(identifier, annotation);
         }
-        segments.push(GermlineSegment {
-            id: record.identifier,
-            kind: record.kind,
-            sequence: normalized_sequence,
-        });
+        checked::try_push(
+            &mut segments,
+            GermlineSegment {
+                id: record.identifier,
+                kind: record.kind,
+                sequence: normalized_sequence,
+            },
+            "reference_segment_bytes",
+            Cdr3poOperation::ReferenceLoad,
+        )?;
     }
 
-    (segments, reference_annotations)
+    Ok((segments, reference_annotations))
+}
+
+fn normalize_germline_sequence_checked(sequence: &str) -> Result<String, Cdr3poError> {
+    let mut normalized = checked::try_string_with_capacity(
+        sequence.len(),
+        "reference_normalization_bytes",
+        Cdr3poOperation::ReferenceLoad,
+    )?;
+    for character in sequence.chars() {
+        if character != '.' {
+            checked::try_string_push(
+                &mut normalized,
+                crate::normalize_dna_base(character),
+                "reference_normalization_bytes",
+                Cdr3poOperation::ReferenceLoad,
+            )?;
+        }
+    }
+    Ok(normalized)
 }
 
 fn enforce_retained_context_budget(
@@ -1624,30 +1815,7 @@ fn enforce_retained_context_budget(
     total_bases: usize,
     limits: &RuntimeLimitPolicy,
 ) -> Result<(), Cdr3poError> {
-    let segment_bytes = records.checked_mul(1_024).ok_or_else(|| {
-        limit_error(
-            "retained_context_estimated_bytes",
-            u64::MAX,
-            limits.retained_context_estimated_bytes as u64,
-            Cdr3poOperation::ReferenceLoad,
-        )
-    })?;
-    let base_bytes = total_bases.checked_mul(168).ok_or_else(|| {
-        limit_error(
-            "retained_context_estimated_bytes",
-            u64::MAX,
-            limits.retained_context_estimated_bytes as u64,
-            Cdr3poOperation::ReferenceLoad,
-        )
-    })?;
-    let estimate = segment_bytes.checked_add(base_bytes).ok_or_else(|| {
-        limit_error(
-            "retained_context_estimated_bytes",
-            u64::MAX,
-            limits.retained_context_estimated_bytes as u64,
-            Cdr3poOperation::ReferenceLoad,
-        )
-    })?;
+    let estimate = checked_retained_context_estimate(records, total_bases, limits)?;
     enforce_limit(
         "retained_context_estimated_bytes",
         estimate,
@@ -1656,21 +1824,329 @@ fn enforce_retained_context_budget(
     )
 }
 
-pub(crate) fn normalize_annotation_query(query: &str) -> String {
-    let mut normalized = String::with_capacity(query.len());
+fn checked_retained_context_estimate(
+    records: usize,
+    total_bases: usize,
+    limits: &RuntimeLimitPolicy,
+) -> Result<usize, Cdr3poError> {
+    let overflow = || {
+        limit_error(
+            "retained_context_estimated_bytes",
+            u64::MAX,
+            checked::usize_as_u64(limits.retained_context_estimated_bytes),
+            Cdr3poOperation::ReferenceLoad,
+        )
+    };
+    let segment_bytes = records
+        .checked_mul(RETAINED_CONTEXT_BYTES_PER_RECORD)
+        .ok_or_else(overflow)?;
+    let base_bytes = total_bases
+        .checked_mul(RETAINED_CONTEXT_BYTES_PER_BASE)
+        .ok_or_else(overflow)?;
+    segment_bytes.checked_add(base_bytes).ok_or_else(overflow)
+}
+
+#[cfg(test)]
+mod checked_retained_context_tests {
+    use super::*;
+
+    #[test]
+    fn retained_context_estimate_uses_checked_overflow_models() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/runtime_limits_v1.json"))
+                .expect("runtime limit fixture should parse");
+        let retained = &fixture["retainedEstimate"];
+        assert_eq!(
+            retained["bytesPerRecord"],
+            RETAINED_CONTEXT_BYTES_PER_RECORD
+        );
+        assert_eq!(retained["bytesPerBase"], RETAINED_CONTEXT_BYTES_PER_BASE);
+
+        let limits = runtime_limits_v1();
+        let maximum_legal_estimate = checked_retained_context_estimate(
+            retained["maximumLegalRecords"]
+                .as_u64()
+                .and_then(|value| usize::try_from(value).ok())
+                .expect("fixture records should fit usize"),
+            retained["maximumLegalBases"]
+                .as_u64()
+                .and_then(|value| usize::try_from(value).ok())
+                .expect("fixture bases should fit usize"),
+            limits,
+        )
+        .expect("the maximum otherwise-legal reference should have a checked estimate");
+        assert_eq!(
+            maximum_legal_estimate,
+            retained["maximumLegalEstimatedBytes"]
+                .as_u64()
+                .and_then(|value| usize::try_from(value).ok())
+                .expect("fixture estimate should fit usize")
+        );
+        assert!(maximum_legal_estimate <= limits.retained_context_estimated_bytes);
+
+        let error = checked_retained_context_estimate(usize::MAX, usize::MAX, limits)
+            .expect_err("retained estimate overflow must be typed");
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize")["details"],
+            serde_json::json!({
+                "policy": "runtime-limits/1",
+                "resource": "retained_context_estimated_bytes",
+                "actual": u64::MAX,
+                "limit": checked::usize_as_u64(limits.retained_context_estimated_bytes),
+            })
+        );
+    }
+
+    #[test]
+    fn retained_context_estimate_rejects_the_first_aligned_value_over_the_budget() {
+        let limits = runtime_limits_v1();
+        let exact_bases = limits.retained_context_estimated_bytes / RETAINED_CONTEXT_BYTES_PER_BASE;
+        let exact_estimate = checked_retained_context_estimate(0, exact_bases, limits)
+            .expect("exact retained estimate should be representable");
+        assert!(exact_estimate <= limits.retained_context_estimated_bytes);
+        enforce_retained_context_budget(0, exact_bases, limits)
+            .expect("the largest aligned estimate at or below the budget should pass");
+
+        let over_bases = exact_bases + 1;
+        let over_estimate = checked_retained_context_estimate(0, over_bases, limits)
+            .expect("just-over retained estimate should be representable");
+        assert!(over_estimate > limits.retained_context_estimated_bytes);
+        let error = enforce_retained_context_budget(0, over_bases, limits)
+            .expect_err("the first aligned estimate over the budget must fail");
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize")["details"],
+            serde_json::json!({
+                "policy": "runtime-limits/1",
+                "resource": "retained_context_estimated_bytes",
+                "actual": checked::usize_as_u64(over_estimate),
+                "limit": checked::usize_as_u64(limits.retained_context_estimated_bytes),
+            })
+        );
+    }
+
+    #[test]
+    fn reference_normalization_reserve_failure_is_a_stable_resource_error() {
+        let _failure = checked::inject_allocation_failure("reference_normalization_bytes", 1);
+        let error = normalize_germline_sequence_checked("A.CG")
+            .expect_err("injected reference normalization allocation must fail");
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::ReferenceLoad);
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize"),
+            serde_json::json!({
+                "schema": "cdr3po.error/1",
+                "code": "RESOURCE_LIMIT_EXCEEDED",
+                "operation": "reference.load",
+                "message": "runtime resource limit exceeded",
+                "details": {
+                    "policy": "runtime-limits/1",
+                    "resource": "reference_normalization_bytes",
+                    "actual": 4,
+                    "limit": u64::MAX,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn reference_annotation_key_allocation_failure_is_typed_without_partial_conversion() {
+        let records = vec![reference_fasta::ParsedReferenceRecord {
+            identifier: "IGHV-test*01".to_string(),
+            sequence: format!("{}TGT", "ACG".repeat(104)),
+            kind: crate::GeneSegmentKind::V,
+        }];
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("reference_annotation_bytes", 2);
+            records_to_segments(records)
+                .expect_err("injected reference annotation key allocation must fail")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::ReferenceLoad);
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize")["details"]
+                ["resource"],
+            "reference_annotation_bytes"
+        );
+    }
+
+    #[test]
+    fn manifest_duplicate_id_set_allocation_failure_is_typed() {
+        let manifest = include_bytes!("../references/manifest.json");
+        let error = {
+            let _failure = checked::inject_allocation_failure("reference_manifest_pack_ids", 1);
+            ReferencePackManifest::from_bytes(manifest)
+                .expect_err("manifest ID-set allocation failure must be returned")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::ReferenceLoad);
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize")["details"]
+                ["resource"],
+            "reference_manifest_pack_ids"
+        );
+    }
+
+    #[test]
+    fn annotation_result_allocation_failure_is_typed_and_runtime_remains_reusable() {
+        let reference = include_bytes!("../tests/fixtures/trust4_port_toy.fa");
+        let runtime = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect("fixture runtime should load");
+        let request = AnnotationRequest {
+            sequence: "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG",
+            scope: QueryScopeEvidence::Unspecified,
+        };
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("annotation_result_bytes", 1);
+            runtime
+                .annotate(request)
+                .expect_err("injected result allocation must fail")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+        assert!(runtime.annotate(request).is_ok());
+    }
+
+    #[test]
+    fn annotation_json_allocation_failure_is_typed_and_record_remains_reusable() {
+        let reference = include_bytes!("../tests/fixtures/trust4_port_toy.fa");
+        let runtime = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect("fixture runtime should load");
+        let record = runtime
+            .annotate(AnnotationRequest {
+                sequence: "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG",
+                scope: QueryScopeEvidence::Unspecified,
+            })
+            .expect("fixture query should annotate");
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("annotation_json_bytes", 1);
+            record
+                .to_json()
+                .expect_err("injected JSON allocation must fail")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+        assert!(record.to_json().is_ok());
+    }
+
+    #[test]
+    fn error_json_allocation_failure_is_typed_and_error_remains_reusable() {
+        let error = Cdr3poError::query_invalid("query", "fixture query error");
+        let serialization_error = {
+            let _failure = checked::inject_allocation_failure("error_json_bytes", 1);
+            error
+                .to_json_checked()
+                .expect_err("injected error JSON allocation must fail")
+        };
+
+        assert_eq!(
+            serialization_error.code(),
+            Cdr3poErrorCode::ResourceLimitExceeded
+        );
+        assert_eq!(serialization_error.operation(), Cdr3poOperation::Annotation);
+        assert!(error.to_json_checked().is_ok());
+    }
+
+    #[test]
+    fn annotation_assignment_copy_failure_is_typed_and_runtime_remains_reusable() {
+        let reference = include_bytes!("../tests/fixtures/trust4_port_toy.fa");
+        let runtime = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect("fixture runtime should load");
+        let request = AnnotationRequest {
+            sequence: "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG",
+            scope: QueryScopeEvidence::Unspecified,
+        };
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("annotation_assignment_bytes", 1);
+            runtime
+                .annotate(request)
+                .expect_err("injected assignment allocation must fail")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+        assert!(runtime.annotate(request).is_ok());
+    }
+
+    #[test]
+    fn annotation_provenance_allocation_failure_is_typed_and_runtime_remains_reusable() {
+        let reference = include_bytes!("../tests/fixtures/trust4_port_toy.fa");
+        let runtime = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect("fixture runtime should load");
+        let request = AnnotationRequest {
+            sequence: "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG",
+            scope: QueryScopeEvidence::Unspecified,
+        };
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("annotation_provenance_bytes", 1);
+            runtime
+                .annotate(request)
+                .expect_err("injected provenance allocation must fail")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+        assert!(runtime.annotate(request).is_ok());
+    }
+}
+
+pub(crate) fn normalize_annotation_query(query: &str) -> Result<String, Cdr3poError> {
+    let mut normalized = checked::try_string_with_capacity(
+        query.len(),
+        "annotation_query_normalization_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
     for character in query.chars() {
         if !is_ecmascript_whitespace(character) {
-            normalized.push(normalize_annotation_base(character));
+            checked::try_string_push(
+                &mut normalized,
+                normalize_annotation_base(character),
+                "annotation_query_normalization_bytes",
+                Cdr3poOperation::Annotation,
+            )?;
         }
     }
-    normalized
+    Ok(normalized)
 }
 
 fn prepare_annotation_query(
     query: &str,
     limits: &RuntimeLimitPolicy,
 ) -> Result<String, Cdr3poError> {
-    let mut normalized_query = String::with_capacity(query.len().min(limits.query_bytes));
+    let mut normalized_query = checked::try_string_with_capacity(
+        query.len().min(limits.query_bytes),
+        "query_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
     let mut prepared_bytes = 0usize;
     for character in query.chars() {
         if is_ecmascript_whitespace(character) {
@@ -1683,19 +2159,24 @@ fn prepare_annotation_query(
                 limit_error(
                     "query_bytes",
                     u64::MAX,
-                    limits.query_bytes as u64,
+                    checked::usize_as_u64(limits.query_bytes),
                     Cdr3poOperation::Annotation,
                 )
             })?;
         if next > limits.query_bytes {
             return Err(limit_error(
                 "query_bytes",
-                next as u64,
-                limits.query_bytes as u64,
+                checked::usize_as_u64(next),
+                checked::usize_as_u64(limits.query_bytes),
                 Cdr3poOperation::Annotation,
             ));
         }
-        normalized_query.push(normalized);
+        checked::try_string_push(
+            &mut normalized_query,
+            normalized,
+            "query_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
         prepared_bytes = next;
     }
     if normalized_query.is_empty() {
@@ -1709,7 +2190,7 @@ fn prepare_annotation_query(
     if normalized_query.len() > i32::MAX as usize {
         return Err(limit_error(
             "query_bytes",
-            normalized_query.len() as u64,
+            checked::usize_as_u64(normalized_query.len()),
             i32::MAX as u64,
             Cdr3poOperation::Annotation,
         ));
@@ -1772,8 +2253,8 @@ fn enforce_limit(
     } else {
         Err(limit_error(
             resource,
-            actual as u64,
-            limit as u64,
+            checked::usize_as_u64(actual),
+            checked::usize_as_u64(limit),
             operation,
         ))
     }
@@ -1843,40 +2324,31 @@ fn format_error(line: usize, field: &str, message: &str) -> Cdr3poError {
     )
 }
 
-fn context_error(message: String) -> Cdr3poError {
-    Cdr3poError::new(
-        Cdr3poErrorCode::ContextBuildFailed,
-        Cdr3poOperation::ReferenceLoad,
-        message,
-        Cdr3poErrorDetails::Empty {},
-    )
-}
-
 fn annotation_to_result(
     annotation: &Trust4PortAnnotationResult,
     context: &Trust4PortContext,
 ) -> Result<AnnotationResult, Cdr3poError> {
-    let calls = trust4_port_annotation_to_calls(annotation, context);
-    let airr = trust4_port_annotation_to_airr_result(annotation, context).map_err(|message| {
-        Cdr3poError::new(
-            Cdr3poErrorCode::AnnotationFailed,
-            Cdr3poOperation::Annotation,
-            message,
-            Cdr3poErrorDetails::Empty {},
-        )
-    })?;
-    let assignment = |gene_type: GeneType| -> Option<GeneCall> {
+    let calls = trust4_port_annotation_to_calls(annotation, context)?;
+    let airr = trust4_port_annotation_to_airr_result(annotation, context)?;
+    let assignment = |gene_type: GeneType| -> Result<Option<GeneCall>, Cdr3poError> {
         let overlap = &annotation.result.gene_overlaps[gene_type as usize];
-        let sequence = overlap
+        let Some(sequence) = overlap
             .seq_idx
-            .and_then(|sequence_index| context.seqs.get(sequence_index))?;
-        Some(GeneCall {
-            id: sequence.name.clone(),
+            .and_then(|sequence_index| context.seqs.get(sequence_index))
+        else {
+            return Ok(None);
+        };
+        Ok(Some(GeneCall {
+            id: checked::try_string_from_str(
+                &sequence.name,
+                "annotation_assignment_bytes",
+                Cdr3poOperation::Annotation,
+            )?,
             query_start: overlap.read_start + 1,
             query_end: overlap.read_end + 1,
             reference_start: overlap.seq_start + 1,
             reference_end: overlap.seq_end + 1,
-        })
+        }))
     };
     let cdr3 = &annotation.result.cdr[2];
     let junction = if calls.junction.is_empty()
@@ -1903,10 +2375,10 @@ fn annotation_to_result(
         engine: AnnotationEngine::Trust4Port,
         query_length: annotation.read.len(),
         rev_comp: calls.rev_comp,
-        v_call: assignment(GeneType::V),
-        d_call: assignment(GeneType::D),
-        j_call: assignment(GeneType::J),
-        c_call: assignment(GeneType::C),
+        v_call: assignment(GeneType::V)?,
+        d_call: assignment(GeneType::D)?,
+        j_call: assignment(GeneType::J)?,
+        c_call: assignment(GeneType::C)?,
         junction,
         airr: AirrFields {
             sequence: airr.sequence,

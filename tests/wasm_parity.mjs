@@ -47,7 +47,13 @@ assert.deepEqual(
 );
 assert.deepEqual(
   await runWasm('\uFEFF \n\t'),
-  { error: 'annotation sequence is required' },
+  {
+    schema: 'cdr3po.error/1',
+    code: 'QUERY_REQUIRED',
+    operation: 'annotation.annotate',
+    message: 'annotation sequence is required',
+    details: {},
+  },
   'WASM must reject a query empty after public normalization',
 );
 
@@ -80,22 +86,25 @@ async function runWasm(sequence) {
     'memory',
     'cdr3po_alloc',
     'cdr3po_dealloc',
-    'cdr3po_annotate_json',
+    'cdr3po_annotate_json_bounded',
     'cdr3po_free_string',
   ]) {
     assert.ok(name in exports, `WASM export ${name} is required`);
   }
 
-  const queryPointer = writeCString(exports, sequence);
+  const queryPointer = writeBytes(exports, new TextEncoder().encode(sequence));
   const reference = await readFile(referencePath, 'utf8');
-  const referencePointer = writeCString(exports, reference);
-  const enginePointer = writeCString(exports, 'trust4-port');
+  const referencePointer = writeBytes(exports, new TextEncoder().encode(reference));
+  const enginePointer = writeBytes(exports, new TextEncoder().encode('trust4-port'));
 
   try {
-    const resultPointer = exports.cdr3po_annotate_json(
+    const resultPointer = exports.cdr3po_annotate_json_bounded(
       queryPointer.pointer,
+      queryPointer.length,
       referencePointer.pointer,
+      referencePointer.length,
       enginePointer.pointer,
+      enginePointer.length,
     );
     assert.notEqual(resultPointer, 0, 'WASM annotation must return a result pointer');
     try {
@@ -110,8 +119,7 @@ async function runWasm(sequence) {
   }
 }
 
-function writeCString(exports, value) {
-  const bytes = new TextEncoder().encode(`${value}\0`);
+function writeBytes(exports, bytes) {
   const pointer = exports.cdr3po_alloc(bytes.length);
   assert.notEqual(pointer, 0, 'WASM allocation must succeed');
   new Uint8Array(exports.memory.buffer, pointer, bytes.length).set(bytes);

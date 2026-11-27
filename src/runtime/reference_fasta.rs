@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use crate::runtime::checked;
 use crate::trust4::seq_set::get_chain_type;
 use crate::GeneSegmentKind;
 
@@ -26,7 +27,7 @@ pub(super) fn parse_combined(
     policy_id: &str,
     limits: &RuntimeLimitPolicy,
 ) -> Result<ParsedReferenceFasta, Cdr3poError> {
-    let mut parser = StrictFastaParser::new(policy_id, limits);
+    let mut parser = StrictFastaParser::new(policy_id, limits)?;
     parser.parse_file(raw, RecordKind::Combined { policy_id })?;
     parser.finish()
 }
@@ -45,7 +46,7 @@ pub(super) fn parse_split(
             limit_error(
                 "decompressed_reference_bytes",
                 u64::MAX,
-                limits.decompressed_reference_bytes as u64,
+                checked::usize_as_u64(limits.decompressed_reference_bytes),
                 Cdr3poOperation::ReferenceLoad,
             )
         })?;
@@ -56,7 +57,7 @@ pub(super) fn parse_split(
         Cdr3poOperation::ReferenceLoad,
     )?;
 
-    let mut parser = StrictFastaParser::new(STRICT_CUSTOM_FASTA_POLICY_ID, limits);
+    let mut parser = StrictFastaParser::new(STRICT_CUSTOM_FASTA_POLICY_ID, limits)?;
     parser.parse_file(v_fasta, RecordKind::Explicit(GeneSegmentKind::V))?;
     parser.parse_file(d_fasta, RecordKind::Explicit(GeneSegmentKind::D))?;
     parser.parse_file(j_fasta, RecordKind::Explicit(GeneSegmentKind::J))?;
@@ -75,17 +76,28 @@ struct StrictFastaParser<'a> {
 }
 
 impl<'a> StrictFastaParser<'a> {
-    fn new(policy_id: &str, limits: &'a RuntimeLimitPolicy) -> Self {
-        Self {
+    fn new(policy_id: &str, limits: &'a RuntimeLimitPolicy) -> Result<Self, Cdr3poError> {
+        let mut identifiers = HashSet::new();
+        checked::try_hash_set_reserve(
+            &mut identifiers,
+            limits.reference_records,
+            "reference_identifier_bytes",
+            Cdr3poOperation::ReferenceLoad,
+        )?;
+        Ok(Self {
             limits,
             duplicate_policy: duplicate_policy(policy_id),
             alphabet: alphabet_policy(policy_id),
-            identifiers: HashSet::new(),
-            records: Vec::new(),
+            identifiers,
+            records: checked::try_vec_with_capacity(
+                limits.reference_records,
+                "reference_record_bytes",
+                Cdr3poOperation::ReferenceLoad,
+            )?,
             source_records: 0,
             total_bases: 0,
             ignored_records: 0,
-        }
+        })
     }
 
     fn parse_file(&mut self, raw: &[u8], record_kind: RecordKind<'_>) -> Result<(), Cdr3poError> {
@@ -138,7 +150,11 @@ impl<'a> StrictFastaParser<'a> {
                         "reference FASTA identifier is invalid",
                     ));
                 }
-                current_identifier = Some(identifier.to_vec());
+                current_identifier = Some(checked::try_vec_from_slice(
+                    identifier,
+                    "header_bytes",
+                    Cdr3poOperation::ReferenceLoad,
+                )?);
                 current_header_line = line_number;
                 continue;
             }
@@ -174,7 +190,7 @@ impl<'a> StrictFastaParser<'a> {
                     limit_error(
                         "reference_record_bases",
                         u64::MAX,
-                        self.limits.reference_record_bases as u64,
+                        checked::usize_as_u64(self.limits.reference_record_bases),
                         Cdr3poOperation::ReferenceLoad,
                     )
                 })?;
@@ -184,7 +200,12 @@ impl<'a> StrictFastaParser<'a> {
                 self.limits.reference_record_bases,
                 Cdr3poOperation::ReferenceLoad,
             )?;
-            current_sequence.extend_from_slice(line);
+            checked::try_extend_from_slice(
+                &mut current_sequence,
+                line,
+                "reference_record_bases",
+                Cdr3poOperation::ReferenceLoad,
+            )?;
         }
         self.finish_record(
             &mut current_identifier,
@@ -211,14 +232,26 @@ impl<'a> StrictFastaParser<'a> {
                 "reference FASTA record has no sequence",
             ));
         }
-        if matches!(self.duplicate_policy, DuplicatePolicy::Unique)
-            && !self.identifiers.insert(identifier.clone())
-        {
-            return Err(format_error(
-                header_line.max(1),
-                "duplicate_identifier",
-                "reference FASTA identifier is duplicated",
-            ));
+        if matches!(self.duplicate_policy, DuplicatePolicy::Unique) {
+            if self.identifiers.contains(&identifier) {
+                return Err(format_error(
+                    header_line.max(1),
+                    "duplicate_identifier",
+                    "reference FASTA identifier is duplicated",
+                ));
+            }
+            let identifier_key = checked::try_vec_from_slice(
+                &identifier,
+                "reference_identifier_bytes",
+                Cdr3poOperation::ReferenceLoad,
+            )?;
+            checked::try_hash_set_reserve(
+                &mut self.identifiers,
+                1,
+                "reference_identifier_bytes",
+                Cdr3poOperation::ReferenceLoad,
+            )?;
+            self.identifiers.insert(identifier_key);
         }
 
         let identifier = String::from_utf8(identifier).map_err(|_| {
@@ -241,7 +274,7 @@ impl<'a> StrictFastaParser<'a> {
             limit_error(
                 "reference_records",
                 u64::MAX,
-                self.limits.reference_records as u64,
+                checked::usize_as_u64(self.limits.reference_records),
                 Cdr3poOperation::ReferenceLoad,
             )
         })?;
@@ -258,7 +291,7 @@ impl<'a> StrictFastaParser<'a> {
                 limit_error(
                     "total_reference_bases",
                     u64::MAX,
-                    self.limits.total_reference_bases as u64,
+                    checked::usize_as_u64(self.limits.total_reference_bases),
                     Cdr3poOperation::ReferenceLoad,
                 )
             })?;
@@ -270,13 +303,25 @@ impl<'a> StrictFastaParser<'a> {
         )?;
 
         if let Some(kind) = kind {
-            self.records.push(ParsedReferenceRecord {
-                identifier,
-                sequence,
-                kind,
-            });
+            checked::try_push(
+                &mut self.records,
+                ParsedReferenceRecord {
+                    identifier,
+                    sequence,
+                    kind,
+                },
+                "reference_record_bytes",
+                Cdr3poOperation::ReferenceLoad,
+            )?;
         } else {
-            self.ignored_records += 1;
+            self.ignored_records = self.ignored_records.checked_add(1).ok_or_else(|| {
+                limit_error(
+                    "reference_records",
+                    u64::MAX,
+                    checked::usize_as_u64(self.limits.reference_records),
+                    Cdr3poOperation::ReferenceLoad,
+                )
+            })?;
         }
         Ok(())
     }
@@ -391,4 +436,61 @@ fn validate_transport(raw: &[u8]) -> Result<(), Cdr3poError> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifier_set_reservation_failure_is_typed_before_parser_state_exists() {
+        let _failure = checked::inject_allocation_failure("reference_identifier_bytes", 1);
+        let error = match parse_combined(
+            b">IGHV-test*01\nACGT\n",
+            STRICT_CUSTOM_FASTA_POLICY_ID,
+            super::super::runtime_limits_v1(),
+        ) {
+            Ok(_) => panic!("injected identifier-set reservation must fail"),
+            Err(error) => error,
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::ReferenceLoad);
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize")["details"]
+                ["resource"],
+            "reference_identifier_bytes"
+        );
+    }
+
+    #[test]
+    fn identifier_storage_allocation_failure_is_typed_before_record_commit() {
+        let error = {
+            let _failure = checked::inject_allocation_failure("reference_identifier_bytes", 2);
+            match parse_combined(
+                b">IGHV-test*01\nACGT\n",
+                STRICT_CUSTOM_FASTA_POLICY_ID,
+                super::super::runtime_limits_v1(),
+            ) {
+                Ok(_) => panic!("injected identifier storage allocation must fail"),
+                Err(error) => error,
+            }
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::ReferenceLoad);
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize")["details"]
+                ["resource"],
+            "reference_identifier_bytes"
+        );
+
+        let parsed = parse_combined(
+            b">IGHV-test*01\nACGT\n",
+            STRICT_CUSTOM_FASTA_POLICY_ID,
+            super::super::runtime_limits_v1(),
+        )
+        .expect("parser should remain reusable after injected allocation failure");
+        assert_eq!(parsed.source_records, 1);
+    }
 }

@@ -14,12 +14,27 @@ Each descriptor binds the exact raw Reference Pack SHA-256, deterministic gzip
 transport identity, TRUST4 `v1.1.10` commit, `qualification-natural-v1` corpus
 source/selection/manifest identities plus all six FASTA byte/digest identities,
 isolated oracle invocation, ordered 20-field comparator contract,
-query-preparation policy, and `runtime-limits/1`. Both production descriptors
-remain `pending`; successful loading or annotation does not make them qualified.
+query-preparation policy, and `runtime-limits/1`. The exact local candidate
+identified by SHA-256
+`f04f6022588327af1320c0a2f1deaa5f7e48873700875be30b351aa02a11eb79`
+passed the complete 300-row × 20-field Rust-library, native-CLI, Direct, and
+Worker qualification twice with zero mismatches, then passed clean npm, Bun,
+and localhost-browser consumer checks. The immutable controlled report is
+`/data/tmp/opencode/cdr3po-ticket16-qualification-1baf66b-v1/qualification-report.json`
+with SHA-256
+`272ef92a0030ce67b102a9208595735130ec1bbaf267a4909b3c8bf1fa61d174`.
+
+The candidate's embedded descriptors remain `pending` and its Annotation
+Provenance remains `PROFILE_NOT_QUALIFIED`, because changing those packed bytes
+would create a new candidate requiring the complete qualification again. The
+controlled report, rather than the embedded metadata, is the technical evidence
+for these exact local bytes. Successful loading or annotation alone still does
+not establish qualification. Publication and redistribution remain blocked by
+the separate Publication Gate.
+
 Following the ticket #5 reconciliation, implementation provenance and the
 profile comparator baseline both identify TRUST4 `v1.1.10` commit
-`4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`. Matching identities remove the
-temporary baseline mismatch but do not themselves qualify either profile.
+`4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`.
 
 The exact historical sidecars are deliberately absent from Git. They remain
 subject to the open Publication Gate in `docs/reference-publication-gate.md`.
@@ -174,8 +189,11 @@ The same logical limits apply on native and WASM builds:
 | sequence bytes per record | 4,096 |
 | total reference bases | 380,000 |
 | prepared query bytes | 1,024 |
+| length-bearing ABI raw query transport | 4,096 bytes |
 | public batch size | 1 |
 | conservative retained-context estimate | 67,108,864 bytes |
+| private diagnostic batch size | 2,048 |
+| comparator AIRR/query evidence stream | 16,777,216 bytes |
 
 Values at the ceiling are accepted; values above it return
 `RESOURCE_LIMIT_EXCEEDED` with the policy, resource, actual value, and ceiling.
@@ -185,13 +203,44 @@ the canonical two-pack JSON document before UTF-8 decoding or JSON parsing in
 both the CLI and shared Rust parser and leaves substantial headroom over the
 approved manifest shape. Manifest transport and UTF-8 failures retain the typed
 `cdr3po.error/1` reference-loading contract.
+The raw query transport ceiling applies only to low-level length-bearing ABI
+calls before foreign-memory dereference. Rust still owns query preparation, and
+the 1,024-byte biological limit is measured after ECMAScript whitespace removal.
 The limits admit the approved exact packs (39,860 compressed bytes maximum,
 369,194 raw bytes maximum, 1,146 records, 2,751 bases in the longest record,
 and 348,279 total sequence symbols) and the frozen qualification queries
 (observed maximum 845 prepared bases in the approved replay). The retained
 budget uses checked arithmetic over a conservative 168 bytes per reference
-symbol plus 1,024 bytes per source record; it is a pre-build guard, not a
-measured peak-memory promise.
+symbol plus 1,024 bytes per source record. The largest otherwise-legal policy
+input estimates to 65,937,152 bytes (`2,048 × 1,024 + 380,000 × 168`), leaving
+1,171,712 bytes below the retained-context ceiling. This is a pre-build
+admission guard covering duplicated identifiers/sequences, wrapper vectors,
+index storage, and related retained structures; it is deliberately
+conservative and is not a measured peak-memory promise or a host-memory
+guarantee.
+
+The public Rust batch boundary accepts exactly one request, matching the
+singleton runtime contract. The 2,048-row diagnostic batch is crate-private and
+exists only for comparator evidence. Comparator AIRR and query FASTA evidence
+streams use limit-plus-one reads with a 16 MiB ceiling. Comparator references
+use the same 524,288-byte decompressed-reference ceiling as every other custom
+reference path; breaches use the same typed `cdr3po.error/1` resource contract.
+Worker `maxPending` remains a separate adapter queue limit (default 64, maximum
+65,536) and does not change any biological runtime ceiling.
+
+Allocation products, score/coordinate conversions, retained estimates, copied
+reference/query buffers, alignment matrices/traces, indexing, overlap storage,
+AIRR construction, and diagnostic result vectors use checked arithmetic and
+fallible reservations before public input can reach inherited TRUST4 logic.
+Recoverable failures return `RESOURCE_LIMIT_EXCEEDED` rather than relying on a
+native allocator abort or WASM trap.
+
+The normal low-level one-shot entry is the length-bearing
+`cdr3po_annotate_json_bounded`. The historical NUL-terminated
+`cdr3po_annotate_json` export remains only as explicitly deprecated unsafe ABI
+compatibility: a foreign pointer has no trusted bound before its first NUL and
+therefore cannot satisfy the runtime's pre-scan transport guarantee. Direct and
+Worker consumers use the retained, length-bearing ABI instead.
 
 ## Exact FASTA policies
 

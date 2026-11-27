@@ -1,5 +1,7 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
+
+use crate::runtime::checked;
 
 pub mod contract;
 
@@ -52,7 +54,7 @@ const TRUST4_SEED_CHAIN_RADIUS: isize = 10;
 const TRUST4_HIT_LENGTH_REQUIRED: usize = 17;
 const TRUST4_IMGT_V_CDR3_START_CODON: usize = 103;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum GeneSegmentKind {
     V,
     D,
@@ -70,7 +72,7 @@ pub(crate) struct GermlineSegment {
 #[derive(Clone, Debug)]
 pub(crate) struct GermlineDatabase {
     pub(crate) segments: Vec<GermlineSegment>,
-    reference_annotations: HashMap<String, GermlineReferenceAnnotation>,
+    pub(crate) reference_annotations: HashMap<String, GermlineReferenceAnnotation>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -136,7 +138,7 @@ pub(crate) struct AnnotationDiagnostics {
     pub j_candidates: Vec<SegmentAssignment>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct SeedHit {
     query_position: usize,
     reference_position: usize,
@@ -177,47 +179,74 @@ impl Default for AnnotationOptions {
 
 impl GermlineDatabase {
     #[cfg(test)]
-    pub(crate) fn new(segments: Vec<GermlineSegment>) -> Result<Self, String> {
+    pub(crate) fn new(segments: Vec<GermlineSegment>) -> Result<Self, Cdr3poError> {
         Self::new_with_reference_annotations(segments, HashMap::new())
     }
 
     pub(crate) fn new_with_reference_annotations(
         segments: Vec<GermlineSegment>,
         reference_annotations: HashMap<String, GermlineReferenceAnnotation>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, Cdr3poError> {
         if segments.is_empty() {
-            return Err("germline database must contain at least one segment".to_string());
+            return Err(Cdr3poError::context_build_failed(
+                "germline database must contain at least one segment",
+            ));
         }
 
-        let mut normalized_segments: Vec<GermlineSegment> = Vec::new();
+        let mut normalized_segments: Vec<GermlineSegment> = checked::try_vec_with_capacity(
+            segments.len(),
+            "retained_context_estimated_bytes",
+            Cdr3poOperation::ReferenceLoad,
+        )?;
 
         for segment in segments {
             if segment.kind != GeneSegmentKind::D && segment.id.contains("/OR") {
                 continue;
             }
 
-            let normalized_sequence = normalize_dna(&segment.sequence);
+            let normalized_sequence = normalize_dna_checked(
+                &segment.sequence,
+                "retained_context_estimated_bytes",
+                Cdr3poOperation::ReferenceLoad,
+            )?;
 
             if let Some(existing_segment) = normalized_segments
                 .iter_mut()
                 .find(|existing| existing.sequence == normalized_sequence)
             {
                 if !existing_segment.id.contains(&segment.id) {
-                    existing_segment.id.push('|');
-                    existing_segment.id.push_str(&segment.id);
+                    checked::try_string_push(
+                        &mut existing_segment.id,
+                        '|',
+                        "retained_context_estimated_bytes",
+                        Cdr3poOperation::ReferenceLoad,
+                    )?;
+                    checked::try_string_push_str(
+                        &mut existing_segment.id,
+                        &segment.id,
+                        "retained_context_estimated_bytes",
+                        Cdr3poOperation::ReferenceLoad,
+                    )?;
                 }
                 continue;
             }
 
-            normalized_segments.push(GermlineSegment {
-                id: segment.id,
-                kind: segment.kind,
-                sequence: normalized_sequence,
-            });
+            checked::try_push(
+                &mut normalized_segments,
+                GermlineSegment {
+                    id: segment.id,
+                    kind: segment.kind,
+                    sequence: normalized_sequence,
+                },
+                "retained_context_estimated_bytes",
+                Cdr3poOperation::ReferenceLoad,
+            )?;
         }
 
         if normalized_segments.is_empty() {
-            return Err("germline database must contain at least one usable segment".to_string());
+            return Err(Cdr3poError::context_build_failed(
+                "germline database must contain at least one usable segment",
+            ));
         }
 
         Ok(Self {
@@ -247,18 +276,19 @@ pub(crate) fn annotate_sequence(
     query: &str,
     database: &GermlineDatabase,
     options: &AnnotationOptions,
-) -> PrototypeAnnotationResult {
-    let normalized_query = normalize_dna(query);
+) -> Result<PrototypeAnnotationResult, Cdr3poError> {
+    let normalized_query =
+        normalize_dna_checked(query, "annotation_query_bytes", Cdr3poOperation::Annotation)?;
 
-    let forward_result = annotate_oriented_sequence(&normalized_query, database, options, false);
-    let reverse_complemented_query = reverse_complement(&normalized_query);
+    let forward_result = annotate_oriented_sequence(&normalized_query, database, options, false)?;
+    let reverse_complemented_query = reverse_complement_checked(&normalized_query)?;
     let reverse_result =
-        annotate_oriented_sequence(&reverse_complemented_query, database, options, true);
+        annotate_oriented_sequence(&reverse_complemented_query, database, options, true)?;
 
     if orientation_score(&reverse_result) > orientation_score(&forward_result) {
-        reverse_result
+        Ok(reverse_result)
     } else {
-        forward_result
+        Ok(forward_result)
     }
 }
 
@@ -266,17 +296,18 @@ pub(crate) fn diagnose_sequence(
     query: &str,
     database: &GermlineDatabase,
     options: &AnnotationOptions,
-) -> AnnotationDiagnostics {
-    let normalized_query = normalize_dna(query);
+) -> Result<AnnotationDiagnostics, Cdr3poError> {
+    let normalized_query =
+        normalize_dna_checked(query, "annotation_query_bytes", Cdr3poOperation::Annotation)?;
 
-    let forward = diagnose_oriented_sequence(&normalized_query, database, options, false);
-    let reverse_complemented_query = reverse_complement(&normalized_query);
-    let reverse = diagnose_oriented_sequence(&reverse_complemented_query, database, options, true);
+    let forward = diagnose_oriented_sequence(&normalized_query, database, options, false)?;
+    let reverse_complemented_query = reverse_complement_checked(&normalized_query)?;
+    let reverse = diagnose_oriented_sequence(&reverse_complemented_query, database, options, true)?;
 
     if orientation_score(&reverse.result) > orientation_score(&forward.result) {
-        reverse
+        Ok(reverse)
     } else {
-        forward
+        Ok(forward)
     }
 }
 
@@ -285,17 +316,12 @@ fn diagnose_oriented_sequence(
     database: &GermlineDatabase,
     options: &AnnotationOptions,
     rev_comp: bool,
-) -> AnnotationDiagnostics {
-    let assignments: Vec<SegmentAssignment> = database
-        .segments
-        .iter()
-        .filter(|segment| segment.kind != GeneSegmentKind::D)
-        .filter_map(|segment| assign_segment(normalized_query, segment, options))
-        .collect();
+) -> Result<AnnotationDiagnostics, Cdr3poError> {
+    let assignments = collect_non_d_assignments(normalized_query, database, options)?;
     let result =
-        annotate_from_assignments(normalized_query, database, options, rev_comp, &assignments);
-    let v_candidates = ranked_candidates_for_kind(&assignments, GeneSegmentKind::V, 5);
-    let j_candidates = ranked_candidates_for_kind(&assignments, GeneSegmentKind::J, 5);
+        annotate_from_assignments(normalized_query, database, options, rev_comp, &assignments)?;
+    let v_candidates = ranked_candidates_for_kind(&assignments, GeneSegmentKind::V, 5)?;
+    let j_candidates = ranked_candidates_for_kind(&assignments, GeneSegmentKind::J, 5)?;
     let d_candidates = ranked_d_candidates(
         normalized_query,
         database,
@@ -304,14 +330,14 @@ fn diagnose_oriented_sequence(
         result.junction.as_ref(),
         options,
         5,
-    );
+    )?;
 
-    AnnotationDiagnostics {
+    Ok(AnnotationDiagnostics {
         result,
         v_candidates,
         d_candidates,
         j_candidates,
-    }
+    })
 }
 
 fn annotate_oriented_sequence(
@@ -319,15 +345,37 @@ fn annotate_oriented_sequence(
     database: &GermlineDatabase,
     options: &AnnotationOptions,
     rev_comp: bool,
-) -> PrototypeAnnotationResult {
-    let assignments: Vec<SegmentAssignment> = database
+) -> Result<PrototypeAnnotationResult, Cdr3poError> {
+    let assignments = collect_non_d_assignments(normalized_query, database, options)?;
+
+    annotate_from_assignments(normalized_query, database, options, rev_comp, &assignments)
+}
+
+fn collect_non_d_assignments(
+    normalized_query: &str,
+    database: &GermlineDatabase,
+    options: &AnnotationOptions,
+) -> Result<Vec<SegmentAssignment>, Cdr3poError> {
+    let mut assignments = checked::try_vec_with_capacity(
+        database.segments.len(),
+        "prototype_assignment_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    for segment in database
         .segments
         .iter()
         .filter(|segment| segment.kind != GeneSegmentKind::D)
-        .filter_map(|segment| assign_segment(normalized_query, segment, options))
-        .collect();
-
-    annotate_from_assignments(normalized_query, database, options, rev_comp, &assignments)
+    {
+        if let Some(assignment) = assign_segment(normalized_query, segment, options)? {
+            checked::try_push(
+                &mut assignments,
+                assignment,
+                "prototype_assignment_bytes",
+                Cdr3poOperation::Annotation,
+            )?;
+        }
+    }
+    Ok(assignments)
 }
 
 fn annotate_from_assignments(
@@ -336,48 +384,57 @@ fn annotate_from_assignments(
     options: &AnnotationOptions,
     rev_comp: bool,
     assignments: &[SegmentAssignment],
-) -> PrototypeAnnotationResult {
-    let tentative_j_call = best_j_call(normalized_query, database, assignments, None, options);
+) -> Result<PrototypeAnnotationResult, Cdr3poError> {
+    let tentative_j_call = best_j_call(normalized_query, database, assignments, None, options)?;
     let j_chain = tentative_j_call
         .as_ref()
         .and_then(|assignment| gene_chain_prefix(&assignment.id));
-    let v_call = tentative_j_call
-        .as_ref()
-        .and_then(|j_call| {
+    let v_call = match tentative_j_call.as_ref() {
+        Some(j_call) => {
             // TRUST4 keeps V/J candidates in a 31 nt junction window; do not
             // cap V selection to a tiny tentative J-start offset.
             best_for_kind(
                 assignments,
                 GeneSegmentKind::V,
-                j_chain.as_deref(),
+                j_chain,
                 Some(j_call.query_start.saturating_add(31)),
-            )
-        })
-        .or_else(|| best_for_kind(assignments, GeneSegmentKind::V, j_chain.as_deref(), None));
+            )?
+            .or(best_for_kind(
+                assignments,
+                GeneSegmentKind::V,
+                j_chain,
+                None,
+            )?)
+        }
+        None => best_for_kind(assignments, GeneSegmentKind::V, None, None)?,
+    };
     let v_chain = v_call
         .as_ref()
         .and_then(|assignment| gene_chain_prefix(&assignment.id));
-    let j_call = if let Some(v_chain) = v_chain.as_deref() {
+    let j_call = if let Some(v_chain) = v_chain {
         best_j_call(
             normalized_query,
             database,
             assignments,
             Some(v_chain),
             options,
-        )
+        )?
         .or(tentative_j_call)
     } else {
         tentative_j_call
     };
-    let c_call = best_c_call(assignments, j_call.as_ref())
-        .or_else(|| rescue_terminal_c_call(normalized_query, database, j_call.as_ref(), options));
+    let c_call = if let Some(call) = best_c_call(assignments, j_call.as_ref())? {
+        Some(call)
+    } else {
+        rescue_terminal_c_call(normalized_query, database, j_call.as_ref(), options)?
+    };
     let junction = annotate_junction(
         database,
         normalized_query,
         v_call.as_ref(),
         j_call.as_ref(),
         options,
-    );
+    )?;
     let d_call = best_d_call(
         normalized_query,
         database,
@@ -385,22 +442,50 @@ fn annotate_from_assignments(
         j_call.as_ref(),
         junction.as_ref(),
         options,
-    );
-    let mut warnings = Vec::new();
+    )?;
+    let mut warnings =
+        checked::try_vec_with_capacity(3, "annotation_result_bytes", Cdr3poOperation::Annotation)?;
 
     if v_call.is_none() {
-        warnings.push("no V segment passed the seed threshold".to_string());
+        checked::try_push(
+            &mut warnings,
+            checked::try_string_from_str(
+                "no V segment passed the seed threshold",
+                "annotation_result_bytes",
+                Cdr3poOperation::Annotation,
+            )?,
+            "annotation_result_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
     }
 
     if j_call.is_none() {
-        warnings.push("no J segment passed the seed threshold".to_string());
+        checked::try_push(
+            &mut warnings,
+            checked::try_string_from_str(
+                "no J segment passed the seed threshold",
+                "annotation_result_bytes",
+                Cdr3poOperation::Annotation,
+            )?,
+            "annotation_result_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
     }
 
     if d_call.is_none() {
-        warnings.push("no D segment assigned between V and J calls".to_string());
+        checked::try_push(
+            &mut warnings,
+            checked::try_string_from_str(
+                "no D segment assigned between V and J calls",
+                "annotation_result_bytes",
+                Cdr3poOperation::Annotation,
+            )?,
+            "annotation_result_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
     }
 
-    PrototypeAnnotationResult {
+    Ok(PrototypeAnnotationResult {
         query_length: normalized_query.len(),
         rev_comp,
         v_call,
@@ -409,7 +494,7 @@ fn annotate_from_assignments(
         c_call,
         junction,
         warnings,
-    }
+    })
 }
 
 fn orientation_score(result: &PrototypeAnnotationResult) -> (usize, i32, i32, i32) {
@@ -555,18 +640,55 @@ fn infer_constant_region_kind(id: &str) -> bool {
         && !(*gene_marker == b'D' && bytes.get(4).is_some_and(|base| base.is_ascii_digit()))
 }
 
+#[cfg(test)]
 pub(crate) fn normalize_dna(sequence: &str) -> String {
-    sequence
-        .chars()
-        .map(|base| match base.to_ascii_uppercase() {
-            'A' | 'T' | 'C' | 'G' => base.to_ascii_uppercase(),
-            _ => 'N',
-        })
-        .collect()
+    sequence.chars().map(normalize_dna_base).collect()
 }
 
+fn normalize_dna_checked(
+    sequence: &str,
+    resource: &str,
+    operation: Cdr3poOperation,
+) -> Result<String, Cdr3poError> {
+    let mut normalized = checked::try_string_with_capacity(sequence.len(), resource, operation)?;
+    for base in sequence.chars() {
+        checked::try_string_push(
+            &mut normalized,
+            normalize_dna_base(base),
+            resource,
+            operation,
+        )?;
+    }
+    Ok(normalized)
+}
+
+pub(crate) fn normalize_dna_base(base: char) -> char {
+    match base.to_ascii_uppercase() {
+        'A' | 'T' | 'C' | 'G' => base.to_ascii_uppercase(),
+        _ => 'N',
+    }
+}
+
+#[cfg(test)]
 fn reverse_complement(sequence: &str) -> String {
     sequence.chars().rev().map(complement_base).collect()
+}
+
+fn reverse_complement_checked(sequence: &str) -> Result<String, Cdr3poError> {
+    let mut reverse = checked::try_string_with_capacity(
+        sequence.len(),
+        "annotation_query_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    for base in sequence.chars().rev() {
+        checked::try_string_push(
+            &mut reverse,
+            complement_base(base),
+            "annotation_query_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+    }
+    Ok(reverse)
 }
 
 fn complement_base(base: char) -> char {
@@ -585,18 +707,20 @@ fn annotate_junction(
     v_call: Option<&SegmentAssignment>,
     j_call: Option<&SegmentAssignment>,
     options: &AnnotationOptions,
-) -> Option<JunctionAnnotation> {
+) -> Result<Option<JunctionAnnotation>, Cdr3poError> {
     match (v_call, j_call) {
         (Some(v_call), Some(j_call)) => {
             annotate_vj_junction(database, query, v_call, j_call, options)
         }
         (Some(v_call), None) => {
-            let v_reference_len = segment_reference_len(database, v_call)?;
-            let v_anchor_hint = reference_v_cdr3_start_in_query(database, query, v_call, options);
+            let Some(v_reference_len) = segment_reference_len(database, v_call) else {
+                return Ok(None);
+            };
+            let v_anchor_hint = reference_v_cdr3_start_in_query(database, query, v_call, options)?;
             annotate_v_only_junction(database, query, v_call, v_reference_len, v_anchor_hint)
         }
         (None, Some(j_call)) => annotate_j_only_junction(query, j_call),
-        (None, None) => None,
+        (None, None) => Ok(None),
     }
 }
 
@@ -616,10 +740,13 @@ fn reference_v_cdr3_start_in_query(
     query: &str,
     v_call: &SegmentAssignment,
     options: &AnnotationOptions,
-) -> Option<usize> {
-    let reference_position = database
-        .reference_annotation_for_assignment(v_call)?
-        .v_cdr3_start?;
+) -> Result<Option<usize>, Cdr3poError> {
+    let Some(reference_position) = database
+        .reference_annotation_for_assignment(v_call)
+        .and_then(|annotation| annotation.v_cdr3_start)
+    else {
+        return Ok(None);
+    };
 
     reference_position_in_query(database, query, v_call, reference_position, options)
 }
@@ -629,10 +756,13 @@ fn reference_j_cdr3_end_in_query(
     query: &str,
     j_call: &SegmentAssignment,
     options: &AnnotationOptions,
-) -> Option<usize> {
-    let reference_position = database
-        .reference_annotation_for_assignment(j_call)?
-        .j_cdr3_anchor?;
+) -> Result<Option<usize>, Cdr3poError> {
+    let Some(reference_position) = database
+        .reference_annotation_for_assignment(j_call)
+        .and_then(|annotation| annotation.j_cdr3_anchor)
+    else {
+        return Ok(None);
+    };
 
     reference_position_in_query(database, query, j_call, reference_position, options)
 }
@@ -643,15 +773,17 @@ fn reference_position_in_query(
     assignment: &SegmentAssignment,
     reference_position: usize,
     options: &AnnotationOptions,
-) -> Option<usize> {
-    let segment = database.segment_for_assignment(assignment)?;
+) -> Result<Option<usize>, Cdr3poError> {
+    let Some(segment) = database.segment_for_assignment(assignment) else {
+        return Ok(None);
+    };
 
     if reference_position < assignment.reference_start
         || reference_position >= assignment.reference_end
         || assignment.query_end > query.len()
         || assignment.reference_end > segment.sequence.len()
     {
-        return None;
+        return Ok(None);
     }
 
     map_reference_position_to_query(
@@ -670,13 +802,16 @@ fn annotate_vj_junction(
     v_call: &SegmentAssignment,
     j_call: &SegmentAssignment,
     options: &AnnotationOptions,
-) -> Option<JunctionAnnotation> {
-    let v_anchor_hint = reference_v_cdr3_start_in_query(database, query, v_call, options)
+) -> Result<Option<JunctionAnnotation>, Cdr3poError> {
+    let v_anchor_hint = reference_v_cdr3_start_in_query(database, query, v_call, options)?
         .filter(|start| *start < query.len() && *start < j_call.query_start);
-    let j_anchor_hint = reference_j_cdr3_end_in_query(database, query, j_call, options)
+    let j_anchor_hint = reference_j_cdr3_end_in_query(database, query, j_call, options)?
         .and_then(|start| start.checked_add(3))
         .filter(|end| *end <= query.len());
-    let junction_start = find_junction_start(database, query, v_call, j_call, v_anchor_hint)?;
+    let Some(junction_start) = find_junction_start(database, query, v_call, j_call, v_anchor_hint)
+    else {
+        return Ok(None);
+    };
     let junction_end_hint =
         j_anchor_hint.or_else(|| find_junction_end(query, junction_start, j_call));
     let junction_start = junction_end_hint
@@ -684,22 +819,27 @@ fn annotate_vj_junction(
             adjust_ambiguous_v_gap_junction_start(query, junction_start, junction_end)
         })
         .unwrap_or(junction_start);
-    let initial = junction_end_hint.and_then(|junction_end| {
-        build_junction_annotation_from_range(query, junction_start, junction_end)
-    });
+    let initial = match junction_end_hint {
+        Some(junction_end) => {
+            build_junction_annotation_from_range(query, junction_start, junction_end)?
+        }
+        None => None,
+    };
 
     if initial
         .as_ref()
         .is_some_and(|junction| junction.sequence.len() <= 120)
     {
-        return initial;
+        return Ok(initial);
     }
 
-    find_downstream_junction_start(query, v_call, j_call)
-        .and_then(|fallback_start| {
-            build_junction_annotation_with_end_hint(query, fallback_start, j_call, j_anchor_hint)
-        })
-        .or(initial)
+    let fallback = match find_downstream_junction_start(query, v_call, j_call) {
+        Some(fallback_start) => {
+            build_junction_annotation_with_end_hint(query, fallback_start, j_call, j_anchor_hint)?
+        }
+        None => None,
+    };
+    Ok(fallback.or(initial))
 }
 
 fn adjust_ambiguous_v_gap_junction_start(
@@ -734,29 +874,39 @@ fn annotate_v_only_junction(
     v_call: &SegmentAssignment,
     v_reference_len: usize,
     v_anchor_hint: Option<usize>,
-) -> Option<JunctionAnnotation> {
+) -> Result<Option<JunctionAnnotation>, Cdr3poError> {
     if v_call.query_end >= query.len() {
-        return None;
+        return Ok(None);
     }
 
     if v_call.reference_end < v_reference_len.saturating_sub(50) {
-        return None;
+        return Ok(None);
     }
 
-    let junction_start =
-        find_v_anchor_junction_start(database, query, v_call, query.len(), v_anchor_hint)?;
-    let junction_end = find_v_only_junction_end(query, junction_start)?;
+    let Some(junction_start) =
+        find_v_anchor_junction_start(database, query, v_call, query.len(), v_anchor_hint)
+    else {
+        return Ok(None);
+    };
+    let Some(junction_end) = find_v_only_junction_end(query, junction_start) else {
+        return Ok(None);
+    };
 
     build_junction_annotation_from_range(query, junction_start, junction_end)
 }
 
-fn annotate_j_only_junction(query: &str, j_call: &SegmentAssignment) -> Option<JunctionAnnotation> {
-    let junction_end_start = find_junction_end_start(query, 0, j_call)?;
+fn annotate_j_only_junction(
+    query: &str,
+    j_call: &SegmentAssignment,
+) -> Result<Option<JunctionAnnotation>, Cdr3poError> {
+    let Some(junction_end_start) = find_junction_end_start(query, 0, j_call) else {
+        return Ok(None);
+    };
     let junction_start = junction_end_start % 3;
     let junction_end = junction_end_start + 3;
 
     if junction_end.saturating_sub(junction_start) < 18 {
-        return None;
+        return Ok(None);
     }
 
     build_junction_annotation_from_range(query, junction_start, junction_end)
@@ -767,9 +917,12 @@ fn build_junction_annotation_with_end_hint(
     junction_start: usize,
     j_call: &SegmentAssignment,
     junction_end_hint: Option<usize>,
-) -> Option<JunctionAnnotation> {
-    let junction_end =
-        junction_end_hint.or_else(|| find_junction_end(query, junction_start, j_call))?;
+) -> Result<Option<JunctionAnnotation>, Cdr3poError> {
+    let Some(junction_end) =
+        junction_end_hint.or_else(|| find_junction_end(query, junction_start, j_call))
+    else {
+        return Ok(None);
+    };
 
     build_junction_annotation_from_range(query, junction_start, junction_end)
 }
@@ -778,25 +931,30 @@ fn build_junction_annotation_from_range(
     query: &str,
     junction_start: usize,
     junction_end: usize,
-) -> Option<JunctionAnnotation> {
+) -> Result<Option<JunctionAnnotation>, Cdr3poError> {
     if junction_start >= junction_end
         || junction_end > query.len()
         || junction_end.saturating_sub(junction_start) < 18
     {
-        return None;
+        return Ok(None);
     }
 
-    let sequence = query[junction_start..junction_end].to_string();
-    let amino_acids = translate_junction(&sequence);
+    let sequence_slice = &query[junction_start..junction_end];
+    let sequence = checked::try_string_from_str(
+        sequence_slice,
+        "prototype_junction_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    let amino_acids = translate_junction(sequence_slice)?;
     let productive = is_productive_junction(&amino_acids);
 
-    Some(JunctionAnnotation {
+    Ok(Some(JunctionAnnotation {
         query_start: junction_start,
         query_end: junction_end,
         sequence,
         amino_acids,
         productive,
-    })
+    }))
 }
 
 fn find_downstream_junction_start(
@@ -1063,16 +1221,29 @@ fn is_junction_end_motif(query: &str, position: usize) -> bool {
     matches!(first, 'W' | 'F') && second == 'G' && fourth == 'G'
 }
 
-fn translate_junction(sequence: &str) -> String {
+fn translate_junction(sequence: &str) -> Result<String, Cdr3poError> {
     if sequence.len() % 3 != 0 {
-        return "out_of_frame".to_string();
+        return checked::try_string_from_str(
+            "out_of_frame",
+            "prototype_junction_bytes",
+            Cdr3poOperation::Annotation,
+        );
     }
 
-    sequence
-        .as_bytes()
-        .chunks_exact(3)
-        .map(|codon| translate_codon(std::str::from_utf8(codon).unwrap_or("NNN")))
-        .collect()
+    let mut amino_acids = checked::try_string_with_capacity(
+        sequence.len() / 3,
+        "prototype_junction_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    for codon in sequence.as_bytes().chunks_exact(3) {
+        checked::try_string_push(
+            &mut amino_acids,
+            translate_codon(std::str::from_utf8(codon).unwrap_or("NNN")),
+            "prototype_junction_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+    }
+    Ok(amino_acids)
 }
 
 fn is_productive_junction(amino_acids: &str) -> bool {
@@ -1112,6 +1283,7 @@ fn translate_codon(codon: &str) -> char {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn normalize_germline_sequence(sequence: &str) -> String {
     normalize_dna(&sequence.replace('.', ""))
 }
@@ -1120,12 +1292,12 @@ fn assign_segment(
     query: &str,
     segment: &GermlineSegment,
     options: &AnnotationOptions,
-) -> Option<SegmentAssignment> {
+) -> Result<Option<SegmentAssignment>, Cdr3poError> {
     if query.len() < options.kmer_size || segment.sequence.len() < options.kmer_size {
-        return None;
+        return Ok(None);
     }
 
-    let seeds = collect_seed_hits(query, &segment.sequence, options.kmer_size);
+    let seeds = collect_seed_hits(query, &segment.sequence, options.kmer_size)?;
 
     let min_seed_count = match segment.kind {
         GeneSegmentKind::D => 1,
@@ -1133,13 +1305,13 @@ fn assign_segment(
     };
 
     if seeds.len() < min_seed_count {
-        return None;
+        return Ok(None);
     }
 
-    let chained_seeds = best_diagonal_seed_chain(&seeds, options.kmer_size);
+    let chained_seeds = best_diagonal_seed_chain(&seeds, options.kmer_size)?;
 
     if chained_seeds.len() < min_seed_count {
-        return None;
+        return Ok(None);
     }
 
     let mut query_start = chained_seeds
@@ -1180,12 +1352,28 @@ fn assign_segment(
         query_start,
         reference_start,
         options,
-    );
+    )?;
+    let seed_score = checked::usize_to_i32(
+        chained_seeds.len(),
+        "prototype_seed_count",
+        Cdr3poOperation::Annotation,
+    )?;
 
-    Some(SegmentAssignment {
-        id: segment.id.clone(),
-        kind: segment.kind.clone(),
-        score: alignment.score + chained_seeds.len() as i32,
+    Ok(Some(SegmentAssignment {
+        id: checked::try_string_from_str(
+            &segment.id,
+            "prototype_assignment_bytes",
+            Cdr3poOperation::Annotation,
+        )?,
+        kind: segment.kind,
+        score: alignment.score.checked_add(seed_score).ok_or_else(|| {
+            Cdr3poError::resource_limit_for_operation(
+                "prototype_alignment_score",
+                u64::MAX,
+                u64::MAX,
+                Cdr3poOperation::Annotation,
+            )
+        })?,
         seed_count: chained_seeds.len(),
         query_start: alignment.query_start,
         query_end: alignment.query_end,
@@ -1193,11 +1381,22 @@ fn assign_segment(
         reference_end: alignment.reference_end,
         identity_matches: alignment.identity_matches,
         alignment_length: alignment.alignment_length,
-    })
+    }))
 }
 
-fn collect_seed_hits(query: &str, reference: &str, kmer_size: usize) -> Vec<SeedHit> {
+fn collect_seed_hits(
+    query: &str,
+    reference: &str,
+    kmer_size: usize,
+) -> Result<Vec<SeedHit>, Cdr3poError> {
     let mut reference_index: HashMap<&str, Vec<usize>> = HashMap::new();
+    let reference_kmer_count = reference.len() - kmer_size + 1;
+    checked::try_hash_map_reserve(
+        &mut reference_index,
+        reference_kmer_count,
+        "prototype_seed_index_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
 
     for reference_position in 0..=reference.len() - kmer_size {
         let kmer = &reference[reference_position..reference_position + kmer_size];
@@ -1206,13 +1405,20 @@ fn collect_seed_hits(query: &str, reference: &str, kmer_size: usize) -> Vec<Seed
             continue;
         }
 
-        reference_index
-            .entry(kmer)
-            .or_default()
-            .push(reference_position);
+        checked::try_hash_map_entry_vec_push(
+            &mut reference_index,
+            kmer,
+            reference_position,
+            "prototype_seed_index_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
     }
 
-    let mut seeds = Vec::new();
+    let mut seeds = checked::try_vec_with_capacity(
+        query.len() - kmer_size + 1,
+        "prototype_seed_hits_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
 
     for query_position in 0..=query.len() - kmer_size {
         let kmer = &query[query_position..query_position + kmer_size];
@@ -1223,34 +1429,73 @@ fn collect_seed_hits(query: &str, reference: &str, kmer_size: usize) -> Vec<Seed
 
         if let Some(reference_positions) = reference_index.get(kmer) {
             for reference_position in reference_positions {
-                seeds.push(SeedHit {
-                    query_position,
-                    reference_position: *reference_position,
-                });
+                checked::try_push(
+                    &mut seeds,
+                    SeedHit {
+                        query_position,
+                        reference_position: *reference_position,
+                    },
+                    "prototype_seed_hits_bytes",
+                    Cdr3poOperation::Annotation,
+                )?;
             }
         }
     }
 
-    seeds
+    Ok(seeds)
 }
 
-fn best_concordant_seed_chain(seeds: &[SeedHit], kmer_size: usize) -> Vec<SeedHit> {
-    let mut diagonals: BTreeMap<isize, Vec<SeedHit>> = BTreeMap::new();
+fn best_concordant_seed_chain(
+    seeds: &[SeedHit],
+    kmer_size: usize,
+) -> Result<Vec<SeedHit>, Cdr3poError> {
+    let mut diagonal_groups: HashMap<isize, Vec<SeedHit>> = HashMap::new();
+    checked::try_hash_map_reserve(
+        &mut diagonal_groups,
+        seeds.len(),
+        "prototype_seed_chain_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
 
     for seed in seeds {
-        let diagonal = seed.query_position as isize - seed.reference_position as isize;
-        diagonals.entry(diagonal).or_default().push(seed.clone());
+        let diagonal = seed_diagonal(seed)?;
+        checked::try_hash_map_entry_vec_push(
+            &mut diagonal_groups,
+            diagonal,
+            *seed,
+            "prototype_seed_chain_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
     }
 
     let mut best_chain = Vec::new();
-    let mut concordant_group = Vec::new();
+    let mut concordant_group = checked::try_vec_with_capacity(
+        seeds.len(),
+        "prototype_seed_chain_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
     let mut previous_diagonal: Option<isize> = None;
+
+    let mut diagonals = checked::try_vec_with_capacity(
+        diagonal_groups.len(),
+        "prototype_seed_chain_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    for entry in diagonal_groups {
+        checked::try_push(
+            &mut diagonals,
+            entry,
+            "prototype_seed_chain_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+    }
+    diagonals.sort_by_key(|(diagonal, _)| *diagonal);
 
     for (diagonal, diagonal_seeds) in diagonals {
         if previous_diagonal.is_some_and(|previous| diagonal - previous > TRUST4_SEED_CHAIN_RADIUS)
             && !concordant_group.is_empty()
         {
-            let candidate = longest_increasing_seed_chain(&concordant_group, kmer_size);
+            let candidate = longest_increasing_seed_chain(&concordant_group, kmer_size)?;
 
             if is_better_seed_chain(&candidate, &best_chain) {
                 best_chain = candidate;
@@ -1259,31 +1504,54 @@ fn best_concordant_seed_chain(seeds: &[SeedHit], kmer_size: usize) -> Vec<SeedHi
             concordant_group.clear();
         }
 
+        checked::try_reserve(
+            &mut concordant_group,
+            diagonal_seeds.len(),
+            "prototype_seed_chain_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
         concordant_group.extend(diagonal_seeds);
         previous_diagonal = Some(diagonal);
     }
 
     if !concordant_group.is_empty() {
-        let candidate = longest_increasing_seed_chain(&concordant_group, kmer_size);
+        let candidate = longest_increasing_seed_chain(&concordant_group, kmer_size)?;
 
         if is_better_seed_chain(&candidate, &best_chain) {
             best_chain = candidate;
         }
     }
 
-    best_chain
+    Ok(best_chain)
 }
 
-fn longest_increasing_seed_chain(seeds: &[SeedHit], kmer_size: usize) -> Vec<SeedHit> {
+fn longest_increasing_seed_chain(
+    seeds: &[SeedHit],
+    kmer_size: usize,
+) -> Result<Vec<SeedHit>, Cdr3poError> {
     if seeds.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
-    let mut ordered = seeds.to_vec();
+    let mut ordered = checked::try_vec_from_slice(
+        seeds,
+        "prototype_seed_chain_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
     ordered.sort_by_key(|seed| (seed.reference_position, seed.query_position));
 
-    let mut lengths = vec![1; ordered.len()];
-    let mut previous: Vec<Option<usize>> = vec![None; ordered.len()];
+    let mut lengths = checked::try_vec_filled(
+        ordered.len(),
+        1usize,
+        "prototype_seed_chain_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    let mut previous = checked::try_vec_filled(
+        ordered.len(),
+        None::<usize>,
+        "prototype_seed_chain_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
 
     for index in 0..ordered.len() {
         for candidate_previous in 0..index {
@@ -1316,16 +1584,25 @@ fn longest_increasing_seed_chain(seeds: &[SeedHit], kmer_size: usize) -> Vec<See
         }
     }
 
-    let mut chain = Vec::new();
+    let mut chain = checked::try_vec_with_capacity(
+        lengths[best_index],
+        "prototype_seed_chain_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
     let mut current = Some(best_index);
 
     while let Some(index) = current {
-        chain.push(ordered[index].clone());
+        checked::try_push(
+            &mut chain,
+            ordered[index],
+            "prototype_seed_chain_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
         current = previous[index];
     }
 
     chain.reverse();
-    chain
+    Ok(chain)
 }
 
 fn is_better_seed_chain(candidate: &[SeedHit], current: &[SeedHit]) -> bool {
@@ -1341,26 +1618,87 @@ fn is_better_seed_chain(candidate: &[SeedHit], current: &[SeedHit]) -> bool {
             .map(|seed| (seed.query_position, seed.reference_position))
 }
 
-fn best_diagonal_seed_chain(seeds: &[SeedHit], kmer_size: usize) -> Vec<SeedHit> {
-    let mut diagonals: BTreeMap<isize, Vec<SeedHit>> = BTreeMap::new();
+fn best_diagonal_seed_chain(
+    seeds: &[SeedHit],
+    kmer_size: usize,
+) -> Result<Vec<SeedHit>, Cdr3poError> {
+    let mut diagonals: HashMap<isize, Vec<SeedHit>> = HashMap::new();
+    checked::try_hash_map_reserve(
+        &mut diagonals,
+        seeds.len(),
+        "prototype_seed_chain_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
 
     for seed in seeds {
-        let diagonal = seed.query_position as isize - seed.reference_position as isize;
-        diagonals.entry(diagonal).or_default().push(seed.clone());
+        let diagonal = seed_diagonal(seed)?;
+        checked::try_hash_map_entry_vec_push(
+            &mut diagonals,
+            diagonal,
+            *seed,
+            "prototype_seed_chain_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
     }
 
-    diagonals
-        .into_values()
-        .map(|mut diagonal_seeds| {
-            diagonal_seeds.sort_by_key(|seed| (seed.query_position, seed.reference_position));
-            non_overlapping_seed_chain(&diagonal_seeds, kmer_size)
-        })
-        .max_by_key(|diagonal_seeds| diagonal_seeds.len())
-        .unwrap_or_default()
+    let mut ordered_diagonals = checked::try_vec_with_capacity(
+        diagonals.len(),
+        "prototype_seed_chain_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    for entry in diagonals {
+        checked::try_push(
+            &mut ordered_diagonals,
+            entry,
+            "prototype_seed_chain_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+    }
+    ordered_diagonals.sort_by_key(|(diagonal, _)| *diagonal);
+
+    let mut best_chain = Vec::new();
+    for (_, mut diagonal_seeds) in ordered_diagonals {
+        diagonal_seeds.sort_by_key(|seed| (seed.query_position, seed.reference_position));
+        let candidate = non_overlapping_seed_chain(&diagonal_seeds, kmer_size)?;
+        if candidate.len() > best_chain.len() {
+            best_chain = candidate;
+        }
+    }
+    Ok(best_chain)
 }
 
-fn non_overlapping_seed_chain(seeds: &[SeedHit], kmer_size: usize) -> Vec<SeedHit> {
-    let mut chain = Vec::new();
+fn seed_diagonal(seed: &SeedHit) -> Result<isize, Cdr3poError> {
+    let query_position = checked::usize_to_isize(
+        seed.query_position,
+        "prototype_seed_coordinate",
+        Cdr3poOperation::Annotation,
+    )?;
+    let reference_position = checked::usize_to_isize(
+        seed.reference_position,
+        "prototype_seed_coordinate",
+        Cdr3poOperation::Annotation,
+    )?;
+    query_position
+        .checked_sub(reference_position)
+        .ok_or_else(|| {
+            Cdr3poError::resource_limit_for_operation(
+                "prototype_seed_coordinate",
+                u64::MAX,
+                u64::MAX,
+                Cdr3poOperation::Annotation,
+            )
+        })
+}
+
+fn non_overlapping_seed_chain(
+    seeds: &[SeedHit],
+    kmer_size: usize,
+) -> Result<Vec<SeedHit>, Cdr3poError> {
+    let mut chain = checked::try_vec_with_capacity(
+        seeds.len(),
+        "prototype_seed_chain_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
     let mut last_query_end = 0;
     let mut last_reference_end = 0;
 
@@ -1371,11 +1709,16 @@ fn non_overlapping_seed_chain(seeds: &[SeedHit], kmer_size: usize) -> Vec<SeedHi
         {
             last_query_end = seed.query_position + kmer_size;
             last_reference_end = seed.reference_position + kmer_size;
-            chain.push(seed.clone());
+            checked::try_push(
+                &mut chain,
+                *seed,
+                "prototype_seed_chain_bytes",
+                Cdr3poOperation::Annotation,
+            )?;
         }
     }
 
-    chain
+    Ok(chain)
 }
 
 fn score_banded_global_overlap(
@@ -1384,28 +1727,48 @@ fn score_banded_global_overlap(
     query_offset: usize,
     reference_offset: usize,
     options: &AnnotationOptions,
-) -> AlignmentScore {
+) -> Result<AlignmentScore, Cdr3poError> {
     let query_bytes = query_window.as_bytes();
     let reference_bytes = reference_window.as_bytes();
-    let rows = query_bytes.len() + 1;
-    let cols = reference_bytes.len() + 1;
+    let rows = checked::checked_add(
+        query_bytes.len(),
+        1,
+        "prototype_alignment_matrix_cells",
+        Cdr3poOperation::Annotation,
+    )?;
+    let cols = checked::checked_add(
+        reference_bytes.len(),
+        1,
+        "prototype_alignment_matrix_cells",
+        Cdr3poOperation::Annotation,
+    )?;
     let band_width = options
         .band_width
         .max(query_bytes.len().abs_diff(reference_bytes.len()));
     let unreachable = i32::MIN / 4;
-    let mut scores = vec![vec![unreachable; cols]; rows];
+    let matrix_len = prototype_matrix_len(query_bytes.len(), reference_bytes.len())?;
+    let mut scores = checked::try_vec_filled(
+        matrix_len,
+        unreachable,
+        "prototype_alignment_matrix_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
 
-    scores[0][0] = 0;
+    scores[0] = 0;
 
     for row in 1..rows {
-        if within_band(row, 0, band_width) && scores[row - 1][0] != unreachable {
-            scores[row][0] = scores[row - 1][0] + options.gap_score;
+        if within_band(row, 0, band_width) && scores[matrix_index(row - 1, 0, cols)] != unreachable
+        {
+            let index = matrix_index(row, 0, cols);
+            scores[index] = scores[matrix_index(row - 1, 0, cols)] + options.gap_score;
         }
     }
 
     for col in 1..cols {
-        if within_band(0, col, band_width) && scores[0][col - 1] != unreachable {
-            scores[0][col] = scores[0][col - 1] + options.gap_score;
+        if within_band(0, col, band_width) && scores[matrix_index(0, col - 1, cols)] != unreachable
+        {
+            let index = matrix_index(0, col, cols);
+            scores[index] = scores[matrix_index(0, col - 1, cols)] + options.gap_score;
         }
     }
 
@@ -1420,10 +1783,22 @@ fn score_banded_global_overlap(
             } else {
                 options.mismatch_score
             };
-            let diagonal = add_score(scores[row - 1][col - 1], substitution, unreachable);
-            let deletion = add_score(scores[row - 1][col], options.gap_score, unreachable);
-            let insertion = add_score(scores[row][col - 1], options.gap_score, unreachable);
-            scores[row][col] = diagonal.max(deletion).max(insertion);
+            let diagonal = add_score(
+                scores[matrix_index(row - 1, col - 1, cols)],
+                substitution,
+                unreachable,
+            );
+            let deletion = add_score(
+                scores[matrix_index(row - 1, col, cols)],
+                options.gap_score,
+                unreachable,
+            );
+            let insertion = add_score(
+                scores[matrix_index(row, col - 1, cols)],
+                options.gap_score,
+                unreachable,
+            );
+            scores[matrix_index(row, col, cols)] = diagonal.max(deletion).max(insertion);
         }
     }
 
@@ -1440,7 +1815,13 @@ fn score_banded_global_overlap(
                 options.mismatch_score
             };
 
-            if scores[row][col] == add_score(scores[row - 1][col - 1], substitution, unreachable) {
+            if scores[matrix_index(row, col, cols)]
+                == add_score(
+                    scores[matrix_index(row - 1, col - 1, cols)],
+                    substitution,
+                    unreachable,
+                )
+            {
                 if query_bytes[row - 1] == reference_bytes[col - 1] {
                     identity_matches += 1;
                 }
@@ -1452,7 +1833,12 @@ fn score_banded_global_overlap(
         }
 
         if row > 0
-            && scores[row][col] == add_score(scores[row - 1][col], options.gap_score, unreachable)
+            && scores[matrix_index(row, col, cols)]
+                == add_score(
+                    scores[matrix_index(row - 1, col, cols)],
+                    options.gap_score,
+                    unreachable,
+                )
         {
             alignment_length += 1;
             row -= 1;
@@ -1464,15 +1850,15 @@ fn score_banded_global_overlap(
         }
     }
 
-    AlignmentScore {
-        score: scores[query_bytes.len()][reference_bytes.len()],
+    Ok(AlignmentScore {
+        score: scores[matrix_index(query_bytes.len(), reference_bytes.len(), cols)],
         query_start: query_offset,
         query_end: query_offset + query_window.len(),
         reference_start: reference_offset,
         reference_end: reference_offset + reference_window.len(),
         identity_matches,
         alignment_length,
-    }
+    })
 }
 
 fn map_reference_position_to_query(
@@ -1482,8 +1868,8 @@ fn map_reference_position_to_query(
     reference_offset: usize,
     reference_position: usize,
     options: &AnnotationOptions,
-) -> Option<usize> {
-    let alignment = trace_banded_global_overlap(query_window, reference_window, options);
+) -> Result<Option<usize>, Cdr3poError> {
+    let alignment = trace_banded_global_overlap(query_window, reference_window, options)?;
     let mut query_position = query_offset;
     let mut current_reference_position = reference_offset;
 
@@ -1491,11 +1877,11 @@ fn map_reference_position_to_query(
         match step {
             AlignmentStep::Aligned => {
                 if current_reference_position == reference_position {
-                    return if has_nearby_alignment_indel(&alignment, step_index) {
+                    return Ok(if has_nearby_alignment_indel(&alignment, step_index) {
                         None
                     } else {
                         Some(query_position)
-                    };
+                    });
                 }
                 query_position += 1;
                 current_reference_position += 1;
@@ -1505,11 +1891,11 @@ fn map_reference_position_to_query(
             }
             AlignmentStep::ReferenceOnly => {
                 if current_reference_position == reference_position {
-                    return if has_nearby_alignment_indel(&alignment, step_index) {
+                    return Ok(if has_nearby_alignment_indel(&alignment, step_index) {
                         None
                     } else {
                         Some(query_position)
-                    };
+                    });
                 }
                 current_reference_position += 1;
             }
@@ -1517,9 +1903,9 @@ fn map_reference_position_to_query(
     }
 
     if current_reference_position == reference_position {
-        Some(query_position)
+        Ok(Some(query_position))
     } else {
-        None
+        Ok(None)
     }
 }
 
@@ -1535,28 +1921,48 @@ fn trace_banded_global_overlap(
     query_window: &str,
     reference_window: &str,
     options: &AnnotationOptions,
-) -> Vec<AlignmentStep> {
+) -> Result<Vec<AlignmentStep>, Cdr3poError> {
     let query_bytes = query_window.as_bytes();
     let reference_bytes = reference_window.as_bytes();
-    let rows = query_bytes.len() + 1;
-    let cols = reference_bytes.len() + 1;
+    let rows = checked::checked_add(
+        query_bytes.len(),
+        1,
+        "prototype_alignment_matrix_cells",
+        Cdr3poOperation::Annotation,
+    )?;
+    let cols = checked::checked_add(
+        reference_bytes.len(),
+        1,
+        "prototype_alignment_matrix_cells",
+        Cdr3poOperation::Annotation,
+    )?;
     let band_width = options
         .band_width
         .max(query_bytes.len().abs_diff(reference_bytes.len()));
     let unreachable = i32::MIN / 4;
-    let mut scores = vec![vec![unreachable; cols]; rows];
+    let matrix_len = prototype_matrix_len(query_bytes.len(), reference_bytes.len())?;
+    let mut scores = checked::try_vec_filled(
+        matrix_len,
+        unreachable,
+        "prototype_alignment_matrix_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
 
-    scores[0][0] = 0;
+    scores[0] = 0;
 
     for row in 1..rows {
-        if within_band(row, 0, band_width) && scores[row - 1][0] != unreachable {
-            scores[row][0] = scores[row - 1][0] + options.gap_score;
+        if within_band(row, 0, band_width) && scores[matrix_index(row - 1, 0, cols)] != unreachable
+        {
+            let index = matrix_index(row, 0, cols);
+            scores[index] = scores[matrix_index(row - 1, 0, cols)] + options.gap_score;
         }
     }
 
     for col in 1..cols {
-        if within_band(0, col, band_width) && scores[0][col - 1] != unreachable {
-            scores[0][col] = scores[0][col - 1] + options.gap_score;
+        if within_band(0, col, band_width) && scores[matrix_index(0, col - 1, cols)] != unreachable
+        {
+            let index = matrix_index(0, col, cols);
+            scores[index] = scores[matrix_index(0, col - 1, cols)] + options.gap_score;
         }
     }
 
@@ -1571,16 +1977,38 @@ fn trace_banded_global_overlap(
             } else {
                 options.mismatch_score
             };
-            let diagonal = add_score(scores[row - 1][col - 1], substitution, unreachable);
-            let deletion = add_score(scores[row - 1][col], options.gap_score, unreachable);
-            let insertion = add_score(scores[row][col - 1], options.gap_score, unreachable);
-            scores[row][col] = diagonal.max(deletion).max(insertion);
+            let diagonal = add_score(
+                scores[matrix_index(row - 1, col - 1, cols)],
+                substitution,
+                unreachable,
+            );
+            let deletion = add_score(
+                scores[matrix_index(row - 1, col, cols)],
+                options.gap_score,
+                unreachable,
+            );
+            let insertion = add_score(
+                scores[matrix_index(row, col - 1, cols)],
+                options.gap_score,
+                unreachable,
+            );
+            scores[matrix_index(row, col, cols)] = diagonal.max(deletion).max(insertion);
         }
     }
 
     let mut row = query_bytes.len();
     let mut col = reference_bytes.len();
-    let mut alignment = Vec::new();
+    let alignment_capacity = checked::checked_add(
+        query_bytes.len(),
+        reference_bytes.len(),
+        "prototype_alignment_trace_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    let mut alignment = checked::try_vec_with_capacity(
+        alignment_capacity,
+        "prototype_alignment_trace_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
 
     while row > 0 || col > 0 {
         if row > 0 && col > 0 {
@@ -1590,8 +2018,19 @@ fn trace_banded_global_overlap(
                 options.mismatch_score
             };
 
-            if scores[row][col] == add_score(scores[row - 1][col - 1], substitution, unreachable) {
-                alignment.push(AlignmentStep::Aligned);
+            if scores[matrix_index(row, col, cols)]
+                == add_score(
+                    scores[matrix_index(row - 1, col - 1, cols)],
+                    substitution,
+                    unreachable,
+                )
+            {
+                checked::try_push(
+                    &mut alignment,
+                    AlignmentStep::Aligned,
+                    "prototype_alignment_trace_bytes",
+                    Cdr3poOperation::Annotation,
+                )?;
                 row -= 1;
                 col -= 1;
                 continue;
@@ -1599,12 +2038,27 @@ fn trace_banded_global_overlap(
         }
 
         if row > 0
-            && scores[row][col] == add_score(scores[row - 1][col], options.gap_score, unreachable)
+            && scores[matrix_index(row, col, cols)]
+                == add_score(
+                    scores[matrix_index(row - 1, col, cols)],
+                    options.gap_score,
+                    unreachable,
+                )
         {
-            alignment.push(AlignmentStep::QueryOnly);
+            checked::try_push(
+                &mut alignment,
+                AlignmentStep::QueryOnly,
+                "prototype_alignment_trace_bytes",
+                Cdr3poOperation::Annotation,
+            )?;
             row -= 1;
         } else if col > 0 {
-            alignment.push(AlignmentStep::ReferenceOnly);
+            checked::try_push(
+                &mut alignment,
+                AlignmentStep::ReferenceOnly,
+                "prototype_alignment_trace_bytes",
+                Cdr3poOperation::Annotation,
+            )?;
             col -= 1;
         } else {
             break;
@@ -1612,7 +2066,7 @@ fn trace_banded_global_overlap(
     }
 
     alignment.reverse();
-    alignment
+    Ok(alignment)
 }
 
 fn score_local_overlap(
@@ -1621,12 +2075,28 @@ fn score_local_overlap(
     query_offset: usize,
     reference_offset: usize,
     options: &AnnotationOptions,
-) -> Option<AlignmentScore> {
+) -> Result<Option<AlignmentScore>, Cdr3poError> {
     let query_bytes = query_window.as_bytes();
     let reference_bytes = reference_window.as_bytes();
-    let rows = query_bytes.len() + 1;
-    let cols = reference_bytes.len() + 1;
-    let mut scores = vec![vec![0; cols]; rows];
+    let rows = checked::checked_add(
+        query_bytes.len(),
+        1,
+        "prototype_alignment_matrix_cells",
+        Cdr3poOperation::Annotation,
+    )?;
+    let cols = checked::checked_add(
+        reference_bytes.len(),
+        1,
+        "prototype_alignment_matrix_cells",
+        Cdr3poOperation::Annotation,
+    )?;
+    let matrix_len = prototype_matrix_len(query_bytes.len(), reference_bytes.len())?;
+    let mut scores = checked::try_vec_filled(
+        matrix_len,
+        0,
+        "prototype_alignment_matrix_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
     let mut best_score = 0;
     let mut best_row = 0;
     let mut best_col = 0;
@@ -1638,13 +2108,13 @@ fn score_local_overlap(
             } else {
                 options.local_mismatch_score
             };
-            let diagonal = scores[row - 1][col - 1] + substitution;
-            let deletion = scores[row - 1][col] + options.gap_score;
-            let insertion = scores[row][col - 1] + options.gap_score;
-            scores[row][col] = 0.max(diagonal).max(deletion).max(insertion);
+            let diagonal = scores[matrix_index(row - 1, col - 1, cols)] + substitution;
+            let deletion = scores[matrix_index(row - 1, col, cols)] + options.gap_score;
+            let insertion = scores[matrix_index(row, col - 1, cols)] + options.gap_score;
+            scores[matrix_index(row, col, cols)] = 0.max(diagonal).max(deletion).max(insertion);
 
-            if scores[row][col] >= best_score {
-                best_score = scores[row][col];
+            if scores[matrix_index(row, col, cols)] >= best_score {
+                best_score = scores[matrix_index(row, col, cols)];
                 best_row = row;
                 best_col = col;
             }
@@ -1652,7 +2122,7 @@ fn score_local_overlap(
     }
 
     if best_score <= 0 {
-        return None;
+        return Ok(None);
     }
 
     let mut row = best_row;
@@ -1660,21 +2130,25 @@ fn score_local_overlap(
     let mut identity_matches = 0;
     let mut alignment_length = 0;
 
-    while row > 0 && col > 0 && scores[row][col] > 0 {
+    while row > 0 && col > 0 && scores[matrix_index(row, col, cols)] > 0 {
         let substitution = if reference_bytes[col - 1] == query_bytes[row - 1] {
             options.local_match_score
         } else {
             options.local_mismatch_score
         };
 
-        if scores[row][col] == scores[row - 1][col - 1] + substitution {
+        if scores[matrix_index(row, col, cols)]
+            == scores[matrix_index(row - 1, col - 1, cols)] + substitution
+        {
             if query_bytes[row - 1] == reference_bytes[col - 1] {
                 identity_matches += 1;
             }
             alignment_length += 1;
             row -= 1;
             col -= 1;
-        } else if scores[row][col] == scores[row - 1][col] + options.gap_score {
+        } else if scores[matrix_index(row, col, cols)]
+            == scores[matrix_index(row - 1, col, cols)] + options.gap_score
+        {
             alignment_length += 1;
             row -= 1;
         } else {
@@ -1683,7 +2157,7 @@ fn score_local_overlap(
         }
     }
 
-    Some(AlignmentScore {
+    Ok(Some(AlignmentScore {
         score: best_score,
         query_start: query_offset + row,
         query_end: query_offset + best_row,
@@ -1691,7 +2165,20 @@ fn score_local_overlap(
         reference_end: reference_offset + best_col,
         identity_matches,
         alignment_length,
-    })
+    }))
+}
+
+fn prototype_matrix_len(query_len: usize, reference_len: usize) -> Result<usize, Cdr3poError> {
+    checked::matrix_len(
+        query_len,
+        reference_len,
+        "prototype_alignment_matrix_cells",
+        Cdr3poOperation::Annotation,
+    )
+}
+
+fn matrix_index(row: usize, col: usize, columns: usize) -> usize {
+    row * columns + col
 }
 
 fn within_band(row: usize, col: usize, band_width: usize) -> bool {
@@ -1711,7 +2198,7 @@ fn best_for_kind(
     kind: GeneSegmentKind,
     required_chain: Option<&str>,
     max_query_end: Option<usize>,
-) -> Option<SegmentAssignment> {
+) -> Result<Option<SegmentAssignment>, Cdr3poError> {
     assignments
         .iter()
         .filter(|assignment| assignment.kind == kind)
@@ -1725,23 +2212,56 @@ fn best_for_kind(
             }
             _ => Some(assignment),
         })
-        .cloned()
+        .map(clone_segment_assignment)
+        .transpose()
 }
 
 fn ranked_candidates_for_kind(
     assignments: &[SegmentAssignment],
     kind: GeneSegmentKind,
     limit: usize,
-) -> Vec<SegmentAssignment> {
-    let mut candidates: Vec<SegmentAssignment> = assignments
+) -> Result<Vec<SegmentAssignment>, Cdr3poError> {
+    let mut candidates = checked::try_vec_with_capacity(
+        assignments.len().min(limit),
+        "prototype_diagnostic_candidate_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    for assignment in assignments
         .iter()
         .filter(|assignment| assignment.kind == kind)
-        .cloned()
-        .collect();
+    {
+        checked::try_push(
+            &mut candidates,
+            clone_segment_assignment(assignment)?,
+            "prototype_diagnostic_candidate_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+    }
 
     candidates.sort_by(|left, right| compare_gene_assignments(left, right, &kind));
     candidates.truncate(limit);
-    candidates
+    Ok(candidates)
+}
+
+fn clone_segment_assignment(
+    assignment: &SegmentAssignment,
+) -> Result<SegmentAssignment, Cdr3poError> {
+    Ok(SegmentAssignment {
+        id: checked::try_string_from_str(
+            &assignment.id,
+            "prototype_assignment_bytes",
+            Cdr3poOperation::Annotation,
+        )?,
+        kind: assignment.kind,
+        score: assignment.score,
+        seed_count: assignment.seed_count,
+        query_start: assignment.query_start,
+        query_end: assignment.query_end,
+        reference_start: assignment.reference_start,
+        reference_end: assignment.reference_end,
+        identity_matches: assignment.identity_matches,
+        alignment_length: assignment.alignment_length,
+    })
 }
 
 fn compare_gene_assignments(
@@ -1764,11 +2284,23 @@ fn best_j_call(
     assignments: &[SegmentAssignment],
     required_chain: Option<&str>,
     options: &AnnotationOptions,
-) -> Option<SegmentAssignment> {
-    let initial = best_for_kind(assignments, GeneSegmentKind::J, required_chain, None)?;
-    let family = allele_family(&initial.id)?.to_string();
-    let mut best = refined_j_assignment(query, database, &initial, options).unwrap_or(initial);
-    let mut best_score = extended_assignment_score(query, database, &best, options)?;
+) -> Result<Option<SegmentAssignment>, Cdr3poError> {
+    let Some(initial) = best_for_kind(assignments, GeneSegmentKind::J, required_chain, None)?
+    else {
+        return Ok(None);
+    };
+    let Some(family) = allele_family(&initial.id) else {
+        return Ok(None);
+    };
+    let family = checked::try_string_from_str(
+        family,
+        "prototype_assignment_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    let mut best = refined_j_assignment(query, database, &initial, options)?.unwrap_or(initial);
+    let Some(mut best_score) = extended_assignment_score(query, database, &best, options)? else {
+        return Ok(None);
+    };
 
     for assignment in assignments
         .iter()
@@ -1776,9 +2308,12 @@ fn best_j_call(
         .filter(|assignment| required_chain.is_none_or(|chain| assignment.id.starts_with(chain)))
         .filter(|assignment| allele_family(&assignment.id) == Some(family.as_str()))
     {
-        let candidate = refined_j_assignment(query, database, assignment, options)
-            .unwrap_or_else(|| assignment.clone());
-        let Some(candidate_score) = extended_assignment_score(query, database, &candidate, options)
+        let candidate = match refined_j_assignment(query, database, assignment, options)? {
+            Some(candidate) => candidate,
+            None => clone_segment_assignment(assignment)?,
+        };
+        let Some(candidate_score) =
+            extended_assignment_score(query, database, &candidate, options)?
         else {
             continue;
         };
@@ -1789,7 +2324,7 @@ fn best_j_call(
         }
     }
 
-    Some(best)
+    Ok(Some(best))
 }
 
 fn refined_j_assignment(
@@ -1797,17 +2332,24 @@ fn refined_j_assignment(
     database: &GermlineDatabase,
     assignment: &SegmentAssignment,
     options: &AnnotationOptions,
-) -> Option<SegmentAssignment> {
-    let segment = database
+) -> Result<Option<SegmentAssignment>, Cdr3poError> {
+    let Some(segment) = database
         .segments
         .iter()
-        .find(|segment| segment.id == assignment.id && segment.kind == GeneSegmentKind::J)?;
-    let concordant_assignment = assign_j_segment_with_concordant_chain(query, segment, options)?;
+        .find(|segment| segment.id == assignment.id && segment.kind == GeneSegmentKind::J)
+    else {
+        return Ok(None);
+    };
+    let Some(concordant_assignment) =
+        assign_j_segment_with_concordant_chain(query, segment, options)?
+    else {
+        return Ok(None);
+    };
 
     if is_better_gene_assignment(&concordant_assignment, assignment, &GeneSegmentKind::J) {
-        Some(concordant_assignment)
+        Ok(Some(concordant_assignment))
     } else {
-        Some(assignment.clone())
+        clone_segment_assignment(assignment).map(Some)
     }
 }
 
@@ -1815,21 +2357,21 @@ fn assign_j_segment_with_concordant_chain(
     query: &str,
     segment: &GermlineSegment,
     options: &AnnotationOptions,
-) -> Option<SegmentAssignment> {
+) -> Result<Option<SegmentAssignment>, Cdr3poError> {
     if query.len() < options.kmer_size || segment.sequence.len() < options.kmer_size {
-        return None;
+        return Ok(None);
     }
 
-    let seeds = collect_seed_hits(query, &segment.sequence, options.kmer_size);
+    let seeds = collect_seed_hits(query, &segment.sequence, options.kmer_size)?;
 
     if seeds.len() < options.min_seed_count {
-        return None;
+        return Ok(None);
     }
 
-    let chained_seeds = best_concordant_seed_chain(&seeds, options.kmer_size);
+    let chained_seeds = best_concordant_seed_chain(&seeds, options.kmer_size)?;
 
     if chained_seeds.len() < options.min_seed_count {
-        return None;
+        return Ok(None);
     }
 
     let mut query_start = chained_seeds
@@ -1868,12 +2410,28 @@ fn assign_j_segment_with_concordant_chain(
         query_start,
         reference_start,
         options,
-    );
+    )?;
+    let seed_score = checked::usize_to_i32(
+        chained_seeds.len(),
+        "prototype_seed_count",
+        Cdr3poOperation::Annotation,
+    )?;
 
-    Some(SegmentAssignment {
-        id: segment.id.clone(),
+    Ok(Some(SegmentAssignment {
+        id: checked::try_string_from_str(
+            &segment.id,
+            "prototype_assignment_bytes",
+            Cdr3poOperation::Annotation,
+        )?,
         kind: GeneSegmentKind::J,
-        score: alignment.score + chained_seeds.len() as i32,
+        score: alignment.score.checked_add(seed_score).ok_or_else(|| {
+            Cdr3poError::resource_limit_for_operation(
+                "prototype_alignment_score",
+                u64::MAX,
+                u64::MAX,
+                Cdr3poOperation::Annotation,
+            )
+        })?,
         seed_count: chained_seeds.len(),
         query_start: alignment.query_start,
         query_end: alignment.query_end,
@@ -1881,7 +2439,7 @@ fn assign_j_segment_with_concordant_chain(
         reference_end: alignment.reference_end,
         identity_matches: alignment.identity_matches,
         alignment_length: alignment.alignment_length,
-    })
+    }))
 }
 
 fn allele_family(id: &str) -> Option<&str> {
@@ -1893,11 +2451,14 @@ fn extended_assignment_score(
     database: &GermlineDatabase,
     assignment: &SegmentAssignment,
     options: &AnnotationOptions,
-) -> Option<AlignmentScore> {
-    let segment = database
+) -> Result<Option<AlignmentScore>, Cdr3poError> {
+    let Some(segment) = database
         .segments
         .iter()
-        .find(|segment| segment.id == assignment.id)?;
+        .find(|segment| segment.id == assignment.id)
+    else {
+        return Ok(None);
+    };
     let mut query_start = assignment.query_start;
     let mut query_end = assignment.query_end;
     let mut reference_start = assignment.reference_start;
@@ -1910,13 +2471,14 @@ fn extended_assignment_score(
     query_end += right_extension;
     reference_end += right_extension;
 
-    Some(score_banded_global_overlap(
+    score_banded_global_overlap(
         &query[query_start..query_end],
         &segment.sequence[reference_start..reference_end],
         query_start,
         reference_start,
         options,
-    ))
+    )
+    .map(Some)
 }
 
 fn is_better_extended_gene_score(candidate: &AlignmentScore, current: &AlignmentScore) -> bool {
@@ -1993,7 +2555,7 @@ fn is_trust4_paralog_like(id: &str) -> bool {
 fn best_c_call(
     assignments: &[SegmentAssignment],
     j_call: Option<&SegmentAssignment>,
-) -> Option<SegmentAssignment> {
+) -> Result<Option<SegmentAssignment>, Cdr3poError> {
     let min_query_start = j_call.map(|assignment| assignment.query_end).unwrap_or(0);
 
     assignments
@@ -2012,7 +2574,8 @@ fn best_c_call(
                 assignment.identity_matches,
             )
         })
-        .cloned()
+        .map(clone_segment_assignment)
+        .transpose()
 }
 
 fn rescue_terminal_c_call(
@@ -2020,17 +2583,20 @@ fn rescue_terminal_c_call(
     database: &GermlineDatabase,
     j_call: Option<&SegmentAssignment>,
     options: &AnnotationOptions,
-) -> Option<SegmentAssignment> {
-    let j_call = j_call?;
+) -> Result<Option<SegmentAssignment>, Cdr3poError> {
+    let Some(j_call) = j_call else {
+        return Ok(None);
+    };
     let query_start = j_call.query_end.min(query.len());
     let query_tail = &query[query_start..];
     let anchor_chain = gene_chain_prefix(&j_call.id);
 
     if query_tail.len() < TRUST4_HIT_LENGTH_REQUIRED {
-        return None;
+        return Ok(None);
     }
 
-    database
+    let mut best: Option<SegmentAssignment> = None;
+    for segment in database
         .segments
         .iter()
         .filter(|segment| segment.kind == GeneSegmentKind::C)
@@ -2039,36 +2605,71 @@ fn rescue_terminal_c_call(
                 .as_deref()
                 .is_none_or(|chain| segment.id.starts_with(chain))
         })
-        .filter_map(|segment| {
-            let match_len = matching_prefix_len(query_tail.as_bytes(), segment.sequence.as_bytes());
-            let seed_count = match_len
-                .saturating_sub(options.kmer_size)
-                .saturating_add(1);
+    {
+        let match_len = matching_prefix_len(query_tail.as_bytes(), segment.sequence.as_bytes());
+        let seed_count = match_len
+            .saturating_sub(options.kmer_size)
+            .saturating_add(1);
 
-            if match_len < TRUST4_HIT_LENGTH_REQUIRED || seed_count < 3 {
-                return None;
-            }
+        if match_len < TRUST4_HIT_LENGTH_REQUIRED || seed_count < 3 {
+            continue;
+        }
 
-            Some(SegmentAssignment {
-                id: segment.id.clone(),
-                kind: GeneSegmentKind::C,
-                score: (2 * match_len) as i32 + seed_count as i32,
-                seed_count,
-                query_start,
-                query_end: query_start + match_len,
-                reference_start: 0,
-                reference_end: match_len,
-                identity_matches: match_len,
-                alignment_length: match_len,
-            })
-        })
-        .max_by_key(|assignment| {
-            (
-                assignment.score,
-                assignment.seed_count,
-                assignment.identity_matches,
+        let match_score = checked::usize_to_i32(
+            checked::checked_mul(
+                2,
+                match_len,
+                "prototype_alignment_score",
+                Cdr3poOperation::Annotation,
+            )?,
+            "prototype_alignment_score",
+            Cdr3poOperation::Annotation,
+        )?;
+        let seed_score = checked::usize_to_i32(
+            seed_count,
+            "prototype_seed_count",
+            Cdr3poOperation::Annotation,
+        )?;
+        let score = match_score.checked_add(seed_score).ok_or_else(|| {
+            Cdr3poError::resource_limit_for_operation(
+                "prototype_alignment_score",
+                u64::MAX,
+                u64::MAX,
+                Cdr3poOperation::Annotation,
             )
-        })
+        })?;
+        let candidate = SegmentAssignment {
+            id: checked::try_string_from_str(
+                &segment.id,
+                "prototype_assignment_bytes",
+                Cdr3poOperation::Annotation,
+            )?,
+            kind: GeneSegmentKind::C,
+            score,
+            seed_count,
+            query_start,
+            query_end: checked::checked_add(
+                query_start,
+                match_len,
+                "prototype_alignment_coordinate",
+                Cdr3poOperation::Annotation,
+            )?,
+            reference_start: 0,
+            reference_end: match_len,
+            identity_matches: match_len,
+            alignment_length: match_len,
+        };
+        if best.as_ref().is_none_or(|current| {
+            (
+                candidate.score,
+                candidate.seed_count,
+                candidate.identity_matches,
+            ) >= (current.score, current.seed_count, current.identity_matches)
+        }) {
+            best = Some(candidate);
+        }
+    }
+    Ok(best)
 }
 
 fn matching_prefix_len(query: &[u8], reference: &[u8]) -> usize {
@@ -2086,10 +2687,12 @@ fn best_d_call(
     j_call: Option<&SegmentAssignment>,
     junction: Option<&JunctionAnnotation>,
     options: &AnnotationOptions,
-) -> Option<SegmentAssignment> {
-    ranked_d_candidates(query, database, v_call, j_call, junction, options, 1)
-        .into_iter()
-        .next()
+) -> Result<Option<SegmentAssignment>, Cdr3poError> {
+    Ok(
+        ranked_d_candidates(query, database, v_call, j_call, junction, options, 1)?
+            .into_iter()
+            .next(),
+    )
 }
 
 fn ranked_d_candidates(
@@ -2100,12 +2703,12 @@ fn ranked_d_candidates(
     junction: Option<&JunctionAnnotation>,
     options: &AnnotationOptions,
     limit: usize,
-) -> Vec<SegmentAssignment> {
-    let mut candidates = d_candidates(query, database, v_call, j_call, junction, options);
+) -> Result<Vec<SegmentAssignment>, Cdr3poError> {
+    let mut candidates = d_candidates(query, database, v_call, j_call, junction, options)?;
 
     candidates.sort_by(compare_d_assignments);
     candidates.truncate(limit);
-    candidates
+    Ok(candidates)
 }
 
 fn d_candidates(
@@ -2115,18 +2718,18 @@ fn d_candidates(
     j_call: Option<&SegmentAssignment>,
     junction: Option<&JunctionAnnotation>,
     options: &AnnotationOptions,
-) -> Vec<SegmentAssignment> {
+) -> Result<Vec<SegmentAssignment>, Cdr3poError> {
     let Some(v_call) = v_call else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Some(j_call) = j_call else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Some(junction) = junction else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     if !trust4_allows_d_gene_annotation(junction) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
     let j_start = j_call.query_start;
@@ -2134,7 +2737,12 @@ fn d_candidates(
     let query_end = junction.query_end.min(query.len()).max(query_start);
     let anchor_chain = gene_chain_prefix(&v_call.id).or_else(|| gene_chain_prefix(&j_call.id));
 
-    database
+    let mut candidates = checked::try_vec_with_capacity(
+        database.segments.len(),
+        "prototype_assignment_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    for segment in database
         .segments
         .iter()
         .filter(|segment| segment.kind == GeneSegmentKind::D)
@@ -2143,40 +2751,47 @@ fn d_candidates(
                 .as_deref()
                 .is_none_or(|chain| segment.id.starts_with(chain))
         })
-        .filter_map(|segment| {
-            let alignment = score_local_overlap(
-                &query[query_start..query_end],
-                &segment.sequence,
-                query_start,
-                0,
-                options,
-            )?;
+    {
+        let Some(alignment) = score_local_overlap(
+            &query[query_start..query_end],
+            &segment.sequence,
+            query_start,
+            0,
+            options,
+        )?
+        else {
+            continue;
+        };
 
-            if alignment.query_start >= j_start || alignment.score < options.local_match_score * 5 {
-                return None;
-            }
+        if alignment.query_start >= j_start || alignment.score < options.local_match_score * 5 {
+            continue;
+        }
 
-            if v_call.query_end >= alignment.query_end
-                || j_call.query_start <= alignment.query_start
-            {
-                return None;
-            }
+        if v_call.query_end >= alignment.query_end || j_call.query_start <= alignment.query_start {
+            continue;
+        }
 
-            let seed_count = if alignment.query_end - alignment.query_start >= options.kmer_size
-                && alignment.reference_end - alignment.reference_start >= options.kmer_size
-            {
-                collect_seed_hits(
-                    &query[alignment.query_start..alignment.query_end],
-                    &segment.sequence[alignment.reference_start..alignment.reference_end],
-                    options.kmer_size,
-                )
-                .len()
-            } else {
-                0
-            };
+        let seed_count = if alignment.query_end - alignment.query_start >= options.kmer_size
+            && alignment.reference_end - alignment.reference_start >= options.kmer_size
+        {
+            collect_seed_hits(
+                &query[alignment.query_start..alignment.query_end],
+                &segment.sequence[alignment.reference_start..alignment.reference_end],
+                options.kmer_size,
+            )?
+            .len()
+        } else {
+            0
+        };
 
-            Some(SegmentAssignment {
-                id: segment.id.clone(),
+        checked::try_push(
+            &mut candidates,
+            SegmentAssignment {
+                id: checked::try_string_from_str(
+                    &segment.id,
+                    "prototype_assignment_bytes",
+                    Cdr3poOperation::Annotation,
+                )?,
                 kind: GeneSegmentKind::D,
                 score: alignment.score,
                 seed_count,
@@ -2186,9 +2801,12 @@ fn d_candidates(
                 reference_end: alignment.reference_end,
                 identity_matches: alignment.identity_matches,
                 alignment_length: alignment.alignment_length,
-            })
-        })
-        .collect()
+            },
+            "prototype_assignment_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+    }
+    Ok(candidates)
 }
 
 fn trust4_allows_d_gene_annotation(junction: &JunctionAnnotation) -> bool {
@@ -2205,8 +2823,8 @@ fn compare_d_assignments(left: &SegmentAssignment, right: &SegmentAssignment) ->
     }
 }
 
-fn gene_chain_prefix(id: &str) -> Option<String> {
-    id.get(..3).map(str::to_string)
+fn gene_chain_prefix(id: &str) -> Option<&str> {
+    id.get(..3)
 }
 
 fn is_better_d_assignment(candidate: &SegmentAssignment, current: &SegmentAssignment) -> bool {
@@ -2240,6 +2858,7 @@ fn alignment_similarity(assignment: &SegmentAssignment) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Cdr3poErrorCode;
 
     fn toy_database() -> GermlineDatabase {
         GermlineDatabase::new(vec![
@@ -2263,9 +2882,62 @@ mod tests {
     }
 
     #[test]
+    fn prototype_matrix_models_return_typed_resource_errors_before_allocation() {
+        let error = prototype_matrix_len(usize::MAX, 1)
+            .expect_err("prototype matrix dimensions must be checked before allocation");
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize")["details"]
+                ["resource"],
+            "prototype_alignment_matrix_cells"
+        );
+    }
+
+    #[test]
+    fn prototype_junction_allocation_failure_is_typed_without_partial_result() {
+        let query = "TGTGCCGCCGCCGCCTGG";
+        let error = {
+            let _failure = checked::inject_allocation_failure("prototype_junction_bytes", 1);
+            build_junction_annotation_from_range(query, 0, query.len())
+                .expect_err("injected junction allocation must fail")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize")["details"]
+                ["resource"],
+            "prototype_junction_bytes"
+        );
+
+        let junction = build_junction_annotation_from_range(query, 0, query.len())
+            .expect("junction construction should remain reusable")
+            .expect("valid range should produce a junction");
+        assert_eq!(junction.sequence, query);
+    }
+
+    #[test]
+    fn prototype_assignment_copy_failure_is_typed_without_partial_result() {
+        let query = "NNNNATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAGNN";
+        let database = toy_database();
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("prototype_assignment_bytes", 4);
+            annotate_sequence(query, &database, &AnnotationOptions::default())
+                .expect_err("injected assignment copy allocation must fail")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+        assert!(annotate_sequence(query, &database, &AnnotationOptions::default()).is_ok());
+    }
+
+    #[test]
     fn assigns_v_d_j_segments_with_toy_database() {
         let query = "NNNNATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAGNN";
-        let result = annotate_sequence(query, &toy_database(), &AnnotationOptions::default());
+        let result = annotate_sequence(query, &toy_database(), &AnnotationOptions::default())
+            .expect("annotation should succeed");
 
         assert_eq!(result.query_length, query.len());
         assert_eq!(result.v_call.as_ref().expect("V call").id, "IGHV-toy*01");
@@ -2362,7 +3034,7 @@ mod tests {
             },
         ];
 
-        let chain = best_concordant_seed_chain(&seeds, 7);
+        let chain = best_concordant_seed_chain(&seeds, 7).expect("seed chaining should succeed");
 
         assert_eq!(chain.len(), 2);
         assert_eq!(chain[0].reference_position, 2);
@@ -2390,7 +3062,7 @@ mod tests {
             },
         ];
 
-        let chain = best_concordant_seed_chain(&seeds, 7);
+        let chain = best_concordant_seed_chain(&seeds, 7).expect("seed chaining should succeed");
 
         assert_eq!(chain.len(), 4);
         assert_eq!(chain[0].reference_position, 0);
@@ -2418,7 +3090,8 @@ mod tests {
         ])
         .expect("overlap database should be valid");
         let query = "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTGGGAGTCTACTACATGGACGTCTGGGGCAAAGGGACCACGGTCACCGTCTCCTCAG";
-        let result = annotate_sequence(query, &database, &AnnotationOptions::default());
+        let result = annotate_sequence(query, &database, &AnnotationOptions::default())
+            .expect("annotation should succeed");
 
         assert_eq!(result.v_call.expect("V call").id, "IGHV-overlap*01");
         assert_eq!(result.d_call.expect("D call").id, "IGHD1-overlap*01");
@@ -2446,7 +3119,8 @@ mod tests {
         ])
         .expect("contained D database should be valid");
         let query = "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTGGGAGTCTACTACATGGACGTCTGGGGCAAAGGGACCACGGTCACCGTCTCCTCAG";
-        let result = annotate_sequence(query, &database, &AnnotationOptions::default());
+        let result = annotate_sequence(query, &database, &AnnotationOptions::default())
+            .expect("annotation should succeed");
 
         assert_eq!(result.v_call.expect("V call").id, "IGHV-contained-d*01");
         assert_eq!(result.j_call.expect("J call").id, "IGHJ-contained-d*01");
@@ -2502,6 +3176,7 @@ mod tests {
             Some(&junction),
             &AnnotationOptions::default(),
         )
+        .expect("D selection should succeed")
         .is_none());
     }
 
@@ -2531,7 +3206,8 @@ mod tests {
         ])
         .expect("database should be valid");
         let query = "GTCTGGGGCTGAGGTGAAGAAGCCTGGGGCCTCAGTGAAGGTTTCCTGCAAGGCTTCTGGATACACCTTCACTAGCTATGCTATGCATTGGGTGCGCCAGGCCCCCGGACAAAGGCTTGAGTGGATGGGATGGATCAACGCTGGCAATGGTAACACAAAATATTCACAGAAGTTCCAGGGCAGAGTCACCATTACCAGGGACACATCCGCGAGCACAGCCTACATGGAGCTGAGCAGCCTGAGATCTGAAGACACGGCTGTGTATTACTGTGCGAGAGGGCAGGACGGTGACTACGTGGGCGAGCCCGGGGAGTCTACTACTACTACTACATGGACGTCTGGGGCAAAGGGACCACGGTCACCGTCTCCTCAG";
-        let result = annotate_sequence(query, &database, &AnnotationOptions::default());
+        let result = annotate_sequence(query, &database, &AnnotationOptions::default())
+            .expect("annotation should succeed");
 
         assert_eq!(result.d_call.expect("D call").id, "IGHD1-26*01");
     }
@@ -2558,7 +3234,8 @@ mod tests {
         .expect("database should be valid");
         let query =
             "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
-        let result = annotate_sequence(query, &database, &AnnotationOptions::default());
+        let result = annotate_sequence(query, &database, &AnnotationOptions::default())
+            .expect("annotation should succeed");
 
         assert!(result.d_call.is_none());
     }
@@ -2591,6 +3268,7 @@ mod tests {
             30,
             None
         )
+        .expect("junction construction should not exhaust resources")
         .is_none());
     }
 
@@ -2622,6 +3300,7 @@ mod tests {
             100,
             None
         )
+        .expect("junction construction should not exhaust resources")
         .is_none());
     }
 
@@ -2664,7 +3343,8 @@ mod tests {
         ])
         .expect("database should be valid");
 
-        let result = annotate_sequence(&query, &database, &AnnotationOptions::default());
+        let result = annotate_sequence(&query, &database, &AnnotationOptions::default())
+            .expect("annotation should succeed");
 
         assert_eq!(result.v_call.expect("V call").id, "IGHV-testA*01");
         assert_eq!(result.j_call.expect("J call").id, "IGHJ-test*01");
@@ -2691,7 +3371,8 @@ mod tests {
         ])
         .expect("database should be valid");
         let query = "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
-        let result = annotate_sequence(query, &database, &AnnotationOptions::default());
+        let result = annotate_sequence(query, &database, &AnnotationOptions::default())
+            .expect("annotation should succeed");
 
         assert!(result.j_call.is_some());
         assert!(result.d_call.is_none());
@@ -2720,7 +3401,8 @@ mod tests {
             ])
             .expect("database should be valid"),
             &AnnotationOptions::default(),
-        );
+        )
+        .expect("annotation should succeed");
         let junction = result.junction.expect("junction should be annotated");
 
         assert_eq!(
@@ -2740,7 +3422,8 @@ mod tests {
             &reverse_query,
             &toy_database(),
             &AnnotationOptions::default(),
-        );
+        )
+        .expect("annotation should succeed");
 
         assert!(result.rev_comp);
         assert_eq!(result.v_call.expect("V call").id, "IGHV-toy*01");
@@ -2774,7 +3457,8 @@ mod tests {
         ])
         .expect("database should be valid");
         let query = "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAGGGGGAGTGCATCCGCCCAACCCT";
-        let result = annotate_sequence(query, &database, &AnnotationOptions::default());
+        let result = annotate_sequence(query, &database, &AnnotationOptions::default())
+            .expect("annotation should succeed");
 
         assert_eq!(result.c_call.expect("C call").id, "IGHM");
     }
@@ -2806,11 +3490,106 @@ mod tests {
             Some(&j_call),
             &AnnotationOptions::default(),
         )
+        .expect("terminal C rescue should succeed")
         .expect("terminal C call");
 
         assert_eq!(result.id, "IGHM");
         assert_eq!(result.query_start, 3);
         assert_eq!(result.query_end, query.len());
+    }
+
+    #[test]
+    fn terminal_constant_region_rescue_selects_the_last_equal_maximum() {
+        let query_tail = "GGGAGTGCATCCGCCCCAA";
+        let database = GermlineDatabase::new(vec![
+            GermlineSegment {
+                id: "IGHM-first".to_string(),
+                kind: GeneSegmentKind::C,
+                sequence: format!("{query_tail}A"),
+            },
+            GermlineSegment {
+                id: "IGHM-last".to_string(),
+                kind: GeneSegmentKind::C,
+                sequence: format!("{query_tail}C"),
+            },
+        ])
+        .expect("database should be valid");
+        let query = format!("NNN{query_tail}");
+        let j_call = SegmentAssignment {
+            id: "IGHJ-c*01".to_string(),
+            kind: GeneSegmentKind::J,
+            score: 0,
+            seed_count: 0,
+            query_start: 0,
+            query_end: 3,
+            reference_start: 0,
+            reference_end: 0,
+            identity_matches: 0,
+            alignment_length: 0,
+        };
+
+        let result = rescue_terminal_c_call(
+            &query,
+            &database,
+            Some(&j_call),
+            &AnnotationOptions::default(),
+        )
+        .expect("terminal C rescue should succeed")
+        .expect("terminal C call");
+
+        assert_eq!(result.id, "IGHM-last");
+    }
+
+    #[test]
+    fn prototype_seed_index_entry_allocation_failure_is_atomic() {
+        let error = {
+            let _failure = checked::inject_allocation_failure("prototype_seed_index_bytes", 3);
+            collect_seed_hits("AAAAAAA", "AAAAAAA", 7)
+                .expect_err("prototype seed entry allocation must be returned")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+    }
+
+    #[test]
+    fn prototype_seed_group_allocation_failure_is_typed() {
+        let seeds = [
+            SeedHit {
+                query_position: 0,
+                reference_position: 0,
+            },
+            SeedHit {
+                query_position: 7,
+                reference_position: 7,
+            },
+        ];
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("prototype_seed_chain_bytes", 1);
+            best_concordant_seed_chain(&seeds, 7)
+                .expect_err("prototype seed grouping allocation must be returned")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+    }
+
+    #[test]
+    fn prototype_seed_group_entry_allocation_failure_is_typed() {
+        let seeds = [SeedHit {
+            query_position: 0,
+            reference_position: 0,
+        }];
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("prototype_seed_chain_bytes", 3);
+            best_concordant_seed_chain(&seeds, 7)
+                .expect_err("prototype seed entry allocation must be returned")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
     }
 
     #[test]
@@ -2842,7 +3621,8 @@ mod tests {
             "ATGGCTACTGGATCTGGCTTCAG",
             &database,
             &AnnotationOptions::default(),
-        );
+        )
+        .expect("annotation should succeed");
 
         assert!(result.v_call.is_some());
         assert!(result.j_call.is_none());

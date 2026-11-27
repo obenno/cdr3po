@@ -1,15 +1,16 @@
 use std::alloc::{alloc, dealloc, Layout};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
+use crate::runtime::{checked, QUERY_TRANSPORT_BYTES_LIMIT};
 use crate::{
     compatibility_profiles, runtime_limits_v1, AnnotationEngine, AnnotationRequest,
-    AnnotationRuntime, Cdr3poError, Organism, ProfileId, ProfileSelection, QueryScopeEvidence,
-    ReceptorLocus, ReferenceEncoding, ReferenceInput, ReferencePackManifestEntry, RuntimeConfig,
-    RuntimeLimitPolicyId, COMPARED_FIELDS, LEGACY_QUERY_PREPARATION_POLICY_ID,
-    RUNTIME_LIMIT_POLICY_ID, STRICT_CUSTOM_FASTA_POLICY_ID,
+    AnnotationRuntime, Cdr3poError, Cdr3poOperation, Organism, ProfileId, ProfileSelection,
+    QueryScopeEvidence, ReceptorLocus, ReferenceEncoding, ReferenceInput,
+    ReferencePackManifestEntry, RuntimeConfig, RuntimeLimitPolicyId, COMPARED_FIELDS,
+    LEGACY_QUERY_PREPARATION_POLICY_ID, RUNTIME_LIMIT_POLICY_ID, STRICT_CUSTOM_FASTA_POLICY_ID,
 };
 
 thread_local! {
@@ -18,14 +19,14 @@ thread_local! {
 
 struct RuntimeRegistry {
     next_handle: u32,
-    runtimes: BTreeMap<u32, AnnotationRuntime>,
+    runtimes: HashMap<u32, AnnotationRuntime>,
 }
 
 impl Default for RuntimeRegistry {
     fn default() -> Self {
         Self {
             next_handle: 0,
-            runtimes: BTreeMap::new(),
+            runtimes: HashMap::new(),
         }
     }
 }
@@ -36,8 +37,14 @@ impl RuntimeRegistry {
             .next_handle
             .checked_add(1)
             .ok_or_else(Cdr3poError::runtime_terminated)?;
-        self.next_handle = handle;
+        checked::try_hash_map_reserve(
+            &mut self.runtimes,
+            1,
+            "retained_runtime_registry_bytes",
+            Cdr3poOperation::RuntimeLifecycle,
+        )?;
         self.runtimes.insert(handle, runtime);
+        self.next_handle = handle;
         Ok(handle)
     }
 
@@ -95,7 +102,42 @@ pub unsafe extern "C" fn cdr3po_dealloc(pointer: *mut u8, length: usize) {
 }
 
 #[no_mangle]
-/// Annotates a query and returns an owned, NUL-terminated JSON string.
+/// Annotates one query through the bounded one-shot compatibility interface.
+///
+/// Every input is length-bearing. The returned JSON string must be released
+/// exactly once with [`cdr3po_free_string`].
+///
+/// # Safety
+///
+/// Each nonempty input must point to its declared readable byte length for the
+/// duration of the call.
+pub unsafe extern "C" fn cdr3po_annotate_json_bounded(
+    query: *const u8,
+    query_length: usize,
+    reference_fasta: *const u8,
+    reference_fasta_length: usize,
+    engine: *const u8,
+    engine_length: usize,
+) -> *mut c_char {
+    owned_json(annotate_json_from_bounded_raw(
+        query,
+        query_length,
+        reference_fasta,
+        reference_fasta_length,
+        engine,
+        engine_length,
+    ))
+}
+
+#[no_mangle]
+#[deprecated(
+    since = "0.1.0",
+    note = "unsafe unbounded compatibility export; use cdr3po_annotate_json_bounded"
+)]
+/// Annotates a query through the legacy NUL-terminated compatibility export.
+///
+/// This export cannot prove input bounds before scanning foreign memory. New
+/// callers must use [`cdr3po_annotate_json_bounded`].
 ///
 /// # Safety
 ///
@@ -114,11 +156,14 @@ pub unsafe extern "C" fn cdr3po_annotate_json(
 }
 
 #[no_mangle]
-/// Releases a string returned by [`cdr3po_annotate_json`].
+/// Releases a string returned by any owned-string-producing cdr3po export.
 ///
 /// # Safety
 ///
-/// `value` must be a live pointer returned by [`cdr3po_annotate_json`] and it
+/// `value` must be a live pointer returned by
+/// [`cdr3po_annotate_json_bounded`], [`cdr3po_annotate_json`],
+/// [`cdr3po_runtime_create_custom`], [`cdr3po_runtime_create_verified`],
+/// [`cdr3po_runtime_annotate_json`], or [`cdr3po_package_metadata_json`], and it
 /// must not have been released previously.
 pub unsafe extern "C" fn cdr3po_free_string(value: *mut c_char) {
     if value.is_null() {
@@ -145,8 +190,24 @@ pub unsafe extern "C" fn cdr3po_runtime_create_custom(
     encoding: u32,
 ) -> *mut c_char {
     let result = (|| {
-        let reference = read_bytes(reference, reference_length, "reference")?;
         let encoding = parse_reference_encoding(encoding)?;
+        let (resource, limit) = match encoding {
+            ReferenceEncoding::Fasta => (
+                "decompressed_reference_bytes",
+                runtime_limits_v1().decompressed_reference_bytes,
+            ),
+            ReferenceEncoding::Gzip => (
+                "compressed_reference_bytes",
+                runtime_limits_v1().compressed_reference_bytes,
+            ),
+        };
+        enforce_transport_limit(
+            resource,
+            reference_length,
+            limit,
+            Cdr3poOperation::ReferenceLoad,
+        )?;
+        let reference = read_bytes(reference, reference_length, "reference")?;
         let runtime = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(reference, encoding),
             profile: ProfileSelection::Custom,
@@ -177,6 +238,18 @@ pub unsafe extern "C" fn cdr3po_runtime_create_verified(
     profile: u32,
 ) -> *mut c_char {
     let result = (|| {
+        enforce_transport_limit(
+            "compressed_reference_bytes",
+            compressed_reference_length,
+            runtime_limits_v1().compressed_reference_bytes,
+            Cdr3poOperation::ReferenceLoad,
+        )?;
+        enforce_transport_limit(
+            "reference_manifest_bytes",
+            manifest_entry_length,
+            runtime_limits_v1().reference_manifest_bytes,
+            Cdr3poOperation::ReferenceLoad,
+        )?;
         let compressed_reference = read_bytes(
             compressed_reference,
             compressed_reference_length,
@@ -221,6 +294,7 @@ pub unsafe extern "C" fn cdr3po_runtime_annotate_json(
     locus: u32,
 ) -> *mut c_char {
     let result = (|| {
+        enforce_query_transport_limit(query_length)?;
         let query = read_utf8_bytes(query, query_length, "query", Cdr3poError::query_invalid)?;
         let scope = parse_scope(organism, locus)?;
         RUNTIMES.with(|runtimes| {
@@ -233,11 +307,7 @@ pub unsafe extern "C" fn cdr3po_runtime_annotate_json(
                     sequence: query,
                     scope,
                 })
-                .and_then(|record| {
-                    record
-                        .to_json()
-                        .map_err(|_| Cdr3poError::runtime_terminated())
-                })
+                .and_then(|record| record.to_json())
         })
     })();
 
@@ -289,6 +359,75 @@ pub extern "C" fn cdr3po_package_metadata_json() -> *mut c_char {
     )
 }
 
+fn annotate_json_from_bounded_raw(
+    query: *const u8,
+    query_length: usize,
+    reference_fasta: *const u8,
+    reference_fasta_length: usize,
+    engine: *const u8,
+    engine_length: usize,
+) -> Result<String, Cdr3poError> {
+    enforce_query_transport_limit(query_length)?;
+    enforce_transport_limit(
+        "decompressed_reference_bytes",
+        reference_fasta_length,
+        runtime_limits_v1().decompressed_reference_bytes,
+        Cdr3poOperation::ReferenceLoad,
+    )?;
+    enforce_transport_limit(
+        "engine_bytes",
+        engine_length,
+        AnnotationEngine::TRUST4_PORT_NAME.len(),
+        Cdr3poOperation::Annotation,
+    )?;
+    let query =
+        unsafe { read_utf8_bytes(query, query_length, "query", Cdr3poError::query_invalid)? };
+    let reference_fasta =
+        unsafe { read_bytes(reference_fasta, reference_fasta_length, "reference")? };
+    let engine =
+        unsafe { read_utf8_bytes(engine, engine_length, "engine", Cdr3poError::query_invalid)? };
+    AnnotationEngine::parse(engine)
+        .map_err(|error| Cdr3poError::query_invalid("engine", &error.to_string()))?;
+    let runtime = AnnotationRuntime::load(RuntimeConfig {
+        reference: ReferenceInput::custom(reference_fasta, ReferenceEncoding::Fasta),
+        profile: ProfileSelection::Custom,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+    })?;
+    let record = runtime.annotate(AnnotationRequest {
+        sequence: query,
+        scope: QueryScopeEvidence::Unspecified,
+    })?;
+    crate::runtime::serialize_annotation_result_checked(record.result())
+}
+
+fn enforce_transport_limit(
+    resource: &str,
+    actual: usize,
+    limit: usize,
+    operation: Cdr3poOperation,
+) -> Result<(), Cdr3poError> {
+    if actual <= limit {
+        return Ok(());
+    }
+
+    Err(Cdr3poError::resource_limit_for_operation(
+        resource,
+        u64::try_from(actual).unwrap_or(u64::MAX),
+        u64::try_from(limit).unwrap_or(u64::MAX),
+        operation,
+    ))
+}
+
+fn enforce_query_transport_limit(actual: usize) -> Result<(), Cdr3poError> {
+    enforce_transport_limit(
+        "query_transport_bytes",
+        actual,
+        QUERY_TRANSPORT_BYTES_LIMIT,
+        Cdr3poOperation::Annotation,
+    )
+}
+
+#[allow(deprecated)]
 fn annotate_json_from_raw(
     query: *const c_char,
     reference_fasta: *const c_char,
@@ -411,7 +550,7 @@ fn owned_json(result: Result<String, Cdr3poError>) -> *mut c_char {
         Ok(json) => into_raw_c_string(json),
         Err(error) => into_raw_c_string(
             error
-                .to_json()
+                .to_json_checked()
                 .unwrap_or_else(|_| "{\"schema\":\"cdr3po.error/1\",\"code\":\"RUNTIME_TERMINATED\",\"operation\":\"runtime.lifecycle\",\"message\":\"annotation runtime is not available\",\"details\":{}}\n".to_string()),
         ),
     }
@@ -442,4 +581,48 @@ fn error_json(message: &str) -> String {
         "{{\n  \"error\": {}\n}}\n",
         serde_json::to_string(message).expect("strings are always serializable")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::checked;
+    use crate::Cdr3poErrorCode;
+
+    fn fixture_runtime() -> AnnotationRuntime {
+        AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(
+                include_bytes!("../tests/fixtures/trust4_port_toy.fa"),
+                ReferenceEncoding::Fasta,
+            ),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect("fixture runtime should load")
+    }
+
+    #[test]
+    fn retained_runtime_registry_allocation_failure_is_atomic_and_recoverable() {
+        let mut registry = RuntimeRegistry::default();
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("retained_runtime_registry_bytes", 1);
+            registry
+                .insert(fixture_runtime())
+                .expect_err("registry admission allocation failure must be returned")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::RuntimeLifecycle);
+        assert_eq!(registry.next_handle, 0);
+        assert_eq!(registry.live_count(), 0);
+
+        assert_eq!(
+            registry
+                .insert(fixture_runtime())
+                .expect("retry should pass"),
+            1
+        );
+        assert_eq!(registry.live_count(), 1);
+    }
 }

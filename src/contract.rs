@@ -3,9 +3,10 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::runtime::{
-    AnnotationRequest, AnnotationRuntime, ProfileSelection, QueryScopeEvidence, ReferenceEncoding,
-    ReferenceInput, RuntimeConfig, RuntimeLimitPolicyId,
+    checked, AnnotationRequest, AnnotationRuntime, ProfileSelection, QueryScopeEvidence,
+    ReferenceEncoding, ReferenceInput, RuntimeConfig, RuntimeLimitPolicyId,
 };
+use crate::Cdr3poOperation;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum AnnotationEngine {
@@ -100,7 +101,8 @@ impl AnnotationResult {
         query: &str,
         engine: AnnotationEngine,
     ) -> Result<(), AnnotationResultError> {
-        let normalized_query = crate::runtime::normalize_annotation_query(query);
+        let normalized_query = crate::runtime::normalize_annotation_query(query)
+            .map_err(AnnotationResultError::from)?;
 
         if self.engine != engine {
             return Err(AnnotationResultError::new(
@@ -158,14 +160,8 @@ impl AnnotationResult {
     }
 
     pub fn to_json(&self) -> Result<String, AnnotationResultError> {
-        serde_json::to_string_pretty(self)
-            .map(|json| format!("{json}\n"))
-            .map_err(|error| {
-                AnnotationResultError::new(
-                    AnnotationResultErrorCode::MalformedJson,
-                    format!("failed to serialize annotation result: {error}"),
-                )
-            })
+        crate::runtime::serialize_annotation_result_checked(self)
+            .map_err(AnnotationResultError::from)
     }
 
     pub fn from_json_for_query(
@@ -195,6 +191,7 @@ impl AnnotationResult {
 pub enum AnnotationResultErrorCode {
     MalformedJson,
     MalformedResult,
+    ResourceLimitExceeded,
     EngineMismatch,
     QueryLengthMismatch,
     AirrSequenceMismatch,
@@ -218,6 +215,15 @@ impl AnnotationResultError {
 
     pub fn code(&self) -> AnnotationResultErrorCode {
         self.code
+    }
+}
+
+impl From<crate::Cdr3poError> for AnnotationResultError {
+    fn from(error: crate::Cdr3poError) -> Self {
+        Self::new(
+            AnnotationResultErrorCode::ResourceLimitExceeded,
+            error.to_string(),
+        )
     }
 }
 
@@ -251,9 +257,28 @@ fn validate_json_envelope(
             "annotation result JSON must be an object",
         )
     })?;
-    let mut actual_keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    let mut actual_keys = checked::try_vec_with_capacity(
+        object.len(),
+        "annotation_contract_root_key_bytes",
+        Cdr3poOperation::Annotation,
+    )
+    .map_err(AnnotationResultError::from)?;
+    for key in object.keys() {
+        checked::try_push(
+            &mut actual_keys,
+            key.as_str(),
+            "annotation_contract_root_key_bytes",
+            Cdr3poOperation::Annotation,
+        )
+        .map_err(AnnotationResultError::from)?;
+    }
     actual_keys.sort_unstable();
-    let mut expected_keys = RESULT_KEYS.to_vec();
+    let mut expected_keys = checked::try_vec_from_slice(
+        &RESULT_KEYS,
+        "annotation_contract_root_key_bytes",
+        Cdr3poOperation::Annotation,
+    )
+    .map_err(AnnotationResultError::from)?;
     expected_keys.sort_unstable();
     if actual_keys != expected_keys {
         return Err(AnnotationResultError::new(
@@ -292,7 +317,21 @@ fn validate_json_envelope(
                 "annotation result junction is malformed",
             )
         })?;
-        let mut actual_keys: Vec<&str> = junction.keys().map(String::as_str).collect();
+        let mut actual_keys = checked::try_vec_with_capacity(
+            junction.len(),
+            "annotation_contract_junction_key_bytes",
+            Cdr3poOperation::Annotation,
+        )
+        .map_err(AnnotationResultError::from)?;
+        for key in junction.keys() {
+            checked::try_push(
+                &mut actual_keys,
+                key.as_str(),
+                "annotation_contract_junction_key_bytes",
+                Cdr3poOperation::Annotation,
+            )
+            .map_err(AnnotationResultError::from)?;
+        }
         actual_keys.sort_unstable();
         if actual_keys != JUNCTION_KEYS {
             return Err(AnnotationResultError::new(
@@ -369,5 +408,98 @@ fn validate_junction(
             AnnotationResultErrorCode::JunctionCoordinates,
             "annotation junction coordinates are malformed",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::checked;
+
+    const VALID_RESULT_JSON: &str = r#"{
+  "engine": "trust4-port",
+  "queryLength": 1,
+  "revComp": "F",
+  "vCall": null,
+  "dCall": null,
+  "jCall": null,
+  "cCall": null,
+  "junction": null,
+  "airr": {
+    "sequence": "A",
+    "vCigar": "",
+    "dCigar": "",
+    "jCigar": "",
+    "cCigar": "",
+    "sequenceAlignment": "",
+    "germlineAlignment": "",
+    "cdr1": "",
+    "cdr2": "",
+    "vIdentity": "",
+    "jIdentity": "",
+    "completeVdj": "F"
+  },
+  "warnings": []
+}"#;
+
+    #[test]
+    fn query_normalization_allocation_failure_is_recoverable() {
+        let result: AnnotationResult =
+            serde_json::from_str(VALID_RESULT_JSON).expect("fixture result should parse");
+
+        let error = {
+            let _failure =
+                checked::inject_allocation_failure("annotation_query_normalization_bytes", 1);
+            result
+                .validate_for_query("A", AnnotationEngine::Trust4Port)
+                .expect_err("query normalization allocation failure must be returned")
+        };
+
+        assert_eq!(
+            error.code(),
+            AnnotationResultErrorCode::ResourceLimitExceeded
+        );
+        assert_eq!(error.to_string(), "runtime resource limit exceeded");
+    }
+
+    #[test]
+    fn exact_root_key_collection_allocation_failure_is_recoverable() {
+        let error = {
+            let _failure =
+                checked::inject_allocation_failure("annotation_contract_root_key_bytes", 1);
+            AnnotationResult::from_json_for_query(
+                VALID_RESULT_JSON,
+                "A",
+                AnnotationEngine::Trust4Port,
+            )
+            .expect_err("root-key collection allocation failure must be returned")
+        };
+
+        assert_eq!(
+            error.code(),
+            AnnotationResultErrorCode::ResourceLimitExceeded
+        );
+        assert_eq!(error.to_string(), "runtime resource limit exceeded");
+    }
+
+    #[test]
+    fn exact_junction_key_collection_allocation_failure_is_recoverable() {
+        let json = VALID_RESULT_JSON.replacen(
+            "\"junction\": null",
+            "\"junction\": {\"sequence\":\"A\",\"aminoAcids\":\"\",\"productive\":null,\"queryStart\":1,\"queryEnd\":1}",
+            1,
+        );
+        let error = {
+            let _failure =
+                checked::inject_allocation_failure("annotation_contract_junction_key_bytes", 1);
+            AnnotationResult::from_json_for_query(&json, "A", AnnotationEngine::Trust4Port)
+                .expect_err("junction-key collection allocation failure must be returned")
+        };
+
+        assert_eq!(
+            error.code(),
+            AnnotationResultErrorCode::ResourceLimitExceeded
+        );
+        assert_eq!(error.to_string(), "runtime resource limit exceeded");
     }
 }
