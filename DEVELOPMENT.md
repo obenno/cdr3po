@@ -207,6 +207,43 @@
   so the correction is deferred to final ticket #13's new `1.0.0` candidate
   rather than invalidating ticket #19's immutable `0.2.0` bytes or consuming
   another real pack.
+- Final source validation passed at integration checkpoint
+  `5ec5bdd711ae0b4fdab54b36c6e3683761e83406`: `pixi run validate` completed
+  the complete Rust, architecture, corpus/oracle replay, qualification mutation,
+  package, compiled-WASM, Direct, Worker, inventory, and local browser-smoke
+  graph. No real `npm pack` was invoked.
+- Exact repreparation against that checkpoint retained candidate SHA-256
+  `42490fd14c79a425d02201984471b65746963f4214af69e72a5f1920e622fa5a`,
+  found zero qualification-relevant or unexpected integration drift, and
+  recorded only `pixi.toml` as qualification-equivalent packaging/tooling
+  metadata. Preparation receipt SHA-256 is
+  `512b693fff26489038cd14c3eb6323b2f8f308b6252245ce8bdc22b645e0fd89`;
+  qualification contract SHA-256 is
+  `fe4f2fb3d6f1ed93f1514e43f3836cd6dfcb4650dacadf38140d962112e45b48`;
+  native build receipt SHA-256 is
+  `3fed79d890157ba11838a9c8e05cd7a3cb51490f20b1bf75e29a37254a61ad6c`.
+  The build receipt binds 1,563 bytes/48 lines of classified Cargo diagnostics
+  at SHA-256
+  `46f050ba759c6397a2a9905736f6524d48eb389c3083b0ba71acd9dc89880bc3`
+  and empty rustc diagnostics.
+- Requalification against the new contract again passed 564 suite rows, two
+  runs, four surfaces, and 45,120 exact field comparisons with zero mismatches,
+  known warnings, unknown warnings, or nondeterminism. Complete records and
+  provenance remained byte-identical. The controlled report SHA-256 is
+  `fbe011f8f14ee573a7556d68858c92a64b94fcc56f60308e5b52d76140b5da40`;
+  repository-safe summary SHA-256 is
+  `25930cd2d7b42ebc1b586b3a2d0cb8b6c4275c782a57da591438a5ae457a575a`.
+- The explicit four-argument Pixi browser phase passed against the unchanged
+  tarball and confirmed identical candidate SHA-256 before/after. Its public log
+  SHA-256 is
+  `fc900dc0eb5950cd395732a73e6a12724d93d7127838c48993a3792e11554290`;
+  the Playwright report SHA-256 is
+  `1ccfc3f5e2fbde5898b36855cc7d9b777ecebfade05dc6612b92902b1500da44`.
+  Existing clean npm and Bun consumer logs remain bound to the same candidate
+  with SHA-256
+  `2ced18356be0726e15a3f80e124a4a998d151c08965b5633bb32482f2405df1a`
+  and
+  `cd3f9ed23f1eaab7429d36c13cb0d3c38db864fd9d0358422812c428d24fd21b`.
 
 ### Invalidation and Release State
 
