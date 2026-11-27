@@ -20,17 +20,17 @@ full requalification.
 The default controlled inputs are:
 
 - candidate:
-  `/data/tmp/opencode/cdr3po-ticket16-candidate-2e61a45/obenno-cdr3po-0.1.0.tgz`;
+  `/data/tmp/opencode/cdr3po-ticket16-candidate-58290e1/obenno-cdr3po-0.1.0.tgz`;
 - candidate SHA-256:
-  `f2e4e4081ed5b298017ba18dceb118bd513b51040a713fb098f5915e28b524e9`;
+  `58967baaf7452bcde213f89b815fc357592ed30a2de2cd3707f1d5c2aca3b953`;
 - candidate receipt:
-  `/data/tmp/opencode/cdr3po-ticket16-candidate-receipt-2e61a45.json`;
+  `/data/tmp/opencode/cdr3po-ticket16-candidate-receipt-58290e1.json`;
 - receipt SHA-256:
-  `6a395a1ea3a3daaec671491885d0b2d1553f8520601b027d76292b98304b0475`;
+  `97640ba6b5fff7184d206cb3d6a8cbe3a77bb504a7d405688178f74504f81956`;
 - controlled query root:
   `/data/tmp/opencode/cdr3po-candidate-natural-v1-762`; and
 - generated workspace:
-  `/data/tmp/opencode/cdr3po-ticket16-browser-validation-2e61a45-default`.
+  `/data/tmp/opencode/cdr3po-ticket16-browser-validation-58290e1-default`.
 
 Run:
 
@@ -77,11 +77,12 @@ workspace and rewrites only that copy's dependency to the absolute local `.tgz`:
 ```
 
 The tracked `package-lock.json` freezes Vite `8.3.5` and its complete transitive
-graph. Setup rewrites only the two `file:__CDR3PO_CANDIDATE__` lock entries to
-the absolute controlled tarball path, then runs `npm ci` with package scripts,
-audit, and funding disabled. The lock retains the candidate's npm integrity and
-all registry dependency integrity values. Bun consumers can use the same local
-artifact without rebuilding:
+graph. Setup rewrites the two `file:__CDR3PO_CANDIDATE__` lock entries to the
+absolute controlled tarball path and replaces the reviewed
+`__CDR3PO_CANDIDATE_INTEGRITY__` placeholder with the npm integrity from the
+verified candidate receipt. It then runs `npm ci` with package scripts, audit,
+and funding disabled. All registry dependency integrity values remain unchanged.
+Bun consumers can use the same local artifact without rebuilding:
 
 ```bash
 bun add --ignore-scripts --no-save \

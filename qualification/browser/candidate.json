@@ -1,10 +1,10 @@
 {
   "candidate": {
-    "bytes": 338287,
+    "bytes": 339515,
     "filename": "obenno-cdr3po-0.1.0.tgz",
-    "integrity": "sha512-p0vIiXSuIG+LaDYIHupbfobAiTIrnEJ+p8iiTME3oTsHW3pE5oL/OerwOk/qkyWFY/I7txbPR33r1sX4R6X+yA==",
+    "integrity": "sha512-ubJOzUA/4FPIZoyBpONLa+adFhPZhUhI9q1THOPbINg+c2dBibcvm4oxV20J2MbKQiES66v4GH+hjJA9+5bMGA==",
     "package": "@obenno/cdr3po",
-    "sha256": "f2e4e4081ed5b298017ba18dceb118bd513b51040a713fb098f5915e28b524e9",
+    "sha256": "58967baaf7452bcde213f89b815fc357592ed30a2de2cd3707f1d5c2aca3b953",
     "version": "0.1.0"
   },
   "policy": {
@@ -14,17 +14,17 @@
   },
   "receipt": {
     "schema": "cdr3po.candidate-receipt/1",
-    "sha256": "6a395a1ea3a3daaec671491885d0b2d1553f8520601b027d76292b98304b0475",
+    "sha256": "97640ba6b5fff7184d206cb3d6a8cbe3a77bb504a7d405688178f74504f81956",
     "status": "CANDIDATE_SEALED_LOCAL_BYTES_PUBLICATION_BLOCKED"
   },
   "schema": "cdr3po.browser-candidate-contract/1",
   "source": {
     "repository": "obenno/cdr3po",
     "branch": "ticket/16-runtime-limits-followup",
-    "commit": "2e61a45e2a9842c05efe441a6ce0fc80f44ecd02",
-    "tree": "e982a50aaccc8a21565b2210333da7bb1d1f6120",
-    "commitTimestamp": "2026-11-27T12:33:43+08:00",
-    "subject": "fix: correct runtime limit follow-up semantics",
+    "commit": "58290e17b2401e191562593e373065ee4024e4f7",
+    "tree": "12b9e7a3652bd74c500528333bfa40085b89973e",
+    "commitTimestamp": "2026-11-27T13:56:42+08:00",
+    "subject": "chore: refresh corrected package digests",
     "baseline": "cbb038f282d770a32fa5c4d537ee798525d0c8de",
     "ancestryPreserved": true,
     "workingTreeClean": true,

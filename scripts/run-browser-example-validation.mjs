@@ -22,10 +22,10 @@ import {
 const execFileAsync = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const defaultCandidate =
-  '/data/tmp/opencode/cdr3po-ticket16-candidate-2e61a45/obenno-cdr3po-0.1.0.tgz';
-const defaultReceipt = '/data/tmp/opencode/cdr3po-ticket16-candidate-receipt-2e61a45.json';
+  '/data/tmp/opencode/cdr3po-ticket16-candidate-58290e1/obenno-cdr3po-0.1.0.tgz';
+const defaultReceipt = '/data/tmp/opencode/cdr3po-ticket16-candidate-receipt-58290e1.json';
 const defaultContract = resolve(root, 'qualification/browser/candidate.json');
-const defaultWorkspace = '/data/tmp/opencode/cdr3po-ticket16-browser-validation-2e61a45-default';
+const defaultWorkspace = '/data/tmp/opencode/cdr3po-ticket16-browser-validation-58290e1-default';
 const defaultQueryRoot = '/data/tmp/opencode/cdr3po-candidate-natural-v1-762';
 
 export function browserValidationOptions(options = {}) {
@@ -64,7 +64,11 @@ export async function runBrowserValidation(options = {}) {
       workspace: workspaceRoot,
     }));
 
-    await prepareBrowserProjectLock({ projectRoot, candidatePath });
+    await prepareBrowserProjectLock({
+      projectRoot,
+      candidatePath,
+      candidateIntegrity: before.receipt.artifact.integrity,
+    });
     const installLog = resolve(workspaceRoot, 'npm-install.log');
     const install = await run('npm', [
       'ci',
@@ -204,11 +208,16 @@ export async function runBrowserValidation(options = {}) {
   }
 }
 
-export async function prepareBrowserProjectLock({ projectRoot: projectRootInput, candidatePath }) {
+export async function prepareBrowserProjectLock({
+  projectRoot: projectRootInput,
+  candidatePath,
+  candidateIntegrity,
+}) {
   const projectRoot = resolve(projectRootInput);
   const lockPath = resolve(projectRoot, 'package-lock.json');
   const lock = JSON.parse(await readFile(lockPath, 'utf8'));
   const candidateSpecifier = `file:${resolve(candidatePath)}`;
+  assert.match(candidateIntegrity, /^sha512-[A-Za-z0-9+/]+={0,2}$/u, 'candidate integrity is invalid');
   assert.equal(lock?.lockfileVersion, 3, 'browser package lock must use lockfileVersion 3');
   assert.equal(
     lock.packages?.['']?.dependencies?.['@obenno/cdr3po'],
@@ -220,10 +229,16 @@ export async function prepareBrowserProjectLock({ projectRoot: projectRootInput,
     'file:__CDR3PO_CANDIDATE__',
     'browser package lock candidate resolution placeholder mismatch',
   );
+  assert.equal(
+    lock.packages?.['node_modules/@obenno/cdr3po']?.integrity,
+    '__CDR3PO_CANDIDATE_INTEGRITY__',
+    'browser package lock candidate integrity placeholder mismatch',
+  );
   lock.packages[''].dependencies['@obenno/cdr3po'] = candidateSpecifier;
   lock.packages['node_modules/@obenno/cdr3po'].resolved = candidateSpecifier;
+  lock.packages['node_modules/@obenno/cdr3po'].integrity = candidateIntegrity;
   await writeFile(lockPath, `${JSON.stringify(lock, null, 2)}\n`, { mode: 0o600 });
-  return Object.freeze({ candidateSpecifier });
+  return Object.freeze({ candidateSpecifier, candidateIntegrity });
 }
 
 async function copyQueries(queryRoot, outputRoot) {

@@ -193,6 +193,74 @@
   package inventory, or any packed byte. The sealed tarball remains SHA-256
   `f2e4e4081ed5b298017ba18dceb118bd513b51040a713fb098f5915e28b524e9`;
   no additional real `npm pack` or qualification run was performed.
+- The final corrected packed-byte source is commit
+  `58290e17b2401e191562593e373065ee4024e4f7` / tree
+  `12b9e7a3652bd74c500528333bfa40085b89973e`. Its controlled stage contains
+  35 packed files plus three staging-only gates. The 7,514-byte stage receipt is
+  `/data/tmp/opencode/cdr3po-ticket16-stage-receipt-58290e1.json` with SHA-256
+  `12b4ef02f90f7e576d3b8f654fe0aba06c2c06221cbd9e3ed372bbfd7186d09c`.
+- Exactly one successful real `npm pack` created the immutable 339,515-byte
+  tarball
+  `/data/tmp/opencode/cdr3po-ticket16-candidate-58290e1/obenno-cdr3po-0.1.0.tgz`.
+  It contains 35 entries and has SHA-1
+  `ac121f45dbb4f44e42d563d080c710bc105f47da`, SHA-256
+  `58967baaf7452bcde213f89b815fc357592ed30a2de2cd3707f1d5c2aca3b953`,
+  SHA-512
+  `b9b24ecd403fe053c8668c81a4e34b6be69d1613d9854848f6ad531ce3db20d83e73674189b72f9b8a31576d09d8c6ca422112ebabf8187fa18c903dfb96cc18`,
+  and npm integrity
+  `sha512-ubJOzUA/4FPIZoyBpONLa+adFhPZhUhI9q1THOPbINg+c2dBibcvm4oxV20J2MbKQiES66v4GH+hjJA9+5bMGA==`.
+  The one-real-pack allowance is consumed; every later check installs or reads
+  this exact tarball without rebuilding. The candidate receipt is 5,569 bytes
+  with SHA-256
+  `97640ba6b5fff7184d206cb3d6a8cbe3a77bb504a7d405688178f74504f81956`.
+- Exact preparation is retained at
+  `/data/tmp/opencode/cdr3po-ticket16-prepared-58290e1-v1`. The 6,623-byte
+  preparation receipt has SHA-256
+  `444f0647472a55dac528cc71a8d3cacff6b9326600f6ba49f91e4e147fc9814d`;
+  the 43,200-byte qualification contract has SHA-256
+  `ce3bcf4401f9c9c7080758ba7f2c40427636bf6bc26f899c415e089f77f3e420`.
+  Source reconciliation found zero qualification-relevant drift and bound the
+  native library/CLI artifacts and both sealed JavaScript surfaces to the same
+  source commit and candidate.
+- Controlled qualification is retained at
+  `/data/tmp/opencode/cdr3po-ticket16-qualification-58290e1-v1`. Its report
+  SHA-256 is
+  `ad807b73dcc199bb9ca001d2972ef5c519515c3c39cc5d7974926fc169016665`;
+  its summary SHA-256 is
+  `ff8f8513d290d2ef39a90f35a6cd5b084189f447bbd1da13ec67884a67984fd0`.
+  Rust library, native CLI, Direct, and Worker each ran all 300 rows twice.
+  All 24,000 exact comparisons over the frozen 20 fields passed with zero
+  mismatches, known or unknown warning occurrences, nondeterminism, malformed
+  records, or cross-target record/provenance drift. Every surface/run produced
+  the canonical record aggregate SHA-256
+  `7ba55a9b0478404bb9214409be6a6692e96859d8ba4ffdac2c13343a5680ea87`.
+- Final browser binding initially failed closed because the tracked lock still
+  carried the superseded candidate's npm integrity. Rewriting only the `file:`
+  path let `npm ci` reuse historical cached bytes, which the exact installed
+  inventory rejected before any browser execution. The tracked lock now uses a
+  reviewed candidate-integrity placeholder; the harness replaces both the path
+  and integrity from the already-verified receipt before `npm ci`. A focused
+  regression asserts both substitutions while preserving every registry
+  dependency integrity value.
+- The corrected no-argument localhost run passed against the unchanged final
+  tarball at
+  `/data/tmp/opencode/cdr3po-ticket16-browser-validation-58290e1-default`.
+  Candidate SHA-256 was identical before and after. Machine-summary SHA-256 is
+  `26b0ce33867c697b3986dace9d94cff5a58b45ef6c20d51b948be5925fe46765`,
+  Playwright-report SHA-256 is
+  `a610203fcbc0e60db5dedcc8a358c49d752de321107ce77b4c3ff92a9dc3d273`,
+  and screenshot SHA-256 is
+  `87b48c9ffb48fa7b3f7f8fd06ae81fb60e4df94efb5af748c40c2b5d49001a39`.
+  Chrome `156.0.8078.47` and Playwright `1.58.0` reported zero failed requests,
+  page errors, external URLs, or console warnings/errors. This post-candidate
+  browser/evidence repair changes no packed or qualification-relevant byte.
+- Final post-evidence `pixi run validate` passed 226 Rust tests, 62 package
+  tests, architecture and repository-safe qualification contracts, native/WASM
+  parity, compiled-WASM lifecycle, package inventory, and local browser Worker
+  smoke. The retained 79,286-byte log is
+  `/data/tmp/opencode/cdr3po-ticket16-final-evidence-validate-20261127.log`
+  with SHA-256
+  `00415d33d345eff51b4288ed8e7dcc80211391a6fa75c9e937634af874a788b3`.
 - These exact replacement bytes establish Contract Validation, Cross-target
   Conformance, TRUST4 Oracle Parity for `qualification-natural-v1`, and local
   Distribution Qualification. Packed descriptors intentionally remain
@@ -214,6 +282,11 @@
 - `tests/direct_package.test.mjs`
 - `tests/worker_package.test.mjs`
 - `tests/runtime_architecture.test.mjs`
+- `examples/browser/package-lock.json`
+- `qualification/browser/candidate.json`
+- `qualification/browser/installed-inventory.json`
+- `scripts/run-browser-example-validation.mjs`
+- `tests/browser_example.test.mjs`
 - `qualification/reference-packs/package-inventory.json`
 - `qualification/reference-packs/packed-inventory.json`
 

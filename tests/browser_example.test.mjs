@@ -28,15 +28,15 @@ test('browser validation no-argument defaults bind the replacement ticket 16 can
 
   assert.equal(
     options.candidatePath,
-    '/data/tmp/opencode/cdr3po-ticket16-candidate-2e61a45/obenno-cdr3po-0.1.0.tgz',
+    '/data/tmp/opencode/cdr3po-ticket16-candidate-58290e1/obenno-cdr3po-0.1.0.tgz',
   );
   assert.equal(
     options.receiptPath,
-    '/data/tmp/opencode/cdr3po-ticket16-candidate-receipt-2e61a45.json',
+    '/data/tmp/opencode/cdr3po-ticket16-candidate-receipt-58290e1.json',
   );
   assert.equal(
     options.workspace,
-    '/data/tmp/opencode/cdr3po-ticket16-browser-validation-2e61a45-default',
+    '/data/tmp/opencode/cdr3po-ticket16-browser-validation-58290e1-default',
   );
   assert.equal(options.contractPath, resolve(import.meta.dirname, '../qualification/browser/candidate.json'));
   assert.equal(options.queryRoot, '/data/tmp/opencode/cdr3po-candidate-natural-v1-762');
@@ -126,7 +126,7 @@ test('controlled install rewrites only the sealed-candidate lock entry for npm c
           'node_modules/@obenno/cdr3po': {
             version: '0.1.0',
             resolved: 'file:__CDR3PO_CANDIDATE__',
-            integrity: 'sha512-candidate',
+            integrity: '__CDR3PO_CANDIDATE_INTEGRITY__',
           },
           'node_modules/vite': {
             version: '8.3.5',
@@ -138,12 +138,19 @@ test('controlled install rewrites only the sealed-candidate lock entry for npm c
       }, null, 2)}\n`,
     );
 
-    const result = await prepareBrowserProjectLock({ projectRoot, candidatePath });
+    const candidateIntegrity = 'sha512-bmV3IGNhbmRpZGF0ZQ==';
+    const result = await prepareBrowserProjectLock({
+      projectRoot,
+      candidatePath,
+      candidateIntegrity,
+    });
     const lock = JSON.parse(await readFile(resolve(projectRoot, 'package-lock.json'), 'utf8'));
     assert.equal(lock.packages[''].dependencies['@obenno/cdr3po'], `file:${candidatePath}`);
     assert.equal(lock.packages['node_modules/@obenno/cdr3po'].resolved, `file:${candidatePath}`);
+    assert.equal(lock.packages['node_modules/@obenno/cdr3po'].integrity, candidateIntegrity);
     assert.equal(lock.packages['node_modules/vite'].integrity, 'sha512-vite');
     assert.equal(result.candidateSpecifier, `file:${candidatePath}`);
+    assert.equal(result.candidateIntegrity, candidateIntegrity);
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }
