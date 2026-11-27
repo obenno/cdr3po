@@ -122,9 +122,31 @@
   The complete pinned source-validation graph also passed after the tracked
   binding replacement; its retained 92,325-byte log has SHA-256
   `b646ca98f59172df7b4961f5512e8d5fb0933132d29972e9f18d0fffb98ebb58`.
-- Exact-candidate ambiguity qualification, fresh 300-row `ACGT` regression,
-  clean npm/Bun installs, and browser validation are recorded only after the
-  exact source is committed and the candidate is sealed.
+- Exact-candidate preparation against integration commit
+  `466a3772ca532ac354b26aa87eb490b526389885` passed with sealed source commit
+  `1006e78112cb31fba8f4fcb72daf0a4a4f11b17c` as an ancestor and zero package,
+  qualified-engine, or unexpected integration drift. The 7,028-byte preparation
+  receipt has SHA-256
+  `96f3e2ff1ba9bb150899e36f3328a5a02a02b359c5795a9a5a20b72797272013`;
+  the 49,194-byte dual-suite qualification contract has SHA-256
+  `9b266a2ead3f5de15e269fd20ac8527211c504f252d9d755a4730b48be629aa6`.
+  Candidate SHA-256 remained
+  `42490fd14c79a425d02201984471b65746963f4214af69e72a5f1920e622fa5a`
+  before and after preparation.
+- Exact-candidate qualification then passed across retained Rust library,
+  native CLI, sealed Direct, and sealed Worker surfaces. Each surface ran twice;
+  complete records and provenance were byte-identical across targets and runs.
+  The ambiguity suite covered 264 rows and 21,120 exact 20-field comparisons;
+  the fresh `ACGT` regression covered 300 rows and 24,000 comparisons. Across
+  both suites, all 564 rows and 45,120 field comparisons had zero mismatches,
+  known warnings, unknown warnings, or nondeterminism. Candidate SHA-256 remained
+  unchanged before and after qualification. The 167,932-byte controlled report
+  has SHA-256
+  `e8832c5881e36b01a2e40e880bd5f319be069fd92d603f655da9b1c0b3b01408`;
+  its 28,331-byte repository-safe summary identity is
+  `af3a70914665a96aaefa741c434a06ef286bf8f8098647221864157f5feaa2be`.
+  Qualification status is `QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED`;
+  redistribution and publication remain unauthorized.
 - The controlled ambiguity workflow uses a separate replay/contract rather than
   changing the frozen 300-row oracle replay. Its production contract requires
   264 rows in 88 complete control triplets: every one of the 11 supported
@@ -162,10 +184,10 @@
   `60669f7a37f864942af915b0dced1a18fe1f64c7dda7274923b1b94522994d0a`,
   its receipt/inventories, and its profile-revision-1 qualification remain
   historical evidence only and cannot qualify ticket #19 bytes.
-- Replacement inventory and browser identities must be generated from the
-  exact committed source. External publication and redistribution remain
-  blocked independently by Written Redistribution Clarification and Component
-  Rights Closure.
+- Replacement inventory and browser identities were generated from the exact
+  committed source and bind the final controlled receipt. External publication
+  and redistribution remain blocked independently by Written Redistribution
+  Clarification and Component Rights Closure.
 
 ### Files to Check for Future Changes
 
