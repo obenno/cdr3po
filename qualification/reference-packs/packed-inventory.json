@@ -1,4 +1,8 @@
 {
+  "controlledPaths": [
+    "references/human-bcr@1.fa.gz",
+    "references/mouse-bcr@1.fa.gz"
+  ],
   "package": {
     "license": "SEE LICENSE IN LICENSES.md",
     "name": "@obenno/cdr3po",
@@ -7,10 +11,6 @@
     "useLimitation": "not-validated-for-clinical-diagnosis-or-treatment",
     "version": "0.1.0"
   },
-  "controlledPaths": [
-    "references/human-bcr@1.fa.gz",
-    "references/mouse-bcr@1.fa.gz"
-  ],
   "paths": [
     "LICENSE",
     "LICENSES.md",
@@ -50,30 +50,30 @@
     "LICENSE": "cff2ab5f9a6d57496be2d43fda878c0cf5e8071ff1503e5a16d4b5c5ba113b97",
     "LICENSES.md": "0a347fa09b6a16177899b186046d79e694a652b4ca8a14ebb4cbf1ec2e23869e",
     "NOTICE": "f8c8025f1d09fcfe8c2996c04c91ea3ed685497b56d490f860fa1e5d2380b733",
-    "README.md": "a092adf5c3982ad2903a30aa67a33219e5a2baacdc5c43a2a5bad62bc683d672",
+    "README.md": "5bab5c56e907d5d59f16c29c1a5bd036152c48212e2e240f9e3fe36ed8b3e49f",
     "docs/direct-annotator.md": "4ff2e42082c470bab76eb8798bd073c8b6ba356b7030355e76507e2c0a62241f",
     "docs/reference-packs.md": "653d2693a569718d20f7399e487ffde7b71bf4bba863cbea6aa321d545dd204e",
     "docs/worker-annotator.md": "5dbe43fe5d028729247a074bf678b09d2c7bd2deff0b30312610ab7f5fb1f68d",
-    "npm/dist/assets.d.ts": "f08ff76d034d5fbc1b14f849aee42c72e2f81bd53996d0551cb7815271b156e9",
-    "npm/dist/assets.js": "60b0ccb45e14c546b35d4f6275469ac3cb4ac108632054754bce7be8734b5ed3",
+    "npm/dist/assets.d.ts": "27727e87479c602c3caa7fd9f7f6da5ffccd5a1d71ce43160edcbd3eae7dfb8e",
+    "npm/dist/assets.js": "bc16967177dd86f268e196790572c2ce0a4dd724933c462bf56f8471b4c843d9",
     "npm/dist/build-info.json": "79ee8b592e9a54fa4b773260503ef927d74de2e2cfaa9723c920a0cf88b71fa8",
-    "npm/dist/cdr3po.wasm": "02765424e3954a9c0c6900fe7e6aaac6573f595a4391741407036713cf1e9c58",
+    "npm/dist/cdr3po.wasm": "888804bbde3cd38a2e13d704f8460f4a06d12a2ced88af8f2ba92cef26cb536f",
     "npm/dist/contracts.d.ts": "b0e0e673f03f94393cca4fe77892fd30204c84743f06293a4129cf8fa342ef3a",
     "npm/dist/contracts.js": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881",
     "npm/dist/direct.d.ts": "c44bad26f1311970bc18b468c271b33da9c85524dd9d28f96605db2276a5868f",
-    "npm/dist/direct.js": "094f79eae02a2215b75c788b3d3c75c3e57f5cff88c608dabadea33530438799",
+    "npm/dist/direct.js": "eb5200639b78554d838d4a540dd4445ee7994a9ab7057fc5b302271f9d6b192d",
     "npm/dist/errors.d.ts": "a2c04bf536a068124e3d31f16666e2960682a8500a1d00d7c4bc5c9326dde54a",
     "npm/dist/errors.js": "169a7950a0d994d35a768fc02e49d21347e88c11a29183ef6baf822389139eb0",
     "npm/dist/index.d.ts": "82cbcc04034421840a6b7d7e40b02ac0cac455f2ea4aeabd56bc12fb6d7cfe3d",
     "npm/dist/index.js": "8c2ba6cf70eb386d375152370d55c5616bd273441dd2739846c83963befe8e5f",
-    "npm/dist/metadata.d.ts": "2edbf74f11ac313e34dac29109a8209ab2d5b2c2af7fa7e300a75aa0a09550e0",
-    "npm/dist/metadata.js": "104ecb5c35507d16a1e9f33355fd1a0fa7690ba8d75b1347b2b1717119422cee",
+    "npm/dist/metadata.d.ts": "16885ffe8bb60bd7cca4d7195f6bd2ceeffae87e43263ef5767bf48e6a342b00",
+    "npm/dist/metadata.js": "cf783b2a276f266a5e2eb6e509bad247f79c884ab0975fda6636fcbfddde4a78",
     "npm/dist/worker-protocol.d.ts": "307ad4f402d09637fe8b9ac58abde2e94896cd077537b2c8a33cdffc0cb437ca",
     "npm/dist/worker-protocol.js": "9d92702c8bb1b59208fd8644321b2c331fa9ee052154fea622846cea03277950",
     "npm/dist/worker-runtime.d.ts": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881",
     "npm/dist/worker-runtime.js": "52a40c7b6696336ccd11167fef351444e43b0c783cfb58f46f009b27097168be",
     "npm/dist/worker.d.ts": "8353660153f3949fef9736957e8bef6f0d76b999ccc7cdedbabd0f8bf7c9255c",
-    "npm/dist/worker.js": "d948c90124d05a419ae34cb990a2b6893eddf096fc6c1806453e9821a828428c",
+    "npm/dist/worker.js": "189fe4fad791eb0ef90600fa3f23a38b636104d71d1cd37df5dee2f83763dcc2",
     "package.json": "5fb2464c0c32e5023515532126e223d2b7b7869f71717f7bed9465ee7fd31f05",
     "references/human-bcr@1.fa.gz": "81ec9f11362b52a24d74e79fc57e087014fe162eb5cf69132b4e174ecbcb7327",
     "references/manifest.json": "ac8e41a9f0019dc78dff2f7242846c768406a814872af1adc75a60dc82edb585",
