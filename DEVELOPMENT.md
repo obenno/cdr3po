@@ -270,6 +270,101 @@
   Clarification and Component Rights Closure. No candidate or controlled
   evidence may be uploaded, published, externally hosted, or attached.
 
+### Retained-output ownership requalification
+
+- Independent Standards review of candidate `58290e1` found a blocking ABI
+  ownership mismatch: retained-runtime handle output was created with
+  `Box<[u8]>::into_raw`, while the public `cdr3po_free_string` path reclaimed
+  every returned string with `CString::from_raw`. That candidate and its
+  qualification/browser evidence remain immutable historical evidence, but
+  cannot satisfy corrected #16.
+- Commit `2252d1cf37ac007dec562157f047f8911d4f619f` added a focused ownership
+  regression and changed `runtime_handle_output` to return `CString`; only
+  `CString::into_raw` now crosses the ABI. Commit
+  `4de8ebd074bfc382e27a31deba35b65f3ecfd78b` / tree
+  `16bad5f3856270560ee45858487926b8648c7fae` refreshed the changed WASM and
+  controlled inventory digests. The final WASM is 674,444 bytes with SHA-256
+  `2719ab4fb0848381e73df585b01f2435b6802eaf145d38625290f67632f63961`.
+- Source validation at `4de8ebd` passed 227 Rust tests (138 library, 31
+  contract, 26 CLI, 8 comparator-process, 13 ABI, and 11 retained-runtime), 62
+  package tests, architecture/contracts, native/WASM parity, compiled-WASM
+  lifecycle, package inventory, and browser Worker smoke. The 80,702-byte log
+  is
+  `/data/tmp/opencode/cdr3po-ticket16-ownership-fix-source-validate-4de8ebd.log`
+  with SHA-256
+  `4a8b41f4ee4bded6d7edeafb369bb0286a60572e163aec650f8952567ac289cd`.
+- The controlled stage contains 35 packed files plus three staging-only gates.
+  Its 7,514-byte receipt is
+  `/data/tmp/opencode/cdr3po-ticket16-stage-receipt-4de8ebd.json` with SHA-256
+  `8fe9af1ce6790fb2a9e6c62edae65419b0f44770df90550808ceb03e429f77a9`.
+  Dry-run and exact-tarball inventories both passed at 35 files and 866,416
+  unpacked bytes.
+- One ambient `npm pack` invocation failed during `prepack` before producing an
+  artifact because it could not resolve the pinned TypeScript compiler. The
+  candidate directory remained empty. Exactly one later successful real
+  `npm pack --json`, run through the pinned Pixi environment, created the final
+  immutable 339,330-byte tarball
+  `/data/tmp/opencode/cdr3po-ticket16-candidate-4de8ebd/obenno-cdr3po-0.1.0.tgz`.
+  It has 35 entries, SHA-1
+  `8d5965176815784a6bfa9c9528a025d331af2c08`, SHA-256
+  `60669f7a37f864942af915b0dced1a18fe1f64c7dda7274923b1b94522994d0a`,
+  SHA-512
+  `046d39e0b3f15d2248c9a43f19ec4e394f6971a4e53e6ac3439f9a20f5df4972a2aeaf4a0989d8ebdbef598fd72316dc8fadbe328951cda9bce4e511960411c4`,
+  and npm integrity
+  `sha512-BG054LPxXSJIyaQ/GexOOU9pcaTlPmrDQ5+aIPXfSXKirq9KCYnY69vvWY/XIxbcj62+MolRzam85OURlgQRxA==`.
+  It is mode `0444` in a mode-`0555` single-entry directory; every later check
+  consumed these unchanged bytes. The 6,125-byte candidate receipt has SHA-256
+  `23ac48399c04dfa5e3b14a49a01b5784bd3d567408d09e7964877e0ed97c197e`.
+- Clean npm and Bun installs from that exact tarball passed the complete packed
+  consumer smoke. Preparation is retained at
+  `/data/tmp/opencode/cdr3po-ticket16-prepared-4de8ebd-v1`; preparation receipt
+  SHA-256 is
+  `5083b8dd8d9d3162235697d4f47fd9e8780bbfd4c9d6b961bf2eb10c7b6f4e19`
+  and qualification contract SHA-256 is
+  `00ae0bd5bf37e527748fe6e58020e7f3725428792bd4cce54301b5dad2dca56a`.
+- Controlled qualification is retained at
+  `/data/tmp/opencode/cdr3po-ticket16-qualification-4de8ebd-v1`.
+  `qualification-report.json` SHA-256 is
+  `0780c990579f0f34c4f4588f4cd27a76df9c1101eb862d327b3747d4dff81532`;
+  `SUMMARY.md` SHA-256 is
+  `771170cbadd3ff73d7988879c6176ec20fca3b692b819faeace81d3b4c9d2b7f`.
+  Rust library, native CLI, sealed Direct, and sealed Worker each ran all 300
+  approved rows twice. All 24,000 exact comparisons over the frozen 20 fields
+  passed with zero mismatches, known or unknown warning occurrences,
+  nondeterminism, malformed records, or cross-target record/provenance drift.
+  Every surface/run produced canonical record aggregate SHA-256
+  `7ba55a9b0478404bb9214409be6a6692e96859d8ba4ffdac2c13343a5680ea87`.
+- The no-argument controlled localhost workflow passed against the unchanged
+  tarball at
+  `/data/tmp/opencode/cdr3po-ticket16-browser-validation-4de8ebd-default`.
+  Candidate SHA-256 was identical before and after; all 35 installed paths and
+  digests matched; the build contained no external URL. The harness log SHA-256
+  is `cdd3253b799a45f7b6daf003009806e84f38470c580105d30d5e48d05d52ec4e`,
+  machine-summary SHA-256 is
+  `bb5c22ad3f04904d4ae9cf0930cda7167796317965aa9c3108a3d74e5828496c`,
+  Playwright-report SHA-256 is
+  `aa8b7c31978c9c05a0e3319f5c49144a4a31ea70bf7dc4675dfed5d88ca1c1cc`,
+  and screenshot SHA-256 is
+  `87b48c9ffb48fa7b3f7f8fd06ae81fb60e4df94efb5af748c40c2b5d49001a39`.
+  Chrome `156.0.8078.47` and Playwright `1.58.0` reported 54 successful local
+  requests/responses, zero failed requests or page errors, and only the expected
+  informational pass message.
+- Packed descriptors intentionally remain `pending`, and Annotation Provenance
+  remains `PROFILE_NOT_QUALIFIED`; changing either would create new candidate
+  bytes and require complete requalification. Publication and redistribution
+  remain blocked pending Written Redistribution Clarification and Component
+  Rights Closure. No candidate, sidecar, corpus row, oracle output, or
+  qualification evidence was published, uploaded, externally hosted, pushed,
+  or attached.
+- Final post-evidence `pixi run validate` passed 227 Rust tests (138 library,
+  31 contract, 26 CLI, 8 comparator-process, 13 ABI, and 11 retained-runtime),
+  62 package tests, architecture and repository-safe qualification/browser
+  contracts, native/WASM parity, compiled-WASM lifecycle, package inventory,
+  and local browser Worker smoke. The retained 79,396-byte log is
+  `/data/tmp/opencode/cdr3po-ticket16-final-validate-4de8ebd-20261127.log`
+  with SHA-256
+  `a3e9b808df5062d4314a20df9566a6367d70da78014c374ef59cbbb411b3a01f`.
+
 ### Files to Check for Future Changes
 
 - `npm/src/query-transport.ts`

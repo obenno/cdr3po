@@ -28,15 +28,15 @@ test('browser validation no-argument defaults bind the replacement ticket 16 can
 
   assert.equal(
     options.candidatePath,
-    '/data/tmp/opencode/cdr3po-ticket16-candidate-58290e1/obenno-cdr3po-0.1.0.tgz',
+    '/data/tmp/opencode/cdr3po-ticket16-candidate-4de8ebd/obenno-cdr3po-0.1.0.tgz',
   );
   assert.equal(
     options.receiptPath,
-    '/data/tmp/opencode/cdr3po-ticket16-candidate-receipt-58290e1.json',
+    '/data/tmp/opencode/cdr3po-ticket16-candidate-receipt-4de8ebd.json',
   );
   assert.equal(
     options.workspace,
-    '/data/tmp/opencode/cdr3po-ticket16-browser-validation-58290e1-default',
+    '/data/tmp/opencode/cdr3po-ticket16-browser-validation-4de8ebd-default',
   );
   assert.equal(options.contractPath, resolve(import.meta.dirname, '../qualification/browser/candidate.json'));
   assert.equal(options.queryRoot, '/data/tmp/opencode/cdr3po-candidate-natural-v1-762');

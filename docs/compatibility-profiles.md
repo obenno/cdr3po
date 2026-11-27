@@ -16,15 +16,16 @@ source/selection/manifest identities plus all six FASTA byte/digest identities,
 isolated oracle invocation, ordered 20-field comparator contract,
 query-preparation policy, and `runtime-limits/1`. The corrected exact local
 candidate identified by SHA-256
-`58967baaf7452bcde213f89b815fc357592ed30a2de2cd3707f1d5c2aca3b953`
+`60669f7a37f864942af915b0dced1a18fe1f64c7dda7274923b1b94522994d0a`
 passed the complete 300-row × 20-field Rust-library, native-CLI, Direct, and
 Worker qualification twice with zero mismatches, then passed clean npm, Bun,
 and localhost-browser consumer checks. The immutable controlled report is
-`/data/tmp/opencode/cdr3po-ticket16-qualification-58290e1-v1/qualification-report.json`
+`/data/tmp/opencode/cdr3po-ticket16-qualification-4de8ebd-v1/qualification-report.json`
 with SHA-256
-`ad807b73dcc199bb9ca001d2972ef5c519515c3c39cc5d7974926fc169016665`.
+`0780c990579f0f34c4f4588f4cd27a76df9c1101eb862d327b3747d4dff81532`.
 The superseded candidates with SHA-256
-`f2e4e4081ed5b298017ba18dceb118bd513b51040a713fb098f5915e28b524e9`
+`58967baaf7452bcde213f89b815fc357592ed30a2de2cd3707f1d5c2aca3b953`,
+`f2e4e4081ed5b298017ba18dceb118bd513b51040a713fb098f5915e28b524e9`,
 and `f04f6022588327af1320c0a2f1deaa5f7e48873700875be30b351aa02a11eb79`
 remain immutable evidence only for their historical bytes.
 
