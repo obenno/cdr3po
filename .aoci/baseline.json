@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-22T15:59:47Z",
-  "updated_at": "2026-11-27T14:04:21Z",
+  "updated_at": "2026-11-27T14:17:01Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -35,9 +35,9 @@
     },
     "DEVELOPMENT.md": {
       "role": "index",
-      "sha256": "1f2cd81d9a3bc428d9a21c8d84566358be5804f7ed04246ab944b0c9e9590eea",
-      "size": 156037,
-      "normalized_sha256": "1f2cd81d9a3bc428d9a21c8d84566358be5804f7ed04246ab944b0c9e9590eea"
+      "sha256": "5656ee84ffbf04577b0718432eececac5de332b46e8bec23a4528248dd9168cc",
+      "size": 156618,
+      "normalized_sha256": "5656ee84ffbf04577b0718432eececac5de332b46e8bec23a4528248dd9168cc"
     },
     "GLOSSARY.md": {
       "role": "index",
@@ -83,9 +83,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "ef7dc0b73c7bffc5ff200bb05898af96f6f3a2528b15245898dbd0daab2f51ed",
-      "size": 60601,
-      "normalized_sha256": "ef7dc0b73c7bffc5ff200bb05898af96f6f3a2528b15245898dbd0daab2f51ed"
+      "sha256": "98c8f18521716b39144b72faf5d5afe12cab956b686202542c13d4580872b15c",
+      "size": 60685,
+      "normalized_sha256": "98c8f18521716b39144b72faf5d5afe12cab956b686202542c13d4580872b15c"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -455,15 +455,15 @@
     },
     "qualification/reference-packs/package-inventory.json": {
       "role": "index",
-      "sha256": "ff1eaf5ce4ae0a6ce1066b055af25b92ec6fa0d0d82048e2ccd9df813371497e",
+      "sha256": "a0a1c31f0743e1d76e262d48fa8d50e1bc346e0ab499bf14418bd2b457f41f90",
       "size": 5403,
-      "normalized_sha256": "ff1eaf5ce4ae0a6ce1066b055af25b92ec6fa0d0d82048e2ccd9df813371497e"
+      "normalized_sha256": "a0a1c31f0743e1d76e262d48fa8d50e1bc346e0ab499bf14418bd2b457f41f90"
     },
     "qualification/reference-packs/packed-inventory.json": {
       "role": "index",
-      "sha256": "08439c1a584bdbe2c4536027d404e607662a588c9768280842ca1982f533425b",
+      "sha256": "c83d6a363397c23cbd47fe1582e6af3f0ff7200a831b19b0c4da94ed65bbbe9d",
       "size": 4893,
-      "normalized_sha256": "08439c1a584bdbe2c4536027d404e607662a588c9768280842ca1982f533425b"
+      "normalized_sha256": "c83d6a363397c23cbd47fe1582e6af3f0ff7200a831b19b0c4da94ed65bbbe9d"
     },
     "qualification/reference-packs/prepare.mjs": {
       "role": "index",

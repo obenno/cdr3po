@@ -79,6 +79,14 @@
   package tests, exact inventory, and browser Worker smoke. The retained log is
   92,142 bytes with SHA-256
   `19502f4011102a442bfb44902ef5e2e15fc66f5c36b9bd89292f6a000c1ea850`.
+- The first committed sealing attempt at `6993368` failed closed before staging
+  or any real `npm pack`: both controlled inventory contracts still pinned WASM
+  SHA-256 `309d074d...`, while a clean pinned rebuild deterministically produced
+  672,290-byte SHA-256 `d9a698e3...`. Both contracts now bind that actual output,
+  and the package-stage contract also binds the changed packed-inventory digest.
+  Replacement source validation passed the same complete graph; its retained
+  92,148-byte log has SHA-256
+  `fb1190f6036606f8100f27536bc80b9cb4b21d5331918d665bf886d8c1ff3a60`.
 - Exact-candidate ambiguity qualification, fresh 300-row `ACGT` regression,
   clean npm/Bun installs, and browser validation are recorded only after the
   exact source is committed and the candidate is sealed.
