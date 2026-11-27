@@ -34,6 +34,29 @@ fn typed_query_preparation_policy_uses_the_public_identity() {
     );
 }
 
+#[test]
+fn typed_query_preparation_policy_serializes_as_the_public_identity() {
+    assert_eq!(
+        serde_json::to_string(&QueryPreparationPolicyId::IupacQueryPreparationV1)
+            .expect("query-preparation policy should serialize"),
+        r#""iupac-query-preparation/1""#,
+    );
+}
+
+#[test]
+fn typed_query_preparation_policy_deserializes_only_the_public_identity() {
+    assert_eq!(
+        serde_json::from_str::<QueryPreparationPolicyId>(r#""iupac-query-preparation/1""#)
+            .expect("public query-preparation policy should deserialize"),
+        QueryPreparationPolicyId::IupacQueryPreparationV1,
+    );
+    assert!(
+        serde_json::from_str::<QueryPreparationPolicyId>(r#""iupac-query-preparation-v1""#)
+            .is_err(),
+        "the incidental legacy Serde spelling must remain rejected",
+    );
+}
+
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")

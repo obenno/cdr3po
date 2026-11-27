@@ -1,6 +1,58 @@
 # Development Notes
 
-## November 27, 2026: Ticket #19 IUPAC Query Preparation
+## November 28, 2026: Ticket #19 Review-Gap Replacement
+
+### Scope
+
+- Corrected `QueryPreparationPolicyId` Serde identity to the exact public value
+  `iupac-query-preparation/1`; the incidental kebab-case spelling is rejected.
+- Added one validated `cdr3po.reverse-result-unavailability/1` object to the
+  controlled ambiguity contract, oracle evidence, candidate preparation,
+  qualification report, and human summary.
+- Invalidated the November 27 candidate/source binding and began one complete
+  replacement `0.2.0` candidate cycle. The historical tarball and dependent
+  evidence remain immutable records for their exact pre-correction source only.
+
+### Key Decisions
+
+- The ticket #13 Serde deferral was stale. Policy identity is a public typed
+  contract, so serialization and deserialization now use only the slash spelling
+  before the replacement candidate is sealed.
+- Two controlled searches checked 600 default-invocation and 600
+  `--needReverseComplement` original/reverse-complement inputs. Both found zero
+  `rev_comp=T` results. Qualification therefore retains only
+  `forward-result` coverage and binds the search evidence rather than claiming
+  unsupported reverse-result or reverse-oriented behavior.
+- Controlled ambiguity contract v9 is 13,064 bytes with SHA-256
+  `66c050ec68833d73a201a837c19a7d0b08d9113990470c3798b2d710b98ba196`.
+  Oracle evidence v10 is 143,263 bytes with SHA-256
+  `b4130988c142a6e6ea91ae210574b4866be09a5dd3f7095c7afa0e79132944d1`;
+  its deterministic 264-row aggregate remains
+  `bc3c7932bad4fee30f7739c7db47c20c1d66b2d16aafa471e4ad780cacfe0bb9`.
+- The reverse-result searches cover 1,200 inputs total. Their cases identity is
+  SHA-256
+  `be0f74f1e9a5bb7af08e1816f2339c71fa881d4b3c14bf25053f77098140caee`.
+- A clean rebuild produced the same 672,290-byte package WASM SHA-256
+  `d9a698e3cc71efd247b4e112d9840ae04104981c38970b3be2027a45d1b5126b`;
+  the policy enum's derived Serde implementation is exercised by Rust callers
+  but is not retained in the exported WASM graph. Inventory bytes therefore do
+  not change, while the corrected Rust source still requires a new source
+  binding and complete four-surface qualification.
+
+### Candidate and Evidence State
+
+- No historical candidate is reused or repacked in place. Replacement source is
+  committed before one successful real `npm pack`; all candidate, receipt,
+  consumer, browser, preparation, and qualification evidence remains under
+  controlled storage and outside Git.
+- Publication, upload, external hosting, redistribution, push, merge, and issue
+  closure remain unauthorized.
+
+## November 27, 2026: Ticket #19 IUPAC Query Preparation (Historical Pre-Review Candidate)
+
+The candidate and evidence in this section predate the exact Serde correction
+above. They remain immutable historical evidence but do not satisfy final ticket
+#19 acceptance.
 
 ### Scope
 
@@ -91,7 +143,7 @@
   Replacement source validation passed the same complete graph; its retained
   92,148-byte log has SHA-256
   `fb1190f6036606f8100f27536bc80b9cb4b21d5331918d665bf886d8c1ff3a60`.
-- Replacement source `1006e78` produced one immutable 339,211-byte candidate
+- The now-superseded source `1006e78` produced one immutable 339,211-byte candidate
   with SHA-256
   `42490fd14c79a425d02201984471b65746963f4214af69e72a5f1920e622fa5a`.
   One earlier invocation failed in `prepack` before creating any artifact because
@@ -109,8 +161,8 @@
   The complete pinned validation graph then passed; its retained 92,239-byte
   log has SHA-256
   `7d884d1b4808c46132e7f1e545f6da5ea3a4f357741e57deb013208e69f58c96`.
-- The repository-safe browser candidate contract and 35-file installed-package
-  inventory now bind the sealed `0.2.0` ticket #19 tarball directly. A localhost
+- The historical repository-safe browser candidate contract and 35-file
+  installed-package inventory bound that pre-correction `0.2.0` tarball. A localhost
   validation pass first established the browser evidence needed to finalize the
   controlled candidate receipt; the final receipt is 8,097 bytes with SHA-256
   `38549335e87ade0df66f20ebddab5eda215e415e13b5303cb8d26613afc7c81b`.
@@ -126,7 +178,7 @@
   The complete pinned source-validation graph also passed after the tracked
   binding replacement; its retained 92,325-byte log has SHA-256
   `b646ca98f59172df7b4961f5512e8d5fb0933132d29972e9f18d0fffb98ebb58`.
-- Exact-candidate preparation against integration commit
+- Historical exact-candidate preparation against integration commit
   `466a3772ca532ac354b26aa87eb490b526389885` passed with sealed source commit
   `1006e78112cb31fba8f4fcb72daf0a4a4f11b17c` as an ancestor and zero package,
   qualified-engine, or unexpected integration drift. The 7,028-byte preparation
@@ -137,7 +189,7 @@
   Candidate SHA-256 remained
   `42490fd14c79a425d02201984471b65746963f4214af69e72a5f1920e622fa5a`
   before and after preparation.
-- Exact-candidate qualification then passed across retained Rust library,
+- Historical exact-candidate qualification then passed across retained Rust library,
   native CLI, sealed Direct, and sealed Worker surfaces. Each surface ran twice;
   complete records and provenance were byte-identical across targets and runs.
   The ambiguity suite covered 264 rows and 21,120 exact 20-field comparisons;
@@ -158,9 +210,10 @@
   explicit-`N`, and unchanged-source controls. It is Human IGH and
   forward-result-only, accepts and attests only the Human reference, and
   reproduces the historical
-  `natural-v1-human-igh-001` index-250 probe. Reverse-result ambiguity,
-  reverse-oriented inputs, Mouse ambiguity, and IGK/IGL ambiguity remain
-  explicitly outside this qualification scope.
+  `natural-v1-human-igh-001` index-250 probe. That first evidence revision did
+  not bind the later reverse-result source search; reverse-result ambiguity,
+  reverse-oriented inputs, Mouse ambiguity, and IGK/IGL ambiguity remained
+  explicitly outside its qualification scope.
 - The accepted 264-row corpus was regenerated independently twice with
   byte-identical identity, manifest, and FASTA bytes. Pinned TRUST4 replay then
   produced byte-identical aggregate, command-index, row-index, stderr-index,
@@ -169,8 +222,9 @@
   contract records only the controlled contract, corpus, and evidence
   identities; upstream oracle evidence remains distinct from exact-candidate
   cdr3po parity.
-- Repository-safe identities: controlled contract
-  `4d28af4f373050ff33ef8f766ce9bbfbc9b46a9f044a77325457a79569c4b1ee`,
+- The final replacement workflow supersedes those first controlled identities.
+  Current repository-safe identities are controlled contract
+  `66c050ec68833d73a201a837c19a7d0b08d9113990470c3798b2d710b98ba196`,
   corpus identity
   `6720da1469919919ed0a45bbb36f853550dac7729ab79a0fca660561884f20d9`,
   corpus manifest
@@ -178,9 +232,12 @@
   deterministic aggregate
   `bc3c7932bad4fee30f7739c7db47c20c1d66b2d16aafa471e4ad780cacfe0bb9`,
   and evidence manifest
-  `ab8346db7f3b7c4eb9545123c4f15033f1e5bbf2a7d26ea754fc6c2e5c1bed3b`.
+  `b4130988c142a6e6ea91ae210574b4866be09a5dd3f7095c7afa0e79132944d1`.
   The replay-source identity is
-  `b92b7a40b54fb81d6776fea0988decc1b9f32f75078d3732bffe6feb4239e4e5`.
+  `771ad112c70f1db03f9ac5ae06c3c1a9ac2035b27e0869a944d9618c446bbd1c`.
+  The reverse-result search cases identity is
+  `be0f74f1e9a5bb7af08e1816f2339c71fa881d4b3c14bf25053f77098140caee`;
+  two searches checked 1,200 inputs and found zero reverse results.
 - Post-qualification review added repository-safe coverage without rebuilding or
   repacking the sealed candidate. The shared four-case query-limit matrix now
   runs by ID through compiled bounded and retained WASM, Direct, and real Worker
@@ -197,16 +254,13 @@
   bound in `build-receipt.json` by SHA-256, byte count, and line count. Unknown
   diagnostics fail with redacted public text and no receipt; all other
   qualification subprocesses continue to require empty stderr.
-- `QueryPreparationPolicyId` still derives the incidental Serde spelling
-  `iupac-query-preparation-v1`; the authoritative public policy identity is its
-  typed `as_str()` value `iupac-query-preparation/1`. Correcting Serde changes
-  the compiled WASM digest (the review probe produced 672,289-byte SHA-256
-  `d2a07f5ddd61425e7e14f32a97c4f49fc41571b37e81c764d9c1012c63379eed`
-  instead of the sealed 672,290-byte SHA-256
-  `d9a698e3cc71efd247b4e112d9840ae04104981c38970b3be2027a45d1b5126b`),
-  so the correction is deferred to final ticket #13's new `1.0.0` candidate
-  rather than invalidating ticket #19's immutable `0.2.0` bytes or consuming
-  another real pack.
+- Final review rejected the Serde deferral. `QueryPreparationPolicyId` now
+  serializes and deserializes only as `iupac-query-preparation/1`; the incidental
+  spelling `iupac-query-preparation-v1` is rejected. A clean rebuild reproduced
+  the same 672,290-byte package WASM SHA-256
+  `d9a698e3cc71efd247b4e112d9840ae04104981c38970b3be2027a45d1b5126b`,
+  but the corrected Rust source invalidates the historical source binding and
+  requires one replacement candidate plus complete evidence.
 - Final source validation passed at integration checkpoint
   `5ec5bdd711ae0b4fdab54b36c6e3683761e83406`: `pixi run validate` completed
   the complete Rust, architecture, corpus/oracle replay, qualification mutation,

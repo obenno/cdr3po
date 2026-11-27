@@ -20,30 +20,31 @@ complement semantics.
 
 Human, Mouse, and repository-test profiles bind revision 2 to this policy. They
 remain pending unless exact qualification evidence applies. The authoritative
-public policy identity is `QueryPreparationPolicyId::as_str()`. The enum's
-incidental Serde spelling remains `iupac-query-preparation-v1` in the sealed
-ticket #19 bytes; changing it to the public slash spelling changes compiled WASM
-bytes and is deferred to final ticket #13's replacement candidate.
+public and Serde identity is exactly `iupac-query-preparation/1`; the incidental
+kebab-case spelling `iupac-query-preparation-v1` is rejected.
 
 ## Evidence and claim boundary
 
-Ticket #19 qualifies only the sealed `0.2.0` candidate against the existing ACGT
-regression suite and controlled Human IGH forward-result ambiguity evidence.
-That ambiguity evidence covers every `RYSWKMBDHVN` code at eight placements,
-with raw-code, explicit-`N`, and unchanged-source controls, including the
-historical `natural-v1-human-igh-001` index-250 probe.
+Ticket #19 qualifies only one replacement immutable `0.2.0` candidate against
+the existing ACGT regression suite and controlled Human IGH forward-result
+ambiguity evidence. That ambiguity evidence covers every `RYSWKMBDHVN` code at
+eight placements, with raw-code, explicit-`N`, and unchanged-source controls,
+including the historical `natural-v1-human-igh-001` index-250 probe.
 
-No approved source establishes reverse-result ambiguity or reverse-oriented
-input claims. Mouse ambiguity and IGK/IGL ambiguity are likewise outside this
-qualification. The runtime may process those inputs, but ticket #19 does not
-describe their outcomes as qualified compatibility behavior.
+Two controlled searches covering 1,200 original/reverse-complement inputs found
+no approved `rev_comp=T` result source. The qualification therefore binds a
+validated `cdr3po.reverse-result-unavailability/1` object and retains only the
+`forward-result` orientation class; it does not turn source unavailability into
+a reverse-result or reverse-oriented input claim. Mouse ambiguity and IGK/IGL
+ambiguity are likewise outside this qualification. The runtime may process
+those inputs, but ticket #19 does not describe their outcomes as qualified
+compatibility behavior.
 
 ## Invalidation
 
 Any change to a preparation rule, TRUST4 ambiguity mechanic, profile revision,
-reference identity, invocation, comparator field, sealed candidate byte, or
-controlled evidence identity invalidates this qualification and requires a new
-candidate plus complete requalification. Ticket #19's candidate has already
-consumed its sole successful pack allowance; documentation, tooling, and test
-integration changes may reconcile against it only when the preparation gate
-proves that qualification-relevant package and Rust source bytes did not drift.
+policy serialization, reference identity, invocation, comparator field,
+candidate byte, or controlled evidence identity invalidates this qualification
+and requires a new immutable candidate plus complete requalification. A sealed
+candidate is never altered or repacked; any package-byte correction consumes a
+new candidate identity and one fresh successful pack allowance.

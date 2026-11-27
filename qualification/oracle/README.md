@@ -49,15 +49,21 @@ outside Git; tracked source contains deterministic selection/mutation rules and
 repository-safe tests. The workflow binds every `RYSWKMBDHVN` class at each of
 eight required placement classes with raw-code/explicit-`N`/unchanged-source
 triplets. The production contract is exactly 88 Human IGH groups and 264 rows,
-and accepts only `forward-result` oracle output. Reverse-result ambiguity,
-reverse-oriented inputs, Mouse ambiguity, and IGK/IGL ambiguity remain outside
-this qualification scope.
+and accepts only `forward-result` oracle output. A bound
+`cdr3po.reverse-result-unavailability/1` object records two controlled searches
+over 1,200 original/reverse-complement inputs that found zero `rev_comp=T`
+results. This proves that no approved reverse-result source was available for the
+experiment; it does not qualify reverse-result ambiguity or reverse-oriented
+inputs. Mouse ambiguity and IGK/IGL ambiguity also remain outside this
+qualification scope.
 
 `ambiguity-contract.json` is the repository-safe identity for that controlled
 experiment. It records only contracts, coverage classes, byte counts, and
 SHA-256 identities for the generator, replay, corpus, controlled oracle
 contract, and deterministic evidence. Controlled paths, queries, generated
-sequences, references, and row-level oracle outputs remain outside Git.
+sequences, references, search rows, and row-level oracle outputs remain outside
+Git. The tracked object includes only the reverse-result search arguments,
+counts, and byte identities needed to bind that limitation.
 
 ## Controlled inputs
 
@@ -147,11 +153,12 @@ be mistaken for production oracle evidence.
 
 The ambiguity replay tests additionally cover the extended FASTA alphabet,
 complete triplets and exact code-by-placement coverage, result-orientation
-rejection, deterministic evidence identity, failed-child and rejected-stderr
-redaction, and sequence non-disclosure. Child stdout/stderr is written only to
-the controlled staging tree before status or content validation; public failures
-carry status and digests, never child payload text, and failed staging remains
-only under the approved controlled root for diagnosis.
+rejection, reverse-result-unavailability schema/search/count validation,
+deterministic evidence identity, failed-child and rejected-stderr redaction, and
+sequence non-disclosure. Child stdout/stderr is written only to the controlled
+staging tree before status or content validation; public failures carry status
+and digests, never child payload text, and failed staging remains only under the
+approved controlled root for diagnosis.
 
 ## Claim and publication boundary
 

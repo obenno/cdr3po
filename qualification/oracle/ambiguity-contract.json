@@ -1,7 +1,7 @@
 {
   "controlled_contract": {
-    "bytes": 10459,
-    "sha256": "4d28af4f373050ff33ef8f766ce9bbfbc9b46a9f044a77325457a79569c4b1ee"
+    "bytes": 13064,
+    "sha256": "66c050ec68833d73a201a837c19a7d0b08d9113990470c3798b2d710b98ba196"
   },
   "corpus": {
     "id": "ambiguity-conformance-v1",
@@ -63,8 +63,8 @@
       "sha256": "bc3c7932bad4fee30f7739c7db47c20c1d66b2d16aafa471e4ad780cacfe0bb9"
     },
     "evidence": {
-      "bytes": 140658,
-      "sha256": "ab8346db7f3b7c4eb9545123c4f15033f1e5bbf2a7d26ea754fc6c2e5c1bed3b"
+      "bytes": 143263,
+      "sha256": "b4130988c142a6e6ea91ae210574b4866be09a5dd3f7095c7afa0e79132944d1"
     },
     "status": "DETERMINISTIC_AMBIGUITY_ORACLE_EVIDENCE"
   },
@@ -75,9 +75,101 @@
   },
   "replay": {
     "source": {
-      "bytes": 41616,
-      "sha256": "b92b7a40b54fb81d6776fea0988decc1b9f32f75078d3732bffe6feb4239e4e5"
+      "bytes": 46434,
+      "sha256": "771ad112c70f1db03f9ac5ae06c3c1a9ac2035b27e0869a944d9618c446bbd1c"
     }
+  },
+  "reverse_result_unavailability": {
+    "approved_reverse_result_source_available": false,
+    "cases": {
+      "bytes": 81001,
+      "sha256": "be0f74f1e9a5bb7af08e1816f2339c71fa881d4b3c14bf25053f77098140caee"
+    },
+    "environment": {
+      "LC_ALL": "C",
+      "TZ": "UTC"
+    },
+    "oracle": {
+      "commit": "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c",
+      "executable": {
+        "bytes": 210528,
+        "sha256": "cb4618bb6287b98731a3e20e0a8f2c277bf06a8735dea9908893dfb6fb76df10"
+      },
+      "version": "v1.1.10"
+    },
+    "reference": {
+      "bytes": 346201,
+      "id": "human-bcr@1",
+      "sha256": "f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2"
+    },
+    "schema": "cdr3po.reverse-result-unavailability/1",
+    "searched_result_orientation_class": "reverse-result",
+    "searches": [
+      {
+        "arguments": [
+          "-f",
+          "{reference}",
+          "-a",
+          "{query}",
+          "--fasta",
+          "--noImpute",
+          "--outputFormat",
+          "1",
+          "-t",
+          "1",
+          "-o",
+          "{output_prefix}"
+        ],
+        "checked": 600,
+        "empty_rev_comp_results": 157,
+        "forward_results": 443,
+        "id": "qualification-natural-v1-default",
+        "original_inputs": 300,
+        "results": {
+          "bytes": 111698,
+          "sha256": "c9b8423233018b3d22907eadee1972674ee2135a6253545f485dc03ff8736a90"
+        },
+        "reverse_complement_inputs": 300,
+        "reverse_results": 0,
+        "summary": {
+          "bytes": 970,
+          "sha256": "02189b772ad0fe25dedd61f4c7e5b61d26f53056f97d2c777792e1316921271a"
+        }
+      },
+      {
+        "arguments": [
+          "-f",
+          "{reference}",
+          "-a",
+          "{query}",
+          "--fasta",
+          "--noImpute",
+          "--needReverseComplement",
+          "--outputFormat",
+          "1",
+          "-t",
+          "1",
+          "-o",
+          "{output_prefix}"
+        ],
+        "checked": 600,
+        "empty_rev_comp_results": 0,
+        "forward_results": 600,
+        "id": "qualification-natural-v1-need-reverse-complement",
+        "original_inputs": 300,
+        "results": {
+          "bytes": 189115,
+          "sha256": "af96c5f9ffe42b3f5e3c60bf14924d023effa480348aac955753261f85ca4575"
+        },
+        "reverse_complement_inputs": 300,
+        "reverse_results": 0,
+        "summary": {
+          "bytes": 957,
+          "sha256": "b407ea80fc9871ca352919014ac74be32c3ac5c83c4fa3e45f8a0e0a5769cb5e"
+        }
+      }
+    ],
+    "status": "NO_APPROVED_REVERSE_RESULT_SOURCE_FOUND"
   },
   "schema": "cdr3po.ambiguity-contract-identity/1"
 }

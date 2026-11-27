@@ -53,6 +53,37 @@ const ALLOWED_RESULT_WARNING_SET = new Set(ALLOWED_RESULT_WARNINGS);
 const AMBIGUITY_CODES = [..."RYSWKMBDHVN"];
 const AMBIGUITY_RESULT_ORIENTATION_CLASSES = ["forward-result"];
 const AMBIGUITY_ORGANISM_LOCUS_STRATA = ["human-IGH"];
+const REVERSE_RESULT_UNAVAILABILITY_SCHEMA = "cdr3po.reverse-result-unavailability/1";
+const REVERSE_RESULT_UNAVAILABILITY_STATUS = "NO_APPROVED_REVERSE_RESULT_SOURCE_FOUND";
+const DEFAULT_ORIENTATION_SEARCH_ARGUMENTS = [
+  "-f",
+  "{reference}",
+  "-a",
+  "{query}",
+  "--fasta",
+  "--noImpute",
+  "--outputFormat",
+  "1",
+  "-t",
+  "1",
+  "-o",
+  "{output_prefix}",
+];
+const NEED_REVERSE_COMPLEMENT_SEARCH_ARGUMENTS = [
+  "-f",
+  "{reference}",
+  "-a",
+  "{query}",
+  "--fasta",
+  "--noImpute",
+  "--needReverseComplement",
+  "--outputFormat",
+  "1",
+  "-t",
+  "1",
+  "-o",
+  "{output_prefix}",
+];
 const AMBIGUITY_RUN_CLASSES = ["raw-code", "explicit-n", "unchanged-source"];
 const AMBIGUITY_REQUIRED_PLACEMENT_CLASSES = [
   "unaligned-flank",
@@ -398,10 +429,102 @@ function validateSuiteContract(suite) {
     );
   } else {
     validateAmbiguityCoverage(corpus.coverage);
+    validateReverseResultUnavailability(suite.reverse_result_unavailability, suite);
   }
   assertString(suite.oracle?.aggregate_path, `${suite.name} oracle aggregate path`);
   assertString(suite.oracle?.evidence_path, `${suite.name} oracle evidence path`);
   validateMeasurement(suite.oracle?.contract, `${suite.name} TRUST4 oracle contract identity`);
+}
+
+function validateReverseResultUnavailability(value, suite) {
+  assertExactKeys(
+    value,
+    [
+      "approved_reverse_result_source_available",
+      "cases",
+      "environment",
+      "oracle",
+      "reference",
+      "schema",
+      "searched_result_orientation_class",
+      "searches",
+      "status",
+    ],
+    "reverse-result unavailability evidence",
+  );
+  if (
+    value.schema !== REVERSE_RESULT_UNAVAILABILITY_SCHEMA ||
+    value.status !== REVERSE_RESULT_UNAVAILABILITY_STATUS ||
+    value.approved_reverse_result_source_available !== false ||
+    value.searched_result_orientation_class !== "reverse-result"
+  ) {
+    fail("reverse-result unavailability status drift");
+  }
+  validateMeasurement(value.cases, "reverse-result unavailability cases identity");
+  if (!sameValue(value.environment, { LC_ALL: "C", TZ: "UTC" })) {
+    fail("reverse-result unavailability environment drift");
+  }
+  assertExactKeys(value.oracle, ["commit", "executable", "version"], "reverse-result unavailability oracle");
+  validateMeasurement(value.oracle.executable, "reverse-result unavailability executable identity");
+  assertExactKeys(value.reference, ["bytes", "id", "sha256"], "reverse-result unavailability reference");
+  validateMeasurement(value.reference, "reverse-result unavailability reference identity");
+  const expectedSearches = [
+    ["qualification-natural-v1-default", DEFAULT_ORIENTATION_SEARCH_ARGUMENTS],
+    ["qualification-natural-v1-need-reverse-complement", NEED_REVERSE_COMPLEMENT_SEARCH_ARGUMENTS],
+  ];
+  if (!Array.isArray(value.searches) || value.searches.length !== expectedSearches.length) {
+    fail("reverse-result unavailability search set drift");
+  }
+  for (let index = 0; index < expectedSearches.length; index += 1) {
+    const search = value.searches[index];
+    const [expectedId, expectedArguments] = expectedSearches[index];
+    assertExactKeys(
+      search,
+      [
+        "arguments",
+        "checked",
+        "empty_rev_comp_results",
+        "forward_results",
+        "id",
+        "original_inputs",
+        "results",
+        "reverse_complement_inputs",
+        "reverse_results",
+        "summary",
+      ],
+      `reverse-result unavailability search ${index + 1}`,
+    );
+    if (search.id !== expectedId || !sameValue(search.arguments, expectedArguments)) {
+      fail("reverse-result unavailability search identity drift");
+    }
+    for (const field of [
+      "checked",
+      "empty_rev_comp_results",
+      "forward_results",
+      "original_inputs",
+      "reverse_complement_inputs",
+      "reverse_results",
+    ]) {
+      if (!Number.isSafeInteger(search[field]) || search[field] < 0) {
+        fail(`reverse-result unavailability search ${field} is malformed`);
+      }
+    }
+    if (search.reverse_results !== 0) {
+      fail("reverse-result unavailability search must report zero reverse results");
+    }
+    if (
+      search.checked !== search.original_inputs + search.reverse_complement_inputs ||
+      search.checked !== search.forward_results + search.empty_rev_comp_results + search.reverse_results
+    ) {
+      fail("reverse-result unavailability search counts drift");
+    }
+    validateMeasurement(search.results, "reverse-result unavailability results identity");
+    validateMeasurement(search.summary, "reverse-result unavailability summary identity");
+  }
+  if (suite.corpus.coverage.result_orientation_classes.includes("reverse-result")) {
+    fail("reverse-result unavailability evidence conflicts with qualified coverage");
+  }
+  return value;
 }
 
 function validateAmbiguityCoverage(coverage) {
@@ -1243,6 +1366,23 @@ function loadOracle(contract, suite, corpus) {
   ) {
     fail("TRUST4 oracle corpus identity drift");
   }
+  if (
+    suite.kind === "ambiguity-conformance" &&
+    !sameValue(evidence.reverse_result_unavailability, suite.reverse_result_unavailability)
+  ) {
+    fail("reverse-result unavailability evidence identity drift");
+  }
+  if (
+    suite.kind === "ambiguity-conformance" &&
+    (suite.reverse_result_unavailability.oracle.commit !== evidence.oracle?.commit ||
+      suite.reverse_result_unavailability.oracle.version !== evidence.oracle?.version ||
+      !sameMeasurement(
+        suite.reverse_result_unavailability.oracle.executable,
+        evidence.oracle?.executable,
+      ))
+  ) {
+    fail("reverse-result unavailability oracle identity drift");
+  }
   if (evidence.limitations?.publication_authorized !== false) {
     fail("TRUST4 oracle evidence does not preserve publication prohibition");
   }
@@ -1264,6 +1404,16 @@ function loadOracle(contract, suite, corpus) {
       oracleReference?.sha256 !== pack.raw.sha256
     ) {
       fail(`${organism} TRUST4 oracle reference identity drift`);
+    }
+  }
+  if (suite.kind === "ambiguity-conformance") {
+    const humanPack = contract.references.packs.human;
+    if (
+      suite.reverse_result_unavailability.reference.id !== humanPack.id ||
+      suite.reverse_result_unavailability.reference.bytes !== humanPack.raw.bytes ||
+      suite.reverse_result_unavailability.reference.sha256 !== humanPack.raw.sha256
+    ) {
+      fail("reverse-result unavailability reference identity drift");
     }
   }
   const text = decodeUtf8(fs.readFileSync(aggregatePath), "TRUST4 oracle aggregate");
@@ -1750,6 +1900,9 @@ function buildSuiteReport(
           }),
     },
     coverage: suite.kind === "ambiguity-conformance" ? suite.corpus.coverage : null,
+    ...(suite.kind === "ambiguity-conformance"
+      ? { reverse_result_unavailability: suite.reverse_result_unavailability }
+      : {}),
     cross_target_conformance: {
       complete_records_byte_identical: true,
       passed: true,
@@ -1872,6 +2025,8 @@ function buildReport(
     oracle: primary.oracle,
     profiles: contract.profiles,
     references: contract.references,
+    reverse_result_unavailability:
+      suiteReports["ambiguity-conformance"].reverse_result_unavailability,
     runtime: contract.runtime,
     schema: fixture
       ? "cdr3po.candidate-qualification-fixture-evidence/1"
@@ -1974,7 +2129,7 @@ function humanSummary(report) {
             .join(", ")
         : "not applicable";
       const coverage = suite.coverage
-        ? `- Ambiguity codes: ${suite.coverage.codes.map((code) => `\`${code}\``).join(", ")}\n- Result orientation classes: ${suite.coverage.result_orientation_classes.map((value) => `\`${value}\``).join(", ")}\n- Organism/locus strata: ${suite.coverage.organism_locus_strata.map((value) => `\`${value}\``).join(", ")}\n- Placement classes: ${suite.coverage.placement_classes.map((value) => `\`${value}\``).join(", ")}\n- Run classes: ${suite.coverage.run_classes.map((value) => `\`${value}\``).join(", ")}\n- Control groups: ${suite.coverage.groups}`
+        ? `- Ambiguity codes: ${suite.coverage.codes.map((code) => `\`${code}\``).join(", ")}\n- Result orientation classes: ${suite.coverage.result_orientation_classes.map((value) => `\`${value}\``).join(", ")}\n- Organism/locus strata: ${suite.coverage.organism_locus_strata.map((value) => `\`${value}\``).join(", ")}\n- Placement classes: ${suite.coverage.placement_classes.map((value) => `\`${value}\``).join(", ")}\n- Run classes: ${suite.coverage.run_classes.map((value) => `\`${value}\``).join(", ")}\n- Control groups: ${suite.coverage.groups}\n- Reverse-result source evidence: schema \`${suite.reverse_result_unavailability.schema}\`; status \`${suite.reverse_result_unavailability.status}\`; ${suite.reverse_result_unavailability.searches.length} searches / ${suite.reverse_result_unavailability.searches.reduce((total, search) => total + search.checked, 0)} checked inputs / zero reverse results\n- Reverse-result search cases SHA-256: \`${suite.reverse_result_unavailability.cases.sha256}\`; executable SHA-256: \`${suite.reverse_result_unavailability.oracle.executable.sha256}\`; reference SHA-256: \`${suite.reverse_result_unavailability.reference.sha256}\`\n${suite.reverse_result_unavailability.searches.map((search) => `- Reverse-result search \`${search.id}\`: ${search.checked} checked, ${search.reverse_results} reverse results; results SHA-256 \`${search.results.sha256}\`; summary SHA-256 \`${search.summary.sha256}\`; arguments ${search.arguments.map((argument) => `\`${argument}\``).join(" ")}`).join("\n")}`
         : `- Strata: ${suite.totals.strata} (${suiteStrata})\n- Qualification alphabet: exact A/C/G/T regression corpus only.`;
       const surfaceRows = Object.entries(suite.surfaces)
         .map(
@@ -2196,6 +2351,23 @@ function validateHumanSummary(report, summary) {
             String(suite.coverage.groups),
           ]
         : []),
+      ...(suite.reverse_result_unavailability
+        ? [
+            suite.reverse_result_unavailability.schema,
+            suite.reverse_result_unavailability.status,
+            suite.reverse_result_unavailability.cases.sha256,
+            suite.reverse_result_unavailability.oracle.executable.sha256,
+            suite.reverse_result_unavailability.reference.sha256,
+            ...suite.reverse_result_unavailability.searches.flatMap((search) => [
+              search.id,
+              String(search.checked),
+              String(search.reverse_results),
+              search.results.sha256,
+              search.summary.sha256,
+              ...search.arguments,
+            ]),
+          ]
+        : []),
       ...Object.values(suite.surfaces).flatMap((surface) =>
         surface.runs.map((run) => run.record_aggregate.sha256),
       ),
@@ -2217,6 +2389,7 @@ function validateHumanSummary(report, summary) {
     String(report.totals.runs_per_surface),
     String(report.totals.field_comparisons),
     report.authorization.publication_status,
+    report.reverse_result_unavailability.status,
   ];
   for (const value of requiredValues) {
     if (!summary.includes(String(value))) {

@@ -20,6 +20,35 @@ const AMBIGUITY_PLACEMENT_CLASSES = [
   "junction",
   "j-overlap",
 ];
+const DEFAULT_ORIENTATION_SEARCH_ARGUMENTS = [
+  "-f",
+  "{reference}",
+  "-a",
+  "{query}",
+  "--fasta",
+  "--noImpute",
+  "--outputFormat",
+  "1",
+  "-t",
+  "1",
+  "-o",
+  "{output_prefix}",
+];
+const NEED_REVERSE_COMPLEMENT_SEARCH_ARGUMENTS = [
+  "-f",
+  "{reference}",
+  "-a",
+  "{query}",
+  "--fasta",
+  "--noImpute",
+  "--needReverseComplement",
+  "--outputFormat",
+  "1",
+  "-t",
+  "1",
+  "-o",
+  "{output_prefix}",
+];
 
 function sha256(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
@@ -28,6 +57,53 @@ function sha256(bytes) {
 function measurement(file) {
   const bytes = fs.readFileSync(file);
   return { bytes: bytes.length, sha256: sha256(bytes) };
+}
+
+function reverseResultUnavailability({ executable, reference }) {
+  return {
+    approved_reverse_result_source_available: false,
+    cases: { bytes: 81001, sha256: "b".repeat(64) },
+    environment: { LC_ALL: "C", TZ: "UTC" },
+    oracle: {
+      commit: "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c",
+      executable,
+      version: "v1.1.10",
+    },
+    reference: {
+      bytes: reference.bytes,
+      id: "human-bcr@1",
+      sha256: reference.sha256,
+    },
+    schema: "cdr3po.reverse-result-unavailability/1",
+    searched_result_orientation_class: "reverse-result",
+    searches: [
+      {
+        arguments: DEFAULT_ORIENTATION_SEARCH_ARGUMENTS,
+        checked: 600,
+        empty_rev_comp_results: 157,
+        forward_results: 443,
+        id: "qualification-natural-v1-default",
+        original_inputs: 300,
+        results: { bytes: 111698, sha256: "c".repeat(64) },
+        reverse_complement_inputs: 300,
+        reverse_results: 0,
+        summary: { bytes: 970, sha256: "d".repeat(64) },
+      },
+      {
+        arguments: NEED_REVERSE_COMPLEMENT_SEARCH_ARGUMENTS,
+        checked: 600,
+        empty_rev_comp_results: 0,
+        forward_results: 600,
+        id: "qualification-natural-v1-need-reverse-complement",
+        original_inputs: 300,
+        results: { bytes: 189115, sha256: "e".repeat(64) },
+        reverse_complement_inputs: 300,
+        reverse_results: 0,
+        summary: { bytes: 957, sha256: "f".repeat(64) },
+      },
+    ],
+    status: "NO_APPROVED_REVERSE_RESULT_SOURCE_FOUND",
+  };
 }
 
 function canonical(value) {
@@ -452,6 +528,10 @@ function createFixture(workspace, { candidateExtraPath = null } = {}) {
       [referencePacks.human.id]: { bytes: referencePacks.human.raw.bytes, organism: "human", records: referencePacks.human.raw.records, sha256: referencePacks.human.raw.sha256 },
       [referencePacks.mouse.id]: { bytes: referencePacks.mouse.raw.bytes, organism: "mouse", records: referencePacks.mouse.raw.records, sha256: referencePacks.mouse.raw.sha256 },
     },
+    reverse_result_unavailability: reverseResultUnavailability({
+      executable: { bytes: 1, sha256: "a".repeat(64) },
+      reference: referencePacks.human.raw,
+    }),
     schema: "cdr3po.trust4-ambiguity-oracle-evidence/1",
     status: "DETERMINISTIC_AMBIGUITY_ORACLE_EVIDENCE",
     totals: { rows: ambiguityRows.length, runs: 2, unknown_warnings: 0 },
@@ -587,6 +667,10 @@ test("prepares independently identified ambiguity-conformance and ACGT-regressio
     contract.suites["ambiguity-conformance"].corpus.identity,
     measurement(fixture.ambiguityIdentity),
   );
+  assert.deepEqual(
+    contract.suites["ambiguity-conformance"].reverse_result_unavailability,
+    JSON.parse(fs.readFileSync(fixture.ambiguityOracle, "utf8")).reverse_result_unavailability,
+  );
   assert.equal(contract.suites["acgt-regression"].kind, "acgt-regression");
   assert.equal(contract.suites["acgt-regression"].corpus.id, "qualification-fixture-v1");
   assert.deepEqual(
@@ -607,6 +691,25 @@ test("prepares independently identified ambiguity-conformance and ACGT-regressio
     contract.toolchain.subprocess_helper,
     measurement(path.join(ROOT, "qualification", "candidate", "subprocess.mjs")),
   );
+});
+
+test("preparation rejects ambiguity evidence whose reverse-result search reports a reverse result", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-reverse-result-"));
+  const fixture = createFixture(workspace);
+  const evidence = JSON.parse(fs.readFileSync(fixture.ambiguityOracle, "utf8"));
+  evidence.reverse_result_unavailability.searches[0].reverse_results = 1;
+  evidence.reverse_result_unavailability.searches[0].empty_rev_comp_results -= 1;
+  writeJson(fixture.ambiguityOracle, evidence);
+  const output = path.join(workspace, "prepared");
+
+  const result = spawnSync(process.execPath, dualSuitePrepareArgs(fixture, output), {
+    cwd: ROOT,
+    encoding: "utf8",
+  });
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /reverse-result unavailability search must report zero reverse results/);
+  assert.equal(fs.existsSync(output), false);
 });
 
 test("production preparation rejects synthetic ambiguity oracle evidence", () => {
@@ -842,6 +945,48 @@ test("preparation accepts native qualification builder-only integration changes"
     ),
     true,
   );
+  assert.deepEqual(contract.source_reconciliation.qualification_relevant_drift, []);
+  assert.deepEqual(contract.source_reconciliation.unexpected_integration_changes, []);
+});
+
+test("preparation accepts oracle and qualification evidence-only integration changes", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-evidence-only-"));
+  const fixture = createFixture(workspace);
+  for (const relative of [
+    "qualification/candidate/qualify.mjs",
+    "qualification/oracle/README.md",
+    "qualification/oracle/ambiguity-contract.json",
+    "qualification/oracle/ambiguity-replay.mjs",
+    "tests/candidate_qualification.test.mjs",
+    "tests/qualification_ambiguity_oracle.test.mjs",
+  ]) {
+    const absolute = path.join(fixture.source, relative);
+    fs.mkdirSync(path.dirname(absolute), { recursive: true });
+    fs.writeFileSync(absolute, `${relative} fixture evidence change\n`);
+  }
+  run(
+    "git",
+    [
+      "add",
+      "qualification/candidate/qualify.mjs",
+      "qualification/oracle/README.md",
+      "qualification/oracle/ambiguity-contract.json",
+      "qualification/oracle/ambiguity-replay.mjs",
+      "tests/candidate_qualification.test.mjs",
+      "tests/qualification_ambiguity_oracle.test.mjs",
+    ],
+    fixture.source,
+  );
+  run("git", ["commit", "-qm", "fixture qualification evidence repair"], fixture.source);
+  const integrationBase = run("git", ["rev-parse", "HEAD"], fixture.source);
+  const output = path.join(workspace, "prepared");
+  const args = dualSuitePrepareArgs(fixture, output);
+  args[args.indexOf("--integration-base") + 1] = integrationBase;
+
+  const result = spawnSync(process.execPath, args, { cwd: ROOT, encoding: "utf8" });
+
+  assert.equal(result.status, 0, result.stderr);
+  const contract = JSON.parse(fs.readFileSync(path.join(output, "qualification-contract.json"), "utf8"));
   assert.deepEqual(contract.source_reconciliation.qualification_relevant_drift, []);
   assert.deepEqual(contract.source_reconciliation.unexpected_integration_changes, []);
 });

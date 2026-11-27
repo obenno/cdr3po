@@ -382,8 +382,8 @@ pub enum RuntimeLimitPolicyId {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum QueryPreparationPolicyId {
+    #[serde(rename = "iupac-query-preparation/1")]
     IupacQueryPreparationV1,
 }
 

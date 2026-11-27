@@ -45,6 +45,37 @@ const PRODUCTION_BUILDER = path.join(path.dirname(new URL(import.meta.url).pathn
 const AMBIGUITY_CODES = [..."RYSWKMBDHVN"];
 const AMBIGUITY_RESULT_ORIENTATION_CLASSES = ["forward-result"];
 const AMBIGUITY_ORGANISM_LOCUS_STRATA = ["human-IGH"];
+const REVERSE_RESULT_UNAVAILABILITY_SCHEMA = "cdr3po.reverse-result-unavailability/1";
+const REVERSE_RESULT_UNAVAILABILITY_STATUS = "NO_APPROVED_REVERSE_RESULT_SOURCE_FOUND";
+const DEFAULT_ORIENTATION_SEARCH_ARGUMENTS = [
+  "-f",
+  "{reference}",
+  "-a",
+  "{query}",
+  "--fasta",
+  "--noImpute",
+  "--outputFormat",
+  "1",
+  "-t",
+  "1",
+  "-o",
+  "{output_prefix}",
+];
+const NEED_REVERSE_COMPLEMENT_SEARCH_ARGUMENTS = [
+  "-f",
+  "{reference}",
+  "-a",
+  "{query}",
+  "--fasta",
+  "--noImpute",
+  "--needReverseComplement",
+  "--outputFormat",
+  "1",
+  "-t",
+  "1",
+  "-o",
+  "{output_prefix}",
+];
 const AMBIGUITY_RUN_CLASSES = ["raw-code", "explicit-n", "unchanged-source"];
 const AMBIGUITY_REQUIRED_PLACEMENT_CLASSES = [
   "unaligned-flank",
@@ -75,6 +106,10 @@ function canonicalJson(value) {
   return `${JSON.stringify(canonical(value), null, 2)}\n`;
 }
 
+function sameValue(left, right) {
+  return canonicalJson(left) === canonicalJson(right);
+}
+
 function sha256(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
 }
@@ -82,6 +117,29 @@ function sha256(bytes) {
 function measurement(file) {
   const bytes = fs.readFileSync(file);
   return { bytes: bytes.length, sha256: sha256(bytes) };
+}
+
+function validateMeasurement(value, label) {
+  if (
+    !value ||
+    !Number.isSafeInteger(value.bytes) ||
+    value.bytes < 0 ||
+    typeof value.sha256 !== "string" ||
+    !/^[0-9a-f]{64}$/.test(value.sha256)
+  ) {
+    fail(`${label} is missing or malformed`);
+  }
+}
+
+function assertExactKeys(value, expected, label) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    fail(`${label} must be an object`);
+  }
+  const actual = Object.keys(value).sort();
+  const wanted = [...expected].sort();
+  if (!sameValue(actual, wanted)) {
+    fail(`${label} fields are malformed: expected ${wanted.join(", ")}, got ${actual.join(", ")}`);
+  }
 }
 
 function readJson(file, label) {
@@ -442,6 +500,10 @@ function verifySourceReconciliation(args, candidateSource, repository, stageRece
     "qualification/browser/installed-inventory.json",
     "qualification/candidate/build-native.mjs",
     "qualification/candidate/prepare.mjs",
+    "qualification/candidate/qualify.mjs",
+    "qualification/oracle/README.md",
+    "qualification/oracle/ambiguity-contract.json",
+    "qualification/oracle/ambiguity-replay.mjs",
     "scripts/browser-build-contract.mjs",
     "scripts/browser-validation-lib.mjs",
     "scripts/run-browser-example-validation.mjs",
@@ -452,11 +514,13 @@ function verifySourceReconciliation(args, candidateSource, repository, stageRece
     "tests/browser_example_playwright.py",
     "tests/candidate_native_build.test.mjs",
     "tests/candidate_preparation.test.mjs",
+    "tests/candidate_qualification.test.mjs",
     "tests/annotation_contract.rs",
     "tests/direct_package.test.mjs",
     "tests/wasm_parity.mjs",
     "tests/wasm_runtime_lifecycle.mjs",
     "tests/worker_package.test.mjs",
+    "tests/qualification_ambiguity_oracle.test.mjs",
   ]);
   const allowedIntegrationDirectories = ["examples/browser", "qualification/browser"];
   const allowedIntegrationPath = (relative) =>
@@ -950,7 +1014,112 @@ function loadAmbiguityOracle(file, inputs, corpus, fixture) {
       fail(`ambiguity TRUST4 oracle corpus FASTA identity drift: ${filename}`);
     }
   }
+  validateReverseResultUnavailability(evidence.reverse_result_unavailability, evidence);
   return evidence;
+}
+
+function validateReverseResultUnavailability(value, evidence) {
+  assertExactKeys(
+    value,
+    [
+      "approved_reverse_result_source_available",
+      "cases",
+      "environment",
+      "oracle",
+      "reference",
+      "schema",
+      "searched_result_orientation_class",
+      "searches",
+      "status",
+    ],
+    "reverse-result unavailability evidence",
+  );
+  if (
+    value.schema !== REVERSE_RESULT_UNAVAILABILITY_SCHEMA ||
+    value.status !== REVERSE_RESULT_UNAVAILABILITY_STATUS ||
+    value.approved_reverse_result_source_available !== false ||
+    value.searched_result_orientation_class !== "reverse-result" ||
+    !sameValue(value.environment, { LC_ALL: "C", TZ: "UTC" })
+  ) {
+    fail("reverse-result unavailability evidence contract drift");
+  }
+  validateMeasurement(value.cases, "reverse-result unavailability cases identity");
+  assertExactKeys(value.oracle, ["commit", "executable", "version"], "reverse-result unavailability oracle");
+  validateMeasurement(value.oracle.executable, "reverse-result unavailability executable identity");
+  if (
+    value.oracle?.commit !== evidence.oracle?.commit ||
+    value.oracle?.version !== evidence.oracle?.version ||
+    !sameMeasurement(value.oracle?.executable, evidence.oracle?.executable)
+  ) {
+    fail("reverse-result unavailability oracle identity drift");
+  }
+  assertExactKeys(value.reference, ["bytes", "id", "sha256"], "reverse-result unavailability reference");
+  validateMeasurement(value.reference, "reverse-result unavailability reference identity");
+  const humanReference = evidence.references?.["human-bcr@1"];
+  if (
+    value.reference?.id !== "human-bcr@1" ||
+    value.reference?.bytes !== humanReference?.bytes ||
+    value.reference?.sha256 !== humanReference?.sha256
+  ) {
+    fail("reverse-result unavailability reference identity drift");
+  }
+  const expectedSearches = [
+    ["qualification-natural-v1-default", DEFAULT_ORIENTATION_SEARCH_ARGUMENTS],
+    ["qualification-natural-v1-need-reverse-complement", NEED_REVERSE_COMPLEMENT_SEARCH_ARGUMENTS],
+  ];
+  if (!Array.isArray(value.searches) || value.searches.length !== expectedSearches.length) {
+    fail("reverse-result unavailability search set drift");
+  }
+  for (let index = 0; index < expectedSearches.length; index += 1) {
+    const search = value.searches[index];
+    const [expectedId, expectedArguments] = expectedSearches[index];
+    assertExactKeys(
+      search,
+      [
+        "arguments",
+        "checked",
+        "empty_rev_comp_results",
+        "forward_results",
+        "id",
+        "original_inputs",
+        "results",
+        "reverse_complement_inputs",
+        "reverse_results",
+        "summary",
+      ],
+      `reverse-result unavailability search ${index + 1}`,
+    );
+    if (
+      search?.id !== expectedId ||
+      !sameValue(search.arguments, expectedArguments)
+    ) {
+      fail("reverse-result unavailability search identity drift");
+    }
+    for (const field of [
+      "checked",
+      "empty_rev_comp_results",
+      "forward_results",
+      "original_inputs",
+      "reverse_complement_inputs",
+      "reverse_results",
+    ]) {
+      if (!Number.isSafeInteger(search[field]) || search[field] < 0) {
+        fail(`reverse-result unavailability search ${field} is malformed`);
+      }
+    }
+    if (search.reverse_results !== 0) {
+      fail("reverse-result unavailability search must report zero reverse results");
+    }
+    if (
+      search.checked !== search.original_inputs + search.reverse_complement_inputs ||
+      search.checked !== search.forward_results + search.empty_rev_comp_results + search.reverse_results
+    ) {
+      fail("reverse-result unavailability search counts drift");
+    }
+    validateMeasurement(search.results, "reverse-result unavailability results identity");
+    validateMeasurement(search.summary, "reverse-result unavailability summary identity");
+  }
+  return value;
 }
 
 function loadSuites(args) {
@@ -1149,6 +1318,9 @@ function suiteContract(args, suite) {
       evidence: measurement(inputs.oracle_evidence),
       evidence_path: inputs.oracle_evidence,
     },
+    ...(kind === "ambiguity-conformance"
+      ? { reverse_result_unavailability: oracle.reverse_result_unavailability }
+      : {}),
   };
 }
 

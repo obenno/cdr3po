@@ -8,6 +8,35 @@ import test from "node:test";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const QUALIFY = path.join(ROOT, "qualification", "candidate", "qualify.mjs");
+const DEFAULT_ORIENTATION_SEARCH_ARGUMENTS = [
+  "-f",
+  "{reference}",
+  "-a",
+  "{query}",
+  "--fasta",
+  "--noImpute",
+  "--outputFormat",
+  "1",
+  "-t",
+  "1",
+  "-o",
+  "{output_prefix}",
+];
+const NEED_REVERSE_COMPLEMENT_SEARCH_ARGUMENTS = [
+  "-f",
+  "{reference}",
+  "-a",
+  "{query}",
+  "--fasta",
+  "--noImpute",
+  "--needReverseComplement",
+  "--outputFormat",
+  "1",
+  "-t",
+  "1",
+  "-o",
+  "{output_prefix}",
+];
 
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
@@ -32,6 +61,53 @@ function sha256(bytes) {
 function measurement(file) {
   const bytes = fs.readFileSync(file);
   return { bytes: bytes.length, sha256: sha256(bytes) };
+}
+
+function reverseResultUnavailability({ executable, reference }) {
+  return {
+    approved_reverse_result_source_available: false,
+    cases: { bytes: 81001, sha256: "b".repeat(64) },
+    environment: { LC_ALL: "C", TZ: "UTC" },
+    oracle: {
+      commit: "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c",
+      executable,
+      version: "v1.1.10",
+    },
+    reference: {
+      bytes: reference.bytes,
+      id: "human-bcr@1",
+      sha256: reference.sha256,
+    },
+    schema: "cdr3po.reverse-result-unavailability/1",
+    searched_result_orientation_class: "reverse-result",
+    searches: [
+      {
+        arguments: DEFAULT_ORIENTATION_SEARCH_ARGUMENTS,
+        checked: 600,
+        empty_rev_comp_results: 157,
+        forward_results: 443,
+        id: "qualification-natural-v1-default",
+        original_inputs: 300,
+        results: { bytes: 111698, sha256: "c".repeat(64) },
+        reverse_complement_inputs: 300,
+        reverse_results: 0,
+        summary: { bytes: 970, sha256: "d".repeat(64) },
+      },
+      {
+        arguments: NEED_REVERSE_COMPLEMENT_SEARCH_ARGUMENTS,
+        checked: 600,
+        empty_rev_comp_results: 0,
+        forward_results: 600,
+        id: "qualification-natural-v1-need-reverse-complement",
+        original_inputs: 300,
+        results: { bytes: 189115, sha256: "e".repeat(64) },
+        reverse_complement_inputs: 300,
+        reverse_results: 0,
+        summary: { bytes: 957, sha256: "f".repeat(64) },
+      },
+    ],
+    status: "NO_APPROVED_REVERSE_RESULT_SOURCE_FOUND",
+  };
 }
 
 function buildRegressionFixture(workspace) {
@@ -817,6 +893,10 @@ function buildDualSuiteFixture(
       sha256: contract.references.packs.human.raw.sha256,
     },
   };
+  ambiguityOracle.reverse_result_unavailability = reverseResultUnavailability({
+    executable: ambiguityOracle.oracle.executable,
+    reference: contract.references.packs.human.raw,
+  });
   ambiguityOracle.schema = "cdr3po.trust4-ambiguity-oracle-fixture-evidence/1";
   ambiguityOracle.status = "SYNTHETIC_FIXTURE_EVIDENCE";
   ambiguityOracle.totals.rows = ambiguityRows.length;
@@ -863,6 +943,7 @@ const records = recordSets[JSON.parse(fs.readFileSync(args.get("--corpus-manifes
         evidence: measurement(ambiguityOraclePath),
         evidence_path: ambiguityOraclePath,
       },
+      reverse_result_unavailability: ambiguityOracle.reverse_result_unavailability,
     },
   };
   delete contract.comparator;
@@ -914,6 +995,14 @@ test("qualifies ambiguity-conformance and ACGT-regression suites independently",
   assert.deepEqual(report.suites["ambiguity-conformance"].coverage.organism_locus_strata, [
     "human-IGH",
   ]);
+  assert.deepEqual(
+    report.suites["ambiguity-conformance"].reverse_result_unavailability,
+    JSON.parse(fs.readFileSync(fixture.ambiguityOraclePath, "utf8")).reverse_result_unavailability,
+  );
+  assert.deepEqual(
+    report.reverse_result_unavailability,
+    report.suites["ambiguity-conformance"].reverse_result_unavailability,
+  );
   assert.equal(
     report.totals.field_comparisons,
     (2 + AMBIGUITY_CODES.length * AMBIGUITY_PLACEMENT_CLASSES.length * AMBIGUITY_RUN_CLASSES.length) * 4 * 20,
@@ -980,6 +1069,38 @@ test("rejects ambiguity result-orientation coverage metadata that does not match
 
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stderr, /ambiguity conformance result-orientation coverage drift/);
+  assert.equal(fs.existsSync(output), false);
+});
+
+test("qualification rejects reverse-result unavailability evidence with a discovered reverse result", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-reverse-result-"));
+  const fixture = buildDualSuiteFixture(workspace);
+  const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
+  contract.suites["ambiguity-conformance"].reverse_result_unavailability.searches[0].reverse_results = 1;
+  contract.suites["ambiguity-conformance"].reverse_result_unavailability.searches[0].empty_rev_comp_results -= 1;
+  writeCanonicalJson(fixture.contract, contract);
+  const output = path.join(workspace, "evidence");
+
+  const result = runQualification(fixture.contract, output);
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /reverse-result unavailability search must report zero reverse results/);
+  assert.equal(fs.existsSync(output), false);
+});
+
+test("qualification rejects reverse-result unavailability evidence that drifts from oracle evidence", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-reverse-evidence-drift-"));
+  const fixture = buildDualSuiteFixture(workspace);
+  const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
+  contract.suites["ambiguity-conformance"].reverse_result_unavailability.searches[0].summary.sha256 =
+    "0".repeat(64);
+  writeCanonicalJson(fixture.contract, contract);
+  const output = path.join(workspace, "evidence");
+
+  const result = runQualification(fixture.contract, output);
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /reverse-result unavailability evidence identity drift/);
   assert.equal(fs.existsSync(output), false);
 });
 
@@ -1113,6 +1234,23 @@ function assertSummaryMatchesReport(report, summary) {
             String(suite.coverage.groups),
           ]
         : []),
+      ...(suite.reverse_result_unavailability
+        ? [
+            suite.reverse_result_unavailability.schema,
+            suite.reverse_result_unavailability.status,
+            suite.reverse_result_unavailability.cases.sha256,
+            suite.reverse_result_unavailability.oracle.executable.sha256,
+            suite.reverse_result_unavailability.reference.sha256,
+            ...suite.reverse_result_unavailability.searches.flatMap((search) => [
+              search.id,
+              String(search.checked),
+              String(search.reverse_results),
+              search.results.sha256,
+              search.summary.sha256,
+              ...search.arguments,
+            ]),
+          ]
+        : []),
       ...Object.values(suite.surfaces).flatMap((surface) =>
         surface.runs.map((run) => run.record_aggregate.sha256),
       ),
@@ -1134,6 +1272,7 @@ function assertSummaryMatchesReport(report, summary) {
     String(report.totals.runs_per_surface),
     String(report.totals.field_comparisons),
     report.authorization.publication_status,
+    report.reverse_result_unavailability.status,
   ];
   for (const value of requiredValues) {
     assert.equal(

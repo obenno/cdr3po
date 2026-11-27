@@ -30,13 +30,12 @@ The superseded candidates with SHA-256
 and `f04f6022588327af1320c0a2f1deaa5f7e48873700875be30b351aa02a11eb79`
 remain immutable evidence only for their historical bytes.
 
-The candidate's embedded descriptors remain `pending` and its Annotation
-Provenance remains `PROFILE_NOT_QUALIFIED`, because changing those packed bytes
-would create a new candidate requiring the complete qualification again. The
-controlled report, rather than the embedded metadata, is the technical evidence
-for these exact local bytes. Successful loading or annotation alone still does
-not establish qualification. Publication and redistribution remain blocked by
-the separate Publication Gate.
+Those historical candidate bytes have embedded descriptors marked `pending` and
+Annotation Provenance marked `PROFILE_NOT_QUALIFIED`. Their controlled report,
+rather than embedded metadata, is technical evidence only for those exact local
+historical bytes. Successful loading or annotation alone still does not
+establish qualification. Publication and redistribution remain blocked by the
+separate Publication Gate.
 
 Following the ticket #5 reconciliation, implementation provenance and the
 profile comparator baseline both identify TRUST4 `v1.1.10` commit
@@ -64,11 +63,25 @@ TRUST4 `v1.1.10` standalone mechanics; only literal `N` receives the global
 alignment wildcard rule. cdr3po does not interpret the other symbols as IUPAC
 sets, complements, or wildcards.
 
+The typed Rust policy value serializes and deserializes only as
+`iupac-query-preparation/1`. The incidental spelling
+`iupac-query-preparation-v1` is not a compatibility alias and is rejected.
+
 The revision-2 descriptors remain `pending` and Annotation Provenance remains
-unqualified until replacement controlled ambiguity evidence and the fresh
-300-row `ACGT` regression are bound to the exact candidate bytes. The prior
-candidate and its report qualify only their historical revision-1 bytes and
-`ACGT` corpus; they do not qualify `iupac-query-preparation/1`.
+unqualified in package bytes. One replacement controlled report is authoritative
+only for the exact immutable `0.2.0` candidate to which it binds the 264-row
+ambiguity conformance suite and fresh 300-row `ACGT` regression. Earlier ticket
+#19 candidate SHA-256
+`42490fd14c79a425d02201984471b65746963f4214af69e72a5f1920e622fa5a`
+and its dependent evidence remain immutable historical evidence but cannot
+qualify the corrected policy-serialization contract.
+
+The accepted ambiguity scope is Human IGH with `forward-result` oracle output.
+Two controlled searches checked 1,200 original/reverse-complement inputs and
+found no approved `rev_comp=T` source. The report binds that result through
+`cdr3po.reverse-result-unavailability/1`; it does not qualify reverse-result or
+reverse-oriented input behavior. Mouse ambiguity and IGK/IGL ambiguity remain
+outside the claim.
 
 ## Loading a verified pack in Rust
 

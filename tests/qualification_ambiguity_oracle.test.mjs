@@ -24,6 +24,37 @@ const PLACEMENT_CLASSES = [
 ];
 const RESULT_ORIENTATION_CLASSES = ["forward-result"];
 const ORGANISM_LOCUS_STRATA = ["human-IGH"];
+const REVERSE_RESULT_UNAVAILABILITY_SCHEMA = "cdr3po.reverse-result-unavailability/1";
+const REVERSE_RESULT_UNAVAILABILITY_STATUS = "NO_APPROVED_REVERSE_RESULT_SOURCE_FOUND";
+const DEFAULT_ORIENTATION_SEARCH_ARGUMENTS = [
+  "-f",
+  "{reference}",
+  "-a",
+  "{query}",
+  "--fasta",
+  "--noImpute",
+  "--outputFormat",
+  "1",
+  "-t",
+  "1",
+  "-o",
+  "{output_prefix}",
+];
+const NEED_REVERSE_COMPLEMENT_SEARCH_ARGUMENTS = [
+  "-f",
+  "{reference}",
+  "-a",
+  "{query}",
+  "--fasta",
+  "--noImpute",
+  "--needReverseComplement",
+  "--outputFormat",
+  "1",
+  "-t",
+  "1",
+  "-o",
+  "{output_prefix}",
+];
 const AIRR_COLUMNS = [
   "sequence_id",
   "sequence",
@@ -75,6 +106,85 @@ function measurement(file) {
 
 function writeJson(file, value) {
   fs.writeFileSync(file, canonicalJson(value));
+}
+
+function reverseResultUnavailability({ executable, reference, fixture = true }) {
+  const production = {
+    approved_reverse_result_source_available: false,
+    cases: {
+      bytes: 81001,
+      sha256: "be0f74f1e9a5bb7af08e1816f2339c71fa881d4b3c14bf25053f77098140caee",
+    },
+    environment: { LC_ALL: "C", TZ: "UTC" },
+    oracle: {
+      commit: "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c",
+      executable: {
+        bytes: 210528,
+        sha256: "cb4618bb6287b98731a3e20e0a8f2c277bf06a8735dea9908893dfb6fb76df10",
+      },
+      version: "v1.1.10",
+    },
+    reference: {
+      bytes: 346201,
+      id: "human-bcr@1",
+      sha256: "f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2",
+    },
+    schema: REVERSE_RESULT_UNAVAILABILITY_SCHEMA,
+    searched_result_orientation_class: "reverse-result",
+    searches: [
+      {
+        arguments: DEFAULT_ORIENTATION_SEARCH_ARGUMENTS,
+        checked: 600,
+        empty_rev_comp_results: 157,
+        forward_results: 443,
+        id: "qualification-natural-v1-default",
+        original_inputs: 300,
+        results: {
+          bytes: 111698,
+          sha256: "c9b8423233018b3d22907eadee1972674ee2135a6253545f485dc03ff8736a90",
+        },
+        reverse_complement_inputs: 300,
+        reverse_results: 0,
+        summary: {
+          bytes: 970,
+          sha256: "02189b772ad0fe25dedd61f4c7e5b61d26f53056f97d2c777792e1316921271a",
+        },
+      },
+      {
+        arguments: NEED_REVERSE_COMPLEMENT_SEARCH_ARGUMENTS,
+        checked: 600,
+        empty_rev_comp_results: 0,
+        forward_results: 600,
+        id: "qualification-natural-v1-need-reverse-complement",
+        original_inputs: 300,
+        results: {
+          bytes: 189115,
+          sha256: "af96c5f9ffe42b3f5e3c60bf14924d023effa480348aac955753261f85ca4575",
+        },
+        reverse_complement_inputs: 300,
+        reverse_results: 0,
+        summary: {
+          bytes: 957,
+          sha256: "b407ea80fc9871ca352919014ac74be32c3ac5c83c4fa3e45f8a0e0a5769cb5e",
+        },
+      },
+    ],
+    status: REVERSE_RESULT_UNAVAILABILITY_STATUS,
+  };
+  if (!fixture) return production;
+  return {
+    ...production,
+    oracle: {
+      commit: "fixture-commit",
+      executable,
+      version: "v1.1.10",
+    },
+    reference: {
+      bytes: reference.bytes,
+      id: "human-bcr@1",
+      sha256: reference.sha256,
+    },
+  };
 }
 
 function writeFakeAnnotator(file) {
@@ -301,6 +411,10 @@ function buildFixture(workspace) {
   fs.writeFileSync(human, ">IGHV-fixture*01\nACGTACGT\n");
   const executable = path.join(workspace, "annotator-fixture.cjs");
   writeFakeAnnotator(executable);
+  const reverseResultUnavailabilityEvidence = reverseResultUnavailability({
+    executable: measurement(executable),
+    reference: measurement(human),
+  });
   const contractPath = path.join(workspace, "contract.json");
   writeJson(contractPath, {
     comparator: {
@@ -386,6 +500,7 @@ function buildFixture(workspace) {
       },
       source: { ...measurement(REPLAY), path: "qualification/oracle/ambiguity-replay.mjs" },
     },
+    reverse_result_unavailability: reverseResultUnavailabilityEvidence,
     schema: "cdr3po.trust4-ambiguity-oracle-contract/1",
     stderr_policy: {
       allowlists: { "human-bcr@1": [] },
@@ -451,6 +566,13 @@ function refreshAmbiguityOracleContract(fixture, mutate) {
   writeJson(fixture.contractPath, contract);
 }
 
+function refreshFixtureExecutableIdentity(fixture, contract) {
+  contract.oracle.executable = measurement(fixture.executable);
+  contract.oracle.environment.package.bytes = contract.oracle.executable.bytes;
+  contract.oracle.environment.package.sha256 = contract.oracle.executable.sha256;
+  contract.reverse_result_unavailability.oracle.executable = contract.oracle.executable;
+}
+
 test("repository-safe ambiguity contract binds the controlled contract without controlled paths", () => {
   const contract = JSON.parse(fs.readFileSync(SAFE_CONTRACT, "utf8"));
   const text = fs.readFileSync(SAFE_CONTRACT, "utf8");
@@ -466,6 +588,10 @@ test("repository-safe ambiguity contract binds the controlled contract without c
   assert.deepEqual(contract.coverage.placement_classes, PLACEMENT_CLASSES);
   assert.deepEqual(contract.coverage.result_orientation_classes, RESULT_ORIENTATION_CLASSES);
   assert.deepEqual(contract.coverage.run_classes, RUN_CLASSES);
+  assert.deepEqual(
+    contract.reverse_result_unavailability,
+    reverseResultUnavailability({ fixture: false }),
+  );
   assert.equal(text.includes("/data/tmp/opencode"), false);
   assert.equal(text.includes("ACGTACGT"), false);
 });
@@ -540,6 +666,10 @@ test("ambiguity replay emits deterministic fixture evidence with complete covera
   assert.deepEqual(evidence.corpus.coverage.placement_classes, PLACEMENT_CLASSES);
   assert.deepEqual(evidence.corpus.coverage.result_orientation_classes, RESULT_ORIENTATION_CLASSES);
   assert.deepEqual(evidence.corpus.coverage.run_classes, RUN_CLASSES);
+  assert.deepEqual(
+    evidence.reverse_result_unavailability,
+    JSON.parse(fs.readFileSync(fixture.contractPath, "utf8")).reverse_result_unavailability,
+  );
   assert.equal(evidence.corpus.coverage.groups, AMBIGUITY_CODES.length * PLACEMENT_CLASSES.length);
   assert.equal(evidence.totals.rows, fixture.rows.length);
   assert.equal(evidence.totals.runs, 2);
@@ -651,9 +781,7 @@ test("ambiguity replay redacts a failed child's controlled stderr while retainin
   const controlledSequence = fixture.rows[0].sequence;
   writeFailingAnnotator(fixture.executable, controlledSequence);
   refreshAmbiguityOracleContract(fixture, (contract) => {
-    contract.oracle.executable = measurement(fixture.executable);
-    contract.oracle.environment.package.bytes = contract.oracle.executable.bytes;
-    contract.oracle.environment.package.sha256 = contract.oracle.executable.sha256;
+    refreshFixtureExecutableIdentity(fixture, contract);
   });
   const evidenceRoot = path.join(workspace, "failed-evidence");
 
@@ -694,9 +822,7 @@ test("ambiguity replay redacts rejected stderr line content", () => {
   );
   fs.writeFileSync(fixture.executable, source, { mode: 0o755 });
   refreshAmbiguityOracleContract(fixture, (contract) => {
-    contract.oracle.executable = measurement(fixture.executable);
-    contract.oracle.environment.package.bytes = contract.oracle.executable.bytes;
-    contract.oracle.environment.package.sha256 = contract.oracle.executable.sha256;
+    refreshFixtureExecutableIdentity(fixture, contract);
   });
 
   const failure = runReplay(fixture, path.join(workspace, "failed-evidence"));
@@ -730,15 +856,41 @@ test("ambiguity replay rejects unsupported reverse-result oracle output", () => 
   const source = fs.readFileSync(fixture.executable, "utf8").replace('rev_comp: "F"', 'rev_comp: "T"');
   fs.writeFileSync(fixture.executable, source, { mode: 0o755 });
   refreshAmbiguityOracleContract(fixture, (contract) => {
-    contract.oracle.executable = measurement(fixture.executable);
-    contract.oracle.environment.package.bytes = contract.oracle.executable.bytes;
-    contract.oracle.environment.package.sha256 = contract.oracle.executable.sha256;
+    refreshFixtureExecutableIdentity(fixture, contract);
   });
 
   const result = runReplay(fixture, path.join(workspace, "evidence"));
 
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /unsupported reverse result/);
+});
+
+test("ambiguity replay rejects reverse-result unavailability evidence with a discovered reverse result", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-ambiguity-unavailability-result-"));
+  const fixture = buildFixture(workspace);
+  refreshAmbiguityOracleContract(fixture, (contract) => {
+    const search = contract.reverse_result_unavailability.searches[0];
+    search.reverse_results = 1;
+    search.empty_rev_comp_results -= 1;
+  });
+
+  const result = runReplay(fixture, path.join(workspace, "evidence"));
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /reverse-result unavailability search must report zero reverse results/);
+});
+
+test("ambiguity replay rejects reverse-result unavailability evidence that omits either search", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-ambiguity-unavailability-searches-"));
+  const fixture = buildFixture(workspace);
+  refreshAmbiguityOracleContract(fixture, (contract) => {
+    contract.reverse_result_unavailability.searches.pop();
+  });
+
+  const result = runReplay(fixture, path.join(workspace, "evidence"));
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /reverse-result unavailability search set drift/);
 });
 
 test("ambiguity replay rejects a broken raw-code explicit-N unchanged-source triplet", () => {

@@ -34,6 +34,8 @@ const COMPARATOR_FIELDS = AIRR_COLUMNS.slice(1);
 const AMBIGUITY_CODES = [..."RYSWKMBDHVN"];
 const RESULT_ORIENTATION_CLASSES = ["forward-result"];
 const REQUIRED_ORGANISM_LOCUS_STRATA = ["human-IGH"];
+const REVERSE_RESULT_UNAVAILABILITY_SCHEMA = "cdr3po.reverse-result-unavailability/1";
+const REVERSE_RESULT_UNAVAILABILITY_STATUS = "NO_APPROVED_REVERSE_RESULT_SOURCE_FOUND";
 const REQUIRED_PLACEMENT_CLASSES = [
   "unaligned-flank",
   "v-overlap",
@@ -52,6 +54,21 @@ const INVOCATION_ARGUMENTS = [
   "{query}",
   "--fasta",
   "--noImpute",
+  "--outputFormat",
+  "1",
+  "-t",
+  "1",
+  "-o",
+  "{output_prefix}",
+];
+const NEED_REVERSE_COMPLEMENT_INVOCATION_ARGUMENTS = [
+  "-f",
+  "{reference}",
+  "-a",
+  "{query}",
+  "--fasta",
+  "--noImpute",
+  "--needReverseComplement",
   "--outputFormat",
   "1",
   "-t",
@@ -275,6 +292,116 @@ function validateContract(contract) {
   ) {
     fail("ambiguity oracle run-class coverage drift");
   }
+  validateReverseResultUnavailability(contract.reverse_result_unavailability, contract);
+}
+
+function validateReverseResultUnavailability(value, contract) {
+  assertExactKeys(
+    value,
+    [
+      "approved_reverse_result_source_available",
+      "cases",
+      "environment",
+      "oracle",
+      "reference",
+      "schema",
+      "searched_result_orientation_class",
+      "searches",
+      "status",
+    ],
+    "reverse-result unavailability evidence",
+  );
+  if (
+    value.schema !== REVERSE_RESULT_UNAVAILABILITY_SCHEMA ||
+    value.status !== REVERSE_RESULT_UNAVAILABILITY_STATUS ||
+    value.approved_reverse_result_source_available !== false ||
+    value.searched_result_orientation_class !== "reverse-result"
+  ) {
+    fail("reverse-result unavailability status drift");
+  }
+  validateMeasurement(value.cases, "reverse-result unavailability cases identity");
+  if (!sameValue(value.environment, { LC_ALL: "C", TZ: "UTC" })) {
+    fail("reverse-result unavailability environment drift");
+  }
+  assertExactKeys(value.oracle, ["commit", "executable", "version"], "reverse-result unavailability oracle");
+  validateMeasurement(value.oracle.executable, "reverse-result unavailability executable identity");
+  if (
+    value.oracle.commit !== contract.oracle.commit ||
+    value.oracle.version !== contract.oracle.version ||
+    !sameValue(value.oracle.executable, contract.oracle.executable)
+  ) {
+    fail("reverse-result unavailability oracle identity drift");
+  }
+  assertExactKeys(value.reference, ["bytes", "id", "sha256"], "reverse-result unavailability reference");
+  validateMeasurement(value.reference, "reverse-result unavailability reference identity");
+  const humanReference = contract.references?.["human-bcr@1"];
+  if (
+    value.reference.id !== "human-bcr@1" ||
+    value.reference.bytes !== humanReference?.bytes ||
+    value.reference.sha256 !== humanReference?.sha256
+  ) {
+    fail("reverse-result unavailability reference identity drift");
+  }
+  if (!Array.isArray(value.searches) || value.searches.length !== 2) {
+    fail("reverse-result unavailability search set drift");
+  }
+  const expectedSearches = [
+    {
+      arguments: INVOCATION_ARGUMENTS,
+      id: "qualification-natural-v1-default",
+    },
+    {
+      arguments: NEED_REVERSE_COMPLEMENT_INVOCATION_ARGUMENTS,
+      id: "qualification-natural-v1-need-reverse-complement",
+    },
+  ];
+  for (let index = 0; index < expectedSearches.length; index += 1) {
+    const search = value.searches[index];
+    const expected = expectedSearches[index];
+    assertExactKeys(
+      search,
+      [
+        "arguments",
+        "checked",
+        "empty_rev_comp_results",
+        "forward_results",
+        "id",
+        "original_inputs",
+        "results",
+        "reverse_complement_inputs",
+        "reverse_results",
+        "summary",
+      ],
+      `reverse-result unavailability search ${index + 1}`,
+    );
+    if (search.id !== expected.id || !sameValue(search.arguments, expected.arguments)) {
+      fail("reverse-result unavailability search identity drift");
+    }
+    for (const field of [
+      "checked",
+      "empty_rev_comp_results",
+      "forward_results",
+      "original_inputs",
+      "reverse_complement_inputs",
+      "reverse_results",
+    ]) {
+      if (!Number.isSafeInteger(search[field]) || search[field] < 0) {
+        fail(`reverse-result unavailability search ${field} is malformed`);
+      }
+    }
+    if (search.reverse_results !== 0) {
+      fail("reverse-result unavailability search must report zero reverse results");
+    }
+    if (
+      search.checked !== search.original_inputs + search.reverse_complement_inputs ||
+      search.checked !== search.forward_results + search.empty_rev_comp_results + search.reverse_results
+    ) {
+      fail("reverse-result unavailability search counts drift");
+    }
+    validateMeasurement(search.results, "reverse-result unavailability results identity");
+    validateMeasurement(search.summary, "reverse-result unavailability summary identity");
+  }
+  return value;
 }
 
 function verifyRuntime(args, contract) {
@@ -950,6 +1077,7 @@ function buildEvidence(contract, corpus, replay, contractMeasurement) {
     oracle_contract: contractMeasurement,
     references: contract.references,
     replay: contract.replay,
+    reverse_result_unavailability: contract.reverse_result_unavailability,
     rows: runs[0].rows.map((row) => ({
       airr_sha256: row.rawAirr.sha256,
       command_sha256: row.command.sha256,
@@ -989,6 +1117,7 @@ ${fixtureNotice}
 - Placement classes: ${evidence.corpus.coverage.placement_classes.map((value) => `\`${value}\``).join(", ")}
 - Run classes: ${evidence.corpus.coverage.run_classes.map((value) => `\`${value}\``).join(", ")}
 - Complete runs: ${evidence.totals.runs}; rows per run: ${evidence.totals.rows}; unknown warnings: ${evidence.totals.unknown_warnings}
+- Reverse-result source search: ${evidence.reverse_result_unavailability.searches.length} bound searches, ${evidence.reverse_result_unavailability.searches.reduce((total, search) => total + search.checked, 0)} checked inputs, zero reverse results; status \`${evidence.reverse_result_unavailability.status}\`
 - Aggregate comparator SHA-256: \`${evidence.determinism.aggregate_sha256}\`
 - Canonical evidence identity: ${evidence.determinism.canonical_evidence_identity.bytes} bytes, SHA-256 \`${evidence.determinism.canonical_evidence_identity.sha256}\`
 - TRUST4: ${evidence.oracle.version}, commit \`${evidence.oracle.commit}\`
