@@ -379,6 +379,94 @@ test('Worker rejects an oversized prepared query before posting it', async () =>
   });
 });
 
+test('Worker enforces the raw UTF-8 query transport boundary before posting it', async () => {
+  class CountingTransportWorker extends ScriptedWorker {
+    static annotationPosts = 0;
+
+    onPost(message) {
+      if (message.type === 'initialize') {
+        this.emitMessage({ schema: 'cdr3po.worker/1', type: 'initialized' });
+      } else if (message.type === 'annotate') {
+        CountingTransportWorker.annotationPosts += 1;
+      }
+    }
+  }
+
+  await withBrowserWorker(CountingTransportWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const annotator = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    try {
+      const over = `${'\u3000'.repeat(1_364)}ATGCA`;
+      const actual = new TextEncoder().encode(over).byteLength;
+      assert.equal(actual, runtimeLimits.limits.queryTransportBytes + 1);
+      await assert.rejects(
+        annotator.annotate(over),
+        (error) =>
+          assert.deepEqual(error?.toJSON(), {
+            schema: 'cdr3po.error/1',
+            code: 'RESOURCE_LIMIT_EXCEEDED',
+            operation: 'annotation.annotate',
+            message: 'runtime resource limit exceeded',
+            details: {
+              policy: 'runtime-limits/1',
+              resource: 'query_transport_bytes',
+              actual,
+              limit: runtimeLimits.limits.queryTransportBytes,
+            },
+          }) === undefined,
+      );
+      assert.equal(CountingTransportWorker.annotationPosts, 0);
+    } finally {
+      annotator.dispose();
+    }
+  });
+});
+
+test('Worker posts a raw UTF-8 query at exactly the transport boundary', async () => {
+  class ExactTransportWorker extends ScriptedWorker {
+    static annotationPosts = 0;
+
+    onPost(message) {
+      if (message.type === 'initialize') {
+        this.emitMessage({ schema: 'cdr3po.worker/1', type: 'initialized' });
+      } else if (message.type === 'annotate') {
+        ExactTransportWorker.annotationPosts += 1;
+        this.emitMessage({
+          schema: 'cdr3po.worker/1',
+          type: 'error',
+          id: message.id,
+          error: {
+            schema: 'cdr3po.error/1',
+            code: 'QUERY_REQUIRED',
+            operation: 'annotation.annotate',
+            message: 'query sequence is required',
+            details: {},
+          },
+        });
+      }
+    }
+  }
+
+  await withBrowserWorker(ExactTransportWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const annotator = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    try {
+      const exact = `${'\u3000'.repeat(1_364)}ATGC`;
+      assert.equal(new TextEncoder().encode(exact).byteLength, runtimeLimits.limits.queryTransportBytes);
+      await assert.rejects(annotator.annotate(exact), (error) => error?.code === 'QUERY_REQUIRED');
+      assert.equal(ExactTransportWorker.annotationPosts, 1);
+    } finally {
+      annotator.dispose();
+    }
+  });
+});
+
 test('Worker preserves raw whitespace beyond the prepared query ceiling', async () => {
   await withBrowserWorker(NodeBrowserWorker, async () => {
     const { createWorkerAnnotator } = await import(workerEntry);

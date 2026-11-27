@@ -252,6 +252,25 @@ fn bounded_wasm_abi_rejects_declared_oversized_lengths_before_dereference() {
 }
 
 #[test]
+fn bounded_wasm_abi_accepts_the_exact_raw_query_transport_boundary() {
+    let limits = cdr3po::runtime_limits_v1();
+    let mut query = vec![b' '; limits.query_transport_bytes - QUERY.len()];
+    query.extend_from_slice(QUERY.as_bytes());
+    assert_eq!(query.len(), limits.query_transport_bytes);
+
+    let pointer = annotate_bounded(&query, REFERENCE.as_bytes(), b"trust4-port");
+    let json = unsafe { CStr::from_ptr(pointer) }
+        .to_str()
+        .expect("result should be UTF-8")
+        .to_string();
+    unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
+
+    let result = AnnotationResult::from_json_for_query(&json, QUERY, AnnotationEngine::Trust4Port)
+        .expect("exact raw transport boundary should annotate");
+    assert_eq!(result.airr.sequence, QUERY);
+}
+
+#[test]
 fn bounded_wasm_abi_uses_the_generated_runtime_limit_fixture() {
     let fixture = runtime_limit_cases::runtime_limit_fixture();
     for id in [

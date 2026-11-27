@@ -29,6 +29,7 @@ type RuntimeLimitDescriptors = DeepReadonly<{
   referenceRecordBases: number;
   totalReferenceBases: number;
   queryBytes: number;
+  queryTransportBytes: number;
   publicBatchSize: number;
   retainedContextEstimatedBytes: number;
 }>;
@@ -81,6 +82,7 @@ export const RUNTIME_LIMITS: RuntimeLimitDescriptors = deepFreeze({
   referenceRecordBases: 4_096,
   totalReferenceBases: 380_000,
   queryBytes: 1_024,
+  queryTransportBytes: 4_096,
   publicBatchSize: 1,
   retainedContextEstimatedBytes: 67_108_864
 });

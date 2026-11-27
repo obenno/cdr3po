@@ -1,11 +1,66 @@
 //! Checked arithmetic, conversions, and reservations for runtime-owned work.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt::{self, Write};
 use std::hash::Hash;
+use std::io;
+
+#[cfg(test)]
+use std::cell::RefCell;
 
 use super::{Cdr3poError, Cdr3poOperation};
 
 const RESOURCE_MAX: u64 = u64::MAX;
+
+#[cfg(test)]
+#[derive(Clone, Debug)]
+struct AllocationFailureInjection {
+    resource: String,
+    remaining_matches: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static ALLOCATION_FAILURE: RefCell<Option<AllocationFailureInjection>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn inject_allocation_failure(
+    resource: &str,
+    fail_on_match: usize,
+) -> AllocationFailureGuard {
+    assert!(
+        fail_on_match > 0,
+        "allocation failure injection is one-based"
+    );
+    ALLOCATION_FAILURE.with(|slot| {
+        let previous = slot.replace(Some(AllocationFailureInjection {
+            resource: resource.to_owned(),
+            remaining_matches: fail_on_match,
+        }));
+        assert!(
+            previous.is_none(),
+            "allocation failure injection must not be nested"
+        );
+    });
+    AllocationFailureGuard { active: true }
+}
+
+#[cfg(test)]
+pub(crate) struct AllocationFailureGuard {
+    active: bool,
+}
+
+#[cfg(test)]
+impl Drop for AllocationFailureGuard {
+    fn drop(&mut self) {
+        if self.active {
+            ALLOCATION_FAILURE.with(|slot| {
+                slot.borrow_mut().take();
+            });
+        }
+    }
+}
 
 pub fn usize_as_u64(value: usize) -> u64 {
     value_as_u64(value)
@@ -164,6 +219,7 @@ pub fn try_vec_filled<T: Clone>(
     resource: &str,
     operation: Cdr3poOperation,
 ) -> Result<Vec<T>, Cdr3poError> {
+    fail_injected_allocation::<T>(length, resource, operation)?;
     let mut values = Vec::new();
     values
         .try_reserve_exact(length)
@@ -177,6 +233,7 @@ pub fn try_vec_with_capacity<T>(
     resource: &str,
     operation: Cdr3poOperation,
 ) -> Result<Vec<T>, Cdr3poError> {
+    fail_injected_allocation::<T>(capacity, resource, operation)?;
     let mut values = Vec::new();
     values
         .try_reserve_exact(capacity)
@@ -210,6 +267,7 @@ pub fn try_string_from_str(
     resource: &str,
     operation: Cdr3poOperation,
 ) -> Result<String, Cdr3poError> {
+    fail_injected_allocation::<u8>(value.len(), resource, operation)?;
     let mut copy = String::new();
     copy.try_reserve_exact(value.len())
         .map_err(|_| allocation_error::<u8>(value.len(), resource, operation))?;
@@ -222,9 +280,23 @@ pub fn try_string_with_capacity(
     resource: &str,
     operation: Cdr3poOperation,
 ) -> Result<String, Cdr3poError> {
+    fail_injected_allocation::<u8>(capacity, resource, operation)?;
     let mut value = String::new();
     value
         .try_reserve_exact(capacity)
+        .map_err(|_| allocation_error::<u8>(capacity, resource, operation))?;
+    Ok(value)
+}
+
+pub fn try_format(
+    arguments: fmt::Arguments<'_>,
+    capacity: usize,
+    resource: &str,
+    operation: Cdr3poOperation,
+) -> Result<String, Cdr3poError> {
+    let mut value = try_string_with_capacity(capacity, resource, operation)?;
+    value
+        .write_fmt(arguments)
         .map_err(|_| allocation_error::<u8>(capacity, resource, operation))?;
     Ok(value)
 }
@@ -235,6 +307,7 @@ pub fn try_string_push(
     resource: &str,
     operation: Cdr3poOperation,
 ) -> Result<(), Cdr3poError> {
+    fail_injected_allocation::<u8>(character.len_utf8(), resource, operation)?;
     value
         .try_reserve(character.len_utf8())
         .map_err(|_| allocation_error::<u8>(character.len_utf8(), resource, operation))?;
@@ -248,11 +321,59 @@ pub fn try_string_push_str(
     resource: &str,
     operation: Cdr3poOperation,
 ) -> Result<(), Cdr3poError> {
+    fail_injected_allocation::<u8>(extension.len(), resource, operation)?;
     value
         .try_reserve(extension.len())
         .map_err(|_| allocation_error::<u8>(extension.len(), resource, operation))?;
     value.push_str(extension);
     Ok(())
+}
+
+pub fn try_serialize_pretty<T: serde::Serialize>(
+    value: &T,
+    capacity: usize,
+    resource: &str,
+    operation: Cdr3poOperation,
+) -> Result<String, Cdr3poError> {
+    let bytes = try_vec_with_capacity(capacity, resource, operation)?;
+    let mut writer = CheckedVecWriter {
+        bytes,
+        resource,
+        operation,
+        error: None,
+    };
+    let formatter = serde_json::ser::PrettyFormatter::with_indent(b"  ");
+    let mut serializer = serde_json::Serializer::with_formatter(&mut writer, formatter);
+    if value.serialize(&mut serializer).is_err() {
+        return Err(writer
+            .error
+            .unwrap_or_else(|| resource_error(resource, RESOURCE_MAX, operation)));
+    }
+    try_push(&mut writer.bytes, b'\n', resource, operation)?;
+    String::from_utf8(writer.bytes).map_err(|_| resource_error(resource, RESOURCE_MAX, operation))
+}
+
+struct CheckedVecWriter<'a> {
+    bytes: Vec<u8>,
+    resource: &'a str,
+    operation: Cdr3poOperation,
+    error: Option<Cdr3poError>,
+}
+
+impl io::Write for CheckedVecWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if let Err(error) =
+            try_extend_from_slice(&mut self.bytes, bytes, self.resource, self.operation)
+        {
+            self.error = Some(error);
+            return Err(io::Error::other("checked JSON allocation failed"));
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 pub fn try_reserve<T>(
@@ -261,6 +382,7 @@ pub fn try_reserve<T>(
     resource: &str,
     operation: Cdr3poOperation,
 ) -> Result<(), Cdr3poError> {
+    fail_injected_allocation::<T>(additional, resource, operation)?;
     values
         .try_reserve(additional)
         .map_err(|_| allocation_error::<T>(additional, resource, operation))
@@ -283,9 +405,74 @@ pub fn try_hash_map_reserve<K: Eq + Hash, V>(
     resource: &str,
     operation: Cdr3poOperation,
 ) -> Result<(), Cdr3poError> {
+    fail_injected_allocation::<(K, V)>(additional, resource, operation)?;
     values
         .try_reserve(additional)
         .map_err(|_| allocation_error::<(K, V)>(additional, resource, operation))
+}
+
+pub fn try_hash_set_reserve<T: Eq + Hash>(
+    values: &mut HashSet<T>,
+    additional: usize,
+    resource: &str,
+    operation: Cdr3poOperation,
+) -> Result<(), Cdr3poError> {
+    fail_injected_allocation::<T>(additional, resource, operation)?;
+    values
+        .try_reserve(additional)
+        .map_err(|_| allocation_error::<T>(additional, resource, operation))
+}
+
+pub fn try_hash_map_entry_vec_push<K: Eq + Hash, V>(
+    values: &mut HashMap<K, Vec<V>>,
+    key: K,
+    value: V,
+    resource: &str,
+    operation: Cdr3poOperation,
+) -> Result<(), Cdr3poError> {
+    use std::collections::hash_map::Entry;
+
+    if !values.contains_key(&key) {
+        try_hash_map_reserve(values, 1, resource, operation)?;
+    }
+    match values.entry(key) {
+        Entry::Occupied(mut entry) => try_push(entry.get_mut(), value, resource, operation),
+        Entry::Vacant(entry) => {
+            let mut items = try_vec_with_capacity(1, resource, operation)?;
+            items.push(value);
+            entry.insert(items);
+            Ok(())
+        }
+    }
+}
+
+fn fail_injected_allocation<T>(
+    count: usize,
+    resource: &str,
+    operation: Cdr3poOperation,
+) -> Result<(), Cdr3poError> {
+    #[cfg(not(test))]
+    let _ = (count, resource, operation);
+
+    #[cfg(test)]
+    {
+        let should_fail = ALLOCATION_FAILURE.with(|slot| {
+            let mut injection = slot.borrow_mut();
+            let Some(injection) = injection.as_mut() else {
+                return false;
+            };
+            if injection.resource != resource {
+                return false;
+            }
+            injection.remaining_matches -= 1;
+            injection.remaining_matches == 0
+        });
+        if should_fail {
+            return Err(allocation_error::<T>(count, resource, operation));
+        }
+    }
+
+    Ok(())
 }
 
 fn allocation_error<T>(count: usize, resource: &str, operation: Cdr3poOperation) -> Cdr3poError {
@@ -440,5 +627,20 @@ mod tests {
             allocation_error.code(),
             Cdr3poErrorCode::ResourceLimitExceeded
         );
+    }
+
+    #[test]
+    fn checked_serialization_reservation_failure_is_typed() {
+        let _failure = inject_allocation_failure("annotation_json_bytes", 1);
+        let error = try_serialize_pretty(
+            &serde_json::json!({"schema": "fixture/1"}),
+            64,
+            "annotation_json_bytes",
+            Cdr3poOperation::Annotation,
+        )
+        .expect_err("injected JSON reservation must fail");
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
     }
 }

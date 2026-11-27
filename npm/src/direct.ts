@@ -131,6 +131,7 @@ export async function createDirectAnnotator(
       if (state === "disposed") throw disposedError();
       if (state === "terminated") throw runtimeTerminatedError();
       const normalized = normalizeRequest(request);
+      enforceRawQueryTransportLimit(normalized.sequence);
       enforcePreparedQueryLimit(normalized.sequence);
       const query = encoder.encode(normalized.sequence);
       const scope = encodeScope(normalized.scope);
@@ -634,6 +635,27 @@ function enforcePreparedQueryLimit(sequence: string): void {
       "annotation.annotate"
     );
   }
+}
+
+function enforceRawQueryTransportLimit(sequence: string): void {
+  let transportBytes = 0;
+  for (const character of sequence) {
+    transportBytes += utf8ByteLength(character);
+    enforceResourceLimit(
+      "query_transport_bytes",
+      transportBytes,
+      RUNTIME_LIMITS.queryTransportBytes,
+      "annotation.annotate"
+    );
+  }
+}
+
+function utf8ByteLength(character: string): number {
+  const codePoint = character.codePointAt(0);
+  if (codePoint === undefined || codePoint <= 0x7f) return 1;
+  if (codePoint <= 0x7ff) return 2;
+  if (codePoint <= 0xffff) return 3;
+  return 4;
 }
 
 function isEcmascriptWhitespace(character: string): boolean {

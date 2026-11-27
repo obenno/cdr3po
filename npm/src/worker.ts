@@ -167,6 +167,8 @@ export async function createWorkerAnnotator(
       if (state === "disposed") return rejected(disposalFailure);
       if (state === "terminal") return rejected(terminalFailure ?? terminatedError());
       if (state !== "ready") return rejected(startError());
+      const transportLimitFailure = rawQueryTransportLimitFailure(request);
+      if (transportLimitFailure !== null) return rejected(transportLimitFailure);
       const queryLimitFailure = preparedQueryLimitFailure(request);
       if (queryLimitFailure !== null) return rejected(queryLimitFailure);
       if (pending.size >= maxPending) {
@@ -361,12 +363,7 @@ function resourceLimitError(resource: string, actual: number, limit: number): Cd
 }
 
 function preparedQueryLimitFailure(request: AnnotationRequest | string): Cdr3poError | null {
-  const sequence =
-    typeof request === "string"
-      ? request
-      : typeof request === "object" && request !== null && typeof request.sequence === "string"
-        ? request.sequence
-        : null;
+  const sequence = requestSequence(request);
   if (sequence === null) return null;
 
   let preparedBytes = 0;
@@ -388,6 +385,54 @@ function preparedQueryLimitFailure(request: AnnotationRequest | string): Cdr3poE
     }
   }
   return null;
+}
+
+function rawQueryTransportLimitFailure(request: AnnotationRequest | string): Cdr3poError | null {
+  const sequence = requestSequence(request);
+  if (sequence === null) return null;
+
+  let transportBytes = 0;
+  for (const character of sequence) {
+    transportBytes += utf8ByteLength(character);
+    if (transportBytes > RUNTIME_LIMITS.queryTransportBytes) {
+      return annotationResourceLimitError(
+        "query_transport_bytes",
+        transportBytes,
+        RUNTIME_LIMITS.queryTransportBytes
+      );
+    }
+  }
+  return null;
+}
+
+function requestSequence(request: AnnotationRequest | string): string | null {
+  return typeof request === "string"
+    ? request
+    : typeof request === "object" && request !== null && typeof request.sequence === "string"
+      ? request.sequence
+      : null;
+}
+
+function utf8ByteLength(character: string): number {
+  const codePoint = character.codePointAt(0);
+  if (codePoint === undefined || codePoint <= 0x7f) return 1;
+  if (codePoint <= 0x7ff) return 2;
+  if (codePoint <= 0xffff) return 3;
+  return 4;
+}
+
+function annotationResourceLimitError(resource: string, actual: number, limit: number): Cdr3poError {
+  return new Cdr3poError({
+    code: "RESOURCE_LIMIT_EXCEEDED",
+    operation: "annotation.annotate",
+    message: "runtime resource limit exceeded",
+    details: Object.freeze({
+      policy: "runtime-limits/1",
+      resource,
+      actual,
+      limit
+    })
+  });
 }
 
 function isEcmascriptWhitespace(character: string): boolean {

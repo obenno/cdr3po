@@ -60,6 +60,28 @@ fn comparator_transport_limit_failure_uses_the_typed_error_contract() {
 }
 
 #[test]
+fn comparator_accepts_the_exact_airr_transport_boundary_before_parsing() {
+    let fixture = runtime_limit_cases::runtime_limit_fixture();
+    let directory = temporary_directory("comparator-limit-exact");
+    let exact_airr = directory.join("exact.tsv");
+    let mut bytes = format!("{}\n", airr_header()).into_bytes();
+    bytes.resize(fixture.limits.comparator_evidence_bytes, b'X');
+    fs::write(&exact_airr, bytes).expect("exact-boundary input should be written");
+
+    let output = run_comparator(&[
+        exact_airr.to_str().expect("UTF-8 path"),
+        fixture_path("trust4_port_toy.fa")
+            .to_str()
+            .expect("UTF-8 path"),
+    ]);
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+
+    let error = typed_error(&output);
+    assert_eq!(error["code"], "ANNOTATION_FAILED");
+    assert_ne!(error["details"]["resource"], "comparator_airr_bytes");
+}
+
+#[test]
 fn comparator_parser_failure_uses_the_typed_error_contract() {
     let directory = temporary_directory("comparator-parser");
     let malformed_airr = directory.join("malformed.tsv");
@@ -91,7 +113,54 @@ fn comparator_diagnostic_batch_limit_uses_the_typed_error_contract() {
     let case = runtime_limit_cases::case(&fixture, "diagnostic-batch-size-over-limit");
     let directory = temporary_directory("comparator-batch");
     let airr = directory.join("batch.tsv");
-    let header = [
+    let header = airr_header();
+    let rows = (0..runtime_limit_cases::count(case))
+        .map(|index| format!("query-{index}\tA{}", "\t".repeat(19)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&airr, format!("{header}\n{rows}\n")).expect("diagnostic evidence should be written");
+
+    let output = run_comparator(&[
+        airr.to_str().expect("UTF-8 path"),
+        fixture_path("trust4_port_toy.fa")
+            .to_str()
+            .expect("UTF-8 path"),
+    ]);
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+
+    let error = typed_error(&output);
+    assert_eq!(error, runtime_limit_cases::expected_error(case));
+}
+
+#[test]
+fn comparator_accepts_the_exact_diagnostic_batch_boundary() {
+    let fixture = runtime_limit_cases::runtime_limit_fixture();
+    let directory = temporary_directory("comparator-batch-exact");
+    let airr = directory.join("batch.tsv");
+    let rows = (0..fixture.limits.diagnostic_batch_size)
+        .map(|index| format!("query-{index}\tA{}", "\t".repeat(19)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&airr, format!("{}\n{rows}\n", airr_header()))
+        .expect("diagnostic evidence should be written");
+
+    let output = run_comparator(&[
+        airr.to_str().expect("UTF-8 path"),
+        fixture_path("trust4_port_toy.fa")
+            .to_str()
+            .expect("UTF-8 path"),
+    ]);
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+
+    let error = typed_error(&output);
+    assert_eq!(error["code"], "ANNOTATION_FAILED");
+    assert_eq!(error["details"]["field"], "comparison");
+    assert_ne!(error["details"]["resource"], "diagnostic_batch_size");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Compared 2048 TRUST4 rows"));
+}
+
+fn airr_header() -> String {
+    [
         "sequence_id",
         "sequence",
         "rev_comp",
@@ -114,21 +183,5 @@ fn comparator_diagnostic_batch_limit_uses_the_typed_error_contract() {
         "j_identity",
         "complete_vdj",
     ]
-    .join("\t");
-    let rows = (0..runtime_limit_cases::count(case))
-        .map(|index| format!("query-{index}\tA{}", "\t".repeat(19)))
-        .collect::<Vec<_>>()
-        .join("\n");
-    fs::write(&airr, format!("{header}\n{rows}\n")).expect("diagnostic evidence should be written");
-
-    let output = run_comparator(&[
-        airr.to_str().expect("UTF-8 path"),
-        fixture_path("trust4_port_toy.fa")
-            .to_str()
-            .expect("UTF-8 path"),
-    ]);
-    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
-
-    let error = typed_error(&output);
-    assert_eq!(error, runtime_limit_cases::expected_error(case));
+    .join("\t")
 }

@@ -5,6 +5,8 @@ use std::env;
 use std::fs::File;
 use std::io::Read;
 
+use crate::runtime::checked;
+
 use crate::trust4::port::{
     trust4_port_annotation_to_airr_result, trust4_port_annotation_to_calls, Trust4PortAirrResult,
     Trust4PortAnnotationResult, Trust4PortContext,
@@ -143,14 +145,13 @@ pub(crate) fn run_from_env() -> Result<(), String> {
 fn run() -> Result<(), Cdr3poError> {
     let args = parse_args()?;
 
-    let rows = parse_airr_rows(&read_text_bounded(
+    let rows = parse_airr_rows_checked(&read_text_bounded(
         &args.airr_path,
         COMPARATOR_EVIDENCE_BYTES,
         "comparator_airr_bytes",
         "airr.utf8",
         "TRUST4 AIRR TSV",
-    )?)
-    .map_err(|message| comparator_invalid("airr.header", message))?;
+    )?)?;
     if args.mode == CompareMode::Singleton {
         let query_path = args
             .query_path
@@ -162,8 +163,7 @@ fn run() -> Result<(), Cdr3poError> {
             "comparator_query_fasta_bytes",
             "query_fasta.utf8",
             "expected query FASTA",
-        )?)
-        .map_err(|message| comparator_invalid("query_fasta", message))?;
+        )?)?;
         return run_singleton_comparison(&rows, &queries, &args.reference_path);
     }
 
@@ -227,7 +227,7 @@ fn run() -> Result<(), Cdr3poError> {
                 let annotation = &trust4_port_annotations
                     .as_ref()
                     .expect("trust4-port annotations are built above")[row_index];
-                trust4_port_comparable_result(annotation, context)
+                trust4_port_comparable_result(annotation, context)?
             }
         };
 
@@ -237,7 +237,7 @@ fn run() -> Result<(), Cdr3poError> {
                 .as_ref()
                 .expect("trust4-port annotations are built above")[row_index];
             let airr_result = trust4_port_annotation_to_airr_result(annotation, context)?;
-            compare_trust4_port_airr_fields(row, &airr_result, counters, &mut mismatches);
+            compare_trust4_port_airr_fields(row, &airr_result, counters, &mut mismatches)?;
         }
 
         compare_field(
@@ -247,7 +247,7 @@ fn run() -> Result<(), Cdr3poError> {
             &result.rev_comp,
             &mut rev_comp,
             &mut mismatches,
-        );
+        )?;
         compare_field(
             row,
             "v_call",
@@ -255,7 +255,7 @@ fn run() -> Result<(), Cdr3poError> {
             &result.v_call,
             &mut v_call,
             &mut mismatches,
-        );
+        )?;
         compare_field(
             row,
             "d_call",
@@ -263,8 +263,8 @@ fn run() -> Result<(), Cdr3poError> {
             &result.d_call,
             &mut d_call,
             &mut mismatches,
-        );
-        compare_alternative_field(&row.d_call, &result.d_call, &mut d_alternative);
+        )?;
+        compare_alternative_field(&row.d_call, &result.d_call, &mut d_alternative)?;
         compare_field(
             row,
             "j_call",
@@ -272,7 +272,7 @@ fn run() -> Result<(), Cdr3poError> {
             &result.j_call,
             &mut j_call,
             &mut mismatches,
-        );
+        )?;
         compare_field(
             row,
             "c_call",
@@ -280,7 +280,7 @@ fn run() -> Result<(), Cdr3poError> {
             &result.c_call,
             &mut c_call,
             &mut mismatches,
-        );
+        )?;
         compare_field(
             row,
             "junction",
@@ -288,7 +288,7 @@ fn run() -> Result<(), Cdr3poError> {
             &result.junction,
             &mut junction,
             &mut mismatches,
-        );
+        )?;
         compare_field(
             row,
             "junction_aa",
@@ -296,7 +296,7 @@ fn run() -> Result<(), Cdr3poError> {
             &result.junction_aa,
             &mut junction_aa,
             &mut mismatches,
-        );
+        )?;
         compare_field(
             row,
             "productive",
@@ -304,7 +304,7 @@ fn run() -> Result<(), Cdr3poError> {
             &result.productive,
             &mut productive,
             &mut mismatches,
-        );
+        )?;
     }
 
     println!("Engine\t{}", engine_name(args.engine));
@@ -345,17 +345,42 @@ fn run() -> Result<(), Cdr3poError> {
 }
 
 fn parse_args() -> Result<CompareArgs, Cdr3poError> {
-    parse_args_from(&env::args().collect::<Vec<_>>())
+    parse_args_from(collect_arguments(env::args())?)
 }
 
-fn parse_args_from(raw_args: &[String]) -> Result<CompareArgs, Cdr3poError> {
+fn collect_arguments<I>(arguments: I) -> Result<Vec<String>, Cdr3poError>
+where
+    I: IntoIterator<Item = String>,
+{
+    let arguments = arguments.into_iter();
+    let mut collected = checked::try_vec_with_capacity(
+        arguments.size_hint().0,
+        "comparator_argument_vector",
+        crate::Cdr3poOperation::Annotation,
+    )?;
+    for argument in arguments {
+        checked::try_push(
+            &mut collected,
+            argument,
+            "comparator_argument_vector",
+            crate::Cdr3poOperation::Annotation,
+        )?;
+    }
+    Ok(collected)
+}
+
+fn parse_args_from(mut raw_args: Vec<String>) -> Result<CompareArgs, Cdr3poError> {
     let program = raw_args
         .first()
         .map(String::as_str)
         .unwrap_or("compare-trust4");
     let mut mode = CompareMode::Diagnostic;
     let mut engine = Engine::Trust4Port;
-    let mut positional = Vec::new();
+    let mut positional = checked::try_vec_with_capacity(
+        raw_args.len().min(3),
+        "comparator_positional_arguments",
+        crate::Cdr3poOperation::Annotation,
+    )?;
     let mut index = 1usize;
 
     while index < raw_args.len() {
@@ -395,7 +420,12 @@ fn parse_args_from(raw_args: &[String]) -> Result<CompareArgs, Cdr3poError> {
                     format!("unknown option {value}"),
                 ))
             }
-            value => positional.push(value.to_string()),
+            _ => checked::try_push(
+                &mut positional,
+                index,
+                "comparator_positional_arguments",
+                crate::Cdr3poOperation::Annotation,
+            )?,
         }
         index += 1;
     }
@@ -406,10 +436,12 @@ fn parse_args_from(raw_args: &[String]) -> Result<CompareArgs, Cdr3poError> {
                 return Err(comparator_invalid("arguments", compare_usage(program)));
             }
             (
-                positional[0].clone(),
+                std::mem::take(&mut raw_args[positional[0]]),
                 None,
-                positional[1].clone(),
-                positional.get(2).cloned(),
+                std::mem::take(&mut raw_args[positional[1]]),
+                positional
+                    .get(2)
+                    .map(|index| std::mem::take(&mut raw_args[*index])),
             )
         }
         CompareMode::Singleton => {
@@ -417,9 +449,9 @@ fn parse_args_from(raw_args: &[String]) -> Result<CompareArgs, Cdr3poError> {
                 return Err(comparator_invalid("arguments", compare_usage(program)));
             }
             (
-                positional[0].clone(),
-                Some(positional[1].clone()),
-                positional[2].clone(),
+                std::mem::take(&mut raw_args[positional[0]]),
+                Some(std::mem::take(&mut raw_args[positional[1]])),
+                std::mem::take(&mut raw_args[positional[2]]),
                 None,
             )
         }
@@ -504,7 +536,7 @@ fn run_singleton_comparison(
             sequence: &query.sequence,
             scope: QueryScopeEvidence::Unspecified,
         })?;
-        compare_singleton_result(row, record.result(), &mut mismatches);
+        compare_singleton_result(row, record.result(), &mut mismatches)?;
     }
 
     println!("Mode\tsingleton");
@@ -547,10 +579,24 @@ fn read_bytes_bounded(
         resource,
         crate::Cdr3poOperation::Annotation,
     )?;
-    file.by_ref()
-        .take(crate::runtime::checked::usize_as_u64(sentinel))
-        .read_to_end(&mut bytes)
-        .map_err(|_| comparator_invalid("io", format!("failed to read {label}")))?;
+    let mut limited = file
+        .by_ref()
+        .take(crate::runtime::checked::usize_as_u64(sentinel));
+    let mut chunk = [0u8; 8 * 1024];
+    loop {
+        let count = limited
+            .read(&mut chunk)
+            .map_err(|_| comparator_invalid("io", format!("failed to read {label}")))?;
+        if count == 0 {
+            break;
+        }
+        checked::try_extend_from_slice(
+            &mut bytes,
+            &chunk[..count],
+            resource,
+            crate::Cdr3poOperation::Annotation,
+        )?;
+    }
     if bytes.len() > limit {
         return Err(comparator_resource_error(
             resource,
@@ -589,15 +635,15 @@ fn compare_singleton_result(
     row: &OracleRow,
     result: &crate::AnnotationResult,
     mismatches: &mut Vec<Mismatch>,
-) {
+) -> Result<(), Cdr3poError> {
     compare_value(
         row,
         "sequence",
         &row.sequence,
         &result.airr.sequence,
         mismatches,
-    );
-    compare_value(row, "rev_comp", &row.rev_comp, &result.rev_comp, mismatches);
+    )?;
+    compare_value(row, "rev_comp", &row.rev_comp, &result.rev_comp, mismatches)?;
     compare_value(
         row,
         "v_call",
@@ -608,7 +654,7 @@ fn compare_singleton_result(
             .map(|call| call.id.as_str())
             .unwrap_or(""),
         mismatches,
-    );
+    )?;
     compare_value(
         row,
         "d_call",
@@ -619,7 +665,7 @@ fn compare_singleton_result(
             .map(|call| call.id.as_str())
             .unwrap_or(""),
         mismatches,
-    );
+    )?;
     compare_value(
         row,
         "j_call",
@@ -630,7 +676,7 @@ fn compare_singleton_result(
             .map(|call| call.id.as_str())
             .unwrap_or(""),
         mismatches,
-    );
+    )?;
     compare_value(
         row,
         "c_call",
@@ -641,51 +687,51 @@ fn compare_singleton_result(
             .map(|call| call.id.as_str())
             .unwrap_or(""),
         mismatches,
-    );
+    )?;
     compare_value(
         row,
         "v_cigar",
         &row.v_cigar,
         &result.airr.v_cigar,
         mismatches,
-    );
+    )?;
     compare_value(
         row,
         "d_cigar",
         &row.d_cigar,
         &result.airr.d_cigar,
         mismatches,
-    );
+    )?;
     compare_value(
         row,
         "j_cigar",
         &row.j_cigar,
         &result.airr.j_cigar,
         mismatches,
-    );
+    )?;
     compare_value(
         row,
         "c_cigar",
         &row.c_cigar,
         &result.airr.c_cigar,
         mismatches,
-    );
+    )?;
     compare_value(
         row,
         "sequence_alignment",
         &row.sequence_alignment,
         &result.airr.sequence_alignment,
         mismatches,
-    );
+    )?;
     compare_value(
         row,
         "germline_alignment",
         &row.germline_alignment,
         &result.airr.germline_alignment,
         mismatches,
-    );
-    compare_value(row, "cdr1", &row.cdr1, &result.airr.cdr1, mismatches);
-    compare_value(row, "cdr2", &row.cdr2, &result.airr.cdr2, mismatches);
+    )?;
+    compare_value(row, "cdr1", &row.cdr1, &result.airr.cdr1, mismatches)?;
+    compare_value(row, "cdr2", &row.cdr2, &result.airr.cdr2, mismatches)?;
     compare_value(
         row,
         "junction",
@@ -696,7 +742,7 @@ fn compare_singleton_result(
             .map(|junction| junction.sequence.as_str())
             .unwrap_or(""),
         mismatches,
-    );
+    )?;
     compare_value(
         row,
         "junction_aa",
@@ -707,35 +753,36 @@ fn compare_singleton_result(
             .map(|junction| junction.amino_acids.as_str())
             .unwrap_or(""),
         mismatches,
-    );
+    )?;
     let productive = result
         .junction
         .as_ref()
         .and_then(|junction| junction.productive)
         .map(|productive| if productive { "T" } else { "F" })
         .unwrap_or("");
-    compare_value(row, "productive", &row.productive, productive, mismatches);
+    compare_value(row, "productive", &row.productive, productive, mismatches)?;
     compare_value(
         row,
         "v_identity",
         &row.v_identity,
         &result.airr.v_identity,
         mismatches,
-    );
+    )?;
     compare_value(
         row,
         "j_identity",
         &row.j_identity,
         &result.airr.j_identity,
         mismatches,
-    );
+    )?;
     compare_value(
         row,
         "complete_vdj",
         &row.complete_vdj,
         &result.airr.complete_vdj,
         mismatches,
-    );
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -744,69 +791,70 @@ fn compare_singleton_fields(
     calls: &crate::trust4::port::Trust4PortCallResult,
     airr: &Trust4PortAirrResult,
     mismatches: &mut Vec<Mismatch>,
-) {
-    compare_value(row, "sequence", &row.sequence, &airr.sequence, mismatches);
-    compare_value(row, "rev_comp", &row.rev_comp, &calls.rev_comp, mismatches);
-    compare_value(row, "v_call", &row.v_call, &calls.v_call, mismatches);
-    compare_value(row, "d_call", &row.d_call, &calls.d_call, mismatches);
-    compare_value(row, "j_call", &row.j_call, &calls.j_call, mismatches);
-    compare_value(row, "c_call", &row.c_call, &calls.c_call, mismatches);
-    compare_value(row, "v_cigar", &row.v_cigar, &airr.v_cigar, mismatches);
-    compare_value(row, "d_cigar", &row.d_cigar, &airr.d_cigar, mismatches);
-    compare_value(row, "j_cigar", &row.j_cigar, &airr.j_cigar, mismatches);
-    compare_value(row, "c_cigar", &row.c_cigar, &airr.c_cigar, mismatches);
+) -> Result<(), Cdr3poError> {
+    compare_value(row, "sequence", &row.sequence, &airr.sequence, mismatches)?;
+    compare_value(row, "rev_comp", &row.rev_comp, &calls.rev_comp, mismatches)?;
+    compare_value(row, "v_call", &row.v_call, &calls.v_call, mismatches)?;
+    compare_value(row, "d_call", &row.d_call, &calls.d_call, mismatches)?;
+    compare_value(row, "j_call", &row.j_call, &calls.j_call, mismatches)?;
+    compare_value(row, "c_call", &row.c_call, &calls.c_call, mismatches)?;
+    compare_value(row, "v_cigar", &row.v_cigar, &airr.v_cigar, mismatches)?;
+    compare_value(row, "d_cigar", &row.d_cigar, &airr.d_cigar, mismatches)?;
+    compare_value(row, "j_cigar", &row.j_cigar, &airr.j_cigar, mismatches)?;
+    compare_value(row, "c_cigar", &row.c_cigar, &airr.c_cigar, mismatches)?;
     compare_value(
         row,
         "sequence_alignment",
         &row.sequence_alignment,
         &airr.sequence_alignment,
         mismatches,
-    );
+    )?;
     compare_value(
         row,
         "germline_alignment",
         &row.germline_alignment,
         &airr.germline_alignment,
         mismatches,
-    );
-    compare_value(row, "cdr1", &row.cdr1, &airr.cdr1, mismatches);
-    compare_value(row, "cdr2", &row.cdr2, &airr.cdr2, mismatches);
-    compare_value(row, "junction", &row.junction, &calls.junction, mismatches);
+    )?;
+    compare_value(row, "cdr1", &row.cdr1, &airr.cdr1, mismatches)?;
+    compare_value(row, "cdr2", &row.cdr2, &airr.cdr2, mismatches)?;
+    compare_value(row, "junction", &row.junction, &calls.junction, mismatches)?;
     compare_value(
         row,
         "junction_aa",
         &row.junction_aa,
         &calls.junction_aa,
         mismatches,
-    );
+    )?;
     compare_value(
         row,
         "productive",
         &row.productive,
         &calls.productive,
         mismatches,
-    );
+    )?;
     compare_value(
         row,
         "v_identity",
         &row.v_identity,
         &airr.v_identity,
         mismatches,
-    );
+    )?;
     compare_value(
         row,
         "j_identity",
         &row.j_identity,
         &airr.j_identity,
         mismatches,
-    );
+    )?;
     compare_value(
         row,
         "complete_vdj",
         &row.complete_vdj,
         &airr.complete_vdj,
         mismatches,
-    );
+    )?;
+    Ok(())
 }
 
 fn compare_value(
@@ -815,15 +863,25 @@ fn compare_value(
     trust4: &str,
     rust: &str,
     mismatches: &mut Vec<Mismatch>,
-) {
+) -> Result<(), Cdr3poError> {
     if trust4 != rust {
-        mismatches.push(Mismatch {
-            sequence_id: row.sequence_id.clone(),
-            field,
-            trust4_length: trust4.len(),
-            rust_length: rust.len(),
-        });
+        checked::try_push(
+            mismatches,
+            Mismatch {
+                sequence_id: checked::try_string_from_str(
+                    &row.sequence_id,
+                    "comparator_mismatch_bytes",
+                    crate::Cdr3poOperation::Annotation,
+                )?,
+                field,
+                trust4_length: trust4.len(),
+                rust_length: rust.len(),
+            },
+            "comparator_mismatch_bytes",
+            crate::Cdr3poOperation::Annotation,
+        )?;
     }
+    Ok(())
 }
 
 fn validate_expected_row_order(
@@ -848,7 +906,8 @@ fn validate_expected_row_order(
             ));
         }
 
-        let expected_sequence = crate::runtime::normalize_annotation_query(&query.sequence);
+        let expected_sequence = crate::runtime::normalize_annotation_query(&query.sequence)
+            .map_err(|error| error.to_string())?;
         if row.sequence != expected_sequence {
             return Err(format!(
                 "singleton TRUST4 sequence mismatch at row {} for sequence_id {}",
@@ -861,31 +920,48 @@ fn validate_expected_row_order(
     Ok(())
 }
 
-fn parse_expected_queries(input: &str) -> Result<Vec<ExpectedQuery>, String> {
-    let mut queries = Vec::new();
+fn parse_expected_queries(input: &str) -> Result<Vec<ExpectedQuery>, Cdr3poError> {
+    let mut queries = checked::try_vec_with_capacity(
+        input.lines().filter(|line| line.starts_with('>')).count(),
+        "comparator_query_rows",
+        crate::Cdr3poOperation::Annotation,
+    )?;
     let mut seen_ids = HashSet::new();
+    checked::try_hash_set_reserve(
+        &mut seen_ids,
+        queries.capacity(),
+        "comparator_query_ids",
+        crate::Cdr3poOperation::Annotation,
+    )?;
     let mut current_id: Option<String> = None;
     let mut current_sequence = String::new();
 
     for (line_index, line) in input.lines().enumerate() {
         let line_number = line_index + 1;
         if line.trim().is_empty() {
-            return Err(format!(
-                "expected query FASTA contains a blank line {line_number}"
+            return Err(comparator_invalid(
+                "query_fasta.blank_line",
+                format!("expected query FASTA contains a blank line {line_number}"),
             ));
         }
 
         if let Some(header) = line.strip_prefix('>') {
             if let Some(sequence_id) = current_id.take() {
                 if current_sequence.is_empty() {
-                    return Err(format!(
-                        "expected query FASTA record {sequence_id} has no sequence"
+                    return Err(comparator_invalid(
+                        "query_fasta.sequence",
+                        format!("expected query FASTA record {sequence_id} has no sequence"),
                     ));
                 }
-                queries.push(ExpectedQuery {
-                    sequence_id,
-                    sequence: std::mem::take(&mut current_sequence),
-                });
+                checked::try_push(
+                    &mut queries,
+                    ExpectedQuery {
+                        sequence_id,
+                        sequence: std::mem::take(&mut current_sequence),
+                    },
+                    "comparator_query_rows",
+                    crate::Cdr3poOperation::Annotation,
+                )?;
             }
 
             let sequence_id = header
@@ -893,38 +969,75 @@ fn parse_expected_queries(input: &str) -> Result<Vec<ExpectedQuery>, String> {
                 .next()
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| {
-                    format!("expected query FASTA has an empty header at line {line_number}")
-                })?
-                .to_string();
-            if !seen_ids.insert(sequence_id.clone()) {
-                return Err(format!(
-                    "expected query FASTA contains duplicate sequence_id {sequence_id}"
+                    comparator_invalid(
+                        "query_fasta.header",
+                        format!("expected query FASTA has an empty header at line {line_number}"),
+                    )
+                })?;
+            let sequence_id = checked::try_string_from_str(
+                sequence_id,
+                "comparator_query_fields",
+                crate::Cdr3poOperation::Annotation,
+            )?;
+            if seen_ids.contains(&sequence_id) {
+                return Err(comparator_invalid(
+                    "query_fasta.sequence_id",
+                    format!("expected query FASTA contains duplicate sequence_id {sequence_id}"),
                 ));
             }
+            let identifier_key = checked::try_string_from_str(
+                &sequence_id,
+                "comparator_query_ids",
+                crate::Cdr3poOperation::Annotation,
+            )?;
+            checked::try_hash_set_reserve(
+                &mut seen_ids,
+                1,
+                "comparator_query_ids",
+                crate::Cdr3poOperation::Annotation,
+            )?;
+            seen_ids.insert(identifier_key);
             current_id = Some(sequence_id);
         } else if current_id.is_some() {
-            current_sequence.push_str(line.trim());
+            checked::try_string_push_str(
+                &mut current_sequence,
+                line.trim(),
+                "comparator_query_fields",
+                crate::Cdr3poOperation::Annotation,
+            )?;
         } else {
-            return Err(format!(
-                "expected query FASTA has sequence data before a header at line {line_number}"
+            return Err(comparator_invalid(
+                "query_fasta.sequence",
+                format!(
+                    "expected query FASTA has sequence data before a header at line {line_number}"
+                ),
             ));
         }
     }
 
     if let Some(sequence_id) = current_id {
         if current_sequence.is_empty() {
-            return Err(format!(
-                "expected query FASTA record {sequence_id} has no sequence"
+            return Err(comparator_invalid(
+                "query_fasta.sequence",
+                format!("expected query FASTA record {sequence_id} has no sequence"),
             ));
         }
-        queries.push(ExpectedQuery {
-            sequence_id,
-            sequence: current_sequence,
-        });
+        checked::try_push(
+            &mut queries,
+            ExpectedQuery {
+                sequence_id,
+                sequence: current_sequence,
+            },
+            "comparator_query_rows",
+            crate::Cdr3poOperation::Annotation,
+        )?;
     }
 
     if queries.is_empty() {
-        return Err("expected query FASTA did not contain any records".to_string());
+        return Err(comparator_invalid(
+            "query_fasta.records",
+            "expected query FASTA did not contain any records",
+        ));
     }
 
     Ok(queries)
@@ -959,26 +1072,36 @@ fn prototype_comparable_result(
     runtime: &AnnotationRuntime,
 ) -> Result<ComparableResult, Cdr3poError> {
     let result = runtime.prototype_annotation(sequence)?;
+    let copy = |value: &str| {
+        checked::try_string_from_str(
+            value,
+            "comparator_prototype_result_bytes",
+            crate::Cdr3poOperation::Annotation,
+        )
+    };
     Ok(ComparableResult {
-        rev_comp: if result.rev_comp { "T" } else { "F" }.to_string(),
-        v_call: assignment_id(&result.v_call).to_string(),
-        d_call: assignment_id(&result.d_call).to_string(),
-        j_call: assignment_id(&result.j_call).to_string(),
-        c_call: assignment_id(&result.c_call).to_string(),
+        rev_comp: copy(if result.rev_comp { "T" } else { "F" })?,
+        v_call: copy(assignment_id(&result.v_call))?,
+        d_call: copy(assignment_id(&result.d_call))?,
+        j_call: copy(assignment_id(&result.j_call))?,
+        c_call: copy(assignment_id(&result.c_call))?,
         junction: result
             .junction
             .as_ref()
-            .map(|junction| junction.sequence.clone())
+            .map(|junction| copy(&junction.sequence))
+            .transpose()?
             .unwrap_or_default(),
         junction_aa: result
             .junction
             .as_ref()
-            .map(|junction| junction.amino_acids.clone())
+            .map(|junction| copy(&junction.amino_acids))
+            .transpose()?
             .unwrap_or_default(),
         productive: result
             .junction
             .as_ref()
-            .map(|junction| if junction.productive { "T" } else { "F" }.to_string())
+            .map(|junction| copy(if junction.productive { "T" } else { "F" }))
+            .transpose()?
             .unwrap_or_default(),
     })
 }
@@ -986,9 +1109,9 @@ fn prototype_comparable_result(
 fn trust4_port_comparable_result(
     annotation: &Trust4PortAnnotationResult,
     context: &Trust4PortContext,
-) -> ComparableResult {
-    let calls = trust4_port_annotation_to_calls(annotation, context);
-    ComparableResult {
+) -> Result<ComparableResult, Cdr3poError> {
+    let calls = trust4_port_annotation_to_calls(annotation, context)?;
+    Ok(ComparableResult {
         rev_comp: calls.rev_comp,
         v_call: calls.v_call,
         d_call: calls.d_call,
@@ -997,7 +1120,7 @@ fn trust4_port_comparable_result(
         junction: calls.junction,
         junction_aa: calls.junction_aa,
         productive: calls.productive,
-    }
+    })
 }
 
 fn print_prototype_diagnostics(
@@ -1033,7 +1156,7 @@ fn print_trust4_port_diagnostics(
     context: &Trust4PortContext,
     annotation: &Trust4PortAnnotationResult,
 ) -> Result<(), Cdr3poError> {
-    let result = trust4_port_comparable_result(annotation, context);
+    let result = trust4_port_comparable_result(annotation, context)?;
     let airr = trust4_port_annotation_to_airr_result(annotation, context)?;
 
     print_oracle_diagnostics(row, engine_name(Engine::Trust4Port));
@@ -1259,7 +1382,7 @@ fn compare_trust4_port_airr_fields(
     airr_result: &Trust4PortAirrResult,
     counters: &mut AirrCounters,
     mismatches: &mut Vec<Mismatch>,
-) {
+) -> Result<(), Cdr3poError> {
     compare_field(
         row,
         "sequence",
@@ -1267,7 +1390,7 @@ fn compare_trust4_port_airr_fields(
         &airr_result.sequence,
         &mut counters.sequence,
         mismatches,
-    );
+    )?;
     compare_field(
         row,
         "v_cigar",
@@ -1275,7 +1398,7 @@ fn compare_trust4_port_airr_fields(
         &airr_result.v_cigar,
         &mut counters.v_cigar,
         mismatches,
-    );
+    )?;
     compare_field(
         row,
         "d_cigar",
@@ -1283,7 +1406,7 @@ fn compare_trust4_port_airr_fields(
         &airr_result.d_cigar,
         &mut counters.d_cigar,
         mismatches,
-    );
+    )?;
     compare_field(
         row,
         "j_cigar",
@@ -1291,7 +1414,7 @@ fn compare_trust4_port_airr_fields(
         &airr_result.j_cigar,
         &mut counters.j_cigar,
         mismatches,
-    );
+    )?;
     compare_field(
         row,
         "c_cigar",
@@ -1299,7 +1422,7 @@ fn compare_trust4_port_airr_fields(
         &airr_result.c_cigar,
         &mut counters.c_cigar,
         mismatches,
-    );
+    )?;
     compare_field(
         row,
         "sequence_alignment",
@@ -1307,7 +1430,7 @@ fn compare_trust4_port_airr_fields(
         &airr_result.sequence_alignment,
         &mut counters.sequence_alignment,
         mismatches,
-    );
+    )?;
     compare_field(
         row,
         "germline_alignment",
@@ -1315,7 +1438,7 @@ fn compare_trust4_port_airr_fields(
         &airr_result.germline_alignment,
         &mut counters.germline_alignment,
         mismatches,
-    );
+    )?;
     compare_field(
         row,
         "cdr1",
@@ -1323,7 +1446,7 @@ fn compare_trust4_port_airr_fields(
         &airr_result.cdr1,
         &mut counters.cdr1,
         mismatches,
-    );
+    )?;
     compare_field(
         row,
         "cdr2",
@@ -1331,7 +1454,7 @@ fn compare_trust4_port_airr_fields(
         &airr_result.cdr2,
         &mut counters.cdr2,
         mismatches,
-    );
+    )?;
     compare_field(
         row,
         "v_identity",
@@ -1339,7 +1462,7 @@ fn compare_trust4_port_airr_fields(
         &airr_result.v_identity,
         &mut counters.v_identity,
         mismatches,
-    );
+    )?;
     compare_field(
         row,
         "j_identity",
@@ -1347,7 +1470,7 @@ fn compare_trust4_port_airr_fields(
         &airr_result.j_identity,
         &mut counters.j_identity,
         mismatches,
-    );
+    )?;
     compare_field(
         row,
         "complete_vdj",
@@ -1355,84 +1478,139 @@ fn compare_trust4_port_airr_fields(
         &airr_result.complete_vdj,
         &mut counters.complete_vdj,
         mismatches,
-    );
+    )?;
+    Ok(())
 }
 
-fn parse_airr_rows(input: &str) -> Result<Vec<OracleRow>, String> {
+fn parse_airr_rows_checked(input: &str) -> Result<Vec<OracleRow>, Cdr3poError> {
     let mut lines = input.lines();
     let header = lines
         .next()
-        .ok_or_else(|| "TRUST4 AIRR TSV is empty".to_string())?;
-    let expected_header = AIRR_COLUMNS.join("\t");
-    if header != expected_header {
-        return Err(format!(
-            "TRUST4 AIRR TSV header must exactly be: {expected_header}"
+        .ok_or_else(|| comparator_invalid("airr.header", "TRUST4 AIRR TSV is empty"))?;
+    if header.split('\t').ne(AIRR_COLUMNS) {
+        return Err(comparator_invalid(
+            "airr.header",
+            "TRUST4 AIRR TSV header does not match the required column order",
         ));
     }
 
-    let mut rows = Vec::new();
+    let row_count = lines.clone().count();
+    let mut rows = checked::try_vec_with_capacity(
+        row_count,
+        "comparator_airr_rows",
+        crate::Cdr3poOperation::Annotation,
+    )?;
     let mut seen_ids = HashSet::new();
+    checked::try_hash_set_reserve(
+        &mut seen_ids,
+        row_count,
+        "comparator_airr_ids",
+        crate::Cdr3poOperation::Annotation,
+    )?;
 
     for (line_number, line) in lines.enumerate() {
         if line.trim().is_empty() {
-            return Err(format!(
-                "TRUST4 AIRR TSV contains a blank data row at line {}",
-                line_number + 2
+            return Err(comparator_invalid(
+                "airr.row",
+                format!(
+                    "TRUST4 AIRR TSV contains a blank data row at line {}",
+                    line_number + 2
+                ),
             ));
         }
 
-        let fields: Vec<&str> = line.split('\t').collect();
-        if fields.len() != AIRR_COLUMNS.len() {
-            return Err(format!(
-                "TRUST4 AIRR TSV line {} has {} fields; expected {}",
-                line_number + 2,
-                fields.len(),
-                AIRR_COLUMNS.len()
+        let field_count = line.split('\t').count();
+        if field_count != AIRR_COLUMNS.len() {
+            return Err(comparator_invalid(
+                "airr.row",
+                format!(
+                    "TRUST4 AIRR TSV line {} has {} fields; expected {}",
+                    line_number + 2,
+                    field_count,
+                    AIRR_COLUMNS.len()
+                ),
             ));
         }
-        if fields[0].is_empty() {
-            return Err(format!(
-                "TRUST4 AIRR TSV line {} has an empty sequence_id",
-                line_number + 2
+        let field = |index: usize| {
+            line.split('\t').nth(index).ok_or_else(|| {
+                comparator_invalid("airr.row", "TRUST4 AIRR TSV row is missing a field")
+            })
+        };
+        let sequence_id = field(0)?;
+        if sequence_id.is_empty() {
+            return Err(comparator_invalid(
+                "airr.sequence_id",
+                format!(
+                    "TRUST4 AIRR TSV line {} has an empty sequence_id",
+                    line_number + 2
+                ),
             ));
         }
-        if !seen_ids.insert(fields[0]) {
-            return Err(format!(
-                "TRUST4 AIRR TSV contains duplicate sequence_id {}",
-                fields[0]
+        if seen_ids.contains(sequence_id) {
+            return Err(comparator_invalid(
+                "airr.sequence_id",
+                format!("TRUST4 AIRR TSV contains duplicate sequence_id {sequence_id}"),
             ));
         }
+        checked::try_hash_set_reserve(
+            &mut seen_ids,
+            1,
+            "comparator_airr_ids",
+            crate::Cdr3poOperation::Annotation,
+        )?;
+        seen_ids.insert(sequence_id);
 
-        rows.push(OracleRow {
-            sequence_id: fields[0].to_string(),
-            sequence: fields[1].to_string(),
-            rev_comp: fields[2].to_string(),
-            v_call: fields[3].to_string(),
-            d_call: fields[4].to_string(),
-            j_call: fields[5].to_string(),
-            c_call: fields[6].to_string(),
-            v_cigar: fields[7].to_string(),
-            d_cigar: fields[8].to_string(),
-            j_cigar: fields[9].to_string(),
-            c_cigar: fields[10].to_string(),
-            sequence_alignment: fields[11].to_string(),
-            germline_alignment: fields[12].to_string(),
-            cdr1: fields[13].to_string(),
-            cdr2: fields[14].to_string(),
-            junction: fields[15].to_string(),
-            junction_aa: fields[16].to_string(),
-            productive: fields[17].to_string(),
-            v_identity: fields[18].to_string(),
-            j_identity: fields[19].to_string(),
-            complete_vdj: fields[20].to_string(),
-        });
+        let copy = |index: usize| {
+            checked::try_string_from_str(
+                field(index)?,
+                "comparator_airr_fields",
+                crate::Cdr3poOperation::Annotation,
+            )
+        };
+
+        checked::try_push(
+            &mut rows,
+            OracleRow {
+                sequence_id: copy(0)?,
+                sequence: copy(1)?,
+                rev_comp: copy(2)?,
+                v_call: copy(3)?,
+                d_call: copy(4)?,
+                j_call: copy(5)?,
+                c_call: copy(6)?,
+                v_cigar: copy(7)?,
+                d_cigar: copy(8)?,
+                j_cigar: copy(9)?,
+                c_cigar: copy(10)?,
+                sequence_alignment: copy(11)?,
+                germline_alignment: copy(12)?,
+                cdr1: copy(13)?,
+                cdr2: copy(14)?,
+                junction: copy(15)?,
+                junction_aa: copy(16)?,
+                productive: copy(17)?,
+                v_identity: copy(18)?,
+                j_identity: copy(19)?,
+                complete_vdj: copy(20)?,
+            },
+            "comparator_airr_rows",
+            crate::Cdr3poOperation::Annotation,
+        )?;
     }
 
     if rows.is_empty() {
-        return Err("TRUST4 AIRR TSV did not contain any rows".to_string());
+        return Err(comparator_invalid(
+            "airr.rows",
+            "TRUST4 AIRR TSV did not contain any rows",
+        ));
     }
 
     Ok(rows)
+}
+
+#[cfg(test)]
+fn parse_airr_rows(input: &str) -> Result<Vec<OracleRow>, String> {
+    parse_airr_rows_checked(input).map_err(|error| error.to_string())
 }
 
 fn compare_field(
@@ -1442,27 +1620,77 @@ fn compare_field(
     rust: &str,
     counter: &mut Counter,
     mismatches: &mut Vec<Mismatch>,
-) {
-    counter.total += 1;
-
-    if trust4 == rust {
-        counter.exact += 1;
-    } else {
-        mismatches.push(Mismatch {
-            sequence_id: row.sequence_id.clone(),
+) -> Result<(), Cdr3poError> {
+    if trust4 != rust {
+        let mismatch = Mismatch {
+            sequence_id: checked::try_string_from_str(
+                &row.sequence_id,
+                "comparator_mismatch_bytes",
+                crate::Cdr3poOperation::Annotation,
+            )?,
             field,
             trust4_length: trust4.len(),
             rust_length: rust.len(),
-        });
+        };
+        checked::try_reserve(
+            mismatches,
+            1,
+            "comparator_mismatch_bytes",
+            crate::Cdr3poOperation::Annotation,
+        )?;
+        let total = checked::checked_add(
+            counter.total,
+            1,
+            "comparator_counter",
+            crate::Cdr3poOperation::Annotation,
+        )?;
+        counter.total = total;
+        mismatches.push(mismatch);
+        return Ok(());
     }
+
+    let total = checked::checked_add(
+        counter.total,
+        1,
+        "comparator_counter",
+        crate::Cdr3poOperation::Annotation,
+    )?;
+    let exact = checked::checked_add(
+        counter.exact,
+        1,
+        "comparator_counter",
+        crate::Cdr3poOperation::Annotation,
+    )?;
+    counter.total = total;
+    counter.exact = exact;
+    Ok(())
 }
 
-fn compare_alternative_field(trust4: &str, rust: &str, counter: &mut Counter) {
-    counter.total += 1;
+fn compare_alternative_field(
+    trust4: &str,
+    rust: &str,
+    counter: &mut Counter,
+) -> Result<(), Cdr3poError> {
+    let total = checked::checked_add(
+        counter.total,
+        1,
+        "comparator_counter",
+        crate::Cdr3poOperation::Annotation,
+    )?;
 
     if trust4 == rust || trust4.split('|').any(|alternative| alternative == rust) {
-        counter.exact += 1;
+        let exact = checked::checked_add(
+            counter.exact,
+            1,
+            "comparator_counter",
+            crate::Cdr3poOperation::Annotation,
+        )?;
+        counter.total = total;
+        counter.exact = exact;
+        return Ok(());
     }
+    counter.total = total;
+    Ok(())
 }
 
 fn assignment_id(assignment: &Option<SegmentAssignment>) -> &str {
@@ -1659,7 +1887,8 @@ mod tests {
             complete_vdj: String::new(),
         };
         let mut mismatches = Vec::new();
-        compare_singleton_fields(&row, &calls, &airr, &mut mismatches);
+        compare_singleton_fields(&row, &calls, &airr, &mut mismatches)
+            .expect("mismatch recording should succeed");
         assert_eq!(mismatches.len(), 1);
         assert_eq!(mismatches[0].field, "sequence");
         assert_eq!(mismatches[0].trust4_length, 3);
@@ -1678,10 +1907,35 @@ mod tests {
             "queries.fasta".to_string(),
             "reference.fasta".to_string(),
         ];
-        let parsed = parse_args_from(&args).expect("singleton arguments should parse");
+        let parsed = parse_args_from(args).expect("singleton arguments should parse");
         assert_eq!(parsed.mode, CompareMode::Singleton);
         assert_eq!(parsed.query_path.as_deref(), Some("queries.fasta"));
         assert_eq!(parsed.sequence_id, None);
+    }
+
+    #[test]
+    fn comparator_argument_collection_failure_is_typed_without_partial_arguments() {
+        let _failure = checked::inject_allocation_failure("comparator_argument_vector", 1);
+        let error = collect_arguments(["compare-trust4".to_string()])
+            .expect_err("injected argument-vector allocation must fail");
+
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), crate::Cdr3poOperation::Annotation);
+    }
+
+    #[test]
+    fn comparator_positional_storage_failure_is_typed_without_partial_arguments() {
+        let args = vec![
+            "compare-trust4".to_string(),
+            "oracle.tsv".to_string(),
+            "reference.fasta".to_string(),
+        ];
+        let _failure = checked::inject_allocation_failure("comparator_positional_arguments", 1);
+        let error =
+            parse_args_from(args).expect_err("injected positional-argument allocation must fail");
+
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), crate::Cdr3poOperation::Annotation);
     }
 
     #[test]
@@ -1721,5 +1975,144 @@ mod tests {
                 "limit": 4,
             })
         );
+    }
+
+    #[test]
+    fn comparator_reader_growth_failure_is_typed_without_returning_partial_bytes() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("trust4_port_toy.fa");
+        let _failure =
+            crate::runtime::checked::inject_allocation_failure("comparator_reference_bytes", 2);
+
+        let error = read_bytes_bounded(
+            path.to_str().expect("UTF-8 path"),
+            512,
+            "comparator_reference_bytes",
+            "combined V/D/J/C FASTA",
+        )
+        .expect_err("injected reader growth allocation must fail");
+
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), crate::Cdr3poOperation::Annotation);
+    }
+
+    #[test]
+    fn expected_query_parser_allocation_failure_is_typed_without_partial_rows() {
+        let _failure =
+            crate::runtime::checked::inject_allocation_failure("comparator_query_rows", 1);
+        let error = parse_expected_queries(">query-1\nATGC\n")
+            .expect_err("injected query-row allocation must fail");
+
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), crate::Cdr3poOperation::Annotation);
+    }
+
+    #[test]
+    fn expected_query_identifier_storage_failure_is_typed_without_partial_rows() {
+        let input = ">fixture-1\nAAA\n";
+        let error = {
+            let _failure =
+                crate::runtime::checked::inject_allocation_failure("comparator_query_ids", 2);
+            parse_expected_queries(input)
+                .expect_err("injected query-identifier storage allocation must fail")
+        };
+
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), crate::Cdr3poOperation::Annotation);
+    }
+
+    #[test]
+    fn airr_parser_allocation_failure_is_typed_without_partial_rows() {
+        let input = airr_tsv(&[airr_row("fixture-1", "AAA")]);
+        let _failure =
+            crate::runtime::checked::inject_allocation_failure("comparator_airr_rows", 1);
+        let error =
+            parse_airr_rows_checked(&input).expect_err("injected AIRR-row allocation must fail");
+
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), crate::Cdr3poOperation::Annotation);
+    }
+
+    #[test]
+    fn airr_identifier_storage_failure_is_typed_without_partial_rows() {
+        let input = airr_tsv(&[airr_row("fixture-1", "AAA")]);
+        let error = {
+            let _failure =
+                crate::runtime::checked::inject_allocation_failure("comparator_airr_ids", 2);
+            parse_airr_rows_checked(&input)
+                .expect_err("injected AIRR identifier storage allocation must fail")
+        };
+
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), crate::Cdr3poOperation::Annotation);
+    }
+
+    #[test]
+    fn mismatch_allocation_failure_is_typed_without_mutating_the_collection() {
+        let row = oracle_row("fixture-1", "AAA");
+        let mut counter = Counter::default();
+        let mut mismatches = Vec::new();
+        let _failure =
+            crate::runtime::checked::inject_allocation_failure("comparator_mismatch_bytes", 1);
+        let error = compare_field(
+            &row,
+            "sequence",
+            "AAA",
+            "CCC",
+            &mut counter,
+            &mut mismatches,
+        )
+        .expect_err("injected mismatch allocation must fail");
+
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(counter.total, 0);
+        assert_eq!(counter.exact, 0);
+        assert!(mismatches.is_empty());
+    }
+
+    #[test]
+    fn comparator_counter_overflow_is_typed_without_wrapping() {
+        let row = oracle_row("fixture-1", "AAA");
+        let mut counter = Counter {
+            total: usize::MAX,
+            exact: usize::MAX,
+        };
+        let mut mismatches = Vec::new();
+
+        let error = compare_field(
+            &row,
+            "sequence",
+            "AAA",
+            "AAA",
+            &mut counter,
+            &mut mismatches,
+        )
+        .expect_err("counter overflow must be returned");
+
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(counter.total, usize::MAX);
+        assert_eq!(counter.exact, usize::MAX);
+        assert!(mismatches.is_empty());
+    }
+
+    #[test]
+    fn prototype_result_copy_failure_is_typed() {
+        let reference = include_bytes!("../tests/fixtures/trust4_port_toy.fa");
+        let runtime = load_runtime(reference).expect("fixture runtime should load");
+        let query = "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
+
+        let error = {
+            let _failure = crate::runtime::checked::inject_allocation_failure(
+                "comparator_prototype_result_bytes",
+                1,
+            );
+            prototype_comparable_result(query, &runtime)
+                .expect_err("injected prototype comparator copy must fail")
+        };
+
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), crate::Cdr3poOperation::Annotation);
     }
 }

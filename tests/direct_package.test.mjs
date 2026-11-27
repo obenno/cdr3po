@@ -95,6 +95,7 @@ test('root metadata descriptors match the Rust-generated WASM projection', async
     referenceRecordBases: runtimeLimits.limits.referenceRecordBases,
     totalReferenceBases: runtimeLimits.limits.totalReferenceBases,
     queryBytes: runtimeLimits.limits.queryBytes,
+    queryTransportBytes: runtimeLimits.limits.queryTransportBytes,
     publicBatchSize: runtimeLimits.limits.publicBatchSize,
     retainedContextEstimatedBytes: runtimeLimits.limits.retainedContextEstimatedBytes,
   });
@@ -566,6 +567,60 @@ test('Direct rejects an oversized prepared query before WASM allocation or annot
   }
 });
 
+test('Direct enforces the raw UTF-8 query transport boundary before WASM allocation', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fakeRuntime = fakeRuntimeExports([]);
+  let allocationCalls = 0;
+  fakeRuntime.exports.cdr3po_alloc = (length) => {
+    allocationCalls += 1;
+    return fakeRuntime.reserve(length);
+  };
+  fakeRuntime.exports.cdr3po_runtime_annotate_json = () => {
+    fakeRuntime.incrementAnnotateCalls();
+    return fakeRuntime.writeJson(minimalAnnotationRecord('ATGC'));
+  };
+  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+
+  try {
+    const annotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    const allocationsAfterInitialization = allocationCalls;
+    const exact = `${'\u3000'.repeat(1_364)}ATGC`;
+    assert.equal(new TextEncoder().encode(exact).byteLength, runtimeLimits.limits.queryTransportBytes);
+    assert.equal(annotator.annotate(exact).schema, 'cdr3po.annotation/2');
+    assert.equal(allocationCalls, allocationsAfterInitialization + 1);
+    assert.equal(fakeRuntime.annotateCalls(), 1);
+
+    const over = `${exact}A`;
+    const actual = new TextEncoder().encode(over).byteLength;
+    assert.equal(actual, runtimeLimits.limits.queryTransportBytes + 1);
+    assert.throws(
+      () => annotator.annotate(over),
+      (error) =>
+        assert.deepEqual(error?.toJSON(), {
+          schema: 'cdr3po.error/1',
+          code: 'RESOURCE_LIMIT_EXCEEDED',
+          operation: 'annotation.annotate',
+          message: 'runtime resource limit exceeded',
+          details: {
+            policy: 'runtime-limits/1',
+            resource: 'query_transport_bytes',
+            actual,
+            limit: runtimeLimits.limits.queryTransportBytes,
+          },
+        }) === undefined,
+    );
+    assert.equal(allocationCalls, allocationsAfterInitialization + 1);
+    assert.equal(fakeRuntime.annotateCalls(), 1);
+    annotator.dispose();
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
 test('Direct preserves raw whitespace beyond the prepared query ceiling', async () => {
   const { createDirectAnnotator } = await import(directEntry);
   const annotator = await createDirectAnnotator({
@@ -982,6 +1037,60 @@ function assertDeepFrozen(value, seen = new WeakSet()) {
   seen.add(value);
   assert.equal(Object.isFrozen(value), true);
   for (const child of Object.values(value)) assertDeepFrozen(child, seen);
+}
+
+function minimalAnnotationRecord(sequence) {
+  return {
+    schema: 'cdr3po.annotation/2',
+    result: {
+      engine: 'trust4-port',
+      queryLength: sequence.length,
+      reverseComplemented: false,
+      vCall: null,
+      dCall: null,
+      jCall: null,
+      cCall: null,
+      junction: null,
+      airr: {
+        sequence,
+        revComp: 'F',
+        vCall: '',
+        dCall: '',
+        jCall: '',
+        cCall: '',
+        vCigar: '',
+        dCigar: '',
+        jCigar: '',
+        cCigar: '',
+        sequenceAlignment: '',
+        germlineAlignment: '',
+        cdr1: '',
+        cdr2: '',
+        junction: '',
+        junctionAa: '',
+        productive: 'F',
+        vIdentity: '',
+        jIdentity: '',
+        completeVdj: 'F',
+      },
+      warnings: [],
+    },
+    provenance: {
+      schema: 'cdr3po.annotation-provenance/1',
+      cdr3poVersion: '0.1.0',
+      algorithm: {
+        id: 'trust4-standalone-port',
+        sourceBaselineVersion: 'v1.1.10',
+        sourceBaselineCommit: '4032f90b82b3cca6d56aaa7645cc7ee51dd3889c',
+      },
+      queryPreparationPolicy: 'legacy-query-preparation/1',
+      runtimeLimitPolicy: 'runtime-limits/1',
+      profileId: null,
+      reference: { packId: null, rawSha256: 'fixture' },
+      qualification: { state: 'unqualified', evidenceId: null, reason: 'CUSTOM_REFERENCE' },
+      researchOnly: true,
+    },
+  };
 }
 
 function fakeRuntimeExports(returnedCodes) {

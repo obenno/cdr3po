@@ -1,16 +1,11 @@
 //! Public wrapper around the source-aligned TRUST4 annotation-step port.
 
-use std::collections::HashMap;
-
 use super::seq_set::{
     annotate_read, annotation_tie_break, annotation_to_airr_string, dna_to_aa, CdrInfo, GeneType,
     KmerIndex, Overlap, OverlapDiscoveryConfig, SeqWrapper,
 };
 use crate::runtime::checked;
-use crate::{
-    AnnotationOptions, Cdr3poError, Cdr3poOperation, GeneSegmentKind, GermlineDatabase,
-    GermlineReferenceAnnotation,
-};
+use crate::{AnnotationOptions, Cdr3poError, Cdr3poOperation, GeneSegmentKind, GermlineDatabase};
 
 #[derive(Debug)]
 pub struct Trust4PortContext {
@@ -55,7 +50,6 @@ pub struct Trust4PortAirrResult {
 
 pub fn build_trust4_port_context(
     database: &GermlineDatabase,
-    reference_annotations: &HashMap<String, GermlineReferenceAnnotation>,
     options: &AnnotationOptions,
 ) -> Result<Trust4PortContext, Cdr3poError> {
     let mut seqs = checked::try_vec_with_capacity(
@@ -64,11 +58,11 @@ pub fn build_trust4_port_context(
         Cdr3poOperation::ReferenceLoad,
     )?;
     for segment in &database.segments {
-        let annotation = reference_annotations.get(&segment.id).or_else(|| {
+        let annotation = database.reference_annotations.get(&segment.id).or_else(|| {
             segment
                 .id
                 .split('|')
-                .find_map(|id| reference_annotations.get(id))
+                .find_map(|id| database.reference_annotations.get(id))
         });
         let cdr3_anchor = annotation.and_then(|annotation| match segment.kind {
             GeneSegmentKind::V => annotation.v_cdr3_start,
@@ -179,14 +173,14 @@ pub fn annotate_trust4_port_sequences(
     }
     let mut annotations = checked::try_vec_with_capacity(
         results.len(),
-        "diagnostic_batch_bytes",
+        "diagnostic_annotation_copy_bytes",
         Cdr3poOperation::Annotation,
     )?;
     for annotation in &results {
         checked::try_push(
             &mut annotations,
-            annotation.result.clone(),
-            "diagnostic_batch_bytes",
+            clone_annotate_read_result(&annotation.result)?,
+            "diagnostic_annotation_copy_bytes",
             Cdr3poOperation::Annotation,
         )?;
     }
@@ -213,10 +207,89 @@ pub fn annotate_trust4_port_sequences(
     Ok(results)
 }
 
+fn clone_overlap(overlap: &Overlap) -> Result<Overlap, Cdr3poError> {
+    Ok(Overlap {
+        seq_idx: overlap.seq_idx,
+        strand: overlap.strand,
+        read_start: overlap.read_start,
+        read_end: overlap.read_end,
+        seq_start: overlap.seq_start,
+        seq_end: overlap.seq_end,
+        match_count: overlap.match_count,
+        similarity: overlap.similarity,
+        indel_count: overlap.indel_count,
+        info_from_hits: overlap.info_from_hits,
+        hit_coords: checked::try_vec_from_slice(
+            &overlap.hit_coords,
+            "diagnostic_annotation_copy_bytes",
+            Cdr3poOperation::Annotation,
+        )?,
+    })
+}
+
+fn clone_overlap_vec(overlaps: &[Overlap]) -> Result<Vec<Overlap>, Cdr3poError> {
+    let mut copy = checked::try_vec_with_capacity(
+        overlaps.len(),
+        "diagnostic_annotation_copy_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    for overlap in overlaps {
+        checked::try_push(
+            &mut copy,
+            clone_overlap(overlap)?,
+            "diagnostic_annotation_copy_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+    }
+    Ok(copy)
+}
+
+fn clone_annotate_read_result(
+    result: &super::seq_set::AnnotateReadResult,
+) -> Result<super::seq_set::AnnotateReadResult, Cdr3poError> {
+    let mut contig_overlaps = checked::try_vec_with_capacity(
+        result.contig_overlaps.len(),
+        "diagnostic_annotation_copy_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    for overlaps in &result.contig_overlaps {
+        checked::try_push(
+            &mut contig_overlaps,
+            clone_overlap_vec(overlaps)?,
+            "diagnostic_annotation_copy_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+    }
+
+    let mut gene_overlaps: [Overlap; 4] = std::array::from_fn(|_| Overlap::default());
+    for (target, source) in gene_overlaps.iter_mut().zip(&result.gene_overlaps) {
+        *target = clone_overlap(source)?;
+    }
+    let mut cdr: [Overlap; 3] = std::array::from_fn(|_| Overlap::default());
+    for (target, source) in cdr.iter_mut().zip(&result.cdr) {
+        *target = clone_overlap(source)?;
+    }
+
+    Ok(super::seq_set::AnnotateReadResult {
+        success: result.success,
+        contigs: checked::try_vec_from_slice(
+            &result.contigs,
+            "diagnostic_annotation_copy_bytes",
+            Cdr3poOperation::Annotation,
+        )?,
+        contig_overlaps,
+        filtered_overlaps: clone_overlap_vec(&result.filtered_overlaps)?,
+        all_overlaps: clone_overlap_vec(&result.all_overlaps)?,
+        gene_overlaps,
+        cdr,
+        secondary_gene_overlaps: clone_overlap_vec(&result.secondary_gene_overlaps)?,
+    })
+}
+
 pub fn trust4_port_annotation_to_calls(
     annotation: &Trust4PortAnnotationResult,
     context: &Trust4PortContext,
-) -> Trust4PortCallResult {
+) -> Result<Trust4PortCallResult, Cdr3poError> {
     trust4_port_result_to_calls(&annotation.read, &annotation.result, &context.seqs)
 }
 
@@ -224,28 +297,44 @@ pub fn trust4_port_result_to_calls(
     read: &[u8],
     result: &super::seq_set::AnnotateReadResult,
     seqs: &[SeqWrapper],
-) -> Trust4PortCallResult {
-    let junction = cdr3_sequence(read, &result.cdr[2]);
+) -> Result<Trust4PortCallResult, Cdr3poError> {
+    let copy = |value: &str| {
+        checked::try_string_from_str(value, "annotation_call_bytes", Cdr3poOperation::Annotation)
+    };
+    let junction = cdr3_sequence(read, &result.cdr[2])?;
     let junction_aa = junction
         .as_ref()
         .map(|sequence| translate_trust4_dna(sequence))
+        .transpose()?
         .unwrap_or_default();
     let productive = if junction.is_some() {
-        productive_from_amino_acids(&junction_aa).to_string()
+        copy(productive_from_amino_acids(&junction_aa))?
     } else {
         String::new()
     };
 
-    Trust4PortCallResult {
-        rev_comp: trust4_port_rev_comp(&result.gene_overlaps, &result.cdr).to_string(),
-        v_call: overlap_name(&result.gene_overlaps[GeneType::V as usize], seqs).to_string(),
-        d_call: overlap_name(&result.gene_overlaps[GeneType::D as usize], seqs).to_string(),
-        j_call: overlap_name(&result.gene_overlaps[GeneType::J as usize], seqs).to_string(),
-        c_call: overlap_name(&result.gene_overlaps[GeneType::C as usize], seqs).to_string(),
+    Ok(Trust4PortCallResult {
+        rev_comp: copy(trust4_port_rev_comp(&result.gene_overlaps, &result.cdr))?,
+        v_call: copy(overlap_name(
+            &result.gene_overlaps[GeneType::V as usize],
+            seqs,
+        ))?,
+        d_call: copy(overlap_name(
+            &result.gene_overlaps[GeneType::D as usize],
+            seqs,
+        ))?,
+        j_call: copy(overlap_name(
+            &result.gene_overlaps[GeneType::J as usize],
+            seqs,
+        ))?,
+        c_call: copy(overlap_name(
+            &result.gene_overlaps[GeneType::C as usize],
+            seqs,
+        ))?,
         junction: junction.unwrap_or_default(),
         junction_aa,
         productive,
-    }
+    })
 }
 
 pub fn trust4_port_annotation_to_airr_result(
@@ -261,48 +350,76 @@ pub fn trust4_port_airr_result(
     seqs: &[SeqWrapper],
 ) -> Result<Trust4PortAirrResult, Cdr3poError> {
     let airr_string = annotation_to_airr_string(read, &result.gene_overlaps, &result.cdr, seqs)?;
-    let fields: Vec<&str> = airr_string.split('\t').collect();
-    if fields.len() < 19 {
-        return Err(Cdr3poError::annotation_failed(format!(
-            "trust4-port AIRR string had {} fields, expected at least 19",
-            fields.len()
-        )));
+    let field_count = airr_string.split('\t').count();
+    if field_count < 19 {
+        return Err(Cdr3poError::annotation_failed(
+            "trust4-port AIRR string had fewer than 19 fields",
+        ));
     }
 
-    let identity_start = fields.len().checked_sub(2).ok_or_else(|| {
+    let identity_start = field_count.checked_sub(2).ok_or_else(|| {
         Cdr3poError::annotation_failed("trust4-port AIRR string was missing identity fields")
     })?;
+    let field = |index: usize| {
+        airr_string.split('\t').nth(index).ok_or_else(|| {
+            Cdr3poError::annotation_failed("trust4-port AIRR string was missing a required field")
+        })
+    };
+    let copy = |index: usize| {
+        checked::try_string_from_str(
+            field(index)?,
+            "annotation_airr_result_bytes",
+            Cdr3poOperation::Annotation,
+        )
+    };
 
     Ok(Trust4PortAirrResult {
-        sequence: fields[0].to_string(),
-        v_cigar: fields[6].to_string(),
-        d_cigar: fields[7].to_string(),
-        j_cigar: fields[8].to_string(),
-        c_cigar: fields[9].to_string(),
-        sequence_alignment: fields[10].to_string(),
-        germline_alignment: fields[11].to_string(),
-        cdr1: fields[12].to_string(),
-        cdr2: fields[13].to_string(),
-        v_identity: fields[identity_start].to_string(),
-        j_identity: fields[identity_start + 1].to_string(),
-        complete_vdj: if trust4_port_complete_vdj(read, result, seqs) {
-            "T".to_string()
-        } else {
-            "F".to_string()
-        },
+        sequence: copy(0)?,
+        v_cigar: copy(6)?,
+        d_cigar: copy(7)?,
+        j_cigar: copy(8)?,
+        c_cigar: copy(9)?,
+        sequence_alignment: copy(10)?,
+        germline_alignment: copy(11)?,
+        cdr1: copy(12)?,
+        cdr2: copy(13)?,
+        v_identity: copy(identity_start)?,
+        j_identity: copy(identity_start + 1)?,
+        complete_vdj: checked::try_string_from_str(
+            if trust4_port_complete_vdj(read, result, seqs) {
+                "T"
+            } else {
+                "F"
+            },
+            "annotation_airr_result_bytes",
+            Cdr3poOperation::Annotation,
+        )?,
     })
 }
 
-pub fn translate_trust4_dna(sequence: &str) -> String {
+pub fn translate_trust4_dna(sequence: &str) -> Result<String, Cdr3poError> {
     if sequence.len() % 3 != 0 {
-        return "out_of_frame".to_string();
+        return checked::try_string_from_str(
+            "out_of_frame",
+            "annotation_call_bytes",
+            Cdr3poOperation::Annotation,
+        );
     }
 
-    sequence
-        .as_bytes()
-        .chunks_exact(3)
-        .map(|codon| dna_to_aa(codon[0], codon[1], codon[2]))
-        .collect()
+    let mut amino_acids = checked::try_string_with_capacity(
+        sequence.len() / 3,
+        "annotation_call_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    for codon in sequence.as_bytes().chunks_exact(3) {
+        checked::try_string_push(
+            &mut amino_acids,
+            dna_to_aa(codon[0], codon[1], codon[2]),
+            "annotation_call_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+    }
+    Ok(amino_acids)
 }
 
 pub fn productive_from_amino_acids(amino_acids: &str) -> &'static str {
@@ -390,12 +507,19 @@ fn trust4_port_complete_vdj(
     true
 }
 
-fn cdr3_sequence(read: &[u8], cdr3: &Overlap) -> Option<String> {
+fn cdr3_sequence(read: &[u8], cdr3: &Overlap) -> Result<Option<String>, Cdr3poError> {
     if cdr3.seq_idx.is_none() || cdr3.read_end < cdr3.read_start || cdr3.read_end >= read.len() {
-        return None;
+        return Ok(None);
     }
 
-    Some(String::from_utf8_lossy(&read[cdr3.read_start..=cdr3.read_end]).into_owned())
+    let sequence = std::str::from_utf8(&read[cdr3.read_start..=cdr3.read_end])
+        .map_err(|_| Cdr3poError::annotation_invalid("junction", "junction is not valid UTF-8"))?;
+    checked::try_string_from_str(
+        sequence,
+        "annotation_call_bytes",
+        Cdr3poOperation::Annotation,
+    )
+    .map(Some)
 }
 
 fn overlap_name<'a>(overlap: &Overlap, seqs: &'a [SeqWrapper]) -> &'a str {
@@ -436,12 +560,12 @@ mod tests {
     fn annotates_trust4_port_sequence_with_public_wrapper() {
         let query = "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
         let database = toy_database();
-        let context =
-            build_trust4_port_context(&database, &HashMap::new(), &AnnotationOptions::default())
-                .expect("context should build");
+        let context = build_trust4_port_context(&database, &AnnotationOptions::default())
+            .expect("context should build");
         let result = annotate_trust4_port_sequence(query, &context)
             .expect("annotation should not exhaust resources");
-        let calls = trust4_port_annotation_to_calls(&result, &context);
+        let calls = trust4_port_annotation_to_calls(&result, &context)
+            .expect("call conversion should not exhaust resources");
 
         assert_eq!(calls.rev_comp, "F");
         assert_eq!(calls.v_call, "IGHV-port*01");
@@ -453,9 +577,8 @@ mod tests {
     fn renders_trust4_port_airr_fields_from_public_wrapper() {
         let query = "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
         let database = toy_database();
-        let context =
-            build_trust4_port_context(&database, &HashMap::new(), &AnnotationOptions::default())
-                .expect("context should build");
+        let context = build_trust4_port_context(&database, &AnnotationOptions::default())
+            .expect("context should build");
         let result = annotate_trust4_port_sequence(query, &context)
             .expect("annotation should not exhaust resources");
         let airr = trust4_port_annotation_to_airr_result(&result, &context)
@@ -465,5 +588,75 @@ mod tests {
         assert_eq!(airr.complete_vdj, "T");
         assert!(!airr.v_cigar.is_empty());
         assert!(!airr.j_cigar.is_empty());
+    }
+
+    #[test]
+    fn call_conversion_allocation_failure_is_typed_and_leaves_annotation_reusable() {
+        let query = "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
+        let database = toy_database();
+        let context = build_trust4_port_context(&database, &AnnotationOptions::default())
+            .expect("context should build");
+        let annotation = annotate_trust4_port_sequence(query, &context)
+            .expect("annotation should not exhaust resources");
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("annotation_call_bytes", 1);
+            trust4_port_annotation_to_calls(&annotation, &context)
+                .expect_err("injected call conversion allocation must fail")
+        };
+
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+        assert_eq!(annotation.read, query.as_bytes());
+
+        let calls = trust4_port_annotation_to_calls(&annotation, &context)
+            .expect("annotation should remain reusable after conversion failure");
+        assert_eq!(calls.v_call, "IGHV-port*01");
+    }
+
+    #[test]
+    fn airr_result_allocation_failure_is_typed_and_leaves_annotation_reusable() {
+        let query = "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
+        let database = toy_database();
+        let context = build_trust4_port_context(&database, &AnnotationOptions::default())
+            .expect("context should build");
+        let annotation = annotate_trust4_port_sequence(query, &context)
+            .expect("annotation should not exhaust resources");
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("annotation_airr_result_bytes", 1);
+            trust4_port_annotation_to_airr_result(&annotation, &context)
+                .expect_err("injected AIRR result allocation must fail")
+        };
+
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+        assert_eq!(annotation.read, query.as_bytes());
+
+        let airr = trust4_port_annotation_to_airr_result(&annotation, &context)
+            .expect("annotation should remain reusable after AIRR conversion failure");
+        assert_eq!(airr.sequence, query);
+    }
+
+    #[test]
+    fn diagnostic_annotation_copy_failure_is_typed_without_partial_batch() {
+        let query = "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
+        let database = toy_database();
+        let context = build_trust4_port_context(&database, &AnnotationOptions::default())
+            .expect("context should build");
+
+        let error = {
+            let _failure =
+                checked::inject_allocation_failure("diagnostic_annotation_copy_bytes", 1);
+            annotate_trust4_port_sequences(&[query.to_string()], &context)
+                .expect_err("injected diagnostic annotation copy must fail")
+        };
+
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+
+        let results = annotate_trust4_port_sequences(&[query.to_string()], &context)
+            .expect("context should remain reusable after diagnostic copy failure");
+        assert_eq!(results.len(), 1);
     }
 }

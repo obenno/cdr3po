@@ -48,7 +48,7 @@ const ALGORITHM_BASELINE_MISMATCH: &str = "ALGORITHM_BASELINE_MISMATCH";
 const SCOPE_UNVERIFIED: &str = "SCOPE_UNVERIFIED";
 const CUSTOM_REFERENCE: &str = "CUSTOM_REFERENCE";
 pub(crate) const DIAGNOSTIC_BATCH_SIZE_LIMIT: usize = 2_048;
-pub(crate) const QUERY_TRANSPORT_BYTES_LIMIT: usize = RUNTIME_LIMITS_V1.query_bytes * 4;
+pub(crate) const QUERY_TRANSPORT_BYTES_LIMIT: usize = 4 * 1_024;
 
 pub const COMPARED_FIELDS: [&str; 20] = [
     "sequence",
@@ -304,6 +304,12 @@ impl ReferencePackManifest {
             ));
         }
         let mut ids = HashSet::new();
+        checked::try_hash_set_reserve(
+            &mut ids,
+            manifest.packs.len(),
+            "reference_manifest_pack_ids",
+            Cdr3poOperation::ReferenceLoad,
+        )?;
         if manifest
             .packs
             .iter()
@@ -393,6 +399,7 @@ pub struct RuntimeLimitPolicy {
     pub reference_record_bases: usize,
     pub total_reference_bases: usize,
     pub query_bytes: usize,
+    pub query_transport_bytes: usize,
     pub public_batch_size: usize,
     pub retained_context_estimated_bytes: usize,
 }
@@ -410,6 +417,7 @@ const RUNTIME_LIMITS_V1: RuntimeLimitPolicy = RuntimeLimitPolicy {
     reference_record_bases: 4_096,
     total_reference_bases: 380_000,
     query_bytes: 1_024,
+    query_transport_bytes: QUERY_TRANSPORT_BYTES_LIMIT,
     public_batch_size: 1,
     retained_context_estimated_bytes: 64 * 1024 * 1024,
 };
@@ -827,8 +835,13 @@ impl AnnotationRecord {
         self.result
     }
 
-    pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self).map(|json| format!("{json}\n"))
+    pub fn to_json(&self) -> Result<String, Cdr3poError> {
+        checked::try_serialize_pretty(
+            self,
+            annotation_json_capacity(&self.result)?,
+            "annotation_json_bytes",
+            Cdr3poOperation::Annotation,
+        )
     }
 }
 
@@ -1071,6 +1084,32 @@ impl Cdr3poError {
     }
 }
 
+pub(crate) fn serialize_annotation_result_checked(
+    result: &AnnotationResult,
+) -> Result<String, Cdr3poError> {
+    checked::try_serialize_pretty(
+        result,
+        annotation_json_capacity(result)?,
+        "annotation_json_bytes",
+        Cdr3poOperation::Annotation,
+    )
+}
+
+fn annotation_json_capacity(result: &AnnotationResult) -> Result<usize, Cdr3poError> {
+    let sequence_capacity = checked::checked_mul(
+        result.airr.sequence.len(),
+        4,
+        "annotation_json_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    checked::checked_add(
+        sequence_capacity,
+        8 * 1024,
+        "annotation_json_bytes",
+        Cdr3poOperation::Annotation,
+    )
+}
+
 impl fmt::Display for Cdr3poError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.message)
@@ -1166,9 +1205,13 @@ impl AnnotationRuntime {
             })?;
 
         Ok(AnnotationRecord {
-            schema: ANNOTATION_SCHEMA.to_string(),
+            schema: checked::try_string_from_str(
+                ANNOTATION_SCHEMA,
+                "annotation_result_bytes",
+                Cdr3poOperation::Annotation,
+            )?,
             result,
-            provenance: self.provenance(scope_qualification),
+            provenance: self.provenance(scope_qualification)?,
         })
     }
 
@@ -1240,12 +1283,10 @@ impl AnnotationRuntime {
         policy: &RuntimeLimitPolicy,
     ) -> Result<Self, Cdr3poError> {
         enforce_retained_context_budget(records, total_bases, policy)?;
-        let database = GermlineDatabase::new_with_reference_annotations(
-            segments,
-            reference_annotations.clone(),
-        )?;
+        let database =
+            GermlineDatabase::new_with_reference_annotations(segments, reference_annotations)?;
         let options = AnnotationOptions::default();
-        let context = build_trust4_port_context(&database, &reference_annotations, &options)?;
+        let context = build_trust4_port_context(&database, &options)?;
 
         Ok(Self {
             context,
@@ -1295,7 +1336,14 @@ impl AnnotationRuntime {
         }
     }
 
-    fn provenance(&self, scope_verified: bool) -> AnnotationProvenance {
+    fn provenance(&self, scope_verified: bool) -> Result<AnnotationProvenance, Cdr3poError> {
+        let copy = |value: &str| {
+            checked::try_string_from_str(
+                value,
+                "annotation_provenance_bytes",
+                Cdr3poOperation::Annotation,
+            )
+        };
         let profile_provenance = match self.profile {
             ProfileSelection::BuiltIn(profile) => {
                 let definition = compatibility_profile(profile);
@@ -1310,8 +1358,8 @@ impl AnnotationRuntime {
             ProfileSelection::BuiltIn(profile) => {
                 let baseline = compatibility_profile(profile).trust4_baseline;
                 Some(Trust4BaselineProvenance {
-                    version: baseline.version.to_string(),
-                    commit: baseline.commit.to_string(),
+                    version: copy(baseline.version)?,
+                    commit: copy(baseline.commit)?,
                 })
             }
             ProfileSelection::Custom => None,
@@ -1328,35 +1376,40 @@ impl AnnotationRuntime {
                 } else {
                     (
                         PROFILE_NOT_QUALIFIED,
-                        definition.qualification_evidence_id.map(str::to_string),
+                        definition.qualification_evidence_id.map(copy).transpose()?,
                     )
                 }
             }
         };
 
-        AnnotationProvenance {
-            schema: PROVENANCE_SCHEMA.to_string(),
-            cdr3po_version: env!("CARGO_PKG_VERSION").to_string(),
+        Ok(AnnotationProvenance {
+            schema: copy(PROVENANCE_SCHEMA)?,
+            cdr3po_version: copy(env!("CARGO_PKG_VERSION"))?,
             algorithm: AlgorithmProvenance {
-                id: ACTUAL_ALGORITHM_ID.to_string(),
-                source_baseline_version: SOURCE_BASELINE_VERSION.to_string(),
-                source_baseline_commit: SOURCE_BASELINE_COMMIT.to_string(),
+                id: copy(ACTUAL_ALGORITHM_ID)?,
+                source_baseline_version: copy(SOURCE_BASELINE_VERSION)?,
+                source_baseline_commit: copy(SOURCE_BASELINE_COMMIT)?,
             },
-            query_preparation_policy: LEGACY_QUERY_PREPARATION_POLICY_ID.to_string(),
-            runtime_limit_policy: self.limits.as_str().to_string(),
+            query_preparation_policy: copy(LEGACY_QUERY_PREPARATION_POLICY_ID)?,
+            runtime_limit_policy: copy(self.limits.as_str())?,
             compatibility_profile: profile_provenance,
             reference: ReferenceProvenance {
                 kind: self.reference_identity.kind,
-                pack_id: self.reference_identity.pack_id.clone(),
-                raw_sha256: self.reference_identity.raw_sha256.clone(),
+                pack_id: self
+                    .reference_identity
+                    .pack_id
+                    .as_deref()
+                    .map(copy)
+                    .transpose()?,
+                raw_sha256: copy(&self.reference_identity.raw_sha256)?,
             },
             trust4_baseline,
             qualification: QualificationProvenance {
                 status: QualificationStatus::Unqualified,
                 evidence_id,
-                reason: Some(reason.to_string()),
+                reason: Some(copy(reason)?),
             },
-        }
+        })
     }
 
     pub(crate) fn diagnostic_batch(
@@ -1709,13 +1762,15 @@ fn records_to_segments(
 
     for record in records {
         let normalized_sequence = normalize_germline_sequence_checked(&record.sequence)?;
-        let annotation = crate::infer_reference_annotation(
-            record.kind.clone(),
-            &record.sequence,
-            &normalized_sequence,
-        );
+        let annotation =
+            crate::infer_reference_annotation(record.kind, &record.sequence, &normalized_sequence);
         if annotation != GermlineReferenceAnnotation::default() {
-            reference_annotations.insert(record.identifier.clone(), annotation);
+            let identifier = checked::try_string_from_str(
+                &record.identifier,
+                "reference_annotation_bytes",
+                Cdr3poOperation::ReferenceLoad,
+            )?;
+            reference_annotations.insert(identifier, annotation);
         }
         checked::try_push(
             &mut segments,
@@ -1733,13 +1788,19 @@ fn records_to_segments(
 }
 
 fn normalize_germline_sequence_checked(sequence: &str) -> Result<String, Cdr3poError> {
-    let mut normalized = String::new();
-    normalized.try_reserve(sequence.len()).map_err(|_| {
-        Cdr3poError::context_build_failed("reference normalization allocation failed")
-    })?;
+    let mut normalized = checked::try_string_with_capacity(
+        sequence.len(),
+        "reference_normalization_bytes",
+        Cdr3poOperation::ReferenceLoad,
+    )?;
     for character in sequence.chars() {
         if character != '.' {
-            normalized.push(crate::normalize_dna_base(character));
+            checked::try_string_push(
+                &mut normalized,
+                crate::normalize_dna_base(character),
+                "reference_normalization_bytes",
+                Cdr3poOperation::ReferenceLoad,
+            )?;
         }
     }
     Ok(normalized)
@@ -1833,16 +1894,226 @@ mod checked_retained_context_tests {
             })
         );
     }
+
+    #[test]
+    fn retained_context_estimate_rejects_the_first_aligned_value_over_the_budget() {
+        let limits = runtime_limits_v1();
+        let exact_bases = limits.retained_context_estimated_bytes / RETAINED_CONTEXT_BYTES_PER_BASE;
+        let exact_estimate = checked_retained_context_estimate(0, exact_bases, limits)
+            .expect("exact retained estimate should be representable");
+        assert!(exact_estimate <= limits.retained_context_estimated_bytes);
+        enforce_retained_context_budget(0, exact_bases, limits)
+            .expect("the largest aligned estimate at or below the budget should pass");
+
+        let over_bases = exact_bases + 1;
+        let over_estimate = checked_retained_context_estimate(0, over_bases, limits)
+            .expect("just-over retained estimate should be representable");
+        assert!(over_estimate > limits.retained_context_estimated_bytes);
+        let error = enforce_retained_context_budget(0, over_bases, limits)
+            .expect_err("the first aligned estimate over the budget must fail");
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize")["details"],
+            serde_json::json!({
+                "policy": "runtime-limits/1",
+                "resource": "retained_context_estimated_bytes",
+                "actual": checked::usize_as_u64(over_estimate),
+                "limit": checked::usize_as_u64(limits.retained_context_estimated_bytes),
+            })
+        );
+    }
+
+    #[test]
+    fn reference_normalization_reserve_failure_is_a_stable_resource_error() {
+        let _failure = checked::inject_allocation_failure("reference_normalization_bytes", 1);
+        let error = normalize_germline_sequence_checked("A.CG")
+            .expect_err("injected reference normalization allocation must fail");
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::ReferenceLoad);
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize"),
+            serde_json::json!({
+                "schema": "cdr3po.error/1",
+                "code": "RESOURCE_LIMIT_EXCEEDED",
+                "operation": "reference.load",
+                "message": "runtime resource limit exceeded",
+                "details": {
+                    "policy": "runtime-limits/1",
+                    "resource": "reference_normalization_bytes",
+                    "actual": 4,
+                    "limit": u64::MAX,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn reference_annotation_key_allocation_failure_is_typed_without_partial_conversion() {
+        let records = vec![reference_fasta::ParsedReferenceRecord {
+            identifier: "IGHV-test*01".to_string(),
+            sequence: format!("{}TGT", "ACG".repeat(104)),
+            kind: crate::GeneSegmentKind::V,
+        }];
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("reference_annotation_bytes", 2);
+            records_to_segments(records)
+                .expect_err("injected reference annotation key allocation must fail")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::ReferenceLoad);
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize")["details"]
+                ["resource"],
+            "reference_annotation_bytes"
+        );
+    }
+
+    #[test]
+    fn manifest_duplicate_id_set_allocation_failure_is_typed() {
+        let manifest = include_bytes!("../references/manifest.json");
+        let error = {
+            let _failure = checked::inject_allocation_failure("reference_manifest_pack_ids", 1);
+            ReferencePackManifest::from_bytes(manifest)
+                .expect_err("manifest ID-set allocation failure must be returned")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::ReferenceLoad);
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize")["details"]
+                ["resource"],
+            "reference_manifest_pack_ids"
+        );
+    }
+
+    #[test]
+    fn annotation_result_allocation_failure_is_typed_and_runtime_remains_reusable() {
+        let reference = include_bytes!("../tests/fixtures/trust4_port_toy.fa");
+        let runtime = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect("fixture runtime should load");
+        let request = AnnotationRequest {
+            sequence: "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG",
+            scope: QueryScopeEvidence::Unspecified,
+        };
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("annotation_result_bytes", 1);
+            runtime
+                .annotate(request)
+                .expect_err("injected result allocation must fail")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+        assert!(runtime.annotate(request).is_ok());
+    }
+
+    #[test]
+    fn annotation_json_allocation_failure_is_typed_and_record_remains_reusable() {
+        let reference = include_bytes!("../tests/fixtures/trust4_port_toy.fa");
+        let runtime = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect("fixture runtime should load");
+        let record = runtime
+            .annotate(AnnotationRequest {
+                sequence: "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG",
+                scope: QueryScopeEvidence::Unspecified,
+            })
+            .expect("fixture query should annotate");
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("annotation_json_bytes", 1);
+            record
+                .to_json()
+                .expect_err("injected JSON allocation must fail")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+        assert!(record.to_json().is_ok());
+    }
+
+    #[test]
+    fn annotation_assignment_copy_failure_is_typed_and_runtime_remains_reusable() {
+        let reference = include_bytes!("../tests/fixtures/trust4_port_toy.fa");
+        let runtime = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect("fixture runtime should load");
+        let request = AnnotationRequest {
+            sequence: "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG",
+            scope: QueryScopeEvidence::Unspecified,
+        };
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("annotation_assignment_bytes", 1);
+            runtime
+                .annotate(request)
+                .expect_err("injected assignment allocation must fail")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+        assert!(runtime.annotate(request).is_ok());
+    }
+
+    #[test]
+    fn annotation_provenance_allocation_failure_is_typed_and_runtime_remains_reusable() {
+        let reference = include_bytes!("../tests/fixtures/trust4_port_toy.fa");
+        let runtime = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect("fixture runtime should load");
+        let request = AnnotationRequest {
+            sequence: "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG",
+            scope: QueryScopeEvidence::Unspecified,
+        };
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("annotation_provenance_bytes", 1);
+            runtime
+                .annotate(request)
+                .expect_err("injected provenance allocation must fail")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+        assert!(runtime.annotate(request).is_ok());
+    }
 }
 
-pub(crate) fn normalize_annotation_query(query: &str) -> String {
-    let mut normalized = String::new();
+pub(crate) fn normalize_annotation_query(query: &str) -> Result<String, Cdr3poError> {
+    let mut normalized = checked::try_string_with_capacity(
+        query.len(),
+        "annotation_query_normalization_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
     for character in query.chars() {
         if !is_ecmascript_whitespace(character) {
-            normalized.push(normalize_annotation_base(character));
+            checked::try_string_push(
+                &mut normalized,
+                normalize_annotation_base(character),
+                "annotation_query_normalization_bytes",
+                Cdr3poOperation::Annotation,
+            )?;
         }
     }
-    normalized
+    Ok(normalized)
 }
 
 fn prepare_annotation_query(
@@ -2035,20 +2306,27 @@ fn annotation_to_result(
     annotation: &Trust4PortAnnotationResult,
     context: &Trust4PortContext,
 ) -> Result<AnnotationResult, Cdr3poError> {
-    let calls = trust4_port_annotation_to_calls(annotation, context);
+    let calls = trust4_port_annotation_to_calls(annotation, context)?;
     let airr = trust4_port_annotation_to_airr_result(annotation, context)?;
-    let assignment = |gene_type: GeneType| -> Option<GeneCall> {
+    let assignment = |gene_type: GeneType| -> Result<Option<GeneCall>, Cdr3poError> {
         let overlap = &annotation.result.gene_overlaps[gene_type as usize];
-        let sequence = overlap
+        let Some(sequence) = overlap
             .seq_idx
-            .and_then(|sequence_index| context.seqs.get(sequence_index))?;
-        Some(GeneCall {
-            id: sequence.name.clone(),
+            .and_then(|sequence_index| context.seqs.get(sequence_index))
+        else {
+            return Ok(None);
+        };
+        Ok(Some(GeneCall {
+            id: checked::try_string_from_str(
+                &sequence.name,
+                "annotation_assignment_bytes",
+                Cdr3poOperation::Annotation,
+            )?,
             query_start: overlap.read_start + 1,
             query_end: overlap.read_end + 1,
             reference_start: overlap.seq_start + 1,
             reference_end: overlap.seq_end + 1,
-        })
+        }))
     };
     let cdr3 = &annotation.result.cdr[2];
     let junction = if calls.junction.is_empty()
@@ -2075,10 +2353,10 @@ fn annotation_to_result(
         engine: AnnotationEngine::Trust4Port,
         query_length: annotation.read.len(),
         rev_comp: calls.rev_comp,
-        v_call: assignment(GeneType::V),
-        d_call: assignment(GeneType::D),
-        j_call: assignment(GeneType::J),
-        c_call: assignment(GeneType::C),
+        v_call: assignment(GeneType::V)?,
+        d_call: assignment(GeneType::D)?,
+        j_call: assignment(GeneType::J)?,
+        c_call: assignment(GeneType::C)?,
         junction,
         airr: AirrFields {
             sequence: airr.sequence,

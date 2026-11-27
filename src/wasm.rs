@@ -1,10 +1,10 @@
 use std::alloc::{alloc, dealloc, Layout};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
-use crate::runtime::QUERY_TRANSPORT_BYTES_LIMIT;
+use crate::runtime::{checked, QUERY_TRANSPORT_BYTES_LIMIT};
 use crate::{
     compatibility_profiles, runtime_limits_v1, AnnotationEngine, AnnotationRequest,
     AnnotationRuntime, Cdr3poError, Cdr3poOperation, Organism, ProfileId, ProfileSelection,
@@ -19,14 +19,14 @@ thread_local! {
 
 struct RuntimeRegistry {
     next_handle: u32,
-    runtimes: BTreeMap<u32, AnnotationRuntime>,
+    runtimes: HashMap<u32, AnnotationRuntime>,
 }
 
 impl Default for RuntimeRegistry {
     fn default() -> Self {
         Self {
             next_handle: 0,
-            runtimes: BTreeMap::new(),
+            runtimes: HashMap::new(),
         }
     }
 }
@@ -37,8 +37,14 @@ impl RuntimeRegistry {
             .next_handle
             .checked_add(1)
             .ok_or_else(Cdr3poError::runtime_terminated)?;
-        self.next_handle = handle;
+        checked::try_hash_map_reserve(
+            &mut self.runtimes,
+            1,
+            "retained_runtime_registry_bytes",
+            Cdr3poOperation::RuntimeLifecycle,
+        )?;
         self.runtimes.insert(handle, runtime);
+        self.next_handle = handle;
         Ok(handle)
     }
 
@@ -301,11 +307,7 @@ pub unsafe extern "C" fn cdr3po_runtime_annotate_json(
                     sequence: query,
                     scope,
                 })
-                .and_then(|record| {
-                    record
-                        .to_json()
-                        .map_err(|_| Cdr3poError::runtime_terminated())
-                })
+                .and_then(|record| record.to_json())
         })
     })();
 
@@ -391,14 +393,11 @@ fn annotate_json_from_bounded_raw(
         profile: ProfileSelection::Custom,
         limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
     })?;
-    runtime
-        .annotate(AnnotationRequest {
-            sequence: query,
-            scope: QueryScopeEvidence::Unspecified,
-        })?
-        .result()
-        .to_json()
-        .map_err(|_| Cdr3poError::annotation_failed("annotation result could not be serialized"))
+    let record = runtime.annotate(AnnotationRequest {
+        sequence: query,
+        scope: QueryScopeEvidence::Unspecified,
+    })?;
+    crate::runtime::serialize_annotation_result_checked(record.result())
 }
 
 fn enforce_transport_limit(
@@ -582,4 +581,48 @@ fn error_json(message: &str) -> String {
         "{{\n  \"error\": {}\n}}\n",
         serde_json::to_string(message).expect("strings are always serializable")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::checked;
+    use crate::Cdr3poErrorCode;
+
+    fn fixture_runtime() -> AnnotationRuntime {
+        AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(
+                include_bytes!("../tests/fixtures/trust4_port_toy.fa"),
+                ReferenceEncoding::Fasta,
+            ),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect("fixture runtime should load")
+    }
+
+    #[test]
+    fn retained_runtime_registry_allocation_failure_is_atomic_and_recoverable() {
+        let mut registry = RuntimeRegistry::default();
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("retained_runtime_registry_bytes", 1);
+            registry
+                .insert(fixture_runtime())
+                .expect_err("registry admission allocation failure must be returned")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::RuntimeLifecycle);
+        assert_eq!(registry.next_handle, 0);
+        assert_eq!(registry.live_count(), 0);
+
+        assert_eq!(
+            registry
+                .insert(fixture_runtime())
+                .expect("retry should pass"),
+            1
+        );
+        assert_eq!(registry.live_count(), 1);
+    }
 }

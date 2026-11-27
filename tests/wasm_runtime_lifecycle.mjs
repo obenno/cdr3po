@@ -193,6 +193,26 @@ test('compiled retained ABI applies the query limit after whitespace preparation
   assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
 });
 
+test('compiled retained ABI accepts the exact raw query transport boundary', async () => {
+  const { instance } = await WebAssembly.instantiate(await readFile(wasmPath), {});
+  const exports = instance.exports;
+  const reference = await readFile(referencePath);
+  const created = callJson(exports, reference, ({ pointer, length }) =>
+    exports.cdr3po_runtime_create_custom(pointer, length, 0),
+  );
+  const exact = new TextEncoder().encode(
+    `${' '.repeat(runtimeLimits.limits.queryTransportBytes - query.length)}${query}`,
+  );
+  assert.equal(exact.byteLength, runtimeLimits.limits.queryTransportBytes);
+
+  const result = callJson(exports, exact, ({ pointer, length }) =>
+    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+  );
+  assert.equal(result.schema, 'cdr3po.annotation/2');
+  assert.equal(result.result.airr.sequence, query);
+  assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
+});
+
 test('compiled retained ABI uses the generated runtime limit fixture', async () => {
   const { instance } = await WebAssembly.instantiate(await readFile(wasmPath), {});
   const exports = instance.exports;

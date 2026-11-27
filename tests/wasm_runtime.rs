@@ -220,6 +220,21 @@ fn retained_runtime_rejects_declared_oversized_lengths_before_dereference() {
 }
 
 #[test]
+fn retained_runtime_accepts_the_exact_raw_query_transport_boundary() {
+    let limits = cdr3po::runtime_limits_v1();
+    let created = create_custom(REFERENCE);
+    let handle = created["handle"].as_u64().expect("runtime handle") as u32;
+    let mut query = vec![b' '; limits.query_transport_bytes - QUERY.len()];
+    query.extend_from_slice(QUERY.as_bytes());
+    assert_eq!(query.len(), limits.query_transport_bytes);
+
+    let result = annotate(handle, &query);
+    assert_eq!(result["schema"], "cdr3po.annotation/2");
+    assert_eq!(result["result"]["airr"]["sequence"], QUERY);
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
+}
+
+#[test]
 fn retained_runtime_uses_the_generated_runtime_limit_fixture() {
     let fixture = runtime_limit_cases::runtime_limit_fixture();
     for id in [

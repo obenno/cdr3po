@@ -162,9 +162,9 @@ impl KmerIndex {
                     "reference_index_coordinate",
                     Cdr3poOperation::ReferenceLoad,
                 )?;
-                let hits = self.entries.entry(kmer_code.code()).or_default();
-                checked::try_push(
-                    hits,
+                checked::try_hash_map_entry_vec_push(
+                    &mut self.entries,
+                    kmer_code.code(),
                     IndexHit {
                         idx: seq_idx,
                         offset,
@@ -259,6 +259,40 @@ pub struct Overlap {
     pub indel_count: i32,
     pub info_from_hits: i32,
     pub hit_coords: Vec<Pair>,
+}
+
+fn clone_overlap(overlap: &Overlap, resource: &str) -> Result<Overlap, Cdr3poError> {
+    Ok(Overlap {
+        seq_idx: overlap.seq_idx,
+        strand: overlap.strand,
+        read_start: overlap.read_start,
+        read_end: overlap.read_end,
+        seq_start: overlap.seq_start,
+        seq_end: overlap.seq_end,
+        match_count: overlap.match_count,
+        similarity: overlap.similarity,
+        indel_count: overlap.indel_count,
+        info_from_hits: overlap.info_from_hits,
+        hit_coords: checked::try_vec_from_slice(
+            &overlap.hit_coords,
+            resource,
+            Cdr3poOperation::Annotation,
+        )?,
+    })
+}
+
+fn clone_overlap_vec(overlaps: &[Overlap], resource: &str) -> Result<Vec<Overlap>, Cdr3poError> {
+    let mut copy =
+        checked::try_vec_with_capacity(overlaps.len(), resource, Cdr3poOperation::Annotation)?;
+    for overlap in overlaps {
+        checked::try_push(
+            &mut copy,
+            clone_overlap(overlap, resource)?,
+            resource,
+            Cdr3poOperation::Annotation,
+        )?;
+    }
+    Ok(copy)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -682,11 +716,7 @@ pub fn extend_annotate_read_contig_overlaps(
     for overlaps in contig_overlaps {
         checked::try_push(
             &mut extended_overlaps,
-            checked::try_vec_from_slice(
-                overlaps,
-                "annotation_overlap_bytes",
-                Cdr3poOperation::Annotation,
-            )?,
+            clone_overlap_vec(overlaps, "annotation_overlap_bytes")?,
             "annotation_contig_overlap_bytes",
             Cdr3poOperation::Annotation,
         )?;
@@ -848,12 +878,14 @@ pub fn filter_annotate_read_gene_overlaps(
         Cdr3poOperation::Annotation,
     )?;
     for contig in contig_overlaps {
-        checked::try_extend_from_slice(
-            &mut overlaps,
-            contig,
-            "annotation_overlap_bytes",
-            Cdr3poOperation::Annotation,
-        )?;
+        for overlap in contig {
+            checked::try_push(
+                &mut overlaps,
+                clone_overlap(overlap, "annotation_overlap_bytes")?,
+                "annotation_overlap_bytes",
+                Cdr3poOperation::Annotation,
+            )?;
+        }
     }
     overlaps.sort_by(compare_overlaps);
 
@@ -1012,7 +1044,7 @@ pub fn select_annotate_read_initial_overlaps(
         let gene_index = gene_type as usize;
 
         if gene_overlaps[gene_index].seq_idx.is_none() {
-            gene_overlaps[gene_index] = overlap.clone();
+            gene_overlaps[gene_index] = clone_overlap(overlap, "annotation_overlap_bytes")?;
         }
 
         if is_better_gene_match(overlap, &gene_overlaps[gene_index], seqs, kmer_length, 0.95)?
@@ -1021,7 +1053,7 @@ pub fn select_annotate_read_initial_overlaps(
         {
             checked::try_push(
                 &mut all_overlaps,
-                overlap.clone(),
+                clone_overlap(overlap, "annotation_overlap_bytes")?,
                 "annotation_overlap_bytes",
                 Cdr3poOperation::Annotation,
             )?;
@@ -1032,7 +1064,7 @@ pub fn select_annotate_read_initial_overlaps(
         {
             checked::try_push(
                 &mut all_overlaps,
-                overlap.clone(),
+                clone_overlap(overlap, "annotation_overlap_bytes")?,
                 "annotation_overlap_bytes",
                 Cdr3poOperation::Annotation,
             )?;
@@ -1041,7 +1073,7 @@ pub fn select_annotate_read_initial_overlaps(
         {
             checked::try_push(
                 &mut all_overlaps,
-                overlap.clone(),
+                clone_overlap(overlap, "annotation_overlap_bytes")?,
                 "annotation_overlap_bytes",
                 Cdr3poOperation::Annotation,
             )?;
@@ -1097,19 +1129,11 @@ pub fn extend_annotate_read_all_overlaps(
     config: OverlapDiscoveryConfig,
 ) -> Result<Vec<Overlap>, Cdr3poError> {
     if detail_level < 1 {
-        return checked::try_vec_from_slice(
-            all_overlaps,
-            "annotation_overlap_bytes",
-            Cdr3poOperation::Annotation,
-        );
+        return clone_overlap_vec(all_overlaps, "annotation_overlap_bytes");
     }
 
     let marked_read = mark_annotate_read_contig_gaps(read, contigs)?;
-    let mut extended_overlaps = checked::try_vec_from_slice(
-        all_overlaps,
-        "annotation_overlap_bytes",
-        Cdr3poOperation::Annotation,
-    )?;
+    let mut extended_overlaps = clone_overlap_vec(all_overlaps, "annotation_overlap_bytes")?;
 
     for overlap in &mut extended_overlaps {
         let Some(seq_idx) = overlap.seq_idx else {
@@ -1150,11 +1174,7 @@ pub fn select_annotate_read_gene_overlaps(
     contigs: &[ContigInterval],
     kmer_length: usize,
 ) -> Result<[Overlap; 4], Cdr3poError> {
-    let mut sorted_overlaps = checked::try_vec_from_slice(
-        all_overlaps,
-        "annotation_overlap_bytes",
-        Cdr3poOperation::Annotation,
-    )?;
+    let mut sorted_overlaps = clone_overlap_vec(all_overlaps, "annotation_overlap_bytes")?;
     sorted_overlaps.sort_by(compare_overlaps);
 
     let mut gene_overlaps: [Overlap; 4] = std::array::from_fn(|_| Overlap::unassigned());
@@ -1169,7 +1189,7 @@ pub fn select_annotate_read_gene_overlaps(
             kmer_length,
             1.0,
         )? {
-            gene_overlaps[gene_type as usize] = overlap.clone();
+            gene_overlaps[gene_type as usize] = clone_overlap(overlap, "annotation_overlap_bytes")?;
         }
     }
 
@@ -1311,7 +1331,7 @@ pub fn collect_annotate_read_secondary_gene_overlaps(
 
             checked::try_push(
                 &mut secondary_gene_overlaps,
-                overlap.clone(),
+                clone_overlap(overlap, "annotation_secondary_overlap_bytes")?,
                 "annotation_secondary_overlap_bytes",
                 Cdr3poOperation::Annotation,
             )?;
@@ -1426,11 +1446,7 @@ pub fn annotate_read(
 
     result.contigs = contigs;
     result.contig_overlaps = contig_overlaps;
-    result.filtered_overlaps = checked::try_vec_from_slice(
-        &filtered_overlaps,
-        "annotation_overlap_bytes",
-        Cdr3poOperation::Annotation,
-    )?;
+    result.filtered_overlaps = clone_overlap_vec(&filtered_overlaps, "annotation_overlap_bytes")?;
 
     if filtered_overlaps.is_empty() {
         return Ok(result);
@@ -1472,8 +1488,8 @@ pub fn annotate_read(
     if detail_level >= 2 {
         let cdr1_cdr2 =
             infer_annotate_read_cdr1_cdr2(&marked_read, &gene_overlaps, seqs, detail_level)?;
-        cdr[0] = cdr1_cdr2[0].clone();
-        cdr[1] = cdr1_cdr2[1].clone();
+        cdr[0] = clone_overlap(&cdr1_cdr2[0], "annotation_overlap_bytes")?;
+        cdr[1] = clone_overlap(&cdr1_cdr2[1], "annotation_overlap_bytes")?;
 
         if let Some(cdr3_region) = infer_annotate_read_cdr3(
             &marked_read,
@@ -1648,17 +1664,21 @@ pub fn get_gene_alignment_airr_cigar(
     gene: &Overlap,
     align: &[Edit],
     reference_len: usize,
-) -> String {
+) -> Result<String, Cdr3poError> {
     if gene.seq_idx.is_none() || align.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
 
-    let mut cigar = String::new();
+    let mut cigar = checked::try_string_with_capacity(
+        align.len(),
+        "annotation_airr_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
     if gene.read_start > 0 {
-        cigar.push_str(&format!("{}S", gene.read_start));
+        push_cigar_operation(&mut cigar, gene.read_start, 'S')?;
     }
     if gene.seq_start > 0 {
-        cigar.push_str(&format!("{}N", gene.seq_start));
+        push_cigar_operation(&mut cigar, gene.seq_start, 'N')?;
     }
 
     let mut i = 0usize;
@@ -1679,18 +1699,43 @@ pub fn get_gene_alignment_airr_cigar(
             Edit::Delete => 'I',
             Edit::Match | Edit::Mismatch => 'M',
         };
-        cigar.push_str(&format!("{}{}", j - i, op));
+        push_cigar_operation(&mut cigar, j - i, op)?;
         i = j;
     }
 
     if gene.read_end < read.len().saturating_sub(1) {
-        cigar.push_str(&format!("{}S", read.len() - 1 - gene.read_end));
+        push_cigar_operation(&mut cigar, read.len() - 1 - gene.read_end, 'S')?;
     }
     if gene.seq_end < reference_len.saturating_sub(1) {
-        cigar.push_str(&format!("{}N", reference_len - 1 - gene.seq_end));
+        push_cigar_operation(&mut cigar, reference_len - 1 - gene.seq_end, 'N')?;
     }
 
-    cigar
+    Ok(cigar)
+}
+
+fn push_cigar_operation(
+    cigar: &mut String,
+    length: usize,
+    operation: char,
+) -> Result<(), Cdr3poError> {
+    let length = checked::try_format(
+        format_args!("{length}"),
+        20,
+        "annotation_airr_numeric_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    checked::try_string_push_str(
+        cigar,
+        &length,
+        "annotation_airr_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    checked::try_string_push(
+        cigar,
+        operation,
+        "annotation_airr_bytes",
+        Cdr3poOperation::Annotation,
+    )
 }
 
 /// TRUST4 `SeqSet::AnnotationToAirrAlign`.
@@ -1719,17 +1764,17 @@ pub fn annotation_to_airr_align(
     }
 
     for (gene, alignment) in gene_overlaps.iter().zip(alignments.iter()) {
-        let cigar = alignment
-            .as_ref()
-            .map(|align| {
+        let cigar = match alignment.as_ref() {
+            Some(align) => {
                 let reference_len = gene
                     .seq_idx
                     .and_then(|seq_idx| seqs.get(seq_idx))
                     .map(|seq| seq.consensus.len())
                     .unwrap_or(0);
                 get_gene_alignment_airr_cigar(read, gene, align, reference_len)
-            })
-            .unwrap_or_default();
+            }
+            None => Ok(String::new()),
+        }?;
         checked::try_push(
             &mut fields,
             cigar,
@@ -1960,19 +2005,65 @@ pub fn annotation_to_airr_align(
     if include_cdr3_coordinate {
         checked::try_push(
             &mut fields,
-            cdr3_adjusted_start.to_string(),
+            checked::try_format(
+                format_args!("{cdr3_adjusted_start}"),
+                20,
+                "annotation_airr_numeric_bytes",
+                Cdr3poOperation::Annotation,
+            )?,
             "annotation_airr_bytes",
             Cdr3poOperation::Annotation,
         )?;
         checked::try_push(
             &mut fields,
-            cdr3_adjusted_end.to_string(),
+            checked::try_format(
+                format_args!("{cdr3_adjusted_end}"),
+                20,
+                "annotation_airr_numeric_bytes",
+                Cdr3poOperation::Annotation,
+            )?,
             "annotation_airr_bytes",
             Cdr3poOperation::Annotation,
         )?;
     }
 
-    Ok(fields.join("\t"))
+    let output_capacity = fields.iter().try_fold(0usize, |total, field| {
+        checked::checked_add(
+            total,
+            field.len(),
+            "annotation_airr_bytes",
+            Cdr3poOperation::Annotation,
+        )
+    })?;
+    let separator_bytes = fields.len().saturating_sub(1);
+    let output_capacity = checked::checked_add(
+        output_capacity,
+        separator_bytes,
+        "annotation_airr_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    let mut output = checked::try_string_with_capacity(
+        output_capacity,
+        "annotation_airr_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    for (index, field) in fields.iter().enumerate() {
+        if index != 0 {
+            checked::try_string_push(
+                &mut output,
+                '\t',
+                "annotation_airr_bytes",
+                Cdr3poOperation::Annotation,
+            )?;
+        }
+        checked::try_string_push_str(
+            &mut output,
+            field,
+            "annotation_airr_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+    }
+    Ok(output)
 }
 
 /// TRUST4 `SeqSet::AnnotationToAirrString`.
@@ -1982,7 +2073,26 @@ pub fn annotation_to_airr_string(
     cdr: &[Overlap; 3],
     seqs: &[SeqWrapper],
 ) -> Result<String, Cdr3poError> {
-    let mut buffer = String::from(String::from_utf8_lossy(read));
+    let read_text = std::str::from_utf8(read).map_err(|_| {
+        Cdr3poError::annotation_invalid("read", "annotation read is not valid UTF-8")
+    })?;
+    let airr_capacity = checked::checked_mul(
+        read.len(),
+        4,
+        "annotation_airr_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    let mut buffer = checked::try_string_with_capacity(
+        airr_capacity,
+        "annotation_airr_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    checked::try_string_push_str(
+        &mut buffer,
+        read_text,
+        "annotation_airr_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
 
     let first_gene_index = gene_overlaps
         .iter()
@@ -1990,7 +2100,12 @@ pub fn annotation_to_airr_string(
 
     if first_gene_index.is_none() && cdr[2].seq_idx.is_none() {
         for _ in 1..19 {
-            buffer.push('\t');
+            checked::try_string_push(
+                &mut buffer,
+                '\t',
+                "annotation_airr_bytes",
+                Cdr3poOperation::Annotation,
+            )?;
         }
         return Ok(buffer);
     }
@@ -1999,31 +2114,60 @@ pub fn annotation_to_airr_string(
         .and_then(|index| gene_overlaps.get(index))
         .map(|gene| if gene.strand == -1 { 'T' } else { 'F' })
         .unwrap_or('F');
-    buffer.push('\t');
-    buffer.push(rev_comp);
+    checked::try_string_push(
+        &mut buffer,
+        '\t',
+        "annotation_airr_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    checked::try_string_push(
+        &mut buffer,
+        rev_comp,
+        "annotation_airr_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
 
     for gene in gene_overlaps {
-        buffer.push('\t');
+        checked::try_string_push(
+            &mut buffer,
+            '\t',
+            "annotation_airr_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
         if let Some(seq_idx) = gene
             .seq_idx
             .and_then(|seq_idx| seqs.get(seq_idx).map(|_| seq_idx))
         {
-            buffer.push_str(&seqs[seq_idx].name);
+            checked::try_string_push_str(
+                &mut buffer,
+                &seqs[seq_idx].name,
+                "annotation_airr_bytes",
+                Cdr3poOperation::Annotation,
+            )?;
         }
     }
 
-    buffer.push('\t');
-    buffer.push_str(&annotation_to_airr_align(
-        read,
-        gene_overlaps,
-        cdr,
-        false,
-        seqs,
-    )?);
+    checked::try_string_push(
+        &mut buffer,
+        '\t',
+        "annotation_airr_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    let airr_align = annotation_to_airr_align(read, gene_overlaps, cdr, false, seqs)?;
+    checked::try_string_push_str(
+        &mut buffer,
+        &airr_align,
+        "annotation_airr_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
 
-    let mut cdr_buffer = String::new();
     for cdr_index in 0..=1 {
-        buffer.push('\t');
+        checked::try_string_push(
+            &mut buffer,
+            '\t',
+            "annotation_airr_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
         let Some(cdr_overlap) = cdr.get(cdr_index) else {
             continue;
         };
@@ -2037,50 +2181,128 @@ pub fn annotation_to_airr_string(
             continue;
         }
 
-        cdr_buffer.clear();
-        cdr_buffer.push_str(&String::from_utf8_lossy(
+        let cdr_sequence = std::str::from_utf8(
             &read[cdr_overlap.read_start..=cdr_overlap.read_end],
-        ));
-        buffer.push_str(&cdr_buffer);
+        )
+        .map_err(|_| Cdr3poError::annotation_invalid("cdr", "CDR sequence is not valid UTF-8"))?;
+        checked::try_string_push_str(
+            &mut buffer,
+            cdr_sequence,
+            "annotation_airr_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
     }
 
-    buffer.push('\t');
+    checked::try_string_push(
+        &mut buffer,
+        '\t',
+        "annotation_airr_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
     if let Some(cdr3) = cdr.get(2).filter(|cdr3| cdr3.seq_idx.is_some()) {
         if cdr3.read_end >= cdr3.read_start && cdr3.read_end < read.len() {
             let sequence = &read[cdr3.read_start..=cdr3.read_end];
-            buffer.push_str(&String::from_utf8_lossy(sequence));
+            let sequence_text = std::str::from_utf8(sequence).map_err(|_| {
+                Cdr3poError::annotation_invalid("junction", "junction sequence is not valid UTF-8")
+            })?;
+            checked::try_string_push_str(
+                &mut buffer,
+                sequence_text,
+                "annotation_airr_bytes",
+                Cdr3poOperation::Annotation,
+            )?;
 
             if sequence.len() % 3 != 0 {
-                buffer.push_str("\tout_of_frame\tF");
+                checked::try_string_push_str(
+                    &mut buffer,
+                    "\tout_of_frame\tF",
+                    "annotation_airr_bytes",
+                    Cdr3poOperation::Annotation,
+                )?;
             } else {
-                let mut amino_acids = String::new();
+                let mut amino_acids = checked::try_string_with_capacity(
+                    sequence.len() / 3,
+                    "annotation_airr_bytes",
+                    Cdr3poOperation::Annotation,
+                )?;
                 let mut productive = 'T';
                 for codon in sequence.chunks_exact(3) {
                     let aa = dna_to_aa(codon[0], codon[1], codon[2]);
                     if !aa.is_ascii_uppercase() {
                         productive = 'F';
                     }
-                    amino_acids.push(aa);
+                    checked::try_string_push(
+                        &mut amino_acids,
+                        aa,
+                        "annotation_airr_bytes",
+                        Cdr3poOperation::Annotation,
+                    )?;
                 }
-                buffer.push('\t');
-                buffer.push_str(&amino_acids);
-                buffer.push('\t');
-                buffer.push(productive);
+                checked::try_string_push(
+                    &mut buffer,
+                    '\t',
+                    "annotation_airr_bytes",
+                    Cdr3poOperation::Annotation,
+                )?;
+                checked::try_string_push_str(
+                    &mut buffer,
+                    &amino_acids,
+                    "annotation_airr_bytes",
+                    Cdr3poOperation::Annotation,
+                )?;
+                checked::try_string_push(
+                    &mut buffer,
+                    '\t',
+                    "annotation_airr_bytes",
+                    Cdr3poOperation::Annotation,
+                )?;
+                checked::try_string_push(
+                    &mut buffer,
+                    productive,
+                    "annotation_airr_bytes",
+                    Cdr3poOperation::Annotation,
+                )?;
             }
         } else {
-            buffer.push_str("\t\t");
+            checked::try_string_push_str(
+                &mut buffer,
+                "\t\t",
+                "annotation_airr_bytes",
+                Cdr3poOperation::Annotation,
+            )?;
         }
     } else {
-        buffer.push_str("\t\t\t");
+        checked::try_string_push_str(
+            &mut buffer,
+            "\t\t\t",
+            "annotation_airr_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
     }
 
     for index in [0usize, 2usize] {
-        buffer.push('\t');
+        checked::try_string_push(
+            &mut buffer,
+            '\t',
+            "annotation_airr_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
         if let Some(gene) = gene_overlaps
             .get(index)
             .filter(|gene| gene.seq_idx.is_some())
         {
-            buffer.push_str(&format!("{:.2}", gene.similarity * 100.0));
+            let identity = checked::try_format(
+                format_args!("{:.2}", gene.similarity * 100.0),
+                32,
+                "annotation_airr_numeric_bytes",
+                Cdr3poOperation::Annotation,
+            )?;
+            checked::try_string_push_str(
+                &mut buffer,
+                &identity,
+                "annotation_airr_bytes",
+                Cdr3poOperation::Annotation,
+            )?;
         }
     }
 
@@ -2496,7 +2718,24 @@ pub fn get_vj_overlaps_from_hits(
     }
 
     if let Some((i, j)) = best_pair {
-        Ok(vec![overlaps[i].clone(), overlaps[j].clone()])
+        let mut selected = checked::try_vec_with_capacity(
+            2,
+            "annotation_overlap_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+        checked::try_push(
+            &mut selected,
+            clone_overlap(&overlaps[i], "annotation_overlap_bytes")?,
+            "annotation_overlap_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+        checked::try_push(
+            &mut selected,
+            clone_overlap(&overlaps[j], "annotation_overlap_bytes")?,
+            "annotation_overlap_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+        Ok(selected)
     } else {
         Ok(Vec::new())
     }
@@ -2626,7 +2865,7 @@ pub fn extend_overlap(
         config.novel_seq_similarity
     };
     if extended_overlap.similarity < similarity_threshold {
-        extended_overlap = overlap.clone();
+        extended_overlap = clone_overlap(overlap, "annotation_overlap_bytes")?;
         ret = false;
     }
 
@@ -4727,7 +4966,8 @@ fn rescue_short_v_anchor(
         }
 
         if !selected {
-            gene_overlaps[GeneType::V as usize] = overlap.clone();
+            gene_overlaps[GeneType::V as usize] =
+                clone_overlap(&overlap, "annotation_overlap_bytes")?;
             if seqs[seq_idx].info[2].start != Some(gene_offset) {
                 let diff = annotation_coordinate(gene_offset)?
                     - annotation_coordinate(seqs[seq_idx].info[2].start.unwrap_or(gene_offset))?;
@@ -4938,7 +5178,8 @@ fn rescue_short_j_anchor(
         }
 
         if !selected {
-            gene_overlaps[GeneType::J as usize] = overlap.clone();
+            gene_overlaps[GeneType::J as usize] =
+                clone_overlap(&overlap, "annotation_overlap_bytes")?;
             if seqs[seq_idx].info[2].start != Some(gene_offset) {
                 let diff = annotation_coordinate(gene_offset)?
                     - annotation_coordinate(seqs[seq_idx].info[2].start.unwrap_or(gene_offset))?;
@@ -5873,9 +6114,18 @@ fn correct_annotate_read_v_coordinate(
         return Ok(());
     }
 
-    let v_overlap = gene_overlaps[GeneType::V as usize].clone();
-    let j_overlap = gene_overlaps[GeneType::J as usize].clone();
-    let c_overlap = gene_overlaps[GeneType::C as usize].clone();
+    let v_overlap = clone_overlap(
+        &gene_overlaps[GeneType::V as usize],
+        "annotation_overlap_bytes",
+    )?;
+    let j_overlap = clone_overlap(
+        &gene_overlaps[GeneType::J as usize],
+        "annotation_overlap_bytes",
+    )?;
+    let c_overlap = clone_overlap(
+        &gene_overlaps[GeneType::C as usize],
+        "annotation_overlap_bytes",
+    )?;
     let Some(v_seq_idx) = v_overlap.seq_idx else {
         return Ok(());
     };
@@ -5923,7 +6173,8 @@ fn correct_annotate_read_v_coordinate(
                         1.0,
                     )?)
             {
-                gene_overlaps[GeneType::V as usize] = overlap.clone();
+                gene_overlaps[GeneType::V as usize] =
+                    clone_overlap(overlap, "annotation_overlap_bytes")?;
             }
         }
     } else if v_overlap.seq_end + 100 < v_seq.consensus.len() && overlap_read_len(&v_overlap) <= 50
@@ -6950,7 +7201,7 @@ fn filter_annotate_read_random_constant_overlap(
         return Ok(());
     }
 
-    let c_overlap = gene_overlaps[c_index].clone();
+    let c_overlap = clone_overlap(&gene_overlaps[c_index], "annotation_overlap_bytes")?;
     let c_read_start = annotation_coordinate(c_overlap.read_start)?;
     let mut remove_constant = false;
     for gene_overlap in gene_overlaps.iter().take(3) {
@@ -7259,6 +7510,29 @@ mod tests {
         );
         assert_eq!(get_contig_idx(14, &contigs), 1);
         assert_eq!(get_contig_idx(8, &contigs), 0);
+    }
+
+    #[test]
+    fn overlap_copy_allocation_failure_is_typed_before_selection_commit() {
+        let seqs = vec![seq("IGHV-test*01", "AAATGT", Some(3))];
+        let overlaps = vec![Overlap {
+            seq_idx: Some(0),
+            read_end: 5,
+            seq_end: 5,
+            match_count: 12,
+            similarity: 1.0,
+            hit_coords: vec![Pair { a: 0, b: 0 }],
+            ..Overlap::default()
+        }];
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("annotation_overlap_bytes", 2);
+            select_annotate_read_initial_overlaps(&overlaps, &seqs, 6, 0, 5)
+                .expect_err("overlap copy allocation failure must be returned")
+        };
+
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
     }
 
     #[test]
@@ -8850,9 +9124,38 @@ mod tests {
             .expect("alignment resource checks")
             .expect("expected a simple exact overlap alignment");
         let cigar =
-            get_gene_alignment_airr_cigar(read, &overlap, &alignment, seqs[0].consensus.len());
+            get_gene_alignment_airr_cigar(read, &overlap, &alignment, seqs[0].consensus.len())
+                .expect("CIGAR construction should succeed");
 
         assert_eq!(cigar, "2S1N3M2S3N");
+    }
+
+    #[test]
+    fn cigar_numeric_rendering_allocation_failure_is_typed() {
+        let seqs = vec![seq("IGHV-test*01", "TTACGTT", None)];
+        let read = b"TTACGTT";
+        let overlap = Overlap {
+            seq_idx: Some(0),
+            read_start: 2,
+            read_end: 4,
+            seq_start: 1,
+            seq_end: 3,
+            match_count: 6,
+            similarity: 1.0,
+            ..Overlap::default()
+        };
+        let alignment = get_gene_overlap_alignment(read, &overlap, &seqs)
+            .expect("alignment resource checks")
+            .expect("expected a simple exact overlap alignment");
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("annotation_airr_numeric_bytes", 1);
+            get_gene_alignment_airr_cigar(read, &overlap, &alignment, seqs[0].consensus.len())
+                .expect_err("injected CIGAR numeric rendering allocation must fail")
+        };
+
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
     }
 
     #[test]
@@ -8931,5 +9234,32 @@ mod tests {
         assert_eq!(fields[16], "T");
         assert_eq!(fields[17], "100.00");
         assert_eq!(fields[18], "");
+    }
+
+    #[test]
+    fn airr_identity_rendering_allocation_failure_is_typed() {
+        let seqs = vec![seq("IGHV-test*01", "ACGTA", None)];
+        let read = b"ACGTA";
+        let mut gene_overlaps: [Overlap; 4] = std::array::from_fn(|_| Overlap::default());
+        gene_overlaps[GeneType::V as usize] = Overlap {
+            seq_idx: Some(0),
+            read_start: 0,
+            read_end: 4,
+            seq_start: 0,
+            seq_end: 4,
+            match_count: 10,
+            similarity: 1.0,
+            ..Overlap::default()
+        };
+        let cdr: [Overlap; 3] = std::array::from_fn(|_| Overlap::default());
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("annotation_airr_numeric_bytes", 1);
+            annotation_to_airr_string(read, &gene_overlaps, &cdr, &seqs)
+                .expect_err("injected AIRR identity rendering allocation must fail")
+        };
+
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
     }
 }

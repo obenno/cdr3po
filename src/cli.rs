@@ -150,14 +150,17 @@ pub(crate) fn run_from_env() -> Result<(), String> {
         .map_err(|error| render_error(error, typed_errors))?;
 
     if args.emit_record {
-        print!("{}", record.to_json().map_err(|error| error.to_string())?);
-    } else {
         print!(
             "{}",
             record
-                .result()
                 .to_json()
-                .map_err(|error| error.to_string())?
+                .map_err(|error| render_error(error, true))?
+        );
+    } else {
+        print!(
+            "{}",
+            crate::runtime::serialize_annotation_result_checked(record.result())
+                .map_err(|error| render_error(error, typed_errors))?
         );
     }
 
@@ -189,10 +192,23 @@ fn read_file_bounded(
         Cdr3poOperation::ReferenceLoad,
     )
     .map_err(BoundedReadError::Limit)?;
-    file.by_ref()
-        .take(checked::usize_as_u64(sentinel_limit))
-        .read_to_end(&mut bytes)
-        .map_err(|error| BoundedReadError::Io(format!("failed to read {label}: {error}")))?;
+    let mut limited = file.by_ref().take(checked::usize_as_u64(sentinel_limit));
+    let mut chunk = [0u8; 8 * 1024];
+    loop {
+        let count = limited
+            .read(&mut chunk)
+            .map_err(|error| BoundedReadError::Io(format!("failed to read {label}: {error}")))?;
+        if count == 0 {
+            break;
+        }
+        checked::try_extend_from_slice(
+            &mut bytes,
+            &chunk[..count],
+            resource,
+            Cdr3poOperation::ReferenceLoad,
+        )
+        .map_err(BoundedReadError::Limit)?;
+    }
     if bytes.len() > remaining {
         let actual = consumed
             .checked_add(bytes.len())
@@ -243,12 +259,42 @@ fn render_error(error: Cdr3poError, typed: bool) -> String {
 }
 
 fn parse_args() -> Result<CliArgs, String> {
-    let raw_args: Vec<String> = env::args().collect();
+    let raw_args = collect_arguments(env::args()).map_err(render_typed_error)?;
+    parse_args_from(raw_args)
+}
+
+fn collect_arguments<I>(arguments: I) -> Result<Vec<String>, Cdr3poError>
+where
+    I: IntoIterator<Item = String>,
+{
+    let arguments = arguments.into_iter();
+    let mut collected = checked::try_vec_with_capacity(
+        arguments.size_hint().0,
+        "cli_argument_vector",
+        Cdr3poOperation::Annotation,
+    )?;
+    for argument in arguments {
+        checked::try_push(
+            &mut collected,
+            argument,
+            "cli_argument_vector",
+            Cdr3poOperation::Annotation,
+        )?;
+    }
+    Ok(collected)
+}
+
+fn parse_args_from(mut raw_args: Vec<String>) -> Result<CliArgs, String> {
     let program = raw_args.first().map(String::as_str).unwrap_or("cdr3po");
-    let mut positional = Vec::new();
+    let mut positional = checked::try_vec_with_capacity(
+        raw_args.len().min(4),
+        "cli_positional_arguments",
+        Cdr3poOperation::Annotation,
+    )
+    .map_err(render_typed_error)?;
     let mut profile = None;
-    let mut pack_path = None;
-    let mut manifest_path = None;
+    let mut pack_path = None::<(usize, usize)>;
+    let mut manifest_path = None::<(usize, usize)>;
     let mut organism = None;
     let mut locus = None;
     let mut emit_record = false;
@@ -271,7 +317,8 @@ fn parse_args() -> Result<CliArgs, String> {
                 parse_engine(value)?;
             }
             "--profile" => {
-                profile = Some(parse_profile(next_value(&raw_args, &mut index, program)?)?)
+                let value_index = next_value_index(&raw_args, &mut index, program)?;
+                profile = Some(parse_profile(&raw_args[value_index])?)
             }
             value if value.starts_with("--profile=") => {
                 profile = Some(parse_profile(
@@ -279,38 +326,30 @@ fn parse_args() -> Result<CliArgs, String> {
                 )?)
             }
             "--reference-pack" => {
-                pack_path = Some(next_value(&raw_args, &mut index, program)?.to_string())
+                pack_path = Some((next_value_index(&raw_args, &mut index, program)?, 0))
             }
             value if value.starts_with("--reference-pack=") => {
-                pack_path = Some(
-                    value
-                        .split_once('=')
-                        .map(|pair| pair.1)
-                        .unwrap_or_default()
-                        .to_string(),
-                )
+                pack_path = Some((index, "--reference-pack=".len()))
             }
             "--manifest" => {
-                manifest_path = Some(next_value(&raw_args, &mut index, program)?.to_string())
+                manifest_path = Some((next_value_index(&raw_args, &mut index, program)?, 0))
             }
             value if value.starts_with("--manifest=") => {
-                manifest_path = Some(
-                    value
-                        .split_once('=')
-                        .map(|pair| pair.1)
-                        .unwrap_or_default()
-                        .to_string(),
-                )
+                manifest_path = Some((index, "--manifest=".len()))
             }
             "--organism" => {
-                organism = Some(parse_organism(next_value(&raw_args, &mut index, program)?)?)
+                let value_index = next_value_index(&raw_args, &mut index, program)?;
+                organism = Some(parse_organism(&raw_args[value_index])?)
             }
             value if value.starts_with("--organism=") => {
                 organism = Some(parse_organism(
                     value.split_once('=').map(|pair| pair.1).unwrap_or_default(),
                 )?)
             }
-            "--locus" => locus = Some(parse_locus(next_value(&raw_args, &mut index, program)?)?),
+            "--locus" => {
+                let value_index = next_value_index(&raw_args, &mut index, program)?;
+                locus = Some(parse_locus(&raw_args[value_index])?)
+            }
             value if value.starts_with("--locus=") => {
                 locus = Some(parse_locus(
                     value.split_once('=').map(|pair| pair.1).unwrap_or_default(),
@@ -318,7 +357,13 @@ fn parse_args() -> Result<CliArgs, String> {
             }
             "--record" => emit_record = true,
             value if value.starts_with('-') => return Err(format!("unknown option {value}")),
-            value => positional.push(value.to_string()),
+            _ => checked::try_push(
+                &mut positional,
+                index,
+                "cli_positional_arguments",
+                Cdr3poOperation::Annotation,
+            )
+            .map_err(render_typed_error)?,
         }
         index += 1;
     }
@@ -340,8 +385,8 @@ fn parse_args() -> Result<CliArgs, String> {
         }
         ReferenceArgs::Verified {
             profile,
-            pack_path,
-            manifest_path,
+            pack_path: take_argument(&mut raw_args, pack_path),
+            manifest_path: take_argument(&mut raw_args, manifest_path),
             scope,
         }
     } else {
@@ -351,28 +396,39 @@ fn parse_args() -> Result<CliArgs, String> {
             );
         }
         match positional.as_slice() {
-            [_query, combined_path] => ReferenceArgs::Combined(combined_path.clone()),
+            [_query, combined_path] => {
+                ReferenceArgs::Combined(std::mem::take(&mut raw_args[*combined_path]))
+            }
             [_query, v_path, d_path, j_path] => ReferenceArgs::Split {
-                v_path: v_path.clone(),
-                d_path: d_path.clone(),
-                j_path: j_path.clone(),
+                v_path: std::mem::take(&mut raw_args[*v_path]),
+                d_path: std::mem::take(&mut raw_args[*d_path]),
+                j_path: std::mem::take(&mut raw_args[*j_path]),
             },
             _ => return Err(usage(program)),
         }
     };
 
     Ok(CliArgs {
-        query: positional[0].clone(),
+        query: std::mem::take(&mut raw_args[positional[0]]),
         references,
         emit_record: emit_record || verified_values,
     })
 }
 
-fn next_value<'a>(args: &'a [String], index: &mut usize, program: &str) -> Result<&'a str, String> {
+fn next_value_index(args: &[String], index: &mut usize, program: &str) -> Result<usize, String> {
     *index += 1;
     args.get(*index)
-        .map(String::as_str)
+        .map(|_| *index)
         .ok_or_else(|| usage(program))
+}
+
+fn take_argument(arguments: &mut [String], location: (usize, usize)) -> String {
+    let (index, prefix_bytes) = location;
+    let mut argument = std::mem::take(&mut arguments[index]);
+    if prefix_bytes > 0 {
+        argument.drain(..prefix_bytes);
+    }
+    argument
 }
 
 fn usage(program: &str) -> String {
@@ -413,5 +469,63 @@ fn parse_locus(value: &str) -> Result<ReceptorLocus, String> {
         "TRD" => Ok(ReceptorLocus::Trd),
         "TRG" => Ok(ReceptorLocus::Trg),
         _ => Err(format!("unsupported receptor locus {value}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Cdr3poErrorCode;
+
+    #[test]
+    fn cli_argument_collection_failure_is_typed_without_partial_arguments() {
+        let _failure = checked::inject_allocation_failure("cli_argument_vector", 1);
+        let error = collect_arguments(["cdr3po".to_string()])
+            .expect_err("injected argument-vector allocation must fail");
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+    }
+
+    #[test]
+    fn cli_positional_storage_failure_is_typed_without_partial_arguments() {
+        let raw_args = vec![
+            "cdr3po".to_string(),
+            "ATGC".to_string(),
+            "reference.fa".to_string(),
+        ];
+        let _failure = checked::inject_allocation_failure("cli_positional_arguments", 1);
+        let error = parse_args_from(raw_args)
+            .expect_err("injected positional-argument allocation must fail");
+        let envelope: serde_json::Value =
+            serde_json::from_str(&error).expect("allocation failure should be typed JSON");
+
+        assert_eq!(envelope["code"], "RESOURCE_LIMIT_EXCEEDED");
+        assert_eq!(envelope["operation"], "annotation.annotate");
+        assert_eq!(envelope["details"]["resource"], "cli_positional_arguments");
+    }
+
+    #[test]
+    fn cli_reader_growth_failure_is_typed_without_returning_partial_bytes() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("trust4_port_toy.fa");
+        let _failure = checked::inject_allocation_failure("decompressed_reference_bytes", 2);
+
+        let error = read_file_bounded(
+            path.to_str().expect("UTF-8 path"),
+            512,
+            0,
+            "decompressed_reference_bytes",
+            "combined V/D/J/C FASTA",
+        )
+        .expect_err("injected reader growth allocation must fail");
+
+        let BoundedReadError::Limit(error) = error else {
+            panic!("allocation failure should retain the typed limit error");
+        };
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::ReferenceLoad);
     }
 }
