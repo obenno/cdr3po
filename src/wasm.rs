@@ -562,11 +562,11 @@ fn create_runtime_json(runtime: Result<AnnotationRuntime, Cdr3poError>) -> *mut 
             Err(error) => return owned_json(Err(error)),
         };
         runtimes.commit_insert(handle, runtime);
-        output
+        output.into_raw()
     })
 }
 
-fn runtime_handle_output(handle: u32) -> Result<*mut c_char, Cdr3poError> {
+fn runtime_handle_output(handle: u32) -> Result<CString, Cdr3poError> {
     use std::fmt::Write;
 
     const PREFIX: &str = "{\n  \"schema\": \"cdr3po.runtime-handle/1\",\n  \"handle\": ";
@@ -606,8 +606,7 @@ fn runtime_handle_output(handle: u32) -> Result<*mut c_char, Cdr3poError> {
         Cdr3poOperation::RuntimeLifecycle,
     )?;
     output[..json.len()].copy_from_slice(json.as_bytes());
-    let raw = Box::into_raw(output) as *mut u8;
-    Ok(raw.cast::<c_char>())
+    CString::from_vec_with_nul(output.into_vec()).map_err(|_| Cdr3poError::runtime_terminated())
 }
 
 fn owned_json(result: Result<String, Cdr3poError>) -> *mut c_char {
@@ -710,6 +709,22 @@ mod tests {
         assert_eq!(error.code(), Cdr3poErrorCode::RuntimeTerminated);
         assert_eq!(registry.next_handle, u32::MAX);
         assert_eq!(registry.live_count(), 0);
+    }
+
+    #[test]
+    fn retained_runtime_handle_output_has_free_string_compatible_ownership() {
+        let output: CString =
+            runtime_handle_output(1).expect("runtime handle output should allocate");
+
+        assert_eq!(
+            output
+                .to_str()
+                .expect("runtime handle output should be UTF-8"),
+            "{\n  \"schema\": \"cdr3po.runtime-handle/1\",\n  \"handle\": 1\n}\n"
+        );
+
+        let pointer = output.into_raw();
+        unsafe { cdr3po_free_string(pointer) };
     }
 
     #[test]
