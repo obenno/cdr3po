@@ -65,6 +65,9 @@
   query or ECMAScript-whitespace policy. Projection tests reject non-primitive
   scope fields before posting and verify oversized queries fail before nested
   scope traversal.
+- Final Standards review removed the architecture test's assertions on private
+  Rust helper names; adapter ownership remains enforced through public behavior
+  and by proving the JavaScript sources do not implement prepared-query policy.
 - Allocation-failure injection verifies retained-runtime creation remains
   atomic and retryable; process tests verify prototype batch rejection and both
   comparator evidence transports at exact/+1 boundaries.

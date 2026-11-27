@@ -96,11 +96,10 @@ test('strict FASTA parsing has one runtime-owned authority', async () => {
 });
 
 test('JavaScript adapters leave prepared query policy to the Rust runtime', async () => {
-  const [direct, worker, transport, runtime] = await Promise.all([
+  const [direct, worker, transport] = await Promise.all([
     source('npm/src/direct.ts'),
     source('npm/src/worker.ts'),
     source('npm/src/query-transport.ts'),
-    source('src/runtime.rs'),
   ]);
 
   for (const [name, text] of Object.entries({ direct, worker })) {
@@ -113,6 +112,4 @@ test('JavaScript adapters leave prepared query policy to the Rust runtime', asyn
   assert.match(transport, /queryTransportBytes/);
   assert.match(transport, /query_transport_bytes/);
   assert.doesNotMatch(transport, /queryBytes|query_bytes|isEcmascriptWhitespace/);
-  assert.match(runtime, /prepare_annotation_query/);
-  assert.match(runtime, /is_ecmascript_whitespace/);
 });
