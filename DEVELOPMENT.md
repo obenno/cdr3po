@@ -148,6 +148,14 @@
   `8fc2c840eae76e07cb1551c09dd7f225e30d9cf5b5050d8c6125ed1b4cedc73b`,
   and screenshot SHA-256 remains
   `87b48c9ffb48fa7b3f7f8fd06ae81fb60e4df94efb5af748c40c2b5d49001a39`.
+- Final Standards review required a focused regression for that repaired
+  no-argument binding. The browser harness now exposes one pure option resolver,
+  and the repository-safe browser contract test asserts the replacement
+  candidate, receipt, contract, workspace, and controlled query defaults without
+  reading or copying controlled bytes. The runtime architecture guard was also
+  narrowed to stable ownership boundaries; public Direct/Worker behavior tests
+  remain the authority for transport precedence and request projection rather
+  than private helper names or source expressions.
 - The post-review comparator correction is confined to the native-only private
   diagnostic module and its unit regression. It does not alter the Annotation
   Runtime, TRUST4 annotation core, native CLI annotation path, WASM, npm source,

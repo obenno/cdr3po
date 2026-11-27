@@ -12,6 +12,7 @@ import {
 } from '../scripts/setup-browser-example.mjs';
 import { verifyBrowserBuild } from '../scripts/browser-build-contract.mjs';
 import {
+  browserValidationOptions,
   prepareBrowserProjectLock,
   runBrowserValidation,
 } from '../scripts/run-browser-example-validation.mjs';
@@ -21,6 +22,25 @@ import {
 } from '../scripts/serve-browser-example.mjs';
 
 const controlledRoot = '/data/tmp/opencode';
+
+test('browser validation no-argument defaults bind the replacement ticket 16 candidate', () => {
+  const options = browserValidationOptions();
+
+  assert.equal(
+    options.candidatePath,
+    '/data/tmp/opencode/cdr3po-ticket16-candidate-2e61a45/obenno-cdr3po-0.1.0.tgz',
+  );
+  assert.equal(
+    options.receiptPath,
+    '/data/tmp/opencode/cdr3po-ticket16-candidate-receipt-2e61a45.json',
+  );
+  assert.equal(
+    options.workspace,
+    '/data/tmp/opencode/cdr3po-ticket16-browser-validation-2e61a45-default',
+  );
+  assert.equal(options.contractPath, resolve(import.meta.dirname, '../qualification/browser/candidate.json'));
+  assert.equal(options.queryRoot, '/data/tmp/opencode/cdr3po-candidate-natural-v1-762');
+});
 
 test('browser validation binds candidate bytes to an exact receipt', async () => {
   const workspace = resolve(controlledRoot, `cdr3po-browser-binding-test-${process.pid}`);

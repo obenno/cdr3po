@@ -96,16 +96,14 @@ test('strict FASTA parsing has one runtime-owned authority', async () => {
 });
 
 test('JavaScript adapters leave prepared query policy to the Rust runtime', async () => {
-  const [direct, worker, transport, request, runtime] = await Promise.all([
+  const [direct, worker, transport, runtime] = await Promise.all([
     source('npm/src/direct.ts'),
     source('npm/src/worker.ts'),
     source('npm/src/query-transport.ts'),
-    source('npm/src/request.ts'),
     source('src/runtime.rs'),
   ]);
 
   for (const [name, text] of Object.entries({ direct, worker })) {
-    assert.match(text, /enforceRawQueryTransportLimit/, `${name} must enforce bounded transport`);
     assert.doesNotMatch(
       text,
       /preparedQuery|queryBytes|query_bytes|isEcmascriptWhitespace/,
@@ -115,14 +113,6 @@ test('JavaScript adapters leave prepared query policy to the Rust runtime', asyn
   assert.match(transport, /queryTransportBytes/);
   assert.match(transport, /query_transport_bytes/);
   assert.doesNotMatch(transport, /queryBytes|query_bytes|isEcmascriptWhitespace/);
-  assert.match(direct, /normalizeAnnotationRequest/);
-  assert.match(worker, /normalizeAnnotationRequest/);
-  assert.match(direct, /annotationRequestSequence/);
-  assert.match(worker, /annotationRequestSequence/);
-  assert.match(request, /annotation request must contain a string sequence/);
-  assert.match(request, /kind: "known", organism, locus/);
-  assert.match(request, /organism !== "human" && organism !== "mouse"/);
-  assert.match(request, /locus !== "IGH"/);
   assert.match(runtime, /prepare_annotation_query/);
   assert.match(runtime, /is_ecmascript_whitespace/);
 });

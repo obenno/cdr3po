@@ -28,13 +28,19 @@ const defaultContract = resolve(root, 'qualification/browser/candidate.json');
 const defaultWorkspace = '/data/tmp/opencode/cdr3po-ticket16-browser-validation-2e61a45-default';
 const defaultQueryRoot = '/data/tmp/opencode/cdr3po-candidate-natural-v1-762';
 
-export async function runBrowserValidation({
-  candidatePath = defaultCandidate,
-  receiptPath = defaultReceipt,
-  contractPath = defaultContract,
-  workspace = defaultWorkspace,
-  queryRoot = defaultQueryRoot,
-} = {}) {
+export function browserValidationOptions(options = {}) {
+  return Object.freeze({
+    candidatePath: options.candidatePath ?? defaultCandidate,
+    receiptPath: options.receiptPath ?? defaultReceipt,
+    contractPath: options.contractPath ?? defaultContract,
+    workspace: options.workspace ?? defaultWorkspace,
+    queryRoot: options.queryRoot ?? defaultQueryRoot,
+  });
+}
+
+export async function runBrowserValidation(options = {}) {
+  const { candidatePath, receiptPath, contractPath, workspace, queryRoot } =
+    browserValidationOptions(options);
   const workspaceRoot = resolve(workspace);
   const evidenceRoot = resolve(workspaceRoot, 'browser-evidence');
   const contract = JSON.parse(await readFile(contractPath, 'utf8'));
