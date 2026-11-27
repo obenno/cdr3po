@@ -3,6 +3,11 @@
   "package": "@obenno/cdr3po",
   "version": "0.2.0",
   "candidateSha256": "42490fd14c79a425d02201984471b65746963f4214af69e72a5f1920e622fa5a",
+  "receiptSha256": "342fb3064777a61e4d586dd3dd2c01002939d5fcc902e583805f05d7f259e2f5",
+  "source": {
+    "commit": "6a4aad7b7cdc347d158f514c9b0d729e76a89105",
+    "tree": "6ac9c1b43b09970bdc19d6c332ee24170ab6ddcf"
+  },
   "paths": [
     "LICENSE",
     "LICENSES.md",

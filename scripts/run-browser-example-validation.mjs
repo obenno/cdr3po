@@ -39,6 +39,27 @@ export function browserValidationOptions(options = {}) {
   });
 }
 
+export function verifyInstalledCandidateBinding(inventory, binding) {
+  assert.equal(
+    inventory.candidateSha256,
+    binding.candidateSha256,
+    'installed-package inventory is not bound to the candidate',
+  );
+  assert.equal(
+    inventory.receiptSha256,
+    binding.receiptSha256,
+    'installed-package inventory is not bound to the candidate receipt',
+  );
+  assert.deepEqual(
+    inventory.source,
+    {
+      commit: binding.receipt.source.commit,
+      tree: binding.receipt.source.tree,
+    },
+    'installed-package inventory is not bound to the candidate source',
+  );
+}
+
 export async function runBrowserValidation(options = {}) {
   const { candidatePath, receiptPath, contractPath, workspace, queryRoot } =
     browserValidationOptions(options);
@@ -87,11 +108,7 @@ export async function runBrowserValidation(options = {}) {
     const expectedInventory = JSON.parse(
       await readFile(resolve(root, 'qualification/browser/installed-inventory.json'), 'utf8'),
     );
-    assert.equal(
-      expectedInventory.candidateSha256,
-      before.candidateSha256,
-      'installed-package inventory is not bound to the candidate',
-    );
+    verifyInstalledCandidateBinding(expectedInventory, before);
     await verifyInstalledPackageInventory(installedRoot, expectedInventory);
     await writeFile(
       resolve(workspaceRoot, 'installed-inventory.json'),

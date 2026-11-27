@@ -14,7 +14,7 @@
   },
   "receipt": {
     "schema": "cdr3po.candidate-receipt/1",
-    "sha256": "38549335e87ade0df66f20ebddab5eda215e415e13b5303cb8d26613afc7c81b",
+    "sha256": "342fb3064777a61e4d586dd3dd2c01002939d5fcc902e583805f05d7f259e2f5",
     "status": "CANDIDATE_SEALED_LOCAL_BYTES_PUBLICATION_BLOCKED"
   },
   "schema": "cdr3po.browser-candidate-contract/1",
@@ -22,12 +22,12 @@
     "ancestryPreserved": true,
     "baseline": "f1632b3f5bf1300eda542ac26c0df1179e6a7d73",
     "branch": "ticket/19-iupac-query",
-    "commit": "1006e78112cb31fba8f4fcb72daf0a4a4f11b17c",
-    "commitTimestamp": "2026-11-27T22:17:09+08:00",
+    "commit": "6a4aad7b7cdc347d158f514c9b0d729e76a89105",
+    "commitTimestamp": "2026-11-28T03:55:41+08:00",
     "localCommitOnly": true,
     "repository": "obenno/cdr3po",
-    "subject": "fix: bind package inventory to final wasm",
-    "tree": "16896a01d6c404c831561517ac8303c30e56d1b0",
+    "subject": "fix: close ticket 19 review gaps",
+    "tree": "6ac9c1b43b09970bdc19d6c332ee24170ab6ddcf",
     "untrackedFiles": 0,
     "workingTreeClean": true
   }

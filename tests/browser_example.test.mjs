@@ -15,6 +15,7 @@ import {
   browserValidationOptions,
   prepareBrowserProjectLock,
   runBrowserValidation,
+  verifyInstalledCandidateBinding,
 } from '../scripts/run-browser-example-validation.mjs';
 import {
   contentSecurityPolicyForHtml,
@@ -62,6 +63,9 @@ test('browser validation tracks the sealed ticket 19 candidate binding', async (
   const contract = JSON.parse(
     await readFile(resolve(import.meta.dirname, '../qualification/browser/candidate.json'), 'utf8'),
   );
+  const inventory = JSON.parse(
+    await readFile(resolve(import.meta.dirname, '../qualification/browser/installed-inventory.json'), 'utf8'),
+  );
 
   assert.equal(contract.schema, 'cdr3po.browser-candidate-contract/1');
   assert.equal(contract.status, undefined);
@@ -74,13 +78,42 @@ test('browser validation tracks the sealed ticket 19 candidate binding', async (
   );
   assert.equal(
     contract.receipt.sha256,
-    '38549335e87ade0df66f20ebddab5eda215e415e13b5303cb8d26613afc7c81b',
+    '342fb3064777a61e4d586dd3dd2c01002939d5fcc902e583805f05d7f259e2f5',
   );
-  assert.equal(contract.source.commit, '1006e78112cb31fba8f4fcb72daf0a4a4f11b17c');
-  assert.equal(contract.source.tree, '16896a01d6c404c831561517ac8303c30e56d1b0');
+  assert.equal(contract.source.commit, '6a4aad7b7cdc347d158f514c9b0d729e76a89105');
+  assert.equal(contract.source.tree, '6ac9c1b43b09970bdc19d6c332ee24170ab6ddcf');
+  assert.equal(inventory.candidateSha256, contract.candidate.sha256);
+  assert.equal(inventory.receiptSha256, contract.receipt.sha256);
+  assert.deepEqual(inventory.source, {
+    commit: contract.source.commit,
+    tree: contract.source.tree,
+  });
   assert.equal(
     contract.policy.publicationStatus,
     'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+  );
+});
+
+test('installed browser inventory binds candidate bytes, receipt, and source', () => {
+  const binding = {
+    candidateSha256: 'candidate',
+    receiptSha256: 'receipt',
+    receipt: { source: { commit: 'commit', tree: 'tree' } },
+  };
+  const inventory = {
+    candidateSha256: 'candidate',
+    receiptSha256: 'receipt',
+    source: { commit: 'commit', tree: 'tree' },
+  };
+
+  verifyInstalledCandidateBinding(inventory, binding);
+  assert.throws(
+    () => verifyInstalledCandidateBinding({ ...inventory, receiptSha256: 'historical' }, binding),
+    /installed-package inventory is not bound to the candidate receipt/,
+  );
+  assert.throws(
+    () => verifyInstalledCandidateBinding({ ...inventory, source: { commit: 'historical', tree: 'tree' } }, binding),
+    /installed-package inventory is not bound to the candidate source/,
   );
 });
 

@@ -41,10 +41,45 @@
 
 ### Candidate and Evidence State
 
-- No historical candidate is reused or repacked in place. Replacement source is
-  committed before one successful real `npm pack`; all candidate, receipt,
-  consumer, browser, preparation, and qualification evidence remains under
-  controlled storage and outside Git.
+- Replacement source was committed before packing as
+  `6a4aad7b7cdc347d158f514c9b0d729e76a89105` with tree
+  `6ac9c1b43b09970bdc19d6c332ee24170ab6ddcf`. The complete pre-pack
+  validation log is 96,164 bytes with SHA-256
+  `e9ec245b2bb2923ecf931ac72286f872b64fd6544d0993083d863b1ef90b0742`.
+- Controlled staging bound 35 packed files and three staging-only gates. The
+  7,514-byte stage receipt has SHA-256
+  `7edfcaaa76774b3310c74ef1aaaccacf343ea8860ff5ecc7839ab53a767ab7c5`.
+  One first prepack attempt failed before creating an artifact because its
+  minimal environment omitted `CONDA_PREFIX`; exactly one later successful real
+  `npm pack --json` created the replacement candidate.
+- The sealed replacement tarball is 339,211 bytes with SHA-256
+  `42490fd14c79a425d02201984471b65746963f4214af69e72a5f1920e622fa5a`.
+  Its directory is mode `0555`, the sole tarball is mode `0444`, and exact
+  35-file unpacked inventory plus clean npm and Bun consumers passed. The npm
+  and Bun logs have SHA-256
+  `19faf4b8b95773ca76ffeafe71c3701dbc45f6822e262479116d6946b5d0bc7c`
+  and
+  `c284227ba38b63a0740988426fbdf442e326b73b791d665b844c88384ca2a775`.
+- The final 8,137-byte candidate receipt has SHA-256
+  `342fb3064777a61e4d586dd3dd2c01002939d5fcc902e583805f05d7f259e2f5`.
+  Browser inventory now binds candidate bytes, this receipt, and the replacement
+  source commit/tree, which distinguishes the corrected source chain despite
+  byte-identical package content.
+- A provisional-receipt localhost pass established browser evidence with zero
+  failed requests, page errors, external URLs, or warning/error console
+  messages. The first final-receipt pass then observed one intermittent Chrome
+  `ERR_ABORTED` for the intentionally corrupted reference request after the app
+  reached its passing state. A fresh final-receipt workspace passed cleanly;
+  its 1,951-byte log has SHA-256
+  `a778e652da1adef6d87a4159a819dce2a7fcc214715a590134c8b807e636238c`,
+  its machine evidence has SHA-256
+  `aa1d82a6af2f42a2186798ea747c4b1750f4e52d44646f270f0644867cf8186b`,
+  and its Playwright report has SHA-256
+  `ae1aa2f5c18d253fc1b05c2007d8fb22bd359f0b27a83e7d4d862489c8a3779e`.
+  Candidate and receipt hashes were unchanged before and after every browser
+  attempt.
+- All candidate, receipt, consumer, browser, preparation, and qualification
+  evidence remains under controlled storage and outside Git.
 - Publication, upload, external hosting, redistribution, push, merge, and issue
   closure remain unauthorized.
 
