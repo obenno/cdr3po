@@ -18,9 +18,9 @@ full requalification.
 ## Controlled validation
 
 The controlled validation inputs are supplied explicitly for the current sealed
-candidate. Tracked browser bindings still identify the superseded ticket #16
-artifact until the ticket #19 replacement candidate is committed, packed, and
-requalified; they are historical evidence and must not be used as defaults.
+ticket #19 candidate. The tracked browser contract and installed-package
+inventory bind that exact `0.2.0` tarball, while the tarball, receipt, Reference
+Packs, queries, and generated browser evidence remain in controlled storage.
 
 Required inputs are:
 

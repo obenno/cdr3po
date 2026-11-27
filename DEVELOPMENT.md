@@ -105,6 +105,23 @@
   The complete pinned validation graph then passed; its retained 92,239-byte
   log has SHA-256
   `7d884d1b4808c46132e7f1e545f6da5ea3a4f357741e57deb013208e69f58c96`.
+- The repository-safe browser candidate contract and 35-file installed-package
+  inventory now bind the sealed `0.2.0` ticket #19 tarball directly. A localhost
+  validation pass first established the browser evidence needed to finalize the
+  controlled candidate receipt; the final receipt is 8,097 bytes with SHA-256
+  `38549335e87ade0df66f20ebddab5eda215e415e13b5303cb8d26613afc7c81b`.
+  A fresh validation against that final receipt then passed with candidate
+  SHA-256 unchanged before and after, zero failed requests, page errors,
+  external URLs, or console warnings/errors. The final 1,560-byte validation log
+  and machine summary both have SHA-256
+  `f773880709b382870b4b08fa64426a675229be1733428874245cb17034c0b7c8`;
+  the Playwright report has SHA-256
+  `70fc13aec159aafd6cd752556909f9d0c26f43aced7362af9b083d7e1764f7d0`,
+  and the screenshot has SHA-256
+  `1e8f354fd680fe1b05f966c59ddd7cd964d1834dd110f495fbeb256693b84517`.
+  The complete pinned source-validation graph also passed after the tracked
+  binding replacement; its retained 92,325-byte log has SHA-256
+  `b646ca98f59172df7b4961f5512e8d5fb0933132d29972e9f18d0fffb98ebb58`.
 - Exact-candidate ambiguity qualification, fresh 300-row `ACGT` regression,
   clean npm/Bun installs, and browser validation are recorded only after the
   exact source is committed and the candidate is sealed.

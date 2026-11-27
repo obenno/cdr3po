@@ -1,35 +1,34 @@
 {
   "candidate": {
-    "bytes": 339330,
-    "filename": "obenno-cdr3po-0.1.0.tgz",
-    "integrity": "sha512-BG054LPxXSJIyaQ/GexOOU9pcaTlPmrDQ5+aIPXfSXKirq9KCYnY69vvWY/XIxbcj62+MolRzam85OURlgQRxA==",
+    "bytes": 339211,
+    "filename": "obenno-cdr3po-0.2.0.tgz",
+    "integrity": "sha512-V09Tw7QsdaRl5BCTBWBNqNboIydFsZQzRR3I86DN/3FIboH/qKk77OPNPuTfWKGtEl5/5r9bfrFu8gEaiOES4g==",
     "package": "@obenno/cdr3po",
-    "sha256": "60669f7a37f864942af915b0dced1a18fe1f64c7dda7274923b1b94522994d0a",
-    "version": "0.1.0"
+    "sha256": "42490fd14c79a425d02201984471b65746963f4214af69e72a5f1920e622fa5a",
+    "version": "0.2.0"
   },
   "policy": {
+    "publicationStatus": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
     "researchOnly": true,
-    "useLimitation": "not-validated-for-clinical-diagnosis-or-treatment",
-    "publicationStatus": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION"
+    "useLimitation": "not-validated-for-clinical-diagnosis-or-treatment"
   },
   "receipt": {
     "schema": "cdr3po.candidate-receipt/1",
-    "sha256": "23ac48399c04dfa5e3b14a49a01b5784bd3d567408d09e7964877e0ed97c197e",
+    "sha256": "38549335e87ade0df66f20ebddab5eda215e415e13b5303cb8d26613afc7c81b",
     "status": "CANDIDATE_SEALED_LOCAL_BYTES_PUBLICATION_BLOCKED"
   },
   "schema": "cdr3po.browser-candidate-contract/1",
-  "status": "SUPERSEDED_HISTORICAL_CANDIDATE_DO_NOT_USE_FOR_TICKET_19",
   "source": {
-    "repository": "obenno/cdr3po",
-    "branch": "ticket/16-runtime-limits-followup",
-    "commit": "4de8ebd074bfc382e27a31deba35b65f3ecfd78b",
-    "tree": "16bad5f3856270560ee45858487926b8648c7fae",
-    "commitTimestamp": "2026-11-27T14:39:22+08:00",
-    "subject": "chore: refresh retained output package digests",
-    "baseline": "cbb038f282d770a32fa5c4d537ee798525d0c8de",
     "ancestryPreserved": true,
-    "workingTreeClean": true,
+    "baseline": "f1632b3f5bf1300eda542ac26c0df1179e6a7d73",
+    "branch": "ticket/19-iupac-query",
+    "commit": "1006e78112cb31fba8f4fcb72daf0a4a4f11b17c",
+    "commitTimestamp": "2026-11-27T22:17:09+08:00",
+    "localCommitOnly": true,
+    "repository": "obenno/cdr3po",
+    "subject": "fix: bind package inventory to final wasm",
+    "tree": "16896a01d6c404c831561517ac8303c30e56d1b0",
     "untrackedFiles": 0,
-    "localCommitOnly": true
+    "workingTreeClean": true
   }
 }

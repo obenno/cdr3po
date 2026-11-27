@@ -37,15 +37,42 @@ test('browser validation requires explicit replacement candidate inputs', () => 
   );
 });
 
-test('browser validation rejects tracked superseded ticket 16 bindings', async () => {
+test('browser validation tracks the sealed ticket 19 candidate binding', async () => {
   const contract = JSON.parse(
     await readFile(resolve(import.meta.dirname, '../qualification/browser/candidate.json'), 'utf8'),
   );
 
+  assert.equal(contract.schema, 'cdr3po.browser-candidate-contract/1');
+  assert.equal(contract.status, undefined);
+  assert.equal(contract.candidate.package, '@obenno/cdr3po');
+  assert.equal(contract.candidate.version, '0.2.0');
+  assert.equal(contract.candidate.bytes, 339211);
+  assert.equal(
+    contract.candidate.sha256,
+    '42490fd14c79a425d02201984471b65746963f4214af69e72a5f1920e622fa5a',
+  );
+  assert.equal(
+    contract.receipt.sha256,
+    '38549335e87ade0df66f20ebddab5eda215e415e13b5303cb8d26613afc7c81b',
+  );
+  assert.equal(contract.source.commit, '1006e78112cb31fba8f4fcb72daf0a4a4f11b17c');
+  assert.equal(contract.source.tree, '16896a01d6c404c831561517ac8303c30e56d1b0');
+  assert.equal(
+    contract.policy.publicationStatus,
+    'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+  );
+});
+
+test('browser validation rejects an explicitly superseded historical binding', async () => {
+  const contract = {
+    schema: 'cdr3po.browser-candidate-contract/1',
+    status: 'SUPERSEDED_HISTORICAL_CANDIDATE_DO_NOT_USE_FOR_TICKET_19',
+  };
+
   await assert.rejects(
     verifyCandidateBinding({
-      candidatePath: resolve(controlledRoot, 'missing-ticket19-candidate.tgz'),
-      receiptPath: resolve(controlledRoot, 'missing-ticket19-receipt.json'),
+      candidatePath: resolve(controlledRoot, 'missing-historical-candidate.tgz'),
+      receiptPath: resolve(controlledRoot, 'missing-historical-receipt.json'),
       contract,
     }),
     /browser candidate contract is superseded historical evidence/,
