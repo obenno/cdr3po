@@ -37,6 +37,27 @@ test('browser validation requires explicit replacement candidate inputs', () => 
   );
 });
 
+test('Pixi browser validation task forwards all controlled input paths', async () => {
+  const pixi = await readFile(resolve(import.meta.dirname, '../pixi.toml'), 'utf8');
+
+  assert.match(
+    pixi,
+    /\[feature\.browser\.tasks\.browser-example-validate\][\s\S]*args\s*=\s*\["candidate",\s*"receipt",\s*"workspace",\s*"query_root"\][\s\S]*cmd\s*=\s*"node scripts\/run-browser-example-validation\.mjs \{\{ candidate \}\} \{\{ receipt \}\} \{\{ workspace \}\} \{\{ query_root \}\}"/u,
+  );
+});
+
+test('browser documentation never advertises a bare controlled validation task', async () => {
+  for (const relative of ['../docs/browser-example.md', '../examples/browser/README.md']) {
+    const documentation = await readFile(resolve(import.meta.dirname, relative), 'utf8');
+    assert.doesNotMatch(documentation, /^pixi run browser-example-validate\s*$/mu, relative);
+    assert.match(
+      documentation,
+      /pixi run browser-example-validate \\\n\s+\/data\/tmp\/opencode\//u,
+      relative,
+    );
+  }
+});
+
 test('browser validation tracks the sealed ticket 19 candidate binding', async () => {
   const contract = JSON.parse(
     await readFile(resolve(import.meta.dirname, '../qualification/browser/candidate.json'), 'utf8'),

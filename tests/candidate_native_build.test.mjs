@@ -17,7 +17,11 @@ function measurement(file) {
   };
 }
 
-test("builds and records exact native qualification artifacts through pinned Pixi tools", () => {
+function sha256(text) {
+  return crypto.createHash("sha256").update(text).digest("hex");
+}
+
+function runFixture({ cargoStderr = "expected", rustcStderr = "expected" } = {}) {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-native-build-"));
   const source = path.join(workspace, "source");
   const output = path.join(workspace, "build");
@@ -53,14 +57,31 @@ else if (executable === "npm" && executableArgs[0] === "--version") process.stdo
 else if (executable === "rustc" && executableArgs[0] === "--version") process.stdout.write("rustc 1.98.1 (fixture)\\n");
 else if (executable === "cargo" && executableArgs[0] === "--version") process.stdout.write("cargo 1.98.1 (fixture)\\n");
 else if (executable === "cargo" && executableArgs[0] === "build") {
-  process.stderr.write("warning: fixture source contains an expected dead-code warning\\n");
-  process.stderr.write("Finished release profile [optimized] target(s) in 0.01s\\n");
+  const mode = ${JSON.stringify(cargoStderr)};
+  if (mode === "expected") {
+    process.stderr.write("warning: fixture source contains an expected dead-code warning\\n");
+    process.stderr.write("   --> src/lib.rs:1:1\\n");
+    process.stderr.write("    |\\n");
+    process.stderr.write("1 | fixture\\n");
+    process.stderr.write("    | ^^^^^^^\\n");
+    process.stderr.write("    |\\n");
+    process.stderr.write("    = note: fixture note\\n");
+    process.stderr.write("\\n");
+    process.stderr.write("Finished release profile [optimized] target(s) in 0.01s\\n");
+  } else if (mode === "unknown") {
+    process.stderr.write("credential helper unexpectedly contacted a service\\n");
+  } else if (mode === "invalid-utf8") {
+    process.stderr.write(Buffer.from([0xff]));
+  }
   const release = path.join(process.cwd(), "target", "release");
   fs.mkdirSync(path.join(release, "deps"), { recursive: true });
   fs.writeFileSync(path.join(release, "cdr3po"), "native fixture\\n", { mode: 0o755 });
   fs.writeFileSync(path.join(release, "libcdr3po.rlib"), "rlib fixture\\n");
 } else if (executable === "rustc") {
-  process.stderr.write("warning: fixture harness contains an expected warning\\n");
+  const mode = ${JSON.stringify(rustcStderr)};
+  if (mode === "expected") process.stderr.write("warning: fixture harness contains an expected warning\\n");
+  else if (mode === "unknown") process.stderr.write("linker unexpectedly contacted a service\\n");
+  else if (mode === "invalid-utf8") process.stderr.write(Buffer.from([0xff]));
   const destination = executableArgs[executableArgs.indexOf("-o") + 1];
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   fs.writeFileSync(destination, "harness fixture\\n", { mode: 0o755 });
@@ -108,6 +129,12 @@ else if (executable === "cargo" && executableArgs[0] === "build") {
     },
   );
 
+  return { fakePixi, output, result };
+}
+
+test("builds and records exact native qualification artifacts through pinned Pixi tools", () => {
+  const { fakePixi, output, result } = runFixture();
+
   assert.equal(result.status, 0, result.stderr);
   assert.equal(fs.readFileSync(path.join(output, "bin", "cdr3po"), "utf8"), "native fixture\n");
   assert.equal(fs.readFileSync(path.join(output, "bin", "rust-library-runner"), "utf8"), "harness fixture\n");
@@ -122,9 +149,58 @@ else if (executable === "cargo" && executableArgs[0] === "build") {
     rustc: "1.98.1",
   });
   assert.equal(receipt.commands.length, 2);
+  const cargoDiagnostics =
+    "warning: fixture source contains an expected dead-code warning\n" +
+    "   --> src/lib.rs:1:1\n" +
+    "    |\n" +
+    "1 | fixture\n" +
+    "    | ^^^^^^^\n" +
+    "    |\n" +
+    "    = note: fixture note\n" +
+    "\n" +
+    "Finished release profile [optimized] target(s) in 0.01s\n";
+  assert.deepEqual(receipt.diagnostics, {
+    native_release_build: {
+      bytes: Buffer.byteLength(cargoDiagnostics),
+      lines: 9,
+      sha256: sha256(cargoDiagnostics),
+    },
+    rust_library_harness_build: {
+      bytes: 54,
+      lines: 1,
+      sha256: sha256("warning: fixture harness contains an expected warning\n"),
+    },
+  });
   assert.deepEqual(receipt.process_environment, { LC_ALL: "C", TZ: "UTC" });
   assert.deepEqual(receipt.pixi_executable, {
     path: fs.realpathSync.native(fakePixi),
     ...measurement(fakePixi),
   });
 });
+
+for (const [label, options, message] of [
+  ["native release", { cargoStderr: "unknown" }, /native release build emitted unknown diagnostic/],
+  ["Rust harness", { rustcStderr: "unknown" }, /Rust library qualification harness build emitted unknown diagnostic/],
+]) {
+  test(`rejects unknown stderr from a successful ${label} build`, () => {
+    const { output, result } = runFixture(options);
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, message);
+    assert.doesNotMatch(result.stderr, /unexpectedly contacted a service/);
+    assert.equal(fs.existsSync(path.join(output, "build-receipt.json")), false);
+  });
+}
+
+for (const [label, options] of [
+  ["native release", { cargoStderr: "invalid-utf8" }],
+  ["Rust harness", { rustcStderr: "invalid-utf8" }],
+]) {
+  test(`rejects non-UTF-8 stderr from a successful ${label} build`, () => {
+    const { output, result } = runFixture(options);
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /stderr contains invalid UTF-8/);
+    assert.equal(fs.existsSync(path.join(output, "build-receipt.json")), false);
+  });
+}

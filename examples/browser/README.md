@@ -14,7 +14,11 @@ Run it through the repository-controlled setup so the project is created under
 assets only from that installed package:
 
 ```bash
-pixi run browser-example-validate
+pixi run browser-example-validate \
+  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-0.2.0.tgz \
+  /data/tmp/opencode/CONTROLLED/candidate-receipt.json \
+  /data/tmp/opencode/CONTROLLED/browser-workspace \
+  /data/tmp/opencode/CONTROLLED/query-root
 ```
 
 The controlled run:

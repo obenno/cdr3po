@@ -56,6 +56,10 @@
   before status/content validation. Public failures contain only status and
   digests; failed staging remains controlled for diagnosis and never copies raw
   child text into repository-safe logs.
+- ADR 0006 records the durable query-preparation decision, revision-2 profile
+  binding, controlled forward-result evidence scope, invalidation rules, and the
+  explicitly unqualified reverse-result, reverse-oriented, Mouse-ambiguity, and
+  IGK/IGL-ambiguity boundaries.
 
 ### Validation Performed
 
@@ -177,6 +181,32 @@
   `ab8346db7f3b7c4eb9545123c4f15033f1e5bbf2a7d26ea754fc6c2e5c1bed3b`.
   The replay-source identity is
   `b92b7a40b54fb81d6776fea0988decc1b9f32f75078d3732bffe6feb4239e4e5`.
+- Post-qualification review added repository-safe coverage without rebuilding or
+  repacking the sealed candidate. The shared four-case query-limit matrix now
+  runs by ID through compiled bounded and retained WASM, Direct, and real Worker
+  seams; the deprecated compiled NUL-terminated WASM export covers representable
+  preparation cases, complete success/error responses, repeated allocation/free,
+  and first-NUL behavior. Its raw transport ceiling remains unprovable by design
+  because that legacy export must scan foreign memory before it knows a length.
+- The controlled browser Pixi task now declares four required arguments and the
+  browser documentation supplies candidate, receipt, workspace, and query-root
+  paths explicitly. A bare invocation fails before the validation runner rather
+  than selecting historical controlled inputs.
+- Successful qualification Cargo/rustc stderr is now decoded as fatal UTF-8,
+  classified to ordinary build progress/warning lines, and cryptographically
+  bound in `build-receipt.json` by SHA-256, byte count, and line count. Unknown
+  diagnostics fail with redacted public text and no receipt; all other
+  qualification subprocesses continue to require empty stderr.
+- `QueryPreparationPolicyId` still derives the incidental Serde spelling
+  `iupac-query-preparation-v1`; the authoritative public policy identity is its
+  typed `as_str()` value `iupac-query-preparation/1`. Correcting Serde changes
+  the compiled WASM digest (the review probe produced 672,289-byte SHA-256
+  `d2a07f5ddd61425e7e14f32a97c4f49fc41571b37e81c764d9c1012c63379eed`
+  instead of the sealed 672,290-byte SHA-256
+  `d9a698e3cc71efd247b4e112d9840ae04104981c38970b3be2027a45d1b5126b`),
+  so the correction is deferred to final ticket #13's new `1.0.0` candidate
+  rather than invalidating ticket #19's immutable `0.2.0` bytes or consuming
+  another real pack.
 
 ### Invalidation and Release State
 
@@ -199,7 +229,8 @@
 - `qualification/candidate/` owns exact-candidate preparation and controlled
   four-surface qualification; its contracts must remain policy/profile-aware.
 - `docs/compatibility-profiles.md`, `docs/adapted-baseline-review.md`, and
-  `TRUST4_PORT.md` define the public claim boundary and source mapping.
+  `TRUST4_PORT.md` define the public claim boundary and source mapping; ADR 0006
+  records the durable policy and qualification-scope decision.
 
 ## November 27, 2026: Ticket #16 Adapter Limit Follow-up
 
@@ -2420,9 +2451,10 @@ invalidates the candidate and every dependent validation result.
   `/opt/google/chrome/chrome` as Google Chrome `156.0.8078.47`, and the browser
   evidence records the attested path/version.
 - `pixi run validate` includes only repository-safe browser contract tests.
-  `pixi run browser-example-validate` is the separate controlled exact-artifact
-  phase because the tarball, receipt, controlled queries, and copied exact
-  sidecars intentionally remain outside Git.
+  The four-argument `pixi run browser-example-validate ...` command is the
+  separate controlled exact-artifact phase because the tarball, receipt,
+  controlled queries, and copied exact sidecars intentionally remain outside
+  Git.
 - Root `package.json` and `README.md` remain byte-identical to the sealed
   candidate's copies because both belong to its frozen 31-file inventory.
   Browser-specific commands and documentation therefore live in `pixi.toml`,

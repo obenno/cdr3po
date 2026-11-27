@@ -86,14 +86,28 @@ function parseArgs(argv) {
   };
 }
 
-function run(command, args, { cwd, label, requireEmptyStderr = true }) {
+function validateBuildDiagnostics(stderr, label) {
+  if (stderr.length === 0) return { bytes: 0, lines: 0, sha256: sha256(stderr) };
+  const lines = stderr.endsWith("\n") ? stderr.slice(0, -1).split("\n") : stderr.split("\n");
+  const supported = lines.every((line) =>
+    /^(?:$|warning:|\s+= note:|\s+--> |\s+\||\s*\d+\s+\||\s+\^+|\s*Compiling |\s*Finished |\s*Fresh |\s*Checking |\s*Building |\s*Blocking waiting for file lock on )/.test(line),
+  );
+  if (!supported) fail(`${label} emitted unknown diagnostic`);
+  return { bytes: Buffer.byteLength(stderr), lines: lines.length, sha256: sha256(stderr) };
+}
+
+function run(command, args, { cwd, label, requireEmptyStderr = true, validateStderr }) {
   const result = runQualificationProcess(command, args, {
     cwd,
     label,
     maxBuffer: 256 * 1024 * 1024,
     requireEmptyStderr,
   });
-  return decodeUtf8(result.stdout, `${label} output`).trim();
+  const diagnostics =
+    validateStderr === undefined
+      ? undefined
+      : validateStderr(decodeUtf8(result.stderr, `${label} stderr`), label);
+  return { diagnostics, stdout: decodeUtf8(result.stdout, `${label} output`).trim() };
 }
 
 function pixiCommand(pixi, toolingRoot, executable, args) {
@@ -170,7 +184,11 @@ function main() {
   const pixiIdentity = executableIdentity(args.pixiExecutable);
   const pixi = pixiIdentity.path;
   const toolchain = {
-    pixi: verifyVersion("pixi", run(pixi, ["--version"], { cwd: args.sourceRoot, label: "Pixi version" }), args.expected.pixi),
+    pixi: verifyVersion(
+      "pixi",
+      run(pixi, ["--version"], { cwd: args.sourceRoot, label: "Pixi version" }).stdout,
+      args.expected.pixi,
+    ),
   };
   for (const name of ["node", "npm", "rustc", "cargo"]) {
     toolchain[name] = verifyVersion(
@@ -178,7 +196,7 @@ function main() {
       run(pixi, pixiCommand(pixi, args.toolingRoot, name, ["--version"]), {
         cwd: args.sourceRoot,
         label: `${name} version`,
-      }),
+      }).stdout,
       args.expected[name],
     );
   }
@@ -194,10 +212,11 @@ function main() {
     "--locked",
     "--offline",
   ]);
-  run(pixi, cargoBuild, {
+  const cargoResult = run(pixi, cargoBuild, {
     cwd: args.sourceRoot,
     label: "native release build",
     requireEmptyStderr: false,
+    validateStderr: validateBuildDiagnostics,
   });
   commands.push({ argv: [pixi, ...cargoBuild], cwd: args.sourceRoot });
 
@@ -226,10 +245,11 @@ function main() {
     harness,
   ];
   const harnessBuild = pixiCommand(pixi, args.toolingRoot, "rustc", rustcArgs);
-  run(pixi, harnessBuild, {
+  const harnessResult = run(pixi, harnessBuild, {
     cwd: args.sourceRoot,
     label: "Rust library qualification harness build",
     requireEmptyStderr: false,
+    validateStderr: validateBuildDiagnostics,
   });
   commands.push({ argv: [pixi, ...harnessBuild], cwd: args.sourceRoot });
   fs.chmodSync(harness, 0o700);
@@ -241,6 +261,10 @@ function main() {
       rust_library_rlib: measurement(rlib),
     },
     commands,
+    diagnostics: {
+      native_release_build: cargoResult.diagnostics,
+      rust_library_harness_build: harnessResult.diagnostics,
+    },
     inputs: {
       cargo_lock: measurement(path.join(args.sourceRoot, "Cargo.lock")),
       cargo_manifest: measurement(path.join(args.sourceRoot, "Cargo.toml")),

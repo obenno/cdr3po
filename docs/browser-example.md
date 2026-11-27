@@ -34,7 +34,7 @@ Run:
 
 ```bash
 pixi run browser-example-test
-node scripts/run-browser-example-validation.mjs \
+pixi run browser-example-validate \
   /data/tmp/opencode/CONTROLLED/obenno-cdr3po-0.2.0.tgz \
   /data/tmp/opencode/CONTROLLED/candidate-receipt.json \
   /data/tmp/opencode/CONTROLLED/browser-workspace \
@@ -48,8 +48,9 @@ replace only its controlled workspace. The candidate, receipt, query root, and
 repository template are checked as disjoint protected inputs before any cleanup.
 The ordinary `pixi run validate` gate includes the repository-safe contract
 tests but not the exact-candidate run, because the retained tarball and controlled
-queries are deliberately outside Git. Candidate qualification runs
-`pixi run browser-example-validate` as a separate controlled phase.
+queries are deliberately outside Git. Candidate qualification runs the explicit
+four-argument `pixi run browser-example-validate ...` command as a separate
+controlled phase.
 
 All candidate paths are explicit:
 

@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use cdr3po::{
     compatibility_profile, AnnotationEngine, AnnotationRequest, AnnotationResult,
     AnnotationResultErrorCode, AnnotationRuntime, Annotator, Cdr3poErrorCode, Cdr3poOperation,
-    Organism, ProfileId, ProfileSelection, QualificationStatus, QueryScopeEvidence, ReceptorLocus,
-    ReferenceEncoding, ReferenceInput, ReferencePackManifestEntry, RuntimeConfig,
-    RuntimeLimitPolicyId,
+    Organism, ProfileId, ProfileSelection, QualificationStatus, QueryPreparationPolicyId,
+    QueryScopeEvidence, ReceptorLocus, ReferenceEncoding, ReferenceInput,
+    ReferencePackManifestEntry, RuntimeConfig, RuntimeLimitPolicyId,
 };
 use flate2::write::GzEncoder;
 use flate2::Compression;
@@ -25,6 +25,14 @@ const QUERY: &str =
 
 const TRUST4_V110_J_ANCHOR_QUERY: &str =
     "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTTTTTTTTTTTTTTTTTTTTTTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAATGGAGGTAAAGGTCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+
+#[test]
+fn typed_query_preparation_policy_uses_the_public_identity() {
+    assert_eq!(
+        QueryPreparationPolicyId::IupacQueryPreparationV1.as_str(),
+        "iupac-query-preparation/1",
+    );
+}
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

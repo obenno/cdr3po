@@ -15,6 +15,7 @@ import {
 import {
   emptyAfterQueryPreparation,
   expandedQueryPreparationSuccessCases,
+  queryLimitCases,
 } from './support/query_preparation_cases.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -173,6 +174,45 @@ test('Worker shared matrix exactly matches Direct complete records and typed err
       for (let run = 0; run < 2; run += 1) {
         const workerError = await worker.annotate(emptyAfterQueryPreparation).catch((error) => error);
         assert.deepEqual(workerError.toJSON(), directError.toJSON(), `formatting-only run ${run}`);
+      }
+    } finally {
+      worker.dispose();
+      direct.dispose();
+    }
+  });
+});
+
+test('real Worker applies every shared query limit case by ID and matches Direct', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createDirectAnnotator } = await import(directEntry);
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const direct = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    const worker = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+
+    try {
+      for (const caseData of queryLimitCases(runtimeLimits.limits)) {
+        if (caseData.expected.kind === 'success') {
+          assert.deepEqual(
+            await worker.annotate(caseData.raw),
+            direct.annotate(caseData.raw),
+            caseData.id,
+          );
+        } else {
+          const directError = caughtError(() => direct.annotate(caseData.raw));
+          const workerError = await worker.annotate(caseData.raw).catch((error) => error);
+          const expected = expectedRuntimeLimitError({
+            operation: 'annotation.annotate',
+            ...caseData.expected,
+          });
+          assert.deepEqual(directError.toJSON(), expected, caseData.id);
+          assert.deepEqual(workerError.toJSON(), expected, caseData.id);
+        }
       }
     } finally {
       worker.dispose();

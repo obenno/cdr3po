@@ -436,6 +436,10 @@ function verifySourceReconciliation(args, candidateSource, repository, stageRece
     "pixi.lock",
     "pixi.toml",
     "docs/browser-example.md",
+    "docs/adr/0006-own-iupac-query-preparation.md",
+    "examples/browser/README.md",
+    "qualification/browser/candidate.json",
+    "qualification/browser/installed-inventory.json",
     "qualification/candidate/build-native.mjs",
     "qualification/candidate/prepare.mjs",
     "scripts/browser-build-contract.mjs",
@@ -448,6 +452,11 @@ function verifySourceReconciliation(args, candidateSource, repository, stageRece
     "tests/browser_example_playwright.py",
     "tests/candidate_native_build.test.mjs",
     "tests/candidate_preparation.test.mjs",
+    "tests/annotation_contract.rs",
+    "tests/direct_package.test.mjs",
+    "tests/wasm_parity.mjs",
+    "tests/wasm_runtime_lifecycle.mjs",
+    "tests/worker_package.test.mjs",
   ]);
   const allowedIntegrationDirectories = ["examples/browser", "qualification/browser"];
   const allowedIntegrationPath = (relative) =>

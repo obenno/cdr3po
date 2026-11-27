@@ -12,6 +12,7 @@ import {
 import {
   emptyAfterQueryPreparation,
   expandedQueryPreparationSuccessCases,
+  queryLimitCases,
 } from './support/query_preparation_cases.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -292,6 +293,41 @@ test('compiled retained ABI shared matrix matches complete records and typed err
     assert.deepEqual(actualError, expectedError, `formatting-only run ${run}`);
   }
   assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
+});
+
+test('compiled retained ABI applies every shared query limit case by ID', async () => {
+  const { instance } = await WebAssembly.instantiate(await readFile(wasmPath), {});
+  const exports = instance.exports;
+  const reference = await readFile(referencePath);
+  const created = callJson(exports, reference, ({ pointer, length }) =>
+    exports.cdr3po_runtime_create_custom(pointer, length, 0),
+  );
+  const encoder = new TextEncoder();
+
+  try {
+    for (const caseData of queryLimitCases(runtimeLimits.limits)) {
+      const actual = callJson(exports, encoder.encode(caseData.raw), ({ pointer, length }) =>
+        exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+      );
+      if (caseData.expected.kind === 'success') {
+        const expected = callJson(exports, encoder.encode(caseData.expected.prepared), ({ pointer, length }) =>
+          exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+        );
+        assert.deepEqual(actual, expected, caseData.id);
+      } else {
+        assert.deepEqual(
+          actual,
+          expectedRuntimeLimitError({
+            operation: 'annotation.annotate',
+            ...caseData.expected,
+          }),
+          caseData.id,
+        );
+      }
+    }
+  } finally {
+    assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
+  }
 });
 
 test('compiled retained ABI accepts the exact raw query transport boundary', async () => {

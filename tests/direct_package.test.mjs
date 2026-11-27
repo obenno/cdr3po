@@ -14,6 +14,7 @@ import {
 import {
   emptyAfterQueryPreparation,
   expandedQueryPreparationSuccessCases,
+  queryLimitCases,
 } from './support/query_preparation_cases.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -573,6 +574,38 @@ test('direct annotator returns stable typed initialization and query failures', 
     (error) => assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(queryLimit)) === undefined,
   );
   annotator.dispose();
+});
+
+test('Direct applies every shared query limit case by ID through the real runtime', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const annotator = await createDirectAnnotator({
+    reference: { kind: 'custom', bytes: fixture },
+    locateAsset: () => wasmUrl,
+  });
+
+  try {
+    for (const caseData of queryLimitCases(runtimeLimits.limits)) {
+      if (caseData.expected.kind === 'success') {
+        assert.deepEqual(
+          annotator.annotate(caseData.raw),
+          annotator.annotate(caseData.expected.prepared),
+          caseData.id,
+        );
+      } else {
+        const error = caughtError(() => annotator.annotate(caseData.raw));
+        assert.deepEqual(
+          error.toJSON(),
+          expectedRuntimeLimitError({
+            operation: 'annotation.annotate',
+            ...caseData.expected,
+          }),
+          caseData.id,
+        );
+      }
+    }
+  } finally {
+    annotator.dispose();
+  }
 });
 
 test('Direct rejects oversized custom references before asset lookup or WASM instantiation', async () => {
