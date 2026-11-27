@@ -32,7 +32,14 @@ impl Default for RuntimeRegistry {
 }
 
 impl RuntimeRegistry {
+    #[cfg(test)]
     fn insert(&mut self, runtime: AnnotationRuntime) -> Result<u32, Cdr3poError> {
+        let handle = self.prepare_insert()?;
+        self.commit_insert(handle, runtime);
+        Ok(handle)
+    }
+
+    fn prepare_insert(&mut self) -> Result<u32, Cdr3poError> {
         let handle = self
             .next_handle
             .checked_add(1)
@@ -43,9 +50,13 @@ impl RuntimeRegistry {
             "retained_runtime_registry_bytes",
             Cdr3poOperation::RuntimeLifecycle,
         )?;
+        Ok(handle)
+    }
+
+    fn commit_insert(&mut self, handle: u32, runtime: AnnotationRuntime) {
+        debug_assert_eq!(Some(handle), self.next_handle.checked_add(1));
         self.runtimes.insert(handle, runtime);
         self.next_handle = handle;
-        Ok(handle)
     }
 
     fn get(&self, handle: u32) -> Option<&AnnotationRuntime> {
@@ -189,7 +200,7 @@ pub unsafe extern "C" fn cdr3po_runtime_create_custom(
     reference_length: usize,
     encoding: u32,
 ) -> *mut c_char {
-    let result = (|| {
+    let runtime = (|| {
         let encoding = parse_reference_encoding(encoding)?;
         let (resource, limit) = match encoding {
             ReferenceEncoding::Fasta => (
@@ -208,16 +219,13 @@ pub unsafe extern "C" fn cdr3po_runtime_create_custom(
             Cdr3poOperation::ReferenceLoad,
         )?;
         let reference = read_bytes(reference, reference_length, "reference")?;
-        let runtime = AnnotationRuntime::load(RuntimeConfig {
+        AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(reference, encoding),
             profile: ProfileSelection::Custom,
             limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
-        })?;
-        let handle = RUNTIMES.with(|runtimes| runtimes.borrow_mut().insert(runtime))?;
-        Ok(runtime_handle_json(handle))
+        })
     })();
-
-    owned_json(result)
+    create_runtime_json(runtime)
 }
 
 #[no_mangle]
@@ -237,7 +245,7 @@ pub unsafe extern "C" fn cdr3po_runtime_create_verified(
     manifest_entry_length: usize,
     profile: u32,
 ) -> *mut c_char {
-    let result = (|| {
+    let runtime = (|| {
         enforce_transport_limit(
             "compressed_reference_bytes",
             compressed_reference_length,
@@ -263,16 +271,13 @@ pub unsafe extern "C" fn cdr3po_runtime_create_verified(
         )?;
         let profile = parse_profile(profile)?;
         let manifest_entry = ReferencePackManifestEntry::from_json(manifest_entry)?;
-        let runtime = AnnotationRuntime::load(RuntimeConfig {
+        AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::verified_pack(compressed_reference, &manifest_entry),
             profile: ProfileSelection::BuiltIn(profile),
             limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
-        })?;
-        let handle = RUNTIMES.with(|runtimes| runtimes.borrow_mut().insert(runtime))?;
-        Ok(runtime_handle_json(handle))
+        })
     })();
-
-    owned_json(result)
+    create_runtime_json(runtime)
 }
 
 #[no_mangle]
@@ -541,8 +546,42 @@ fn parse_scope(organism: u32, locus: u32) -> Result<QueryScopeEvidence, Cdr3poEr
     Ok(QueryScopeEvidence::Known { organism, locus })
 }
 
-fn runtime_handle_json(handle: u32) -> String {
-    format!("{{\n  \"schema\": \"cdr3po.runtime-handle/1\",\n  \"handle\": {handle}\n}}\n")
+fn create_runtime_json(runtime: Result<AnnotationRuntime, Cdr3poError>) -> *mut c_char {
+    let runtime = match runtime {
+        Ok(runtime) => runtime,
+        Err(error) => return owned_json(Err(error)),
+    };
+    RUNTIMES.with(|runtimes| {
+        let mut runtimes = runtimes.borrow_mut();
+        let handle = match runtimes.prepare_insert() {
+            Ok(handle) => handle,
+            Err(error) => return owned_json(Err(error)),
+        };
+        let output = match runtime_handle_output(handle) {
+            Ok(output) => output,
+            Err(error) => return owned_json(Err(error)),
+        };
+        runtimes.commit_insert(handle, runtime);
+        output
+    })
+}
+
+fn runtime_handle_output(handle: u32) -> Result<*mut c_char, Cdr3poError> {
+    use std::fmt::Write;
+
+    const PREFIX: &str = "{\n  \"schema\": \"cdr3po.runtime-handle/1\",\n  \"handle\": ";
+    const SUFFIX: &str = "\n}\n";
+    const MAX_HANDLE_DIGITS: usize = 10;
+    let capacity = PREFIX.len() + MAX_HANDLE_DIGITS + SUFFIX.len() + 1;
+    let mut json = checked::try_string_with_capacity(
+        capacity,
+        "wasm_output_bytes",
+        Cdr3poOperation::RuntimeLifecycle,
+    )?;
+    json.push_str(PREFIX);
+    write!(json, "{handle}").map_err(|_| Cdr3poError::runtime_terminated())?;
+    json.push_str(SUFFIX);
+    Ok(into_raw_c_string_without_allocation(json))
 }
 
 fn owned_json(result: Result<String, Cdr3poError>) -> *mut c_char {
@@ -570,10 +609,25 @@ unsafe fn read_c_string(value: *const c_char, name: &str) -> Result<String, Stri
 }
 
 fn into_raw_c_string(value: String) -> *mut c_char {
-    let sanitized = value.replace('\0', "\\u0000");
-    CString::new(sanitized)
-        .expect("interior nulls are sanitized")
-        .into_raw()
+    let mut bytes = value.into_bytes();
+    if bytes.iter().any(|byte| *byte == 0) {
+        return std::ptr::null_mut();
+    }
+    if bytes.try_reserve(1).is_err() {
+        return std::ptr::null_mut();
+    }
+    bytes.push(0);
+    unsafe { CString::from_vec_with_nul_unchecked(bytes) }.into_raw()
+}
+
+fn into_raw_c_string_without_allocation(value: String) -> *mut c_char {
+    let mut bytes = value.into_bytes();
+    debug_assert!(!bytes.iter().any(|byte| *byte == 0));
+    if bytes.capacity() == bytes.len() {
+        return std::ptr::null_mut();
+    }
+    bytes.push(0);
+    unsafe { CString::from_vec_with_nul_unchecked(bytes) }.into_raw()
 }
 
 fn error_json(message: &str) -> String {
@@ -624,5 +678,72 @@ mod tests {
             1
         );
         assert_eq!(registry.live_count(), 1);
+    }
+
+    #[test]
+    fn retained_runtime_handle_exhaustion_is_atomic() {
+        let mut registry = RuntimeRegistry {
+            next_handle: u32::MAX,
+            runtimes: HashMap::new(),
+        };
+
+        let error = registry
+            .prepare_insert()
+            .expect_err("exhausted handles must be rejected");
+
+        assert_eq!(error.code(), Cdr3poErrorCode::RuntimeTerminated);
+        assert_eq!(registry.next_handle, u32::MAX);
+        assert_eq!(registry.live_count(), 0);
+    }
+
+    #[test]
+    fn retained_runtime_creation_output_allocation_failure_is_atomic_and_recoverable() {
+        RUNTIMES.with(|runtimes| runtimes.borrow_mut().dispose_all());
+
+        let pointer = {
+            let _failure = checked::inject_allocation_failure("wasm_output_bytes", 1);
+            unsafe {
+                cdr3po_runtime_create_custom(
+                    include_bytes!("../tests/fixtures/trust4_port_toy.fa").as_ptr(),
+                    include_bytes!("../tests/fixtures/trust4_port_toy.fa").len(),
+                    0,
+                )
+            }
+        };
+
+        assert!(!pointer.is_null());
+        let error: serde_json::Value = serde_json::from_str(
+            unsafe { CStr::from_ptr(pointer) }
+                .to_str()
+                .expect("fallback error should be UTF-8"),
+        )
+        .expect("fallback error should be JSON");
+        unsafe { cdr3po_free_string(pointer) };
+        if let Some(handle) = error["handle"].as_u64() {
+            assert_eq!(cdr3po_runtime_dispose(handle as u32), 1);
+        }
+        assert_eq!(error["code"], "RESOURCE_LIMIT_EXCEEDED");
+        assert_eq!(error["details"]["resource"], "wasm_output_bytes");
+        assert_eq!(cdr3po_runtime_live_count(), 0);
+
+        let created = unsafe {
+            cdr3po_runtime_create_custom(
+                include_bytes!("../tests/fixtures/trust4_port_toy.fa").as_ptr(),
+                include_bytes!("../tests/fixtures/trust4_port_toy.fa").len(),
+                0,
+            )
+        };
+        let value: serde_json::Value = serde_json::from_str(
+            unsafe { CStr::from_ptr(created) }
+                .to_str()
+                .expect("retry response should be UTF-8"),
+        )
+        .expect("retry response should be JSON");
+        unsafe { cdr3po_free_string(created) };
+        let handle = value["handle"]
+            .as_u64()
+            .expect("retry should create a handle") as u32;
+        assert_eq!(cdr3po_runtime_dispose(handle), 1);
+        assert_eq!(cdr3po_runtime_live_count(), 0);
     }
 }

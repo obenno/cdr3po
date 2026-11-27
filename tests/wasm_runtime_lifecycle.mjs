@@ -158,6 +158,27 @@ test('compiled retained ABI rejects oversized declared lengths before dereferenc
     exports.cdr3po_runtime_create_custom(pointer, length, 0),
   );
   const queryTransport = runtimeLimitCase(runtimeLimits, 'query-transport-bytes-over-limit');
+  const justOverPointer = exports.cdr3po_runtime_annotate_json(
+    created.handle,
+    0xffff_ffff,
+    runtimeLimits.limits.queryTransportBytes + 1,
+    0,
+    0,
+  );
+  assert.notEqual(justOverPointer, 0);
+  try {
+    const justOverError = JSON.parse(readCString(exports.memory, justOverPointer));
+    assert.deepEqual(
+      justOverError,
+      expectedRuntimeLimitError({
+        ...queryTransport,
+        actual: runtimeLimits.limits.queryTransportBytes + 1,
+      }),
+    );
+  } finally {
+    exports.cdr3po_free_string(justOverPointer);
+  }
+
   const queryErrorPointer = exports.cdr3po_runtime_annotate_json(
     created.handle,
     0xffff_ffff,

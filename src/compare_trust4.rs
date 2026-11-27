@@ -5,7 +5,7 @@ use std::env;
 use std::fs::File;
 use std::io::Read;
 
-use crate::runtime::checked;
+use crate::runtime::{checked, DIAGNOSTIC_BATCH_SIZE_LIMIT};
 
 use crate::trust4::port::{
     trust4_port_annotation_to_airr_result, trust4_port_annotation_to_calls, Trust4PortAirrResult,
@@ -13,9 +13,9 @@ use crate::trust4::port::{
 };
 use crate::trust4::seq_set::{get_gene_type, GeneType, Overlap, SeqWrapper};
 use crate::{
-    runtime_limits_v1, AnnotationRequest, AnnotationRuntime, Cdr3poError, JunctionAnnotation,
-    ProfileSelection, QueryScopeEvidence, ReferenceEncoding, ReferenceInput, RuntimeConfig,
-    RuntimeLimitPolicyId, SegmentAssignment,
+    runtime_limits_v1, AnnotationRequest, AnnotationRuntime, Cdr3poError, Cdr3poOperation,
+    JunctionAnnotation, ProfileSelection, QueryScopeEvidence, ReferenceEncoding, ReferenceInput,
+    RuntimeConfig, RuntimeLimitPolicyId, SegmentAssignment,
 };
 
 #[derive(Debug)]
@@ -103,7 +103,6 @@ const AIRR_COLUMNS: [&str; 21] = [
     "complete_vdj",
 ];
 const COMPARATOR_EVIDENCE_BYTES: usize = 16 * 1024 * 1024;
-
 #[derive(Debug)]
 struct ComparableResult {
     rev_comp: String,
@@ -166,6 +165,7 @@ fn run() -> Result<(), Cdr3poError> {
         )?)?;
         return run_singleton_comparison(&rows, &queries, &args.reference_path);
     }
+    enforce_diagnostic_batch_limit(rows.len())?;
 
     let reference_bytes = read_bytes_bounded(
         &args.reference_path,
@@ -508,6 +508,18 @@ fn load_runtime(reference_bytes: &[u8]) -> Result<AnnotationRuntime, Cdr3poError
         profile: ProfileSelection::Custom,
         limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
     })
+}
+
+fn enforce_diagnostic_batch_limit(actual: usize) -> Result<(), Cdr3poError> {
+    if actual <= DIAGNOSTIC_BATCH_SIZE_LIMIT {
+        return Ok(());
+    }
+    Err(Cdr3poError::resource_limit_for_operation(
+        "diagnostic_batch_size",
+        checked::usize_as_u64(actual),
+        checked::usize_as_u64(DIAGNOSTIC_BATCH_SIZE_LIMIT),
+        Cdr3poOperation::Annotation,
+    ))
 }
 
 fn render_typed_error(error: Cdr3poError) -> String {

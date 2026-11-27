@@ -203,6 +203,21 @@ fn retained_runtime_rejects_declared_oversized_lengths_before_dereference() {
 
     let created = create_custom(REFERENCE);
     let handle = created["handle"].as_u64().expect("runtime handle") as u32;
+    let just_over = limits.query_transport_bytes + 1;
+    let just_over_error = take_json(unsafe {
+        cdr3po::wasm::cdr3po_runtime_annotate_json(handle, std::ptr::null(), just_over, 0, 0)
+    });
+    assert_eq!(just_over_error["code"], "RESOURCE_LIMIT_EXCEEDED");
+    assert_eq!(
+        just_over_error["details"]["resource"],
+        "query_transport_bytes"
+    );
+    assert_eq!(just_over_error["details"]["actual"], just_over);
+    assert_eq!(
+        just_over_error["details"]["limit"],
+        limits.query_transport_bytes
+    );
+
     let query_error = take_json(unsafe {
         cdr3po::wasm::cdr3po_runtime_annotate_json(
             handle,

@@ -96,6 +96,10 @@ custom reference cannot inherit `human-bcr` or `mouse-bcr` qualification.
 - `annotate(request | sequence)` is synchronous after creation. It performs no
   filesystem or network I/O and returns one checked `cdr3po.annotation/2`
   record.
+- The adapter computes the complete raw UTF-8 query length and rejects values
+  above 4,096 bytes before WASM allocation. It does not remove whitespace or
+  enforce the 1,024-byte prepared-query ceiling; the Rust Annotation Runtime is
+  the sole owner of Query Preparation Policy and reports prepared-query errors.
 - `dispose()` is synchronous and idempotent.
 - Calling `annotate()` after disposal throws `Cdr3poError` with code
   `ANNOTATOR_DISPOSED` without touching WebAssembly memory.

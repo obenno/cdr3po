@@ -62,6 +62,13 @@ initialization does not clear the Publication Gate.
   currently executing in the worker.
 - Once pending reaches the bound, another call rejects immediately with
   `WORKER_CAPACITY_EXCEEDED`; it is not sent to or queued inside the worker.
+- Before capacity admission or `postMessage`, the host computes the complete raw
+  UTF-8 query length and rejects values above 4,096 bytes. Prepared-query
+  whitespace removal and the 1,024-byte biological ceiling remain exclusively
+  owned by the Rust Annotation Runtime inside the worker.
+- The host posts only the normalized `{ sequence, scope }` request projection,
+  including only validated primitive scope discriminant fields; undeclared or
+  invalid caller properties cannot cross the Worker boundary.
 - `dispose()` is synchronous and idempotent. It immediately terminates the
   worker and rejects every accepted-unsettled request with the same
   `ANNOTATOR_DISPOSED` envelope.

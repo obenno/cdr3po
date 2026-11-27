@@ -16,6 +16,8 @@ import {
 } from "./assets.js";
 import { Cdr3poError, errorFromEnvelope, isCdr3poError } from "./errors.js";
 import { RUNTIME_LIMITS, manifestEntryForProfile, profileDescriptor } from "./metadata.js";
+import { enforceRawQueryTransportLimit } from "./query-transport.js";
+import { annotationRequestSequence, normalizeAnnotationRequest } from "./request.js";
 
 export type { AssetId, AssetLocation, LocateAsset } from "./assets.js";
 export type ReferenceEncoding = "fasta" | "gzip";
@@ -130,9 +132,9 @@ export async function createDirectAnnotator(
     annotate(request: AnnotationRequest | string): AnnotationRecord {
       if (state === "disposed") throw disposedError();
       if (state === "terminated") throw runtimeTerminatedError();
-      const normalized = normalizeRequest(request);
-      enforceRawQueryTransportLimit(normalized.sequence);
-      enforcePreparedQueryLimit(normalized.sequence);
+      const sequence = annotationRequestSequence(request);
+      enforceRawQueryTransportLimit(sequence);
+      const normalized = normalizeAnnotationRequest(request, sequence);
       const query = encoder.encode(normalized.sequence);
       const scope = encodeScope(normalized.scope);
       try {
@@ -484,21 +486,6 @@ function parseOutput(
   return value;
 }
 
-function normalizeRequest(request: AnnotationRequest | string): Required<AnnotationRequest> {
-  if (typeof request === "string") {
-    return { sequence: request, scope: { kind: "unspecified" } };
-  }
-  if (typeof request !== "object" || request === null || typeof request.sequence !== "string") {
-    throw new Cdr3poError({
-      code: "QUERY_INVALID",
-      operation: "annotation.annotate",
-      message: "annotation request must contain a string sequence",
-      details: Object.freeze({ field: "sequence" })
-    });
-  }
-  return { sequence: request.sequence, scope: request.scope ?? { kind: "unspecified" } };
-}
-
 function encodeScope(scope: QueryScopeEvidence): { readonly organism: number; readonly locus: number } {
   if (scope.kind === "unspecified") return { organism: 0, locus: 0 };
   return {
@@ -621,62 +608,6 @@ function enforceResourceLimit(
       limit
     })
   });
-}
-
-function enforcePreparedQueryLimit(sequence: string): void {
-  let preparedBytes = 0;
-  for (const character of sequence) {
-    if (isEcmascriptWhitespace(character)) continue;
-    preparedBytes += 1;
-    enforceResourceLimit(
-      "query_bytes",
-      preparedBytes,
-      RUNTIME_LIMITS.queryBytes,
-      "annotation.annotate"
-    );
-  }
-}
-
-function enforceRawQueryTransportLimit(sequence: string): void {
-  let transportBytes = 0;
-  for (const character of sequence) {
-    transportBytes += utf8ByteLength(character);
-    enforceResourceLimit(
-      "query_transport_bytes",
-      transportBytes,
-      RUNTIME_LIMITS.queryTransportBytes,
-      "annotation.annotate"
-    );
-  }
-}
-
-function utf8ByteLength(character: string): number {
-  const codePoint = character.codePointAt(0);
-  if (codePoint === undefined || codePoint <= 0x7f) return 1;
-  if (codePoint <= 0x7ff) return 2;
-  if (codePoint <= 0xffff) return 3;
-  return 4;
-}
-
-function isEcmascriptWhitespace(character: string): boolean {
-  const codePoint = character.codePointAt(0);
-  return (
-    codePoint === 0x0009 ||
-    codePoint === 0x000a ||
-    codePoint === 0x000b ||
-    codePoint === 0x000c ||
-    codePoint === 0x000d ||
-    codePoint === 0x0020 ||
-    codePoint === 0x00a0 ||
-    codePoint === 0x1680 ||
-    (codePoint !== undefined && codePoint >= 0x2000 && codePoint <= 0x200a) ||
-    codePoint === 0x2028 ||
-    codePoint === 0x2029 ||
-    codePoint === 0x202f ||
-    codePoint === 0x205f ||
-    codePoint === 0x3000 ||
-    codePoint === 0xfeff
-  );
 }
 
 function lifecycleError(

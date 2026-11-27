@@ -126,10 +126,20 @@ fn comparator_diagnostic_batch_limit_uses_the_typed_error_contract() {
             .to_str()
             .expect("UTF-8 path"),
     ]);
-    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
-
     let error = typed_error(&output);
     assert_eq!(error, runtime_limit_cases::expected_error(case));
+
+    let prototype_output = run_comparator(&[
+        "--engine",
+        "prototype",
+        airr.to_str().expect("UTF-8 path"),
+        fixture_path("trust4_port_toy.fa")
+            .to_str()
+            .expect("UTF-8 path"),
+    ]);
+    let prototype_error = typed_error(&prototype_output);
+    assert_eq!(prototype_error, runtime_limit_cases::expected_error(case));
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
 }
 
 #[test]
@@ -150,13 +160,128 @@ fn comparator_accepts_the_exact_diagnostic_batch_boundary() {
             .to_str()
             .expect("UTF-8 path"),
     ]);
+
+    let prototype_output = run_comparator(&[
+        "--engine",
+        "prototype",
+        airr.to_str().expect("UTF-8 path"),
+        fixture_path("trust4_port_toy.fa")
+            .to_str()
+            .expect("UTF-8 path"),
+    ]);
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+
+    for output in [&output, &prototype_output] {
+        let error = typed_error(output);
+        assert_eq!(error["code"], "ANNOTATION_FAILED");
+        assert_eq!(error["details"]["field"], "comparison");
+        assert_ne!(error["details"]["resource"], "diagnostic_batch_size");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Compared 2048 TRUST4 rows"));
+    }
+}
+
+#[test]
+fn comparator_singleton_mode_is_not_subject_to_the_diagnostic_batch_limit() {
+    let fixture = runtime_limit_cases::runtime_limit_fixture();
+    let case = runtime_limit_cases::case(&fixture, "diagnostic-batch-size-over-limit");
+    let directory = temporary_directory("comparator-singleton-batch");
+    let airr = directory.join("batch.tsv");
+    let queries = directory.join("queries.fa");
+    let rows = (0..runtime_limit_cases::count(case))
+        .map(|index| format!("query-{index}\tA{}", "\t".repeat(19)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let query_rows = (0..runtime_limit_cases::count(case))
+        .map(|index| format!(">query-{index}\nA"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&airr, format!("{}\n{rows}\n", airr_header()))
+        .expect("singleton AIRR evidence should be written");
+    fs::write(&queries, format!("{query_rows}\n"))
+        .expect("singleton query evidence should be written");
+
+    let output = run_comparator(&[
+        "--mode",
+        "singleton",
+        airr.to_str().expect("UTF-8 path"),
+        queries.to_str().expect("UTF-8 path"),
+        fixture_path("trust4_port_toy.fa")
+            .to_str()
+            .expect("UTF-8 path"),
+    ]);
     fs::remove_dir_all(&directory).expect("temporary directory should be removed");
 
     let error = typed_error(&output);
-    assert_eq!(error["code"], "ANNOTATION_FAILED");
-    assert_eq!(error["details"]["field"], "comparison");
     assert_ne!(error["details"]["resource"], "diagnostic_batch_size");
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Compared 2048 TRUST4 rows"));
+}
+
+#[test]
+fn comparator_query_fasta_transport_limit_uses_the_typed_error_contract() {
+    let fixture = runtime_limit_cases::runtime_limit_fixture();
+    let case = runtime_limit_cases::case(&fixture, "comparator-query-transport-bytes-over-limit");
+    let directory = temporary_directory("comparator-query-limit");
+    let airr = directory.join("single.tsv");
+    let queries = directory.join("queries.fa");
+    fs::write(
+        &airr,
+        format!(
+            "{}\n{}\n",
+            airr_header(),
+            format!("query-0\tA{}", "\t".repeat(19))
+        ),
+    )
+    .expect("singleton AIRR input should be written");
+    let file = fs::File::create(&queries).expect("oversized query input should be created");
+    file.set_len(case.actual)
+        .expect("sparse oversized query input should be created");
+
+    let output = run_comparator(&[
+        "--mode",
+        "singleton",
+        airr.to_str().expect("UTF-8 path"),
+        queries.to_str().expect("UTF-8 path"),
+        fixture_path("trust4_port_toy.fa")
+            .to_str()
+            .expect("UTF-8 path"),
+    ]);
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+
+    let error = typed_error(&output);
+    assert_eq!(error, runtime_limit_cases::expected_error(case));
+}
+
+#[test]
+fn comparator_accepts_the_exact_query_fasta_transport_boundary_before_parsing() {
+    let fixture = runtime_limit_cases::runtime_limit_fixture();
+    let directory = temporary_directory("comparator-query-limit-exact");
+    let airr = directory.join("single.tsv");
+    let queries = directory.join("queries.fa");
+    fs::write(
+        &airr,
+        format!(
+            "{}\n{}\n",
+            airr_header(),
+            format!("query-0\tA{}", "\t".repeat(19))
+        ),
+    )
+    .expect("singleton AIRR input should be written");
+    let mut bytes = b">query-0\nA\n".to_vec();
+    bytes.resize(fixture.limits.comparator_evidence_bytes, b'X');
+    fs::write(&queries, bytes).expect("exact-boundary query input should be written");
+
+    let output = run_comparator(&[
+        "--mode",
+        "singleton",
+        airr.to_str().expect("UTF-8 path"),
+        queries.to_str().expect("UTF-8 path"),
+        fixture_path("trust4_port_toy.fa")
+            .to_str()
+            .expect("UTF-8 path"),
+    ]);
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+
+    let error = typed_error(&output);
+    assert_ne!(error["details"]["resource"], "comparator_query_fasta_bytes");
 }
 
 fn airr_header() -> String {

@@ -535,7 +535,7 @@ test('Direct rejects oversized custom references before asset lookup or WASM ins
   assert.equal(instantiations, 0);
 });
 
-test('Direct rejects an oversized prepared query before WASM allocation or annotation', async () => {
+test('Direct delegates prepared query limit enforcement to the Rust runtime', async () => {
   const { createDirectAnnotator } = await import(directEntry);
   const originalInstantiate = WebAssembly.instantiate;
   const fakeRuntime = fakeRuntimeExports([]);
@@ -543,6 +543,11 @@ test('Direct rejects an oversized prepared query before WASM allocation or annot
   fakeRuntime.exports.cdr3po_alloc = (length) => {
     allocationCalls += 1;
     return fakeRuntime.reserve(length);
+  };
+  const scenario = runtimeLimitCase(runtimeLimits, 'query-bytes-over-limit');
+  fakeRuntime.exports.cdr3po_runtime_annotate_json = () => {
+    fakeRuntime.incrementAnnotateCalls();
+    return fakeRuntime.writeJson(expectedRuntimeLimitError(scenario));
   };
   WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
 
@@ -553,14 +558,13 @@ test('Direct rejects an oversized prepared query before WASM allocation or annot
     });
     const allocationsAfterInitialization = allocationCalls;
 
-    const scenario = runtimeLimitCase(runtimeLimits, 'query-bytes-over-limit');
     const queryBytes = materializeRuntimeLimitCase(scenario);
     assert.throws(
       () => annotator.annotate(` ${new TextDecoder().decode(queryBytes)} `),
       (error) => assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(scenario)) === undefined,
     );
-    assert.equal(allocationCalls, allocationsAfterInitialization);
-    assert.equal(fakeRuntime.annotateCalls(), 0);
+    assert.equal(allocationCalls, allocationsAfterInitialization + 1);
+    assert.equal(fakeRuntime.annotateCalls(), 1);
     annotator.dispose();
   } finally {
     WebAssembly.instantiate = originalInstantiate;
@@ -594,11 +598,64 @@ test('Direct enforces the raw UTF-8 query transport boundary before WASM allocat
     assert.equal(allocationCalls, allocationsAfterInitialization + 1);
     assert.equal(fakeRuntime.annotateCalls(), 1);
 
-    const over = `${exact}A`;
+    const scenario = runtimeLimitCase(runtimeLimits, 'query-transport-bytes-over-limit');
+    const justOver = `${exact}A`;
+    const justOverActual = new TextEncoder().encode(justOver).byteLength;
+    assert.equal(justOverActual, runtimeLimits.limits.queryTransportBytes + 1);
+    const hostileRequest = {
+      sequence: justOver,
+      get scope() {
+        throw new Error('scope must not be read before raw transport validation');
+      },
+    };
+    assert.throws(
+      () => annotator.annotate(hostileRequest),
+      (error) =>
+        assert.deepEqual(
+          error?.toJSON(),
+          expectedRuntimeLimitError({ ...scenario, actual: justOverActual }),
+        ) === undefined,
+    );
+
+    const over = 'A'.repeat(scenario.actual);
     const actual = new TextEncoder().encode(over).byteLength;
-    assert.equal(actual, runtimeLimits.limits.queryTransportBytes + 1);
+    assert.equal(actual, scenario.actual);
     assert.throws(
       () => annotator.annotate(over),
+      (error) =>
+        assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(scenario)) === undefined,
+    );
+    assert.equal(allocationCalls, allocationsAfterInitialization + 1);
+    assert.equal(fakeRuntime.annotateCalls(), 1);
+    annotator.dispose();
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Direct counts complete UTF-8 length for unpaired surrogate input', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fakeRuntime = fakeRuntimeExports([]);
+  let allocationCalls = 0;
+  fakeRuntime.exports.cdr3po_alloc = (length) => {
+    allocationCalls += 1;
+    return fakeRuntime.reserve(length);
+  };
+  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+
+  try {
+    const annotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    const allocationsAfterInitialization = allocationCalls;
+    const query = '\ud800'.repeat(1_667);
+    const actual = new TextEncoder().encode(query).byteLength;
+    assert.equal(actual, 5_001);
+
+    assert.throws(
+      () => annotator.annotate(query),
       (error) =>
         assert.deepEqual(error?.toJSON(), {
           schema: 'cdr3po.error/1',
@@ -613,8 +670,8 @@ test('Direct enforces the raw UTF-8 query transport boundary before WASM allocat
           },
         }) === undefined,
     );
-    assert.equal(allocationCalls, allocationsAfterInitialization + 1);
-    assert.equal(fakeRuntime.annotateCalls(), 1);
+    assert.equal(allocationCalls, allocationsAfterInitialization);
+    assert.equal(fakeRuntime.annotateCalls(), 0);
     annotator.dispose();
   } finally {
     WebAssembly.instantiate = originalInstantiate;
@@ -786,6 +843,24 @@ test('direct rejects invalid runtime scope strings with truthful query details',
         error?.code === 'QUERY_INVALID' &&
         error?.operation === 'annotation.annotate' &&
         assert.deepEqual(error.details, { field: 'scope.locus', value: 'IGM' }) === undefined,
+    );
+    assert.throws(
+      () => annotator.annotate({ sequence: query, scope: null }),
+      (error) =>
+        error?.code === 'QUERY_INVALID' &&
+        error?.operation === 'annotation.annotate' &&
+        assert.deepEqual(error.details, { field: 'scope' }) === undefined,
+    );
+    assert.throws(
+      () =>
+        annotator.annotate({
+          sequence: query,
+          scope: { kind: 'known', organism: () => 'human', locus: 'IGH' },
+        }),
+      (error) =>
+        error?.code === 'QUERY_INVALID' &&
+        error?.operation === 'annotation.annotate' &&
+        assert.deepEqual(error.details, { field: 'scope.organism', value: 'function' }) === undefined,
     );
   } finally {
     annotator.dispose();

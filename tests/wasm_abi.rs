@@ -184,6 +184,32 @@ fn bounded_wasm_abi_enforces_the_reference_limit_without_nul_scanning() {
 fn bounded_wasm_abi_rejects_declared_oversized_lengths_before_dereference() {
     let fixture = runtime_limit_cases::runtime_limit_fixture();
     let query_transport = runtime_limit_cases::case(&fixture, "query-transport-bytes-over-limit");
+    let just_over = cdr3po::runtime_limits_v1().query_transport_bytes + 1;
+    let pointer = unsafe {
+        cdr3po::wasm::cdr3po_annotate_json_bounded(
+            std::ptr::null(),
+            just_over,
+            REFERENCE.as_ptr(),
+            REFERENCE.len(),
+            b"trust4-port".as_ptr(),
+            b"trust4-port".len(),
+        )
+    };
+    let value: serde_json::Value = serde_json::from_str(
+        unsafe { CStr::from_ptr(pointer) }
+            .to_str()
+            .expect("error should be UTF-8"),
+    )
+    .expect("error should be JSON");
+    unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
+    assert_eq!(value["code"], "RESOURCE_LIMIT_EXCEEDED");
+    assert_eq!(value["details"]["resource"], "query_transport_bytes");
+    assert_eq!(value["details"]["actual"], just_over);
+    assert_eq!(
+        value["details"]["limit"],
+        cdr3po::runtime_limits_v1().query_transport_bytes
+    );
+
     let pointer = unsafe {
         cdr3po::wasm::cdr3po_annotate_json_bounded(
             std::ptr::null(),

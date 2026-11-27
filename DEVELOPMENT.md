@@ -1,5 +1,94 @@
 # Development Notes
 
+## November 27, 2026: Ticket #16 Adapter Limit Follow-up
+
+### Scope
+
+- Corrected two late adapter defects in the merged #16 implementation before
+  resuming Query Preparation Policy work in #19.
+- Kept the 4,096-byte raw UTF-8 transport ceiling in JavaScript while restoring
+  Rust as the sole owner of ECMAScript-whitespace removal and the 1,024-byte
+  prepared-query ceiling.
+
+### Key Decisions
+
+- `npm/src/query-transport.ts` is the shared Direct/Worker raw-transport helper.
+  It scans the complete JavaScript string without allocating an encoded copy,
+  then reports the full UTF-8 byte length in `details.actual`; it never stops at
+  the first overflowing byte.
+- Direct runs that helper before `TextEncoder.encode()` and WASM allocation.
+  Worker runs it before pending-capacity admission and `postMessage`, preserving
+  raw transport rejection independently of queue saturation.
+- Direct and Worker no longer count prepared bytes or reproduce the
+  ECMAScript-whitespace table. Oversized prepared queries reach the retained
+  Rust Annotation Runtime and preserve its typed `query_bytes` error contract.
+- Direct and Worker share one request projection before transport. Worker posts
+  only `{ sequence, scope }`, and the nested scope is reconstructed from its
+  declared discriminant fields after validating their primitive values.
+  Undeclared or invalid caller properties therefore cannot create an unbounded
+  structured-clone surface or make Worker diverge from Direct. Raw transport
+  validation uses the sequence before reading nested scope, preserving limit-
+  error precedence for hostile scope getters.
+- The emitted helper is a private package module required by the Direct/Worker
+  graph. Exact package inventories include both transport/request helper
+  JavaScript and declarations without adding public exports.
+- Retained-runtime creation prepares fallible handle output before registry
+  insertion. Output-allocation failure returns a typed resource error without
+  leaking an unreachable live runtime.
+- Comparator diagnostic batch admission now occurs before diagnostic engine
+  dispatch, so the 2,048-row ceiling applies identically to Trust4Port and
+  prototype modes without constraining singleton oracle comparison. AIRR and
+  singleton-query evidence streams each have exact and +1 tests at the
+  independent 16 MiB transport ceiling.
+
+### Validation Performed
+
+- TDD regression coverage retains exact and `+1` raw-query boundaries and adds
+  5,000-byte queries so an early-overflow implementation returning `4,097`
+  cannot pass.
+- Direct coverage verifies rejection before WASM allocation; Worker coverage
+  verifies rejection before posting and while pending capacity is already full.
+- Public-seam tests verify prepared-query errors originate from the runtime, and
+  an architecture test prevents JavaScript adapters from regaining prepared-
+  query or ECMAScript-whitespace policy. Projection tests reject non-primitive
+  scope fields before posting and verify oversized queries fail before nested
+  scope traversal.
+- Allocation-failure injection verifies retained-runtime creation remains
+  atomic and retryable; process tests verify prototype batch rejection and both
+  comparator evidence transports at exact/+1 boundaries.
+- Final `pixi run validate` passed 225 Rust tests (136 library, 31 contract, 26
+  CLI, 8 comparator-process, 13 ABI, and 11 retained-runtime), 62 package tests,
+  native/WASM parity, compiled-WASM lifecycle, package inventory, and local
+  browser Worker smoke. The retained log is
+  `/data/tmp/opencode/cdr3po-ticket16-followup-final-source-validate-20261127-v3.log`
+  with SHA-256
+  `277492169a901afeb349d7191ea97270d46a731fb5600d1224c86762a9902952`.
+
+### Candidate Invalidation
+
+- The historical #16 candidate from source `1baf66b` remains immutable evidence
+  for its own bytes but is superseded by these adapter source changes. A
+  replacement candidate requires exact committed source, complete validation,
+  four-surface qualification, clean npm/Bun/browser checks, and fresh review.
+- Publication and redistribution remain blocked pending Written Redistribution
+  Clarification and Component Rights Closure. No candidate or controlled
+  evidence may be uploaded, published, externally hosted, or attached.
+
+### Files to Check for Future Changes
+
+- `npm/src/query-transport.ts`
+- `npm/src/request.ts`
+- `npm/src/direct.ts`
+- `npm/src/worker.ts`
+- `src/wasm.rs`
+- `src/compare_trust4.rs`
+- `tests/compare_trust4_cli.rs`
+- `tests/direct_package.test.mjs`
+- `tests/worker_package.test.mjs`
+- `tests/runtime_architecture.test.mjs`
+- `qualification/reference-packs/package-inventory.json`
+- `qualification/reference-packs/packed-inventory.json`
+
 ## November 26, 2026: Ticket #16 Input and Memory Limit Completion
 
 ### Scope

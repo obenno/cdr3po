@@ -101,8 +101,8 @@
       "resource": "query_transport_bytes",
       "operation": "annotation.annotate",
       "limit": 4096,
-      "actual": 4097,
-      "input": { "kind": "declared-length", "value": 4097 }
+      "actual": 5000,
+      "input": { "kind": "declared-length", "value": 5000 }
     },
     {
       "id": "public-batch-size-over-limit",
@@ -131,6 +131,14 @@
     {
       "id": "comparator-transport-bytes-over-limit",
       "resource": "comparator_airr_bytes",
+      "operation": "annotation.annotate",
+      "limit": 16777216,
+      "actual": 16777217,
+      "input": { "kind": "repeated-byte", "byte": 88, "length": 16777217 }
+    },
+    {
+      "id": "comparator-query-transport-bytes-over-limit",
+      "resource": "comparator_query_fasta_bytes",
       "operation": "annotation.annotate",
       "limit": 16777216,
       "actual": 16777217,

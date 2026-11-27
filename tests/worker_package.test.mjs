@@ -145,7 +145,7 @@ test('worker overload rejection is handled before annotate returns', async () =>
   );
 });
 
-test('Worker biological query limits remain independent from pending capacity', async () => {
+test('Worker raw query transport limits remain independent from pending capacity', async () => {
   await withBrowserWorker(
     class extends ScriptedWorker {
       onPost(message) {
@@ -162,11 +162,12 @@ test('Worker biological query limits remain independent from pending capacity', 
         maxPending: 1,
       });
       const accepted = annotator.annotate('ATGC');
-      const scenario = runtimeLimitCase(runtimeLimits, 'query-bytes-over-limit');
-      const oversized = new TextDecoder().decode(materializeRuntimeLimitCase(scenario));
+      const scenario = runtimeLimitCase(runtimeLimits, 'query-transport-bytes-over-limit');
+      const oversized = 'A'.repeat(scenario.actual);
       await assert.rejects(
         annotator.annotate(oversized),
-        (error) => assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(scenario)) === undefined,
+        (error) =>
+          assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(scenario)) === undefined,
       );
       annotator.dispose();
       await assert.rejects(accepted, (error) => error?.code === 'ANNOTATOR_DISPOSED');
@@ -346,7 +347,7 @@ test('Worker rejects oversized custom references before asset lookup, constructi
   });
 });
 
-test('Worker rejects an oversized prepared query before posting it', async () => {
+test('Worker delegates prepared query limit enforcement to the Rust runtime', async () => {
   class CountingAnnotationWorker extends ScriptedWorker {
     static annotationPosts = 0;
 
@@ -355,6 +356,13 @@ test('Worker rejects an oversized prepared query before posting it', async () =>
         this.emitMessage({ schema: 'cdr3po.worker/1', type: 'initialized' });
       } else if (message.type === 'annotate') {
         CountingAnnotationWorker.annotationPosts += 1;
+        const scenario = runtimeLimitCase(runtimeLimits, 'query-bytes-over-limit');
+        this.emitMessage({
+          schema: 'cdr3po.worker/1',
+          type: 'error',
+          id: message.id,
+          error: expectedRuntimeLimitError(scenario),
+        });
       }
     }
   }
@@ -372,7 +380,7 @@ test('Worker rejects an oversized prepared query before posting it', async () =>
         annotator.annotate(` ${new TextDecoder().decode(queryBytes)} `),
         (error) => assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(scenario)) === undefined,
       );
-      assert.equal(CountingAnnotationWorker.annotationPosts, 0);
+      assert.equal(CountingAnnotationWorker.annotationPosts, 1);
     } finally {
       annotator.dispose();
     }
@@ -399,24 +407,30 @@ test('Worker enforces the raw UTF-8 query transport boundary before posting it',
       locateAsset: () => wasmUrl,
     });
     try {
-      const over = `${'\u3000'.repeat(1_364)}ATGCA`;
+      const scenario = runtimeLimitCase(runtimeLimits, 'query-transport-bytes-over-limit');
+      const justOver = 'A'.repeat(runtimeLimits.limits.queryTransportBytes + 1);
+      const hostileRequest = {
+        sequence: justOver,
+        get scope() {
+          throw new Error('scope must not be read before raw transport validation');
+        },
+      };
+      await assert.rejects(
+        annotator.annotate(hostileRequest),
+        (error) =>
+          assert.deepEqual(
+            error?.toJSON(),
+            expectedRuntimeLimitError({ ...scenario, actual: justOver.length }),
+          ) === undefined,
+      );
+
+      const over = 'A'.repeat(scenario.actual);
       const actual = new TextEncoder().encode(over).byteLength;
-      assert.equal(actual, runtimeLimits.limits.queryTransportBytes + 1);
+      assert.equal(actual, scenario.actual);
       await assert.rejects(
         annotator.annotate(over),
         (error) =>
-          assert.deepEqual(error?.toJSON(), {
-            schema: 'cdr3po.error/1',
-            code: 'RESOURCE_LIMIT_EXCEEDED',
-            operation: 'annotation.annotate',
-            message: 'runtime resource limit exceeded',
-            details: {
-              policy: 'runtime-limits/1',
-              resource: 'query_transport_bytes',
-              actual,
-              limit: runtimeLimits.limits.queryTransportBytes,
-            },
-          }) === undefined,
+          assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(scenario)) === undefined,
       );
       assert.equal(CountingTransportWorker.annotationPosts, 0);
     } finally {
@@ -467,6 +481,52 @@ test('Worker posts a raw UTF-8 query at exactly the transport boundary', async (
   });
 });
 
+test('Worker counts complete UTF-8 length for unpaired surrogate input', async () => {
+  class SurrogateTransportWorker extends ScriptedWorker {
+    static annotationPosts = 0;
+
+    onPost(message) {
+      if (message.type === 'initialize') {
+        this.emitMessage({ schema: 'cdr3po.worker/1', type: 'initialized' });
+      } else if (message.type === 'annotate') {
+        SurrogateTransportWorker.annotationPosts += 1;
+      }
+    }
+  }
+
+  await withBrowserWorker(SurrogateTransportWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const annotator = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    try {
+      const query = '\ud800'.repeat(1_667);
+      const actual = new TextEncoder().encode(query).byteLength;
+      assert.equal(actual, 5_001);
+      await assert.rejects(
+        annotator.annotate(query),
+        (error) =>
+          assert.deepEqual(error?.toJSON(), {
+            schema: 'cdr3po.error/1',
+            code: 'RESOURCE_LIMIT_EXCEEDED',
+            operation: 'annotation.annotate',
+            message: 'runtime resource limit exceeded',
+            details: {
+              policy: 'runtime-limits/1',
+              resource: 'query_transport_bytes',
+              actual,
+              limit: runtimeLimits.limits.queryTransportBytes,
+            },
+          }) === undefined,
+      );
+      assert.equal(SurrogateTransportWorker.annotationPosts, 0);
+    } finally {
+      annotator.dispose();
+    }
+  });
+});
+
 test('Worker preserves raw whitespace beyond the prepared query ceiling', async () => {
   await withBrowserWorker(NodeBrowserWorker, async () => {
     const { createWorkerAnnotator } = await import(workerEntry);
@@ -478,6 +538,73 @@ test('Worker preserves raw whitespace beyond the prepared query ceiling', async 
       const record = await annotator.annotate(`${' '.repeat(1_025)}ATGC`);
       assert.equal(record.result.queryLength, 4);
       assert.equal(record.result.airr.sequence, 'ATGC');
+    } finally {
+      annotator.dispose();
+    }
+  });
+});
+
+test('Worker posts only the normalized annotation request projection', async () => {
+  class NormalizedRequestWorker extends ScriptedWorker {
+    static postedRequest = null;
+
+    onPost(message) {
+      if (message.type === 'initialize') {
+        this.emitMessage({ schema: 'cdr3po.worker/1', type: 'initialized' });
+      } else if (message.type === 'annotate') {
+        NormalizedRequestWorker.postedRequest = message.request;
+        this.emitMessage({
+          schema: 'cdr3po.worker/1',
+          type: 'error',
+          id: message.id,
+          error: {
+            schema: 'cdr3po.error/1',
+            code: 'QUERY_REQUIRED',
+            operation: 'annotation.annotate',
+            message: 'query sequence is required',
+            details: {},
+          },
+        });
+      }
+    }
+  }
+
+  await withBrowserWorker(NormalizedRequestWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const annotator = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    try {
+      await assert.rejects(
+        annotator.annotate({
+          sequence: 'ATGC',
+          scope: { kind: 'known', organism: () => 'human', locus: 'IGH' },
+        }),
+        (error) =>
+          error?.code === 'QUERY_INVALID' &&
+          assert.deepEqual(error.details, {
+            field: 'scope.organism',
+            value: 'function',
+          }) === undefined,
+      );
+      assert.equal(NormalizedRequestWorker.postedRequest, null);
+
+      const request = {
+        sequence: 'ATGC',
+        scope: {
+          kind: 'known',
+          organism: 'human',
+          locus: 'IGH',
+          extra: () => 'unserializable',
+        },
+        extra: () => 'unserializable',
+      };
+      await assert.rejects(annotator.annotate(request), (error) => error?.code === 'QUERY_REQUIRED');
+      assert.deepEqual(NormalizedRequestWorker.postedRequest, {
+        sequence: 'ATGC',
+        scope: { kind: 'known', organism: 'human', locus: 'IGH' },
+      });
     } finally {
       annotator.dispose();
     }

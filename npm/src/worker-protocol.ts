@@ -29,7 +29,7 @@ export interface WorkerAnnotateRequest {
   readonly schema: typeof WORKER_PROTOCOL_SCHEMA;
   readonly type: "annotate";
   readonly id: number;
-  readonly request: AnnotationRequest | string;
+  readonly request: Required<AnnotationRequest>;
 }
 
 export interface WorkerInitializedResponse {

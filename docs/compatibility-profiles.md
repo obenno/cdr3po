@@ -14,8 +14,8 @@ Each descriptor binds the exact raw Reference Pack SHA-256, deterministic gzip
 transport identity, TRUST4 `v1.1.10` commit, `qualification-natural-v1` corpus
 source/selection/manifest identities plus all six FASTA byte/digest identities,
 isolated oracle invocation, ordered 20-field comparator contract,
-query-preparation policy, and `runtime-limits/1`. The exact local candidate
-identified by SHA-256
+query-preparation policy, and `runtime-limits/1`. The historical exact local
+candidate identified by SHA-256
 `f04f6022588327af1320c0a2f1deaa5f7e48873700875be30b351aa02a11eb79`
 passed the complete 300-row × 20-field Rust-library, native-CLI, Direct, and
 Worker qualification twice with zero mismatches, then passed clean npm, Bun,
@@ -23,6 +23,9 @@ and localhost-browser consumer checks. The immutable controlled report is
 `/data/tmp/opencode/cdr3po-ticket16-qualification-1baf66b-v1/qualification-report.json`
 with SHA-256
 `272ef92a0030ce67b102a9208595735130ec1bbaf267a4909b3c8bf1fa61d174`.
+That evidence remains immutable for those historical bytes but does not qualify
+the corrected source or a replacement candidate. Any replacement must complete
+the same four-surface qualification and clean-consumer checks.
 
 The candidate's embedded descriptors remain `pending` and its Annotation
 Provenance remains `PROFILE_NOT_QUALIFIED`, because changing those packed bytes
@@ -203,9 +206,12 @@ the canonical two-pack JSON document before UTF-8 decoding or JSON parsing in
 both the CLI and shared Rust parser and leaves substantial headroom over the
 approved manifest shape. Manifest transport and UTF-8 failures retain the typed
 `cdr3po.error/1` reference-loading contract.
-The raw query transport ceiling applies only to low-level length-bearing ABI
-calls before foreign-memory dereference. Rust still owns query preparation, and
-the 1,024-byte biological limit is measured after ECMAScript whitespace removal.
+The raw query transport ceiling applies to length-bearing ABI calls before
+foreign-memory dereference and to Direct/Worker transport before WASM allocation
+or `postMessage`. Those JavaScript preflights compute the complete raw UTF-8 byte
+length so `details.actual` matches Rust/WASM even well beyond the boundary. Rust
+still exclusively owns query preparation, and the 1,024-byte biological limit
+is measured after ECMAScript whitespace removal.
 The limits admit the approved exact packs (39,860 compressed bytes maximum,
 369,194 raw bytes maximum, 1,146 records, 2,751 bases in the longest record,
 and 348,279 total sequence symbols) and the frozen qualification queries
@@ -221,8 +227,10 @@ guarantee.
 
 The public Rust batch boundary accepts exactly one request, matching the
 singleton runtime contract. The 2,048-row diagnostic batch is crate-private and
-exists only for comparator evidence. Comparator AIRR and query FASTA evidence
-streams use limit-plus-one reads with a 16 MiB ceiling. Comparator references
+exists only for diagnostic comparator evidence; admission is identical for the
+Trust4Port and prototype engines and does not constrain singleton oracle rows.
+Comparator AIRR and query FASTA evidence streams use
+limit-plus-one reads with independent 16 MiB ceilings. Comparator references
 use the same 524,288-byte decompressed-reference ceiling as every other custom
 reference path; breaches use the same typed `cdr3po.error/1` resource contract.
 Worker `maxPending` remains a separate adapter queue limit (default 64, maximum
