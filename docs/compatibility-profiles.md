@@ -14,12 +14,27 @@ Each descriptor binds the exact raw Reference Pack SHA-256, deterministic gzip
 transport identity, TRUST4 `v1.1.10` commit, `qualification-natural-v1` corpus
 source/selection/manifest identities plus all six FASTA byte/digest identities,
 isolated oracle invocation, ordered 20-field comparator contract,
-query-preparation policy, and `runtime-limits/1`. Both production descriptors
-remain `pending`; successful loading or annotation does not make them qualified.
+query-preparation policy, and `runtime-limits/1`. The exact local candidate
+identified by SHA-256
+`f04f6022588327af1320c0a2f1deaa5f7e48873700875be30b351aa02a11eb79`
+passed the complete 300-row × 20-field Rust-library, native-CLI, Direct, and
+Worker qualification twice with zero mismatches, then passed clean npm, Bun,
+and localhost-browser consumer checks. The immutable controlled report is
+`/data/tmp/opencode/cdr3po-ticket16-qualification-1baf66b-v1/qualification-report.json`
+with SHA-256
+`272ef92a0030ce67b102a9208595735130ec1bbaf267a4909b3c8bf1fa61d174`.
+
+The candidate's embedded descriptors remain `pending` and its Annotation
+Provenance remains `PROFILE_NOT_QUALIFIED`, because changing those packed bytes
+would create a new candidate requiring the complete qualification again. The
+controlled report, rather than the embedded metadata, is the technical evidence
+for these exact local bytes. Successful loading or annotation alone still does
+not establish qualification. Publication and redistribution remain blocked by
+the separate Publication Gate.
+
 Following the ticket #5 reconciliation, implementation provenance and the
 profile comparator baseline both identify TRUST4 `v1.1.10` commit
-`4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`. Matching identities remove the
-temporary baseline mismatch but do not themselves qualify either profile.
+`4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`.
 
 The exact historical sidecars are deliberately absent from Git. They remain
 subject to the open Publication Gate in `docs/reference-publication-gate.md`.

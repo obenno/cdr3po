@@ -1,36 +1,34 @@
 {
   "candidate": {
-    "bytes": 313850,
+    "bytes": 337811,
     "filename": "obenno-cdr3po-0.1.0.tgz",
-    "integrity": "sha512-tWYcRx28Hf+J48D6okohHunQOgwAdez/d3GQuY/metIEC5Hwjssf9mDZ34mREpWzGInFoReY4bXlVLq4tERTKw==",
+    "integrity": "sha512-7M4YWvh+zK4k4TVx8Jz4nYnpghZfP1WWrLgYTp87L15+mkMv1hnTNVd1Lulq6vsG1s9Fvnsl2+W45HBcKUX5NQ==",
     "package": "@obenno/cdr3po",
-    "sha256": "50c3183c9c23fb08133a9736ddfe55a462253fcede42378a3c3cee2b8339f941",
+    "sha256": "f04f6022588327af1320c0a2f1deaa5f7e48873700875be30b351aa02a11eb79",
     "version": "0.1.0"
   },
   "policy": {
-    "publicationStatus": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
     "researchOnly": true,
-    "useLimitation": "not-validated-for-clinical-diagnosis-or-treatment"
+    "useLimitation": "not-validated-for-clinical-diagnosis-or-treatment",
+    "publicationStatus": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION"
   },
   "receipt": {
-    "schema": "cdr3po.ticket8-qualification-receipt/1",
-    "sha256": "9d3a9e4e04025069862179fbc289762353a9bf4891148091343037cb08b50f19",
-    "status": "QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED"
+    "schema": "cdr3po.candidate-receipt/1",
+    "sha256": "40968b64ee80a0cd62c9074e5ba85aee8d52a47dbd2ae56b82c2e54c41115568",
+    "status": "CANDIDATE_SEALED_LOCAL_BYTES_PUBLICATION_BLOCKED"
   },
   "schema": "cdr3po.browser-candidate-contract/1",
   "source": {
-    "ancestryPreserved": true,
-    "baseline": "e9747368127caed473d51f2f140732aee9bd8f25",
-    "branch": "ticket/8-worker-annotator",
-    "commit": "c880e9946499076e10aa2d8866f2a8a80200e7f9",
-    "commitTimestamp": "2026-11-26T04:04:49+08:00",
-    "integrationTip": "34fda413834c6b014ca99a948aabc9555fa2d7a0",
-    "localCommitOnly": true,
-    "mergeCommit": "6395562b37813f56bae3ae2db0e3bf02133303da",
     "repository": "obenno/cdr3po",
-    "subject": "fix: close final worker package safety gaps",
-    "tree": "2173fb1a906b0affcec03d674ea378adb3b96d7f",
+    "branch": "ticket/16-runtime-limits",
+    "commit": "1baf66bed67e4f6ed80ed5c6a1a8fc09ea04b9e5",
+    "tree": "156bc2089154eb4f506f83becb7db3ae1eb6675f",
+    "commitTimestamp": "2026-11-27T09:31:31+08:00",
+    "subject": "chore: refresh final package digests",
+    "baseline": "53829f5c237281e42082a50a317bd9e4661cc0bf",
+    "ancestryPreserved": true,
+    "workingTreeClean": true,
     "untrackedFiles": 0,
-    "workingTreeClean": true
+    "localCommitOnly": true
   }
 }
