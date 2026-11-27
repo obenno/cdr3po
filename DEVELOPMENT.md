@@ -35,9 +35,11 @@
 - Retained-runtime creation prepares fallible handle output before registry
   insertion. Output-allocation failure returns a typed resource error without
   leaking an unreachable live runtime.
-- Comparator diagnostic batch admission now occurs before diagnostic engine
-  dispatch, so the 2,048-row ceiling applies identically to Trust4Port and
-  prototype modes without constraining singleton oracle comparison. AIRR and
+- Comparator diagnostic batch admission occurs inside AIRR parsing immediately
+  after header validation and row counting, before `Vec<OracleRow>` or
+  identifier-set reservation and before any row-field copying. The 2,048-row
+  ceiling therefore applies identically to Trust4Port and prototype diagnostic
+  modes without constraining singleton oracle comparison. AIRR and
   singleton-query evidence streams each have exact and +1 tests at the
   independent 16 MiB transport ceiling.
 
@@ -63,6 +65,21 @@
   `/data/tmp/opencode/cdr3po-ticket16-followup-final-source-validate-20261127-v3.log`
   with SHA-256
   `277492169a901afeb349d7191ea97270d46a731fb5600d1224c86762a9902952`.
+- Independent Spec review found that the diagnostic row limit still occurred
+  after complete AIRR row and identifier allocation. A focused allocation-
+  injection regression first failed with resource `comparator_airr_rows`, then
+  passed with resource `diagnostic_batch_size` after moving mode-aware admission
+  to the parser's preallocation boundary. All 20 comparator unit tests and all
+  eight comparator process tests pass; the process suite still proves singleton
+  mode accepts more than 2,048 AIRR rows without the diagnostic limit.
+- Post-review `pixi run validate` passed 226 Rust tests (137 library, 31
+  contract, 26 CLI, 8 comparator-process, 13 ABI, and 11 retained-runtime), 62
+  package tests, architecture checks, native/WASM parity, compiled-WASM
+  lifecycle, package inventory, and local browser Worker smoke. The retained
+  log is
+  `/data/tmp/opencode/cdr3po-ticket16-post-review-fix-validate-20261127.log`
+  with SHA-256
+  `194807f33bd460e9c3cca86a2d135877b897b0c315a457ca9554d217d42b85a1`.
 
 ### Candidate Invalidation
 
@@ -131,6 +148,12 @@
   `8fc2c840eae76e07cb1551c09dd7f225e30d9cf5b5050d8c6125ed1b4cedc73b`,
   and screenshot SHA-256 remains
   `87b48c9ffb48fa7b3f7f8fd06ae81fb60e4df94efb5af748c40c2b5d49001a39`.
+- The post-review comparator correction is confined to the native-only private
+  diagnostic module and its unit regression. It does not alter the Annotation
+  Runtime, TRUST4 annotation core, native CLI annotation path, WASM, npm source,
+  package inventory, or any packed byte. The sealed tarball remains SHA-256
+  `f2e4e4081ed5b298017ba18dceb118bd513b51040a713fb098f5915e28b524e9`;
+  no additional real `npm pack` or qualification run was performed.
 - These exact replacement bytes establish Contract Validation, Cross-target
   Conformance, TRUST4 Oracle Parity for `qualification-natural-v1`, and local
   Distribution Qualification. Packed descriptors intentionally remain

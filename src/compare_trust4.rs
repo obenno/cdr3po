@@ -144,13 +144,16 @@ pub(crate) fn run_from_env() -> Result<(), String> {
 fn run() -> Result<(), Cdr3poError> {
     let args = parse_args()?;
 
-    let rows = parse_airr_rows_checked(&read_text_bounded(
-        &args.airr_path,
-        COMPARATOR_EVIDENCE_BYTES,
-        "comparator_airr_bytes",
-        "airr.utf8",
-        "TRUST4 AIRR TSV",
-    )?)?;
+    let rows = parse_airr_rows_checked(
+        &read_text_bounded(
+            &args.airr_path,
+            COMPARATOR_EVIDENCE_BYTES,
+            "comparator_airr_bytes",
+            "airr.utf8",
+            "TRUST4 AIRR TSV",
+        )?,
+        args.mode,
+    )?;
     if args.mode == CompareMode::Singleton {
         let query_path = args
             .query_path
@@ -165,8 +168,6 @@ fn run() -> Result<(), Cdr3poError> {
         )?)?;
         return run_singleton_comparison(&rows, &queries, &args.reference_path);
     }
-    enforce_diagnostic_batch_limit(rows.len())?;
-
     let reference_bytes = read_bytes_bounded(
         &args.reference_path,
         runtime_limits_v1().decompressed_reference_bytes,
@@ -1500,7 +1501,7 @@ fn compare_trust4_port_airr_fields(
     Ok(())
 }
 
-fn parse_airr_rows_checked(input: &str) -> Result<Vec<OracleRow>, Cdr3poError> {
+fn parse_airr_rows_checked(input: &str, mode: CompareMode) -> Result<Vec<OracleRow>, Cdr3poError> {
     let mut lines = input.lines();
     let header = lines
         .next()
@@ -1513,6 +1514,9 @@ fn parse_airr_rows_checked(input: &str) -> Result<Vec<OracleRow>, Cdr3poError> {
     }
 
     let row_count = lines.clone().count();
+    if mode == CompareMode::Diagnostic {
+        enforce_diagnostic_batch_limit(row_count)?;
+    }
     let mut rows = checked::try_vec_with_capacity(
         row_count,
         "comparator_airr_rows",
@@ -1622,13 +1626,12 @@ fn parse_airr_rows_checked(input: &str) -> Result<Vec<OracleRow>, Cdr3poError> {
             "TRUST4 AIRR TSV did not contain any rows",
         ));
     }
-
     Ok(rows)
 }
 
 #[cfg(test)]
 fn parse_airr_rows(input: &str) -> Result<Vec<OracleRow>, String> {
-    parse_airr_rows_checked(input).map_err(|error| error.to_string())
+    parse_airr_rows_checked(input, CompareMode::Diagnostic).map_err(|error| error.to_string())
 }
 
 fn compare_field(
@@ -2046,11 +2049,30 @@ mod tests {
         let input = airr_tsv(&[airr_row("fixture-1", "AAA")]);
         let _failure =
             crate::runtime::checked::inject_allocation_failure("comparator_airr_rows", 1);
-        let error =
-            parse_airr_rows_checked(&input).expect_err("injected AIRR-row allocation must fail");
+        let error = parse_airr_rows_checked(&input, CompareMode::Diagnostic)
+            .expect_err("injected AIRR-row allocation must fail");
 
         assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
         assert_eq!(error.operation(), crate::Cdr3poOperation::Annotation);
+    }
+
+    #[test]
+    fn diagnostic_batch_limit_precedes_airr_row_allocation() {
+        let rows = (0..=DIAGNOSTIC_BATCH_SIZE_LIMIT)
+            .map(|index| airr_row(&format!("fixture-{index}"), "A"))
+            .collect::<Vec<_>>();
+        let input = airr_tsv(&rows);
+        let _failure =
+            crate::runtime::checked::inject_allocation_failure("comparator_airr_rows", 1);
+
+        let error = parse_airr_rows_checked(&input, CompareMode::Diagnostic)
+            .expect_err("diagnostic row admission must reject before allocating parsed rows");
+
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(
+            serde_json::to_value(error).expect("error should serialize")["details"]["resource"],
+            "diagnostic_batch_size"
+        );
     }
 
     #[test]
@@ -2059,7 +2081,7 @@ mod tests {
         let error = {
             let _failure =
                 crate::runtime::checked::inject_allocation_failure("comparator_airr_ids", 2);
-            parse_airr_rows_checked(&input)
+            parse_airr_rows_checked(&input, CompareMode::Diagnostic)
                 .expect_err("injected AIRR identifier storage allocation must fail")
         };
 
