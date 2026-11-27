@@ -244,6 +244,15 @@
   `2ced18356be0726e15a3f80e124a4a998d151c08965b5633bb32482f2405df1a`
   and
   `cd3f9ed23f1eaab7429d36c13cb0d3c38db864fd9d0358422812c428d24fd21b`.
+- Final pre-close `pixi run validate` passed the complete pinned graph:
+  150 library tests, 37 contract tests, 30 CLI tests, eight comparator tests, 21
+  ABI tests, 15 retained-runtime tests, 58 independent candidate-qualification
+  mutation tests, eight surface-runner tests, 41 reference/package tests, 14
+  compiled retained-WASM lifecycle tests, 70 Direct/Worker package tests,
+  native/WASM parity, exact package inventory, and local browser Worker smoke.
+  The 93,158-byte retained log has SHA-256
+  `af7c79e511c06593ac5fa46d84ebc4b548744a1900c388253cddadbf79450e7b`.
+  Candidate and generated WASM SHA-256 values remained unchanged.
 
 ### Invalidation and Release State
 
