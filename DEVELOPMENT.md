@@ -253,6 +253,15 @@
   The 93,158-byte retained log has SHA-256
   `af7c79e511c06593ac5fa46d84ebc4b548744a1900c388253cddadbf79450e7b`.
   Candidate and generated WASM SHA-256 values remained unchanged.
+- Final Spec review raised, then withdrew, a proposed compound-invalid
+  precedence requirement for an oversized query carrying known mismatched scope.
+  The approved order applies inside query preparation: `prepare_iupac_query`
+  checks the 4,096-byte raw UTF-8 limit before allocating or iterating the
+  prepared value. Length-bearing WASM checks before foreign-memory dereference,
+  and Direct/Worker check before allocation, object projection, or posting. The
+  Rust scope value is an already-decoded `Copy` enum, and the approved shared
+  matrix defines single-fault limit cases rather than an oversized-plus-scope
+  precedence contract. No product or sealed-candidate byte changed.
 
 ### Invalidation and Release State
 
