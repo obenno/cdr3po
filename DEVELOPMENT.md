@@ -78,6 +78,61 @@
   `ae1aa2f5c18d253fc1b05c2007d8fb22bd359f0b27a83e7d4d862489c8a3779e`.
   Candidate and receipt hashes were unchanged before and after every browser
   attempt.
+- Exact-candidate preparation against fixed integration checkpoint
+  `a4ba95c2bca90a5ca5bc02eebf46de61e2521788` passed with replacement source
+  `6a4aad7b7cdc347d158f514c9b0d729e76a89105` as an ancestor, all eight
+  package-source checks and three build-metadata checks passing, and zero
+  qualification-relevant drift, unexpected integration paths, or
+  packaging/tooling-only drift. The first invocation failed before output
+  publication because the ignored worktree environment lacked the expected
+  `.pixi/bin/pixi` launcher; an exact local copy of the installed Pixi `0.77.1`
+  executable was measured by the successful build receipt. No candidate byte
+  changed. The 6,790-byte preparation receipt has SHA-256
+  `a3c87a163da7acc60a973d956f38a5881fccd0b00ca65b94850f45493a8f3d8a`;
+  the 51,931-byte qualification contract has SHA-256
+  `08dffcbeae6dc295cc8ef5bc9eecf39f235e49ef0e002f2ca12f04be500032b2`;
+  and the 4,043-byte native build receipt has SHA-256
+  `d5caf5d7a686928e2819177b9b72234615a86d1c5bdeb9451cca5de90b1d9782`.
+- Exact-candidate qualification passed with status
+  `QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED`. The 264-row ambiguity suite and
+  300-row ACGT regression each ran twice across Rust library, native CLI,
+  sealed Direct, and sealed Worker surfaces. All 564 rows and 45,120 frozen
+  field comparisons had zero mismatches, known warnings, unknown warnings,
+  lifecycle residue, or nondeterminism; complete records and provenance were
+  byte-identical across targets. The 173,272-byte controlled report has SHA-256
+  `a234a70f02aa56ef6a127b4bad04e6cbc4b308a519d3998b780cd97ddf86f517`;
+  its 29,406-byte human summary has SHA-256
+  `e761362a2ddcbf687cee1bb6f309096ea49c156422ed4fc378c3471626313cf1`.
+  Candidate SHA-256 and final receipt SHA-256 remained unchanged before and
+  after preparation and qualification.
+- The first complete final-validation attempt exposed a test-fixture defect
+  under host pressure: unchecked `git` subprocess failures could yield empty
+  fixture commit identities, causing 26 mutation tests to fail before reaching
+  their intended assertions. Fixture Git setup now fails immediately on spawn
+  error, signal termination, or nonzero exit before consuming stdout. The
+  corrected 60-test qualification-gate suite passed in two isolated runs; their
+  logs have SHA-256
+  `5b42199094da3808ad1e1a83590964b958623d7dc0e7f56116f0298e4d34705b`
+  and `2ecf7a849cd442c61cd805104a1219609a26cd394f8aa854c43f6fc380b3c550`.
+- Final-validation attempts v1 and v2 were environmental diagnostics rather
+  than acceptance evidence. V1 exposed the unchecked fixture-Git failure and
+  has log SHA-256
+  `ad8ae77dc722f999995c56e58734fbaed5b838535ee1d299024f0cbee05338f1`.
+  V2 then encountered repeated host-filesystem `ENOSPC` failures and a
+  kernel-terminated Chrome process, ending with exit 143; its log SHA-256 is
+  `8b9f00e5e194a782e5e2803e4016fea65f0ac258d5f9ff767867eb2bd853d64e`.
+  A v3 invocation was terminated by an accidental one-second harness timeout
+  during `cargo check` and is not qualification evidence.
+- The authoritative final validation ran sequentially with an isolated
+  controlled temporary root, `CARGO_BUILD_JOBS=2`, and
+  `RAYON_NUM_THREADS=2`. All 20 Pixi gates exited zero: formatting, all-target
+  checks and tests, architecture and runtime contracts, browser contracts,
+  corpus/oracle/ambiguity replay, native build and candidate preparation,
+  all 60 qualification mutations, all four candidate surface runners, all 41
+  reference/package tests, native and WASM release builds, native/WASM parity,
+  all 14 compiled-WASM lifecycle tests, exact package inventory, and real
+  Chrome Worker smoke. The 89,053-byte, 1,858-line v4 log has SHA-256
+  `46855e44d376e0db3305d2383e5d1fbc849e0591ef510750122ab51935a0b0f5`.
 - All candidate, receipt, consumer, browser, preparation, and qualification
   evidence remains under controlled storage and outside Git.
 - Publication, upload, external hosting, redistribution, push, merge, and issue

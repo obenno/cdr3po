@@ -54,6 +54,23 @@ function writeCanonicalJson(file, value) {
   fs.writeFileSync(file, `${JSON.stringify(canonical(value), null, 2)}\n`);
 }
 
+function runFixtureGit(cwd, args) {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+  if (result.error) {
+    throw new Error(`fixture git ${args.join(" ")} could not start: ${result.error.message}`);
+  }
+  if (result.signal) {
+    throw new Error(`fixture git ${args.join(" ")} was terminated by ${result.signal}`);
+  }
+  if (result.status !== 0) {
+    const stderr = result.stderr.trim();
+    throw new Error(
+      `fixture git ${args.join(" ")} exited ${result.status}${stderr ? `: ${stderr}` : ""}`,
+    );
+  }
+  return result.stdout.trim();
+}
+
 function sha256(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
 }
@@ -143,32 +160,20 @@ function buildRegressionFixture(workspace) {
   const referenceManifest = path.join(identityRoot, "reference-manifest.json");
   const sourceRepository = path.join(workspace, "source-repository");
   fs.mkdirSync(sourceRepository);
-  spawnSync("git", ["init", "-q"], { cwd: sourceRepository });
-  spawnSync("git", ["config", "user.email", "qualification@example.invalid"], { cwd: sourceRepository });
-  spawnSync("git", ["config", "user.name", "Qualification Fixture"], { cwd: sourceRepository });
+  runFixtureGit(sourceRepository, ["init", "-q"]);
+  runFixtureGit(sourceRepository, ["config", "user.email", "qualification@example.invalid"]);
+  runFixtureGit(sourceRepository, ["config", "user.name", "Qualification Fixture"]);
   fs.writeFileSync(path.join(sourceRepository, "package.json"), "pkg\n");
-  spawnSync("git", ["add", "."], { cwd: sourceRepository });
-  spawnSync("git", ["commit", "-qm", "fixture candidate source"], { cwd: sourceRepository });
-  const candidateSourceCommit = spawnSync("git", ["rev-parse", "HEAD"], {
-    cwd: sourceRepository,
-    encoding: "utf8",
-  }).stdout.trim();
-  const candidateSourceTree = spawnSync("git", ["rev-parse", "HEAD^{tree}"], {
-    cwd: sourceRepository,
-    encoding: "utf8",
-  }).stdout.trim();
+  runFixtureGit(sourceRepository, ["add", "."]);
+  runFixtureGit(sourceRepository, ["commit", "-qm", "fixture candidate source"]);
+  const candidateSourceCommit = runFixtureGit(sourceRepository, ["rev-parse", "HEAD"]);
+  const candidateSourceTree = runFixtureGit(sourceRepository, ["rev-parse", "HEAD^{tree}"]);
   fs.mkdirSync(path.join(sourceRepository, "examples", "browser"), { recursive: true });
   fs.writeFileSync(path.join(sourceRepository, "examples", "browser", "README.md"), "fixture\n");
-  spawnSync("git", ["add", "."], { cwd: sourceRepository });
-  spawnSync("git", ["commit", "-qm", "fixture browser integration"], { cwd: sourceRepository });
-  const integrationCommit = spawnSync("git", ["rev-parse", "HEAD"], {
-    cwd: sourceRepository,
-    encoding: "utf8",
-  }).stdout.trim();
-  const integrationTree = spawnSync("git", ["rev-parse", "HEAD^{tree}"], {
-    cwd: sourceRepository,
-    encoding: "utf8",
-  }).stdout.trim();
+  runFixtureGit(sourceRepository, ["add", "."]);
+  runFixtureGit(sourceRepository, ["commit", "-qm", "fixture browser integration"]);
+  const integrationCommit = runFixtureGit(sourceRepository, ["rev-parse", "HEAD"]);
+  const integrationTree = runFixtureGit(sourceRepository, ["rev-parse", "HEAD^{tree}"]);
   const packageSourceMeasurement = measurement(path.join(sourceRepository, "package.json"));
   const referencePacks = {
     human: {
