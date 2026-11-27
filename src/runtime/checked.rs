@@ -241,6 +241,28 @@ pub fn try_vec_with_capacity<T>(
     Ok(values)
 }
 
+pub fn try_boxed_bytes_filled(
+    length: usize,
+    value: u8,
+    resource: &str,
+    operation: Cdr3poOperation,
+) -> Result<Box<[u8]>, Cdr3poError> {
+    fail_injected_allocation::<u8>(length, resource, operation)?;
+    if length == 0 {
+        return Ok(Box::default());
+    }
+    let layout = std::alloc::Layout::array::<u8>(length)
+        .map_err(|_| allocation_error::<u8>(length, resource, operation))?;
+    // Allocate the exact boxed-slice layout directly. Converting a spare-capacity
+    // Vec into Box<[u8]> may shrink via an infallible realloc.
+    let pointer = unsafe { std::alloc::alloc(layout) };
+    if pointer.is_null() {
+        return Err(allocation_error::<u8>(length, resource, operation));
+    }
+    unsafe { pointer.write_bytes(value, length) };
+    Ok(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(pointer, length)) })
+}
+
 pub fn try_vec_from_slice<T: Clone>(
     values: &[T],
     resource: &str,

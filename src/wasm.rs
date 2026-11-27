@@ -572,7 +572,18 @@ fn runtime_handle_output(handle: u32) -> Result<*mut c_char, Cdr3poError> {
     const PREFIX: &str = "{\n  \"schema\": \"cdr3po.runtime-handle/1\",\n  \"handle\": ";
     const SUFFIX: &str = "\n}\n";
     const MAX_HANDLE_DIGITS: usize = 10;
-    let capacity = PREFIX.len() + MAX_HANDLE_DIGITS + SUFFIX.len() + 1;
+    let capacity = checked::checked_add(
+        PREFIX.len(),
+        MAX_HANDLE_DIGITS,
+        "wasm_output_bytes",
+        Cdr3poOperation::RuntimeLifecycle,
+    )?;
+    let capacity = checked::checked_add(
+        capacity,
+        SUFFIX.len(),
+        "wasm_output_bytes",
+        Cdr3poOperation::RuntimeLifecycle,
+    )?;
     let mut json = checked::try_string_with_capacity(
         capacity,
         "wasm_output_bytes",
@@ -581,7 +592,22 @@ fn runtime_handle_output(handle: u32) -> Result<*mut c_char, Cdr3poError> {
     json.push_str(PREFIX);
     write!(json, "{handle}").map_err(|_| Cdr3poError::runtime_terminated())?;
     json.push_str(SUFFIX);
-    Ok(into_raw_c_string_without_allocation(json))
+
+    let output_length = checked::checked_add(
+        json.len(),
+        1,
+        "wasm_output_bytes",
+        Cdr3poOperation::RuntimeLifecycle,
+    )?;
+    let mut output = checked::try_boxed_bytes_filled(
+        output_length,
+        0_u8,
+        "wasm_output_bytes",
+        Cdr3poOperation::RuntimeLifecycle,
+    )?;
+    output[..json.len()].copy_from_slice(json.as_bytes());
+    let raw = Box::into_raw(output) as *mut u8;
+    Ok(raw.cast::<c_char>())
 }
 
 fn owned_json(result: Result<String, Cdr3poError>) -> *mut c_char {
@@ -614,16 +640,6 @@ fn into_raw_c_string(value: String) -> *mut c_char {
         return std::ptr::null_mut();
     }
     if bytes.try_reserve(1).is_err() {
-        return std::ptr::null_mut();
-    }
-    bytes.push(0);
-    unsafe { CString::from_vec_with_nul_unchecked(bytes) }.into_raw()
-}
-
-fn into_raw_c_string_without_allocation(value: String) -> *mut c_char {
-    let mut bytes = value.into_bytes();
-    debug_assert!(!bytes.iter().any(|byte| *byte == 0));
-    if bytes.capacity() == bytes.len() {
         return std::ptr::null_mut();
     }
     bytes.push(0);
@@ -698,33 +714,36 @@ mod tests {
 
     #[test]
     fn retained_runtime_creation_output_allocation_failure_is_atomic_and_recoverable() {
-        RUNTIMES.with(|runtimes| runtimes.borrow_mut().dispose_all());
+        for fail_on_match in [1, 2] {
+            RUNTIMES.with(|runtimes| runtimes.borrow_mut().dispose_all());
 
-        let pointer = {
-            let _failure = checked::inject_allocation_failure("wasm_output_bytes", 1);
-            unsafe {
-                cdr3po_runtime_create_custom(
-                    include_bytes!("../tests/fixtures/trust4_port_toy.fa").as_ptr(),
-                    include_bytes!("../tests/fixtures/trust4_port_toy.fa").len(),
-                    0,
-                )
+            let pointer = {
+                let _failure =
+                    checked::inject_allocation_failure("wasm_output_bytes", fail_on_match);
+                unsafe {
+                    cdr3po_runtime_create_custom(
+                        include_bytes!("../tests/fixtures/trust4_port_toy.fa").as_ptr(),
+                        include_bytes!("../tests/fixtures/trust4_port_toy.fa").len(),
+                        0,
+                    )
+                }
+            };
+
+            assert!(!pointer.is_null());
+            let error: serde_json::Value = serde_json::from_str(
+                unsafe { CStr::from_ptr(pointer) }
+                    .to_str()
+                    .expect("fallback error should be UTF-8"),
+            )
+            .expect("fallback error should be JSON");
+            unsafe { cdr3po_free_string(pointer) };
+            if let Some(handle) = error["handle"].as_u64() {
+                assert_eq!(cdr3po_runtime_dispose(handle as u32), 1);
             }
-        };
-
-        assert!(!pointer.is_null());
-        let error: serde_json::Value = serde_json::from_str(
-            unsafe { CStr::from_ptr(pointer) }
-                .to_str()
-                .expect("fallback error should be UTF-8"),
-        )
-        .expect("fallback error should be JSON");
-        unsafe { cdr3po_free_string(pointer) };
-        if let Some(handle) = error["handle"].as_u64() {
-            assert_eq!(cdr3po_runtime_dispose(handle as u32), 1);
+            assert_eq!(error["code"], "RESOURCE_LIMIT_EXCEEDED");
+            assert_eq!(error["details"]["resource"], "wasm_output_bytes");
+            assert_eq!(cdr3po_runtime_live_count(), 0);
         }
-        assert_eq!(error["code"], "RESOURCE_LIMIT_EXCEEDED");
-        assert_eq!(error["details"]["resource"], "wasm_output_bytes");
-        assert_eq!(cdr3po_runtime_live_count(), 0);
 
         let created = unsafe {
             cdr3po_runtime_create_custom(

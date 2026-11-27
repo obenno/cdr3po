@@ -35,6 +35,16 @@
 - Retained-runtime creation prepares fallible handle output before registry
   insertion. Output-allocation failure returns a typed resource error without
   leaking an unreachable live runtime.
+- Final adversarial review found that the first implementation still converted
+  a spare-capacity `Vec<u8>` into `CString`; Rust 1.98.1 implements that
+  conversion through `Vec::into_boxed_slice()`, which performs an infallible
+  shrink `realloc` after the checked reservation. A counting-allocator probe
+  reproduced one hidden reallocation for the short handle `1`, and a second-
+  allocation injection regression failed before the correction. Runtime handle
+  output now reserves an exact NUL-included boxed byte slice through the checked
+  allocation seam, copies the prepared JSON into it, and commits the handle only
+  after both output allocations have succeeded. Both first- and second-
+  allocation failures are typed, atomic, and retryable.
 - Comparator diagnostic batch admission occurs inside AIRR parsing immediately
   after header validation and row counting, before `Vec<OracleRow>` or
   identifier-set reservation and before any row-field copying. The 2,048-row
@@ -85,6 +95,13 @@
 
 - The historical #16 candidate from source `1baf66b` remains immutable evidence
   for its own bytes but is superseded by these adapter source changes.
+- The replacement candidate from source `2e61a45` is also invalidated after the
+  final retained-output review found the hidden `CString` shrink allocation in
+  its packed WASM source. Its tarball, receipt, 24,000-comparison qualification,
+  and browser evidence remain immutable historical evidence for those exact
+  bytes, but they cannot satisfy corrected #16 acceptance. A new committed
+  packed-byte source, exactly one new successful real `npm pack`, and complete
+  four-surface qualification are required after this correction.
 - Replacement packed-byte source commit
   `2e61a45e2a9842c05efe441a6ce0fc80f44ecd02` / tree
   `e982a50aaccc8a21565b2210333da7bb1d1f6120` was staged with 35 packed
