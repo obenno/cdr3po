@@ -610,14 +610,15 @@ test("prepares independently identified ambiguity-conformance and ACGT-regressio
 });
 
 test("production preparation rejects synthetic ambiguity oracle evidence", () => {
-  const workspace = fs.mkdtempSync("/data/tmp/opencode/cdr3po-candidate-production-evidence-");
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-production-evidence-"));
+  const output = fs.mkdtempSync("/data/tmp/opencode/cdr3po-candidate-production-output-");
+  fs.rmdirSync(output);
   try {
     const fixture = createFixture(workspace);
     const evidence = JSON.parse(fs.readFileSync(fixture.ambiguityOracle, "utf8"));
     evidence.schema = "cdr3po.trust4-ambiguity-oracle-fixture-evidence/1";
     evidence.status = "SYNTHETIC_FIXTURE_EVIDENCE";
     writeJson(fixture.ambiguityOracle, evidence);
-    const output = path.join(workspace, "prepared");
     const args = dualSuitePrepareArgs(fixture, output);
     args.splice(args.indexOf("--fixture"), 3);
 
@@ -628,6 +629,7 @@ test("production preparation rejects synthetic ambiguity oracle evidence", () =>
     assert.equal(fs.existsSync(output), false);
   } finally {
     fs.rmSync(workspace, { force: true, recursive: true });
+    fs.rmSync(output, { force: true, recursive: true });
   }
 });
 
@@ -780,6 +782,68 @@ test("preparation reports changed but qualification-equivalent metadata", () => 
   assert.equal(result.status, 0, result.stderr);
   const contract = JSON.parse(fs.readFileSync(path.join(output, "qualification-contract.json"), "utf8"));
   assert.deepEqual(contract.source_reconciliation.packaging_metadata_only, ["Cargo.toml"]);
+});
+
+test("preparation accepts native qualification builder-only integration changes", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-native-builder-only-"));
+  const fixture = createFixture(workspace);
+  for (const relative of [
+    "qualification/candidate/build-native.mjs",
+    "qualification/candidate/prepare.mjs",
+    "tests/candidate_native_build.test.mjs",
+    "tests/candidate_preparation.test.mjs",
+  ]) {
+    const absolute = path.join(fixture.source, relative);
+    fs.mkdirSync(path.dirname(absolute), { recursive: true });
+    fs.writeFileSync(absolute, `${relative} fixture integration change\n`);
+  }
+  run(
+    "git",
+    [
+      "add",
+      "qualification/candidate/build-native.mjs",
+      "qualification/candidate/prepare.mjs",
+      "tests/candidate_native_build.test.mjs",
+      "tests/candidate_preparation.test.mjs",
+    ],
+    fixture.source,
+  );
+  run("git", ["commit", "-qm", "fixture native qualification builder repair"], fixture.source);
+  const integrationBase = run("git", ["rev-parse", "HEAD"], fixture.source);
+  const output = path.join(workspace, "prepared");
+  const args = dualSuitePrepareArgs(fixture, output);
+  args[args.indexOf("--integration-base") + 1] = integrationBase;
+
+  const result = spawnSync(process.execPath, args, { cwd: ROOT, encoding: "utf8" });
+
+  assert.equal(result.status, 0, result.stderr);
+  const contract = JSON.parse(fs.readFileSync(path.join(output, "qualification-contract.json"), "utf8"));
+  assert.equal(
+    contract.source_reconciliation.integration_changes.includes(
+      "A\tqualification/candidate/build-native.mjs",
+    ),
+    true,
+  );
+  assert.equal(
+    contract.source_reconciliation.integration_changes.includes(
+      "A\ttests/candidate_native_build.test.mjs",
+    ),
+    true,
+  );
+  assert.equal(
+    contract.source_reconciliation.integration_changes.includes(
+      "A\tqualification/candidate/prepare.mjs",
+    ),
+    true,
+  );
+  assert.equal(
+    contract.source_reconciliation.integration_changes.includes(
+      "A\ttests/candidate_preparation.test.mjs",
+    ),
+    true,
+  );
+  assert.deepEqual(contract.source_reconciliation.qualification_relevant_drift, []);
+  assert.deepEqual(contract.source_reconciliation.unexpected_integration_changes, []);
 });
 
 for (const { name, sourcePath } of [

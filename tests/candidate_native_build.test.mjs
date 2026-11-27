@@ -53,11 +53,14 @@ else if (executable === "npm" && executableArgs[0] === "--version") process.stdo
 else if (executable === "rustc" && executableArgs[0] === "--version") process.stdout.write("rustc 1.98.1 (fixture)\\n");
 else if (executable === "cargo" && executableArgs[0] === "--version") process.stdout.write("cargo 1.98.1 (fixture)\\n");
 else if (executable === "cargo" && executableArgs[0] === "build") {
+  process.stderr.write("warning: fixture source contains an expected dead-code warning\\n");
+  process.stderr.write("Finished release profile [optimized] target(s) in 0.01s\\n");
   const release = path.join(process.cwd(), "target", "release");
   fs.mkdirSync(path.join(release, "deps"), { recursive: true });
   fs.writeFileSync(path.join(release, "cdr3po"), "native fixture\\n", { mode: 0o755 });
   fs.writeFileSync(path.join(release, "libcdr3po.rlib"), "rlib fixture\\n");
 } else if (executable === "rustc") {
+  process.stderr.write("warning: fixture harness contains an expected warning\\n");
   const destination = executableArgs[executableArgs.indexOf("-o") + 1];
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   fs.writeFileSync(destination, "harness fixture\\n", { mode: 0o755 });

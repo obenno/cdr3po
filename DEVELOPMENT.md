@@ -87,6 +87,24 @@
   Replacement source validation passed the same complete graph; its retained
   92,148-byte log has SHA-256
   `fb1190f6036606f8100f27536bc80b9cb4b21d5331918d665bf886d8c1ff3a60`.
+- Replacement source `1006e78` produced one immutable 339,211-byte candidate
+  with SHA-256
+  `42490fd14c79a425d02201984471b65746963f4214af69e72a5f1920e622fa5a`.
+  One earlier invocation failed in `prepack` before creating any artifact because
+  its clean Pixi `PATH` omitted `sh`; the successful invocation added only the
+  pinned environment plus `/usr/bin:/bin`. Exact unpacked inventory and clean npm
+  and Bun consumers passed without changing the tarball bytes.
+- Exact native preparation then exposed a qualification-only harness defect:
+  successful pinned Cargo and rustc builds emit ordinary progress and warnings
+  on stderr, while `build-native.mjs` required empty stderr. The builder now
+  permits stderr only for successful Cargo/rustc build invocations; version and
+  other qualification subprocesses retain the empty-stderr rule. Source
+  reconciliation explicitly permits this builder and its regression test as
+  native diagnostic-only integration changes, so the sealed package remains
+  valid only when reconciliation proves zero package or qualified-engine drift.
+  The complete pinned validation graph then passed; its retained 92,239-byte
+  log has SHA-256
+  `7d884d1b4808c46132e7f1e545f6da5ea3a4f357741e57deb013208e69f58c96`.
 - Exact-candidate ambiguity qualification, fresh 300-row `ACGT` regression,
   clean npm/Bun installs, and browser validation are recorded only after the
   exact source is committed and the candidate is sealed.

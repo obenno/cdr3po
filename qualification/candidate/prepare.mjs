@@ -436,6 +436,8 @@ function verifySourceReconciliation(args, candidateSource, repository, stageRece
     "pixi.lock",
     "pixi.toml",
     "docs/browser-example.md",
+    "qualification/candidate/build-native.mjs",
+    "qualification/candidate/prepare.mjs",
     "scripts/browser-build-contract.mjs",
     "scripts/browser-validation-lib.mjs",
     "scripts/run-browser-example-validation.mjs",
@@ -444,6 +446,8 @@ function verifySourceReconciliation(args, candidateSource, repository, stageRece
     "tests/browser_example.test.mjs",
     "tests/browser_example_smoke.mjs",
     "tests/browser_example_playwright.py",
+    "tests/candidate_native_build.test.mjs",
+    "tests/candidate_preparation.test.mjs",
   ]);
   const allowedIntegrationDirectories = ["examples/browser", "qualification/browser"];
   const allowedIntegrationPath = (relative) =>

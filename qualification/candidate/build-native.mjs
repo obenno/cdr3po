@@ -86,11 +86,12 @@ function parseArgs(argv) {
   };
 }
 
-function run(command, args, { cwd, label }) {
+function run(command, args, { cwd, label, requireEmptyStderr = true }) {
   const result = runQualificationProcess(command, args, {
     cwd,
     label,
     maxBuffer: 256 * 1024 * 1024,
+    requireEmptyStderr,
   });
   return decodeUtf8(result.stdout, `${label} output`).trim();
 }
@@ -193,7 +194,11 @@ function main() {
     "--locked",
     "--offline",
   ]);
-  run(pixi, cargoBuild, { cwd: args.sourceRoot, label: "native release build" });
+  run(pixi, cargoBuild, {
+    cwd: args.sourceRoot,
+    label: "native release build",
+    requireEmptyStderr: false,
+  });
   commands.push({ argv: [pixi, ...cargoBuild], cwd: args.sourceRoot });
 
   const nativeSource = path.join(args.sourceRoot, "target", "release", "cdr3po");
@@ -221,7 +226,11 @@ function main() {
     harness,
   ];
   const harnessBuild = pixiCommand(pixi, args.toolingRoot, "rustc", rustcArgs);
-  run(pixi, harnessBuild, { cwd: args.sourceRoot, label: "Rust library qualification harness build" });
+  run(pixi, harnessBuild, {
+    cwd: args.sourceRoot,
+    label: "Rust library qualification harness build",
+    requireEmptyStderr: false,
+  });
   commands.push({ argv: [pixi, ...harnessBuild], cwd: args.sourceRoot });
   fs.chmodSync(harness, 0o700);
 
