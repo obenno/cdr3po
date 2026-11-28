@@ -157,6 +157,15 @@ Compatibility Profile claim.
 The full result still has exact supported fields, typed `null` absence, and
 1-based inclusive call/junction coordinates. Provenance is deterministic and
 contains no clock, path, host, request, or publication-rights state.
+The Direct and Worker package adapters both validate this complete closed
+record before exposing it: AIRR identity values are empty or fixed two-decimal
+strings from `0.00` through `100.00`, coordinates are safe and bounded by the
+Rust-prepared query length,
+and provenance must match the runtime's initialized profile/reference identity
+and caller-supplied scope evidence. A validation-only Rust/WASM pass then checks
+the accepted record against that exact runtime contract, prepared-query
+attestation, custom or packed reference identity, and the qualification branch
+selected by the result scope.
 
 Caller-provided custom references use the same strict FASTA and bounded loading
 path under `runtime-limits/1`, receive an exact raw SHA-256 identity, and are

@@ -23,6 +23,7 @@ mod reference_fasta;
 
 pub const LEGACY_QUERY_PREPARATION_POLICY_ID: &str = "legacy-query-preparation/1";
 pub const IUPAC_QUERY_PREPARATION_POLICY_ID: &str = "iupac-query-preparation/1";
+pub(crate) const RESULT_BINDING_SCHEMA: &str = "cdr3po.result-binding/1";
 pub const STRICT_CUSTOM_FASTA_POLICY_ID: &str = "strict-custom-reference-fasta/1";
 pub const RUNTIME_LIMIT_POLICY_ID: &str = "runtime-limits/1";
 const ANNOTATION_SCHEMA: &str = "cdr3po.annotation/2";
@@ -851,10 +852,176 @@ pub struct AnnotationProvenance {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct RuntimeValidationInput {
+    pub schema: String,
+    pub cdr3po_version: String,
+    pub algorithm: AlgorithmProvenance,
+    pub query_preparation_policy: String,
+    pub runtime_limit_policy: String,
+    pub compatibility_profile: Option<CompatibilityProfileProvenance>,
+    pub reference: ReferenceProvenance,
+    pub trust4_baseline: Option<Trust4BaselineProvenance>,
+    pub qualification: RuntimeQualificationInput,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct RuntimeQualificationInput {
+    pub unspecified_scope: QualificationProvenance,
+    pub known_scope: QualificationProvenance,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RuntimeValidationContract<'a> {
+    pub schema: &'static str,
+    pub cdr3po_version: &'static str,
+    pub algorithm: RuntimeAlgorithmContract,
+    pub query_preparation_policy: &'static str,
+    pub runtime_limit_policy: &'static str,
+    pub compatibility_profile: Option<RuntimeCompatibilityProfileContract>,
+    pub reference: RuntimeReferenceContract<'a>,
+    pub trust4_baseline: Option<RuntimeTrust4BaselineContract>,
+    pub qualification: RuntimeQualificationContract,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RuntimeAlgorithmContract {
+    pub id: &'static str,
+    pub source_baseline_version: &'static str,
+    pub source_baseline_commit: &'static str,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RuntimeCompatibilityProfileContract {
+    pub id: ProfileId,
+    pub revision: u32,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RuntimeTrust4BaselineContract {
+    pub version: &'static str,
+    pub commit: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RuntimeReferenceContract<'a> {
+    pub kind: ReferenceProvenanceKind,
+    pub pack_id: Option<&'a str>,
+    pub raw_sha256: &'a str,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RuntimeQualificationContract {
+    pub unspecified_scope: RuntimeQualificationProvenanceContract,
+    pub known_scope: RuntimeQualificationProvenanceContract,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RuntimeQualificationProvenanceContract {
+    pub status: QualificationStatus,
+    pub evidence_id: Option<&'static str>,
+    pub reason: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AnnotationRecord {
     schema: String,
     result: AnnotationResult,
     provenance: AnnotationProvenance,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ResultBinding {
+    pub schema: String,
+    pub engine: AnnotationEngine,
+    pub query_length: usize,
+    pub query_sha256: [u8; 32],
+    pub raw_query_sha256: [u8; 32],
+    pub scope: ResultBindingScope,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct PreparedQueryBinding {
+    pub schema: &'static str,
+    pub query_length: usize,
+    #[serde(serialize_with = "serialize_sha256")]
+    pub query_sha256: [u8; 32],
+    #[serde(serialize_with = "serialize_sha256")]
+    pub raw_query_sha256: [u8; 32],
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AnnotationRecordValidationInput {
+    record: AnnotationRecord,
+    prepared_query_binding: PreparedQueryBindingInput,
+    runtime_validation: RuntimeValidationInput,
+    scope: ResultBindingScope,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PreparedQueryBindingInput {
+    schema: String,
+    query_length: usize,
+    query_sha256: String,
+    raw_query_sha256: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub(crate) enum ResultBindingScope {
+    Unspecified,
+    Known {
+        organism: Organism,
+        locus: ReceptorLocus,
+    },
+}
+
+impl From<QueryScopeEvidence> for ResultBindingScope {
+    fn from(scope: QueryScopeEvidence) -> Self {
+        match scope {
+            QueryScopeEvidence::Unspecified => Self::Unspecified,
+            QueryScopeEvidence::Known { organism, locus } => Self::Known { organism, locus },
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct BoundAnnotationRecord {
+    pub record: AnnotationRecord,
+    pub binding: ResultBinding,
+}
+
+#[derive(Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct BoundAnnotationRecordRef<'a> {
+    record: &'a AnnotationRecord,
+    binding: ResultBindingRef<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ResultBindingRef<'a> {
+    schema: &'a str,
+    engine: AnnotationEngine,
+    query_length: usize,
+    #[serde(serialize_with = "serialize_sha256")]
+    query_sha256: &'a [u8; 32],
+    #[serde(serialize_with = "serialize_sha256")]
+    raw_query_sha256: &'a [u8; 32],
+    scope: ResultBindingScope,
+    raw_reference_sha256: &'a str,
+    provenance: &'a AnnotationProvenance,
 }
 
 impl AnnotationRecord {
@@ -878,6 +1045,193 @@ impl AnnotationRecord {
         checked::try_serialize_pretty(
             self,
             annotation_json_capacity(&self.result)?,
+            "annotation_json_bytes",
+            Cdr3poOperation::Annotation,
+        )
+    }
+}
+
+impl AnnotationRuntime {
+    pub(crate) fn validation_contract(&self) -> RuntimeValidationContract<'_> {
+        runtime_validation_contract(
+            self.profile,
+            self.query_preparation,
+            self.limits,
+            &self.reference_identity,
+        )
+    }
+}
+
+pub(crate) fn validation_contract_json_for_config(
+    config: RuntimeConfig<'_>,
+) -> Result<String, Cdr3poError> {
+    let profile = config.profile;
+    let limits = config.limits;
+    let policy = limit_policy(limits);
+    let reference_identity = match config.reference {
+        ReferenceInput::VerifiedPack {
+            compressed_bytes,
+            manifest_entry,
+        } => load_verified_pack(compressed_bytes, manifest_entry, profile, policy)?.identity,
+        ReferenceInput::Custom { bytes, encoding } => {
+            if let ProfileSelection::BuiltIn(profile) = profile {
+                return Err(profile_mismatch(profile));
+            }
+            load_custom_reference(bytes, encoding, policy)?.identity
+        }
+    };
+    let validation = runtime_validation_contract(
+        profile,
+        QueryPreparationPolicyId::IupacQueryPreparationV1,
+        limits,
+        &reference_identity,
+    );
+    checked::try_serialize_pretty(
+        &validation,
+        1_024,
+        "wasm_output_bytes",
+        Cdr3poOperation::RuntimeLifecycle,
+    )
+}
+
+fn runtime_validation_contract<'a>(
+    profile: ProfileSelection,
+    query_preparation: QueryPreparationPolicyId,
+    limits: RuntimeLimitPolicyId,
+    reference_identity: &'a LoadedReferenceIdentity,
+) -> RuntimeValidationContract<'a> {
+    let profile_contract = match profile {
+        ProfileSelection::Custom => None,
+        ProfileSelection::BuiltIn(profile) => {
+            let descriptor = compatibility_profile(profile);
+            Some(RuntimeCompatibilityProfileContract {
+                id: profile,
+                revision: descriptor.revision,
+            })
+        }
+    };
+    let trust4_baseline = match profile {
+        ProfileSelection::Custom => None,
+        ProfileSelection::BuiltIn(profile) => {
+            let baseline = compatibility_profile(profile).trust4_baseline;
+            Some(RuntimeTrust4BaselineContract {
+                version: baseline.version,
+                commit: baseline.commit,
+            })
+        }
+    };
+    RuntimeValidationContract {
+        schema: "cdr3po.runtime-validation/1",
+        cdr3po_version: env!("CARGO_PKG_VERSION"),
+        algorithm: RuntimeAlgorithmContract {
+            id: ACTUAL_ALGORITHM_ID,
+            source_baseline_version: SOURCE_BASELINE_VERSION,
+            source_baseline_commit: SOURCE_BASELINE_COMMIT,
+        },
+        query_preparation_policy: query_preparation.as_str(),
+        runtime_limit_policy: limits.as_str(),
+        compatibility_profile: profile_contract,
+        reference: RuntimeReferenceContract {
+            kind: reference_identity.kind,
+            pack_id: reference_identity.pack_id.as_deref(),
+            raw_sha256: &reference_identity.raw_sha256,
+        },
+        trust4_baseline,
+        qualification: runtime_qualification_contract(profile),
+    }
+}
+
+fn runtime_qualification_contract(profile: ProfileSelection) -> RuntimeQualificationContract {
+    RuntimeQualificationContract {
+        unspecified_scope: qualification_contract_for_profile(profile, false),
+        known_scope: qualification_contract_for_profile(profile, true),
+    }
+}
+
+fn qualification_contract_for_profile(
+    profile: ProfileSelection,
+    scope_verified: bool,
+) -> RuntimeQualificationProvenanceContract {
+    let (status, reason, evidence_id) = match profile {
+        ProfileSelection::Custom => (
+            QualificationStatus::Unqualified,
+            Some(CUSTOM_REFERENCE),
+            None,
+        ),
+        ProfileSelection::BuiltIn(_) if !scope_verified => (
+            QualificationStatus::Unqualified,
+            Some(SCOPE_UNVERIFIED),
+            None,
+        ),
+        ProfileSelection::BuiltIn(profile) => {
+            let definition = compatibility_profile(profile);
+            if definition.trust4_baseline.version != SOURCE_BASELINE_VERSION
+                || definition.trust4_baseline.commit != SOURCE_BASELINE_COMMIT
+            {
+                (
+                    QualificationStatus::Unqualified,
+                    Some(ALGORITHM_BASELINE_MISMATCH),
+                    None,
+                )
+            } else if definition.qualification_state == "qualified" {
+                (
+                    QualificationStatus::Qualified,
+                    None,
+                    definition.qualification_evidence_id,
+                )
+            } else {
+                (
+                    QualificationStatus::Unqualified,
+                    Some(PROFILE_NOT_QUALIFIED),
+                    definition.qualification_evidence_id,
+                )
+            }
+        }
+    };
+    RuntimeQualificationProvenanceContract {
+        status,
+        evidence_id,
+        reason,
+    }
+}
+
+impl BoundAnnotationRecord {
+    pub(crate) fn binding_json(&self) -> Result<String, Cdr3poError> {
+        let binding = ResultBindingRef {
+            schema: &self.binding.schema,
+            engine: self.binding.engine,
+            query_length: self.binding.query_length,
+            query_sha256: &self.binding.query_sha256,
+            raw_query_sha256: &self.binding.raw_query_sha256,
+            scope: self.binding.scope,
+            raw_reference_sha256: &self.record.provenance.reference.raw_sha256,
+            provenance: &self.record.provenance,
+        };
+        checked::try_serialize_pretty(
+            &binding,
+            1_024,
+            "annotation_json_bytes",
+            Cdr3poOperation::Annotation,
+        )
+    }
+
+    pub(crate) fn to_json(&self) -> Result<String, Cdr3poError> {
+        let binding = ResultBindingRef {
+            schema: &self.binding.schema,
+            engine: self.binding.engine,
+            query_length: self.binding.query_length,
+            query_sha256: &self.binding.query_sha256,
+            raw_query_sha256: &self.binding.raw_query_sha256,
+            scope: self.binding.scope,
+            raw_reference_sha256: &self.record.provenance.reference.raw_sha256,
+            provenance: &self.record.provenance,
+        };
+        checked::try_serialize_pretty(
+            &BoundAnnotationRecordRef {
+                record: &self.record,
+                binding,
+            },
+            annotation_json_capacity(&self.record.result)?,
             "annotation_json_bytes",
             Cdr3poOperation::Annotation,
         )
@@ -952,6 +1306,10 @@ pub enum Cdr3poErrorDetails {
         profile: ProfileId,
         organism: Organism,
         locus: ReceptorLocus,
+    },
+    ContractViolation {
+        path: String,
+        category: String,
     },
 }
 
@@ -1125,6 +1483,18 @@ impl Cdr3poError {
             },
         )
     }
+
+    pub(crate) fn result_contract_violation(path: &str, category: &str) -> Self {
+        Self::new(
+            Cdr3poErrorCode::ResultContractViolation,
+            Cdr3poOperation::Annotation,
+            "annotation runtime returned an invalid Annotation Record",
+            Cdr3poErrorDetails::ContractViolation {
+                path: path.to_string(),
+                category: category.to_string(),
+            },
+        )
+    }
 }
 
 pub(crate) fn serialize_annotation_result_checked(
@@ -1234,6 +1604,34 @@ impl AnnotationRuntime {
         &self,
         request: AnnotationRequest<'_>,
     ) -> Result<AnnotationRecord, Cdr3poError> {
+        let (record, _) = self.annotate_with_prepared_query(request)?;
+        Ok(record)
+    }
+
+    pub(crate) fn annotate_bound(
+        &self,
+        request: AnnotationRequest<'_>,
+    ) -> Result<BoundAnnotationRecord, Cdr3poError> {
+        let (record, prepared_query) = self.annotate_with_prepared_query(request)?;
+        let binding = ResultBinding {
+            schema: checked::try_string_from_str(
+                RESULT_BINDING_SCHEMA,
+                "annotation_result_binding_bytes",
+                Cdr3poOperation::Annotation,
+            )?,
+            engine: AnnotationEngine::Trust4Port,
+            query_length: prepared_query.as_str().len(),
+            query_sha256: Sha256::digest(prepared_query.as_str().as_bytes()).into(),
+            raw_query_sha256: Sha256::digest(request.sequence.as_bytes()).into(),
+            scope: request.scope.into(),
+        };
+        Ok(BoundAnnotationRecord { record, binding })
+    }
+
+    fn annotate_with_prepared_query(
+        &self,
+        request: AnnotationRequest<'_>,
+    ) -> Result<(AnnotationRecord, PreparedQuery), Cdr3poError> {
         let scope_qualification = self.validate_scope(request.scope)?;
         let prepared_query = self
             .query_preparation
@@ -1250,8 +1648,7 @@ impl AnnotationRuntime {
                     Cdr3poErrorDetails::Empty {},
                 )
             })?;
-
-        Ok(AnnotationRecord {
+        let record = AnnotationRecord {
             schema: checked::try_string_from_str(
                 ANNOTATION_SCHEMA,
                 "annotation_result_bytes",
@@ -1259,7 +1656,8 @@ impl AnnotationRuntime {
             )?,
             result,
             provenance: self.provenance(scope_qualification)?,
-        })
+        };
+        Ok((record, prepared_query))
     }
 
     pub fn annotate_batch<'a, I>(&self, requests: I) -> Result<Vec<AnnotationRecord>, Cdr3poError>
@@ -1412,23 +1810,7 @@ impl AnnotationRuntime {
             }
             ProfileSelection::Custom => None,
         };
-        let (reason, evidence_id) = match self.profile {
-            ProfileSelection::Custom => (CUSTOM_REFERENCE, None),
-            ProfileSelection::BuiltIn(_) if !scope_verified => (SCOPE_UNVERIFIED, None),
-            ProfileSelection::BuiltIn(profile) => {
-                let definition = compatibility_profile(profile);
-                if definition.trust4_baseline.version != SOURCE_BASELINE_VERSION
-                    || definition.trust4_baseline.commit != SOURCE_BASELINE_COMMIT
-                {
-                    (ALGORITHM_BASELINE_MISMATCH, None)
-                } else {
-                    (
-                        PROFILE_NOT_QUALIFIED,
-                        definition.qualification_evidence_id.map(copy).transpose()?,
-                    )
-                }
-            }
-        };
+        let qualification = qualification_contract_for_profile(self.profile, scope_verified);
 
         Ok(AnnotationProvenance {
             schema: copy(PROVENANCE_SCHEMA)?,
@@ -1453,9 +1835,9 @@ impl AnnotationRuntime {
             },
             trust4_baseline,
             qualification: QualificationProvenance {
-                status: QualificationStatus::Unqualified,
-                evidence_id,
-                reason: Some(copy(reason)?),
+                status: qualification.status,
+                evidence_id: qualification.evidence_id.map(copy).transpose()?,
+                reason: qualification.reason.map(copy).transpose()?,
             },
         })
     }
@@ -1510,6 +1892,989 @@ impl AnnotationRuntime {
             .prepare(sequence, limit_policy(self.limits))?;
         diagnose_sequence(prepared.as_str(), &self.legacy_database, &self.options)
     }
+}
+
+pub(crate) fn prepare_query_binding(
+    policy: QueryPreparationPolicyId,
+    limits: RuntimeLimitPolicyId,
+    raw_query: &str,
+) -> Result<PreparedQueryBinding, Cdr3poError> {
+    let prepared_query = policy.prepare(raw_query, limit_policy(limits))?;
+    Ok(PreparedQueryBinding {
+        schema: "cdr3po.prepared-query-binding/1",
+        query_length: prepared_query.as_str().len(),
+        query_sha256: Sha256::digest(prepared_query.as_str().as_bytes()).into(),
+        raw_query_sha256: Sha256::digest(raw_query.as_bytes()).into(),
+    })
+}
+
+pub(crate) fn custom_reference_raw_sha256(
+    bytes: &[u8],
+    encoding: ReferenceEncoding,
+    limits: RuntimeLimitPolicyId,
+) -> Result<String, Cdr3poError> {
+    let policy = limit_policy(limits);
+    let raw = decode_custom_reference_bytes(bytes, encoding, policy)?;
+    Ok(sha256_hex(&raw))
+}
+
+pub(crate) fn validate_annotation_record_json(json: &str) -> Result<AnnotationRecord, Cdr3poError> {
+    let value: serde_json::Value = serde_json::from_str(json)
+        .map_err(|_| Cdr3poError::result_contract_violation("record", "json"))?;
+    validate_annotation_record_input_shape(&value)?;
+    let input: AnnotationRecordValidationInput = serde_json::from_value(value)
+        .map_err(|_| Cdr3poError::result_contract_violation("record", "fields"))?;
+    validate_runtime_validation_contract(&input.runtime_validation)?;
+    validate_annotation_record_contract(&input.record, &input.runtime_validation, input.scope)?;
+    validate_prepared_query_binding(&input.record, &input.prepared_query_binding)?;
+    input
+        .record
+        .result
+        .validate_semantics_with_details()
+        .map_err(|violation| {
+            Cdr3poError::result_contract_violation(&violation.path, violation.category)
+        })?;
+    Ok(input.record)
+}
+
+fn validate_annotation_record_input_shape(value: &serde_json::Value) -> Result<(), Cdr3poError> {
+    let input = contract_object(value, "record")?;
+    contract_exact_keys(
+        input,
+        &[
+            "preparedQueryBinding",
+            "record",
+            "runtimeValidation",
+            "scope",
+        ],
+        "record",
+    )?;
+    let record = contract_object(contract_field(input, "record", "record")?, "record")?;
+    contract_exact_keys(record, &["provenance", "result", "schema"], "record")?;
+    contract_string(contract_field(record, "schema", "record")?, "record.schema")?;
+    let result = contract_object(contract_field(record, "result", "record")?, "result")?;
+    validate_result_shape(result)?;
+    let provenance = contract_object(
+        contract_field(record, "provenance", "record")?,
+        "provenance",
+    )?;
+    validate_provenance_shape(provenance, "provenance")?;
+    let binding = contract_object(
+        contract_field(input, "preparedQueryBinding", "record")?,
+        "preparedQueryBinding",
+    )?;
+    validate_prepared_query_binding_shape(binding)?;
+    let runtime = contract_object(
+        contract_field(input, "runtimeValidation", "record")?,
+        "runtime.validation",
+    )?;
+    validate_runtime_validation_shape(runtime)?;
+    validate_result_binding_scope_shape(contract_field(input, "scope", "record")?)
+}
+
+fn validate_result_binding_scope_shape(value: &serde_json::Value) -> Result<(), Cdr3poError> {
+    let path = "binding.scope";
+    let scope = contract_object(value, path)?;
+    if scope.get("kind").and_then(serde_json::Value::as_str) == Some("unspecified") {
+        return contract_exact_keys(scope, &["kind"], path);
+    }
+    contract_exact_keys(scope, &["kind", "locus", "organism"], path)?;
+    contract_string(
+        contract_field(scope, "kind", path)?,
+        &format!("{path}.kind"),
+    )?;
+    contract_string(
+        contract_field(scope, "organism", path)?,
+        &format!("{path}.organism"),
+    )?;
+    contract_string(
+        contract_field(scope, "locus", path)?,
+        &format!("{path}.locus"),
+    )
+}
+
+fn validate_result_shape(
+    result: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), Cdr3poError> {
+    contract_exact_keys(
+        result,
+        &[
+            "airr",
+            "cCall",
+            "dCall",
+            "engine",
+            "jCall",
+            "junction",
+            "queryLength",
+            "revComp",
+            "vCall",
+            "warnings",
+        ],
+        "result",
+    )?;
+    contract_literal(
+        contract_field(result, "engine", "result")?,
+        AnnotationEngine::TRUST4_PORT_NAME,
+        "result.engine",
+    )?;
+    contract_positive_integer(
+        contract_field(result, "queryLength", "result")?,
+        "result.queryLength",
+    )?;
+    contract_string(
+        contract_field(result, "revComp", "result")?,
+        "result.revComp",
+    )?;
+    for field in ["vCall", "dCall", "jCall", "cCall"] {
+        validate_optional_gene_call(
+            contract_field(result, field, "result")?,
+            &format!("result.{field}"),
+        )?;
+    }
+    validate_optional_junction(contract_field(result, "junction", "result")?)?;
+    validate_airr_shape(contract_field(result, "airr", "result")?)?;
+    validate_warnings_shape(contract_field(result, "warnings", "result")?)
+}
+
+fn validate_optional_gene_call(value: &serde_json::Value, path: &str) -> Result<(), Cdr3poError> {
+    if value.is_null() {
+        return Ok(());
+    }
+    let call = contract_object(value, path)?;
+    contract_exact_keys(
+        call,
+        &[
+            "id",
+            "queryEnd",
+            "queryStart",
+            "referenceEnd",
+            "referenceStart",
+        ],
+        path,
+    )?;
+    contract_nonempty_string(contract_field(call, "id", path)?, &format!("{path}.id"))?;
+    for field in ["queryStart", "queryEnd", "referenceStart", "referenceEnd"] {
+        contract_positive_integer(
+            contract_field(call, field, path)?,
+            &format!("{path}.{field}"),
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_optional_junction(value: &serde_json::Value) -> Result<(), Cdr3poError> {
+    if value.is_null() {
+        return Ok(());
+    }
+    let path = "result.junction";
+    let junction = contract_object(value, path)?;
+    contract_exact_keys(
+        junction,
+        &[
+            "aminoAcids",
+            "productive",
+            "queryEnd",
+            "queryStart",
+            "sequence",
+        ],
+        path,
+    )?;
+    contract_string(
+        contract_field(junction, "sequence", path)?,
+        "result.junction.sequence",
+    )?;
+    contract_string(
+        contract_field(junction, "aminoAcids", path)?,
+        "result.junction.aminoAcids",
+    )?;
+    let productive = contract_field(junction, "productive", path)?;
+    require_contract_value(
+        productive.is_null() || productive.is_boolean(),
+        "result.junction.productive",
+        "type",
+    )?;
+    for field in ["queryStart", "queryEnd"] {
+        let coordinate = contract_field(junction, field, path)?;
+        if !coordinate.is_null() {
+            contract_positive_integer(coordinate, &format!("{path}.{field}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_airr_shape(value: &serde_json::Value) -> Result<(), Cdr3poError> {
+    let path = "result.airr";
+    let airr = contract_object(value, path)?;
+    let fields = [
+        "cCigar",
+        "cdr1",
+        "cdr2",
+        "completeVdj",
+        "dCigar",
+        "germlineAlignment",
+        "jCigar",
+        "jIdentity",
+        "sequence",
+        "sequenceAlignment",
+        "vCigar",
+        "vIdentity",
+    ];
+    contract_exact_keys(airr, &fields, path)?;
+    for field in fields {
+        contract_string(
+            contract_field(airr, field, path)?,
+            &format!("{path}.{field}"),
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_warnings_shape(value: &serde_json::Value) -> Result<(), Cdr3poError> {
+    let warnings = value
+        .as_array()
+        .ok_or_else(|| Cdr3poError::result_contract_violation("result.warnings", "type"))?;
+    for (index, warning) in warnings.iter().enumerate() {
+        contract_string(warning, &format!("result.warnings[{index}]"))?;
+    }
+    Ok(())
+}
+
+fn validate_provenance_shape(
+    provenance: &serde_json::Map<String, serde_json::Value>,
+    path: &str,
+) -> Result<(), Cdr3poError> {
+    contract_exact_keys(
+        provenance,
+        &[
+            "algorithm",
+            "cdr3poVersion",
+            "compatibilityProfile",
+            "qualification",
+            "queryPreparationPolicy",
+            "reference",
+            "runtimeLimitPolicy",
+            "schema",
+            "trust4Baseline",
+        ],
+        path,
+    )?;
+    for field in [
+        "schema",
+        "cdr3poVersion",
+        "queryPreparationPolicy",
+        "runtimeLimitPolicy",
+    ] {
+        contract_nonempty_string(
+            contract_field(provenance, field, path)?,
+            &format!("{path}.{field}"),
+        )?;
+    }
+    validate_algorithm_shape(contract_field(provenance, "algorithm", path)?, path)?;
+    validate_optional_profile_shape(
+        contract_field(provenance, "compatibilityProfile", path)?,
+        &format!("{path}.compatibilityProfile"),
+    )?;
+    validate_reference_shape(
+        contract_field(provenance, "reference", path)?,
+        &format!("{path}.reference"),
+    )?;
+    validate_optional_baseline_shape(
+        contract_field(provenance, "trust4Baseline", path)?,
+        &format!("{path}.trust4Baseline"),
+    )?;
+    validate_qualification_shape(
+        contract_field(provenance, "qualification", path)?,
+        &format!("{path}.qualification"),
+    )
+}
+
+fn validate_algorithm_shape(value: &serde_json::Value, parent: &str) -> Result<(), Cdr3poError> {
+    let path = format!("{parent}.algorithm");
+    let algorithm = contract_object(value, &path)?;
+    contract_exact_keys(
+        algorithm,
+        &["id", "sourceBaselineCommit", "sourceBaselineVersion"],
+        &path,
+    )?;
+    for field in ["id", "sourceBaselineCommit", "sourceBaselineVersion"] {
+        contract_nonempty_string(
+            contract_field(algorithm, field, &path)?,
+            &format!("{path}.{field}"),
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_optional_profile_shape(
+    value: &serde_json::Value,
+    path: &str,
+) -> Result<(), Cdr3poError> {
+    if value.is_null() {
+        return Ok(());
+    }
+    let profile = contract_object(value, path)?;
+    contract_exact_keys(profile, &["id", "revision"], path)?;
+    contract_nonempty_string(contract_field(profile, "id", path)?, &format!("{path}.id"))?;
+    contract_positive_integer(
+        contract_field(profile, "revision", path)?,
+        &format!("{path}.revision"),
+    )
+}
+
+fn validate_reference_shape(value: &serde_json::Value, path: &str) -> Result<(), Cdr3poError> {
+    let reference = contract_object(value, path)?;
+    contract_exact_keys(reference, &["kind", "packId", "rawSha256"], path)?;
+    contract_nonempty_string(
+        contract_field(reference, "kind", path)?,
+        &format!("{path}.kind"),
+    )?;
+    let pack_id = contract_field(reference, "packId", path)?;
+    if !pack_id.is_null() {
+        contract_nonempty_string(pack_id, &format!("{path}.packId"))?;
+    }
+    contract_nonempty_string(
+        contract_field(reference, "rawSha256", path)?,
+        &format!("{path}.rawSha256"),
+    )
+}
+
+fn validate_optional_baseline_shape(
+    value: &serde_json::Value,
+    path: &str,
+) -> Result<(), Cdr3poError> {
+    if value.is_null() {
+        return Ok(());
+    }
+    let baseline = contract_object(value, path)?;
+    contract_exact_keys(baseline, &["commit", "version"], path)?;
+    contract_nonempty_string(
+        contract_field(baseline, "version", path)?,
+        &format!("{path}.version"),
+    )?;
+    contract_nonempty_string(
+        contract_field(baseline, "commit", path)?,
+        &format!("{path}.commit"),
+    )
+}
+
+fn validate_qualification_shape(value: &serde_json::Value, path: &str) -> Result<(), Cdr3poError> {
+    let qualification = contract_object(value, path)?;
+    contract_exact_keys(qualification, &["evidenceId", "reason", "status"], path)?;
+    contract_one_of(
+        contract_field(qualification, "status", path)?,
+        &["qualified", "unqualified"],
+        &format!("{path}.status"),
+    )?;
+    for field in ["evidenceId", "reason"] {
+        let value = contract_field(qualification, field, path)?;
+        if !value.is_null() {
+            contract_nonempty_string(value, &format!("{path}.{field}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_prepared_query_binding_shape(
+    binding: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), Cdr3poError> {
+    let path = "preparedQueryBinding";
+    contract_exact_keys(
+        binding,
+        &["queryLength", "querySha256", "rawQuerySha256", "schema"],
+        path,
+    )?;
+    contract_nonempty_string(
+        contract_field(binding, "schema", path)?,
+        &format!("{path}.schema"),
+    )?;
+    contract_positive_integer(
+        contract_field(binding, "queryLength", path)?,
+        &format!("{path}.queryLength"),
+    )?;
+    for field in ["querySha256", "rawQuerySha256"] {
+        contract_nonempty_string(
+            contract_field(binding, field, path)?,
+            &format!("{path}.{field}"),
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_runtime_validation_shape(
+    runtime: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), Cdr3poError> {
+    let path = "runtime.validation";
+    contract_exact_keys(
+        runtime,
+        &[
+            "algorithm",
+            "cdr3poVersion",
+            "compatibilityProfile",
+            "qualification",
+            "queryPreparationPolicy",
+            "reference",
+            "runtimeLimitPolicy",
+            "schema",
+            "trust4Baseline",
+        ],
+        path,
+    )?;
+    for field in [
+        "schema",
+        "cdr3poVersion",
+        "queryPreparationPolicy",
+        "runtimeLimitPolicy",
+    ] {
+        contract_nonempty_string(
+            contract_field(runtime, field, path)?,
+            &format!("{path}.{field}"),
+        )?;
+    }
+    validate_algorithm_shape(contract_field(runtime, "algorithm", path)?, path)?;
+    validate_optional_profile_shape(
+        contract_field(runtime, "compatibilityProfile", path)?,
+        &format!("{path}.compatibilityProfile"),
+    )?;
+    validate_reference_shape(
+        contract_field(runtime, "reference", path)?,
+        &format!("{path}.reference"),
+    )?;
+    validate_optional_baseline_shape(
+        contract_field(runtime, "trust4Baseline", path)?,
+        &format!("{path}.trust4Baseline"),
+    )?;
+    let qualification_path = "runtime.validation.qualification";
+    let qualification = contract_object(
+        contract_field(runtime, "qualification", path)?,
+        qualification_path,
+    )?;
+    contract_exact_keys(
+        qualification,
+        &["knownScope", "unspecifiedScope"],
+        qualification_path,
+    )?;
+    validate_qualification_shape(
+        contract_field(qualification, "unspecifiedScope", qualification_path)?,
+        "runtime.validation.qualification.unspecifiedScope",
+    )?;
+    validate_qualification_shape(
+        contract_field(qualification, "knownScope", qualification_path)?,
+        "runtime.validation.qualification.knownScope",
+    )
+}
+
+fn contract_object<'a>(
+    value: &'a serde_json::Value,
+    path: &str,
+) -> Result<&'a serde_json::Map<String, serde_json::Value>, Cdr3poError> {
+    value
+        .as_object()
+        .ok_or_else(|| Cdr3poError::result_contract_violation(path, "type"))
+}
+
+fn contract_field<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    path: &str,
+) -> Result<&'a serde_json::Value, Cdr3poError> {
+    object
+        .get(field)
+        .ok_or_else(|| Cdr3poError::result_contract_violation(path, "fields"))
+}
+
+fn contract_exact_keys(
+    object: &serde_json::Map<String, serde_json::Value>,
+    expected: &[&str],
+    path: &str,
+) -> Result<(), Cdr3poError> {
+    require_contract_value(
+        object.len() == expected.len() && expected.iter().all(|field| object.contains_key(*field)),
+        path,
+        "fields",
+    )
+}
+
+fn contract_string(value: &serde_json::Value, path: &str) -> Result<(), Cdr3poError> {
+    require_contract_value(value.is_string(), path, "type")
+}
+
+fn contract_literal(
+    value: &serde_json::Value,
+    expected: &str,
+    path: &str,
+) -> Result<(), Cdr3poError> {
+    let Some(value) = value.as_str() else {
+        return Err(Cdr3poError::result_contract_violation(path, "type"));
+    };
+    require_contract_value(value == expected, path, "value")
+}
+
+fn contract_one_of(
+    value: &serde_json::Value,
+    expected: &[&str],
+    path: &str,
+) -> Result<(), Cdr3poError> {
+    let Some(value) = value.as_str() else {
+        return Err(Cdr3poError::result_contract_violation(path, "type"));
+    };
+    require_contract_value(expected.contains(&value), path, "value")
+}
+
+fn contract_nonempty_string(value: &serde_json::Value, path: &str) -> Result<(), Cdr3poError> {
+    let Some(value) = value.as_str() else {
+        return Err(Cdr3poError::result_contract_violation(path, "type"));
+    };
+    require_contract_value(!value.is_empty(), path, "value")
+}
+
+fn contract_positive_integer(value: &serde_json::Value, path: &str) -> Result<(), Cdr3poError> {
+    let Some(number) = value.as_number() else {
+        return Err(Cdr3poError::result_contract_violation(path, "type"));
+    };
+    if number.as_i64().is_some_and(|integer| integer < 0) {
+        return Err(Cdr3poError::result_contract_violation(path, "range"));
+    }
+    let Some(integer) = number.as_u64() else {
+        return Err(Cdr3poError::result_contract_violation(path, "integer"));
+    };
+    if integer > 9_007_199_254_740_991 {
+        return Err(Cdr3poError::result_contract_violation(path, "integer"));
+    }
+    require_contract_value(integer > 0, path, "range")
+}
+
+fn validate_annotation_record_contract(
+    record: &AnnotationRecord,
+    runtime: &RuntimeValidationInput,
+    scope: ResultBindingScope,
+) -> Result<(), Cdr3poError> {
+    require_contract_value(record.schema == ANNOTATION_SCHEMA, "record.schema", "value")?;
+    require_contract_value(
+        record.provenance.schema == PROVENANCE_SCHEMA,
+        "provenance.schema",
+        "value",
+    )?;
+    require_contract_value(
+        record.provenance.cdr3po_version == runtime.cdr3po_version,
+        "provenance.cdr3poVersion",
+        "value",
+    )?;
+    require_contract_value(
+        record.result.engine == AnnotationEngine::Trust4Port,
+        "result.engine",
+        "value",
+    )?;
+    require_contract_value(
+        record.provenance.algorithm.id == runtime.algorithm.id,
+        "provenance.algorithm.id",
+        "value",
+    )?;
+    require_contract_value(
+        record.provenance.algorithm.source_baseline_version
+            == runtime.algorithm.source_baseline_version,
+        "provenance.algorithm.sourceBaselineVersion",
+        "value",
+    )?;
+    require_contract_value(
+        record.provenance.algorithm.source_baseline_commit
+            == runtime.algorithm.source_baseline_commit,
+        "provenance.algorithm.sourceBaselineCommit",
+        "value",
+    )?;
+    require_contract_value(
+        record.provenance.query_preparation_policy == runtime.query_preparation_policy,
+        "provenance.queryPreparationPolicy",
+        "value",
+    )?;
+    require_contract_value(
+        record.provenance.runtime_limit_policy == runtime.runtime_limit_policy,
+        "provenance.runtimeLimitPolicy",
+        "value",
+    )?;
+    validate_profile_against_runtime(
+        record.provenance.compatibility_profile.as_ref(),
+        runtime.compatibility_profile.as_ref(),
+    )?;
+    validate_reference_against_runtime(&record.provenance.reference, &runtime.reference)?;
+    validate_baseline_against_runtime(
+        record.provenance.trust4_baseline.as_ref(),
+        runtime.trust4_baseline.as_ref(),
+    )?;
+    validate_qualification_contract(&record.provenance.qualification)?;
+    let expected_qualification = match scope {
+        ResultBindingScope::Unspecified => &runtime.qualification.unspecified_scope,
+        ResultBindingScope::Known { .. } => &runtime.qualification.known_scope,
+    };
+    validate_qualification_against_runtime(
+        &record.provenance.qualification,
+        expected_qualification,
+    )?;
+    require_contract_value(
+        record.provenance.algorithm.id == ACTUAL_ALGORITHM_ID,
+        "provenance.algorithm.id",
+        "value",
+    )?;
+    require_contract_value(
+        record.provenance.algorithm.source_baseline_version == SOURCE_BASELINE_VERSION,
+        "provenance.algorithm.sourceBaselineVersion",
+        "value",
+    )?;
+    require_contract_value(
+        record.provenance.algorithm.source_baseline_commit == SOURCE_BASELINE_COMMIT,
+        "provenance.algorithm.sourceBaselineCommit",
+        "value",
+    )?;
+    require_contract_value(
+        record.provenance.query_preparation_policy == IUPAC_QUERY_PREPARATION_POLICY_ID,
+        "provenance.queryPreparationPolicy",
+        "value",
+    )?;
+    require_contract_value(
+        record.provenance.runtime_limit_policy == RUNTIME_LIMIT_POLICY_ID,
+        "provenance.runtimeLimitPolicy",
+        "value",
+    )?;
+    require_contract_value(
+        record.result.query_length > 0,
+        "result.queryLength",
+        "range",
+    )?;
+    require_contract_value(
+        record.result.query_length <= u32::MAX as usize,
+        "result.queryLength",
+        "integer",
+    )?;
+    require_contract_value(
+        is_sha256_hex(&record.provenance.reference.raw_sha256),
+        "provenance.reference.rawSha256",
+        "format",
+    )?;
+    Ok(())
+}
+
+fn validate_profile_against_runtime(
+    profile: Option<&CompatibilityProfileProvenance>,
+    expected: Option<&CompatibilityProfileProvenance>,
+) -> Result<(), Cdr3poError> {
+    match (profile, expected) {
+        (None, None) => Ok(()),
+        (Some(_), None) => Err(Cdr3poError::result_contract_violation(
+            "provenance.compatibilityProfile",
+            "value",
+        )),
+        (None, Some(_)) => Err(Cdr3poError::result_contract_violation(
+            "provenance.compatibilityProfile",
+            "type",
+        )),
+        (Some(profile), Some(expected)) => {
+            require_contract_value(
+                profile.id == expected.id,
+                "provenance.compatibilityProfile.id",
+                "value",
+            )?;
+            require_contract_value(
+                profile.revision == expected.revision,
+                "provenance.compatibilityProfile.revision",
+                "mismatch",
+            )
+        }
+    }
+}
+
+fn validate_reference_against_runtime(
+    reference: &ReferenceProvenance,
+    expected: &ReferenceProvenance,
+) -> Result<(), Cdr3poError> {
+    require_contract_value(
+        is_sha256_hex(&reference.raw_sha256),
+        "provenance.reference.rawSha256",
+        "format",
+    )?;
+    require_contract_value(
+        reference.kind == expected.kind,
+        "provenance.reference.kind",
+        "value",
+    )?;
+    require_contract_value(
+        reference.pack_id == expected.pack_id,
+        "provenance.reference.packId",
+        "mismatch",
+    )?;
+    require_contract_value(
+        reference.raw_sha256 == expected.raw_sha256,
+        "provenance.reference.rawSha256",
+        "mismatch",
+    )
+}
+
+fn validate_baseline_against_runtime(
+    baseline: Option<&Trust4BaselineProvenance>,
+    expected: Option<&Trust4BaselineProvenance>,
+) -> Result<(), Cdr3poError> {
+    match (baseline, expected) {
+        (None, None) => Ok(()),
+        (Some(_), None) => Err(Cdr3poError::result_contract_violation(
+            "provenance.trust4Baseline",
+            "value",
+        )),
+        (None, Some(_)) => Err(Cdr3poError::result_contract_violation(
+            "provenance.trust4Baseline",
+            "type",
+        )),
+        (Some(baseline), Some(expected)) => {
+            require_contract_value(
+                baseline.version == expected.version,
+                "provenance.trust4Baseline.version",
+                "value",
+            )?;
+            require_contract_value(
+                baseline.commit == expected.commit,
+                "provenance.trust4Baseline.commit",
+                "value",
+            )
+        }
+    }
+}
+
+fn validate_qualification_against_runtime(
+    qualification: &QualificationProvenance,
+    expected: &QualificationProvenance,
+) -> Result<(), Cdr3poError> {
+    require_contract_value(
+        qualification.status == expected.status,
+        "provenance.qualification.status",
+        "value",
+    )?;
+    require_contract_value(
+        qualification.evidence_id == expected.evidence_id,
+        "provenance.qualification.evidenceId",
+        "mismatch",
+    )?;
+    require_contract_value(
+        qualification.reason == expected.reason,
+        "provenance.qualification.reason",
+        "mismatch",
+    )
+}
+
+fn validate_runtime_validation_contract(
+    runtime: &RuntimeValidationInput,
+) -> Result<(), Cdr3poError> {
+    require_contract_value(
+        runtime.schema == "cdr3po.runtime-validation/1",
+        "runtime.validation.schema",
+        "value",
+    )?;
+    require_contract_value(
+        runtime.cdr3po_version == env!("CARGO_PKG_VERSION"),
+        "runtime.validation.cdr3poVersion",
+        "value",
+    )?;
+    require_contract_value(
+        runtime.algorithm.id == ACTUAL_ALGORITHM_ID
+            && runtime.algorithm.source_baseline_version == SOURCE_BASELINE_VERSION
+            && runtime.algorithm.source_baseline_commit == SOURCE_BASELINE_COMMIT,
+        "runtime.validation.algorithm",
+        "mismatch",
+    )?;
+    require_contract_value(
+        runtime.query_preparation_policy == IUPAC_QUERY_PREPARATION_POLICY_ID,
+        "runtime.validation.queryPreparationPolicy",
+        "value",
+    )?;
+    require_contract_value(
+        runtime.runtime_limit_policy == RUNTIME_LIMIT_POLICY_ID,
+        "runtime.validation.runtimeLimitPolicy",
+        "value",
+    )?;
+    require_contract_value(
+        is_sha256_hex(&runtime.reference.raw_sha256),
+        "runtime.validation.reference.rawSha256",
+        "format",
+    )?;
+    validate_qualification_contract(&runtime.qualification.unspecified_scope)?;
+    validate_qualification_contract(&runtime.qualification.known_scope)?;
+
+    match runtime.reference.kind {
+        ReferenceProvenanceKind::Custom => {
+            require_contract_value(
+                runtime.reference.pack_id.is_none(),
+                "runtime.validation.reference.packId",
+                "value",
+            )?;
+            require_contract_value(
+                runtime.compatibility_profile.is_none(),
+                "runtime.validation.compatibilityProfile",
+                "value",
+            )?;
+            require_contract_value(
+                runtime.trust4_baseline.is_none(),
+                "runtime.validation.trust4Baseline",
+                "value",
+            )?;
+            let expected = qualification_contract_for_profile(ProfileSelection::Custom, false);
+            require_contract_value(
+                qualification_matches(&runtime.qualification.unspecified_scope, expected)
+                    && qualification_matches(&runtime.qualification.known_scope, expected),
+                "runtime.validation.qualification",
+                "mismatch",
+            )?;
+        }
+        ReferenceProvenanceKind::Pack => {
+            let profile = runtime.compatibility_profile.as_ref().ok_or_else(|| {
+                Cdr3poError::result_contract_violation(
+                    "runtime.validation.compatibilityProfile",
+                    "type",
+                )
+            })?;
+            let definition = compatibility_profile(profile.id);
+            require_contract_value(
+                profile.revision == definition.revision,
+                "runtime.validation.compatibilityProfile.revision",
+                "mismatch",
+            )?;
+            require_contract_value(
+                runtime.reference.pack_id.as_deref() == Some(definition.reference_pack.id),
+                "runtime.validation.reference.packId",
+                "mismatch",
+            )?;
+            require_contract_value(
+                runtime.reference.raw_sha256 == definition.reference_pack.raw_sha256,
+                "runtime.validation.reference.rawSha256",
+                "mismatch",
+            )?;
+            let baseline = runtime.trust4_baseline.as_ref().ok_or_else(|| {
+                Cdr3poError::result_contract_violation("runtime.validation.trust4Baseline", "type")
+            })?;
+            require_contract_value(
+                baseline.version == definition.trust4_baseline.version
+                    && baseline.commit == definition.trust4_baseline.commit,
+                "runtime.validation.trust4Baseline",
+                "mismatch",
+            )?;
+            require_contract_value(
+                qualification_matches(
+                    &runtime.qualification.unspecified_scope,
+                    qualification_contract_for_profile(
+                        ProfileSelection::BuiltIn(profile.id),
+                        false,
+                    ),
+                ) && qualification_matches(
+                    &runtime.qualification.known_scope,
+                    qualification_contract_for_profile(ProfileSelection::BuiltIn(profile.id), true),
+                ),
+                "runtime.validation.qualification",
+                "mismatch",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_prepared_query_binding(
+    record: &AnnotationRecord,
+    binding: &PreparedQueryBindingInput,
+) -> Result<(), Cdr3poError> {
+    require_contract_value(
+        binding.schema == "cdr3po.prepared-query-binding/1",
+        "preparedQueryBinding.schema",
+        "value",
+    )?;
+    require_contract_value(
+        binding.query_length > 0,
+        "preparedQueryBinding.queryLength",
+        "range",
+    )?;
+    require_contract_value(
+        binding.query_length <= u32::MAX as usize,
+        "preparedQueryBinding.queryLength",
+        "integer",
+    )?;
+    require_contract_value(
+        is_sha256_hex(&binding.query_sha256),
+        "preparedQueryBinding.querySha256",
+        "format",
+    )?;
+    require_contract_value(
+        is_sha256_hex(&binding.raw_query_sha256),
+        "preparedQueryBinding.rawQuerySha256",
+        "format",
+    )?;
+    require_contract_value(
+        record.result.query_length == binding.query_length,
+        "result.queryLength",
+        "mismatch",
+    )?;
+    require_contract_value(
+        record.result.airr.sequence.len() == binding.query_length,
+        "result.airr.sequence",
+        "length",
+    )?;
+    require_contract_value(
+        sha256_hex(record.result.airr.sequence.as_bytes()) == binding.query_sha256,
+        "result.airr.sequence",
+        "mismatch",
+    )
+}
+
+fn validate_qualification_contract(
+    qualification: &QualificationProvenance,
+) -> Result<(), Cdr3poError> {
+    match qualification.status {
+        QualificationStatus::Qualified => require_contract_value(
+            qualification
+                .evidence_id
+                .as_deref()
+                .is_some_and(|evidence_id| !evidence_id.is_empty())
+                && qualification.reason.is_none(),
+            "provenance.qualification",
+            "combination",
+        ),
+        QualificationStatus::Unqualified => require_contract_value(
+            qualification.evidence_id.is_none()
+                && qualification
+                    .reason
+                    .as_deref()
+                    .is_some_and(|reason| !reason.is_empty()),
+            "provenance.qualification",
+            "combination",
+        ),
+    }
+}
+
+fn qualification_matches(
+    qualification: &QualificationProvenance,
+    expected: RuntimeQualificationProvenanceContract,
+) -> bool {
+    qualification.status == expected.status
+        && qualification.evidence_id.as_deref() == expected.evidence_id
+        && qualification.reason.as_deref() == expected.reason
+}
+
+fn require_contract_value(valid: bool, path: &str, category: &str) -> Result<(), Cdr3poError> {
+    if valid {
+        Ok(())
+    } else {
+        Err(Cdr3poError::result_contract_violation(path, category))
+    }
+}
+
+fn serialize_sha256<S>(digest: &[u8; 32], serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    struct HexDigest<'a>(&'a [u8; 32]);
+
+    impl fmt::Display for HexDigest<'_> {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            for byte in self.0 {
+                write!(formatter, "{byte:02x}")?;
+            }
+            Ok(())
+        }
+    }
+
+    serializer.collect_str(&HexDigest(digest))
 }
 
 struct LoadedReference {
@@ -1610,30 +2975,7 @@ fn load_custom_reference(
     encoding: ReferenceEncoding,
     limits: &RuntimeLimitPolicy,
 ) -> Result<LoadedReference, Cdr3poError> {
-    let raw = match encoding {
-        ReferenceEncoding::Fasta => {
-            enforce_limit(
-                "decompressed_reference_bytes",
-                bytes.len(),
-                limits.decompressed_reference_bytes,
-                Cdr3poOperation::ReferenceLoad,
-            )?;
-            checked::try_vec_from_slice(
-                bytes,
-                "decompressed_reference_bytes",
-                Cdr3poOperation::ReferenceLoad,
-            )?
-        }
-        ReferenceEncoding::Gzip => {
-            enforce_limit(
-                "compressed_reference_bytes",
-                bytes.len(),
-                limits.compressed_reference_bytes,
-                Cdr3poOperation::ReferenceLoad,
-            )?;
-            decode_single_gzip_member(bytes, limits.decompressed_reference_bytes)?
-        }
-    };
+    let raw = decode_custom_reference_bytes(bytes, encoding, limits)?;
     let parsed = reference_fasta::parse_combined(&raw, STRICT_CUSTOM_FASTA_POLICY_ID, limits)?;
     let raw_sha256 = sha256_hex(&raw);
     Ok(LoadedReference {
@@ -1647,6 +2989,37 @@ fn load_custom_reference(
         records: parsed.source_records,
         ignored_records: parsed.ignored_records,
     })
+}
+
+fn decode_custom_reference_bytes(
+    bytes: &[u8],
+    encoding: ReferenceEncoding,
+    limits: &RuntimeLimitPolicy,
+) -> Result<Vec<u8>, Cdr3poError> {
+    match encoding {
+        ReferenceEncoding::Fasta => {
+            enforce_limit(
+                "decompressed_reference_bytes",
+                bytes.len(),
+                limits.decompressed_reference_bytes,
+                Cdr3poOperation::ReferenceLoad,
+            )?;
+            Ok(checked::try_vec_from_slice(
+                bytes,
+                "decompressed_reference_bytes",
+                Cdr3poOperation::ReferenceLoad,
+            )?)
+        }
+        ReferenceEncoding::Gzip => {
+            enforce_limit(
+                "compressed_reference_bytes",
+                bytes.len(),
+                limits.compressed_reference_bytes,
+                Cdr3poOperation::ReferenceLoad,
+            )?;
+            decode_single_gzip_member(bytes, limits.decompressed_reference_bytes)
+        }
+    }
 }
 
 fn expected_ignored_records(profile: ProfileSelection) -> usize {
@@ -2097,6 +3470,45 @@ mod checked_retained_context_tests {
     }
 
     #[test]
+    fn bound_annotation_json_allocation_failure_is_typed_and_runtime_remains_reusable() {
+        let reference = include_bytes!("../tests/fixtures/trust4_port_toy.fa");
+        let runtime = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect("fixture runtime should load");
+        let request = AnnotationRequest {
+            sequence: "ATGC",
+            scope: QueryScopeEvidence::Unspecified,
+        };
+        let bound = runtime
+            .annotate_bound(request)
+            .expect("bound annotation should succeed");
+
+        let error = {
+            let _failure = checked::inject_allocation_failure("annotation_json_bytes", 1);
+            bound
+                .to_json()
+                .expect_err("injected bound JSON allocation must fail")
+        };
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+        let binding_error = {
+            let _failure = checked::inject_allocation_failure("annotation_json_bytes", 1);
+            bound
+                .binding_json()
+                .expect_err("injected binding JSON allocation must fail")
+        };
+        assert_eq!(binding_error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(binding_error.operation(), Cdr3poOperation::Annotation);
+        assert!(bound.to_json().is_ok());
+        assert!(bound.binding_json().is_ok());
+        assert!(runtime.annotate_bound(request).is_ok());
+    }
+
+    #[test]
     fn error_json_allocation_failure_is_typed_and_error_remains_reusable() {
         let error = Cdr3poError::query_invalid("query", "fixture query error");
         let serialization_error = {
@@ -2366,6 +3778,14 @@ fn verify_integrity(resource: &str, expected: String, actual: String) -> Result<
 
 fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .as_bytes()
+            .iter()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
 fn sha256_hex_segments(segments: &[&[u8]]) -> String {

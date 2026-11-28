@@ -4,7 +4,10 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
-use crate::runtime::{checked, QUERY_TRANSPORT_BYTES_LIMIT};
+use crate::runtime::{
+    checked, custom_reference_raw_sha256, prepare_query_binding, validate_annotation_record_json,
+    validation_contract_json_for_config, RuntimeValidationContract, QUERY_TRANSPORT_BYTES_LIMIT,
+};
 use crate::{
     compatibility_profiles, runtime_limits_v1, AnnotationEngine, AnnotationRequest,
     AnnotationRuntime, Cdr3poError, Cdr3poOperation, Organism, ProfileId, ProfileSelection,
@@ -15,6 +18,7 @@ use crate::{
 
 thread_local! {
     static RUNTIMES: RefCell<RuntimeRegistry> = RefCell::new(RuntimeRegistry::default());
+    static LAST_RESULT_BINDING: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 struct RuntimeRegistry {
@@ -174,8 +178,15 @@ pub unsafe extern "C" fn cdr3po_annotate_json(
 /// `value` must be a live pointer returned by
 /// [`cdr3po_annotate_json_bounded`], [`cdr3po_annotate_json`],
 /// [`cdr3po_runtime_create_custom`], [`cdr3po_runtime_create_verified`],
-/// [`cdr3po_runtime_annotate_json`], or [`cdr3po_package_metadata_json`], and it
-/// must not have been released previously.
+/// [`cdr3po_runtime_validation_custom_json`],
+/// [`cdr3po_runtime_validation_verified_json`],
+/// [`cdr3po_prepare_query_binding_json`],
+/// [`cdr3po_custom_reference_binding_json`],
+/// [`cdr3po_validate_annotation_record_json`],
+/// [`cdr3po_runtime_annotate_json`], [`cdr3po_runtime_annotate_bound_json`],
+/// [`cdr3po_runtime_take_result_binding_json`], or
+/// [`cdr3po_package_metadata_json`], and it must not have been released
+/// previously.
 pub unsafe extern "C" fn cdr3po_free_string(value: *mut c_char) {
     if value.is_null() {
         return;
@@ -281,6 +292,215 @@ pub unsafe extern "C" fn cdr3po_runtime_create_verified(
 }
 
 #[no_mangle]
+#[doc(hidden)]
+/// Validates one custom reference and returns the Rust-owned runtime identity
+/// without constructing or retaining an annotation context.
+///
+/// # Safety
+///
+/// `reference` must point to `reference_length` readable bytes for the duration
+/// of the call. The returned string must be freed exactly once.
+pub unsafe extern "C" fn cdr3po_runtime_validation_custom_json(
+    reference: *const u8,
+    reference_length: usize,
+    encoding: u32,
+) -> *mut c_char {
+    let result = (|| {
+        let encoding = parse_reference_encoding(encoding)?;
+        let (resource, limit) = match encoding {
+            ReferenceEncoding::Fasta => (
+                "decompressed_reference_bytes",
+                runtime_limits_v1().decompressed_reference_bytes,
+            ),
+            ReferenceEncoding::Gzip => (
+                "compressed_reference_bytes",
+                runtime_limits_v1().compressed_reference_bytes,
+            ),
+        };
+        enforce_transport_limit(
+            resource,
+            reference_length,
+            limit,
+            Cdr3poOperation::ReferenceLoad,
+        )?;
+        let reference = read_bytes(reference, reference_length, "reference")?;
+        validation_contract_json_for_config(RuntimeConfig {
+            reference: ReferenceInput::custom(reference, encoding),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+    })();
+    owned_json(result)
+}
+
+#[no_mangle]
+#[doc(hidden)]
+/// Validates one verified Reference Pack and returns the Rust-owned runtime
+/// identity without constructing or retaining an annotation context.
+///
+/// # Safety
+///
+/// Both pointers must address their declared readable byte lengths for the
+/// duration of the call. The returned string must be freed exactly once.
+pub unsafe extern "C" fn cdr3po_runtime_validation_verified_json(
+    compressed_reference: *const u8,
+    compressed_reference_length: usize,
+    manifest_entry: *const u8,
+    manifest_entry_length: usize,
+    profile: u32,
+) -> *mut c_char {
+    let result = (|| {
+        enforce_transport_limit(
+            "compressed_reference_bytes",
+            compressed_reference_length,
+            runtime_limits_v1().compressed_reference_bytes,
+            Cdr3poOperation::ReferenceLoad,
+        )?;
+        enforce_transport_limit(
+            "reference_manifest_bytes",
+            manifest_entry_length,
+            runtime_limits_v1().reference_manifest_bytes,
+            Cdr3poOperation::ReferenceLoad,
+        )?;
+        let compressed_reference = read_bytes(
+            compressed_reference,
+            compressed_reference_length,
+            "compressed reference",
+        )?;
+        let manifest_entry = read_utf8_bytes(
+            manifest_entry,
+            manifest_entry_length,
+            "manifest entry",
+            Cdr3poError::reference_manifest_invalid,
+        )?;
+        let profile = parse_profile(profile)?;
+        let manifest_entry = ReferencePackManifestEntry::from_json(manifest_entry)?;
+        validation_contract_json_for_config(RuntimeConfig {
+            reference: ReferenceInput::verified_pack(compressed_reference, &manifest_entry),
+            profile: ProfileSelection::BuiltIn(profile),
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+    })();
+    owned_json(result)
+}
+
+#[no_mangle]
+#[doc(hidden)]
+/// Returns the Rust-owned prepared-query length and digest for one raw query.
+///
+/// # Safety
+///
+/// `query` must point to `query_length` readable bytes for the duration of the
+/// call. The returned string must be freed exactly once.
+pub unsafe extern "C" fn cdr3po_prepare_query_binding_json(
+    query: *const u8,
+    query_length: usize,
+) -> *mut c_char {
+    let result = (|| {
+        enforce_query_transport_limit(query_length)?;
+        let query = read_utf8_bytes(query, query_length, "query", Cdr3poError::query_invalid)?;
+        let binding = prepare_query_binding(
+            crate::QueryPreparationPolicyId::IupacQueryPreparationV1,
+            RuntimeLimitPolicyId::RuntimeLimitsV1,
+            query,
+        )?;
+        checked::try_serialize_pretty(
+            &binding,
+            256,
+            "wasm_output_bytes",
+            Cdr3poOperation::Annotation,
+        )
+    })();
+    owned_json(result)
+}
+
+#[no_mangle]
+#[doc(hidden)]
+/// Returns the raw-reference digest produced by Rust-owned custom decoding.
+///
+/// # Safety
+///
+/// `reference` must point to `reference_length` readable bytes for the duration
+/// of the call. The returned string must be freed exactly once.
+pub unsafe extern "C" fn cdr3po_custom_reference_binding_json(
+    reference: *const u8,
+    reference_length: usize,
+    encoding: u32,
+) -> *mut c_char {
+    let result = (|| {
+        let encoding = parse_reference_encoding(encoding)?;
+        let (resource, limit) = match encoding {
+            ReferenceEncoding::Fasta => (
+                "decompressed_reference_bytes",
+                runtime_limits_v1().decompressed_reference_bytes,
+            ),
+            ReferenceEncoding::Gzip => (
+                "compressed_reference_bytes",
+                runtime_limits_v1().compressed_reference_bytes,
+            ),
+        };
+        enforce_transport_limit(
+            resource,
+            reference_length,
+            limit,
+            Cdr3poOperation::ReferenceLoad,
+        )?;
+        let reference = read_bytes(reference, reference_length, "reference")?;
+        let raw_sha256 = custom_reference_raw_sha256(
+            reference,
+            encoding,
+            RuntimeLimitPolicyId::RuntimeLimitsV1,
+        )?;
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct CustomReferenceBinding<'a> {
+            schema: &'static str,
+            raw_sha256: &'a str,
+        }
+        checked::try_serialize_pretty(
+            &CustomReferenceBinding {
+                schema: "cdr3po.custom-reference-binding/1",
+                raw_sha256: &raw_sha256,
+            },
+            160,
+            "wasm_output_bytes",
+            Cdr3poOperation::ReferenceLoad,
+        )
+    })();
+    owned_json(result)
+}
+
+#[no_mangle]
+#[doc(hidden)]
+/// Revalidates an untrusted Annotation Record through the Rust-owned contract.
+///
+/// # Safety
+///
+/// `input` must point to `input_length` readable UTF-8 bytes for the duration of
+/// the call. The returned string must be freed exactly once.
+pub unsafe extern "C" fn cdr3po_validate_annotation_record_json(
+    input: *const u8,
+    input_length: usize,
+) -> *mut c_char {
+    let result = (|| {
+        enforce_transport_limit(
+            "annotation_json_bytes",
+            input_length,
+            runtime_limits_v1().query_transport_bytes + 16 * 1024,
+            Cdr3poOperation::Annotation,
+        )?;
+        let input = read_utf8_bytes(
+            input,
+            input_length,
+            "annotation record",
+            Cdr3poError::query_invalid,
+        )?;
+        validate_annotation_record_json(input)?.to_json()
+    })();
+    owned_json(result)
+}
+
+#[no_mangle]
 /// Annotates one query through a retained runtime and returns annotation/2 or error/1 JSON.
 ///
 /// `organism` and `locus` are both zero for unspecified scope. Known scope uses
@@ -298,6 +518,7 @@ pub unsafe extern "C" fn cdr3po_runtime_annotate_json(
     organism: u32,
     locus: u32,
 ) -> *mut c_char {
+    LAST_RESULT_BINDING.with(|binding| binding.borrow_mut().take());
     let result = (|| {
         enforce_query_transport_limit(query_length)?;
         let query = read_utf8_bytes(query, query_length, "query", Cdr3poError::query_invalid)?;
@@ -320,15 +541,85 @@ pub unsafe extern "C" fn cdr3po_runtime_annotate_json(
 }
 
 #[no_mangle]
+#[doc(hidden)]
+/// Annotates once and returns a private record-plus-binding transport envelope.
+///
+/// Ordinary consumers use the high-level JavaScript adapter. The envelope keeps
+/// request preparation in Rust while letting the adapter validate every public
+/// Annotation Record field before returning it.
+///
+/// # Safety
+///
+/// `query` must point to `query_length` readable bytes for the duration of the
+/// call. The returned string must be freed exactly once.
+pub unsafe extern "C" fn cdr3po_runtime_annotate_bound_json(
+    handle: u32,
+    query: *const u8,
+    query_length: usize,
+    organism: u32,
+    locus: u32,
+) -> *mut c_char {
+    LAST_RESULT_BINDING.with(|binding| binding.borrow_mut().take());
+    let result = (|| {
+        enforce_query_transport_limit(query_length)?;
+        let query = read_utf8_bytes(query, query_length, "query", Cdr3poError::query_invalid)?;
+        let scope = parse_scope(organism, locus)?;
+        RUNTIMES.with(|runtimes| {
+            let runtimes = runtimes.borrow();
+            let runtime = runtimes
+                .get(handle)
+                .ok_or_else(Cdr3poError::runtime_terminated)?;
+            let bound = runtime.annotate_bound(AnnotationRequest {
+                sequence: query,
+                scope,
+            })?;
+            let binding = bound.binding_json()?;
+            let output = bound.to_json()?;
+            let pointer = into_raw_c_string(output);
+            if pointer.is_null() {
+                return Err(Cdr3poError::runtime_terminated());
+            }
+            Ok((pointer, binding))
+        })
+    })();
+    match result {
+        Ok((pointer, binding)) => {
+            LAST_RESULT_BINDING.with(|slot| *slot.borrow_mut() = Some(binding));
+            pointer
+        }
+        Err(error) => owned_json(Err(error)),
+    }
+}
+
+#[no_mangle]
+#[doc(hidden)]
+/// Takes the binding independently retained by the immediately preceding
+/// successful [`cdr3po_runtime_annotate_bound_json`] call on this thread.
+///
+/// The returned string must be freed exactly once. A null pointer means no
+/// binding is pending.
+pub extern "C" fn cdr3po_runtime_take_result_binding_json() -> *mut c_char {
+    LAST_RESULT_BINDING.with(|binding| {
+        binding
+            .borrow_mut()
+            .take()
+            .map(into_raw_c_string)
+            .unwrap_or(std::ptr::null_mut())
+    })
+}
+
+#[no_mangle]
 /// Drops a retained runtime. Returns `1` when a live handle was dropped and `0`
 /// when the handle was already absent.
 pub extern "C" fn cdr3po_runtime_dispose(handle: u32) -> u32 {
+    LAST_RESULT_BINDING.with(|binding| binding.borrow_mut().take());
     u32::from(RUNTIMES.with(|runtimes| runtimes.borrow_mut().dispose(handle)))
 }
 
 #[no_mangle]
 #[doc(hidden)]
 pub extern "C" fn cdr3po_runtime_dispose_all() -> u32 {
+    LAST_RESULT_BINDING.with(|binding| binding.borrow_mut().take());
     RUNTIMES.with(|runtimes| runtimes.borrow_mut().dispose_all())
 }
 
@@ -557,7 +848,7 @@ fn create_runtime_json(runtime: Result<AnnotationRuntime, Cdr3poError>) -> *mut 
             Ok(handle) => handle,
             Err(error) => return owned_json(Err(error)),
         };
-        let output = match runtime_handle_output(handle) {
+        let output = match runtime_handle_output(handle, &runtime.validation_contract()) {
             Ok(output) => output,
             Err(error) => return owned_json(Err(error)),
         };
@@ -566,32 +857,28 @@ fn create_runtime_json(runtime: Result<AnnotationRuntime, Cdr3poError>) -> *mut 
     })
 }
 
-fn runtime_handle_output(handle: u32) -> Result<CString, Cdr3poError> {
-    use std::fmt::Write;
+fn runtime_handle_output(
+    handle: u32,
+    validation: &RuntimeValidationContract<'_>,
+) -> Result<CString, Cdr3poError> {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RuntimeHandleOutput<'a> {
+        schema: &'static str,
+        handle: u32,
+        validation: &'a RuntimeValidationContract<'a>,
+    }
 
-    const PREFIX: &str = "{\n  \"schema\": \"cdr3po.runtime-handle/1\",\n  \"handle\": ";
-    const SUFFIX: &str = "\n}\n";
-    const MAX_HANDLE_DIGITS: usize = 10;
-    let capacity = checked::checked_add(
-        PREFIX.len(),
-        MAX_HANDLE_DIGITS,
+    let json = checked::try_serialize_pretty(
+        &RuntimeHandleOutput {
+            schema: "cdr3po.runtime-handle/1",
+            handle,
+            validation,
+        },
+        1_024,
         "wasm_output_bytes",
         Cdr3poOperation::RuntimeLifecycle,
     )?;
-    let capacity = checked::checked_add(
-        capacity,
-        SUFFIX.len(),
-        "wasm_output_bytes",
-        Cdr3poOperation::RuntimeLifecycle,
-    )?;
-    let mut json = checked::try_string_with_capacity(
-        capacity,
-        "wasm_output_bytes",
-        Cdr3poOperation::RuntimeLifecycle,
-    )?;
-    json.push_str(PREFIX);
-    write!(json, "{handle}").map_err(|_| Cdr3poError::runtime_terminated())?;
-    json.push_str(SUFFIX);
 
     let output_length = checked::checked_add(
         json.len(),
@@ -713,14 +1000,20 @@ mod tests {
 
     #[test]
     fn retained_runtime_handle_output_has_free_string_compatible_ownership() {
-        let output: CString =
-            runtime_handle_output(1).expect("runtime handle output should allocate");
-
-        assert_eq!(
+        let output: CString = runtime_handle_output(1, &fixture_runtime().validation_contract())
+            .expect("runtime handle output should allocate");
+        let value: serde_json::Value = serde_json::from_str(
             output
                 .to_str()
                 .expect("runtime handle output should be UTF-8"),
-            "{\n  \"schema\": \"cdr3po.runtime-handle/1\",\n  \"handle\": 1\n}\n"
+        )
+        .expect("runtime handle output should be JSON");
+        assert_eq!(value["schema"], "cdr3po.runtime-handle/1");
+        assert_eq!(value["handle"], 1);
+        assert_eq!(value["validation"]["schema"], "cdr3po.runtime-validation/1");
+        assert_eq!(
+            value["validation"]["reference"]["rawSha256"],
+            "ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"
         );
 
         let pointer = output.into_raw();

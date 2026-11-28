@@ -16,6 +16,17 @@ import {
   expandedQueryPreparationSuccessCases,
   queryLimitCases,
 } from './support/query_preparation_cases.mjs';
+import {
+  annotationEnvelopeFor,
+  annotationRecordMutants,
+  bindingProvenance,
+  coordinatedCustomReferenceForgery,
+  coordinatedProfileForgery,
+  coordinatedQualificationForgery,
+  coordinatedRuntimeForgery,
+  requestForAnnotationMutant,
+  runtimeValidationFor,
+} from './support/annotation_record_mutants.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const rootEntry = pathToFileURL(resolve(root, 'npm/dist/index.js')).href;
@@ -238,32 +249,44 @@ test('root error-code metadata exactly matches Direct envelope validation', asyn
   const { createDirectAnnotator } = await import(directEntry);
   const originalInstantiate = WebAssembly.instantiate;
   const acceptedCodes = rootModule.CDR3PO_ERROR_CODES.filter((code) => code !== 'RUNTIME_TERMINATED');
-  const returnedCodes = [...acceptedCodes, 'NOT_A_REAL_CODE', 'RUNTIME_TERMINATED'];
-  const fakeRuntime = fakeRuntimeExports(returnedCodes);
+  const fakeRuntime = fakeRuntimeExports([]);
 
   WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
 
   try {
-    const annotator = await createDirectAnnotator({
-      reference: { kind: 'custom', bytes: fixture },
-      locateAsset: () => wasmUrl,
-    });
     for (const code of acceptedCodes) {
+      fakeRuntime.setReturnedCodes([code]);
+      const annotator = await createDirectAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      });
       assert.throws(
         () => annotator.annotate('ATGC'),
         (error) => error?.code === code,
         `Direct must accept exported code ${code}`,
       );
+      annotator.dispose();
     }
+    fakeRuntime.setReturnedCodes(['NOT_A_REAL_CODE']);
+    const invalidCodeAnnotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
     assert.throws(
-      () => annotator.annotate('ATGC'),
+      () => invalidCodeAnnotator.annotate('ATGC'),
       (error) => error?.code === 'ANNOTATION_FAILED',
       'Direct must reject codes absent from exported metadata',
     );
-    assert.throws(() => annotator.annotate('ATGC'), (error) => error?.code === 'RUNTIME_TERMINATED');
-    assert.throws(() => annotator.annotate('ATGC'), (error) => error?.code === 'RUNTIME_TERMINATED');
-    assert.equal(fakeRuntime.annotateCalls(), returnedCodes.length);
-    annotator.dispose();
+    invalidCodeAnnotator.dispose();
+    fakeRuntime.setReturnedCodes(['RUNTIME_TERMINATED']);
+    const terminatedAnnotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    assert.throws(() => terminatedAnnotator.annotate('ATGC'), (error) => error?.code === 'RUNTIME_TERMINATED');
+    assert.throws(() => terminatedAnnotator.annotate('ATGC'), (error) => error?.code === 'RUNTIME_TERMINATED');
+    terminatedAnnotator.dispose();
+    assert.equal(fakeRuntime.annotateCalls(), acceptedCodes.length + 2);
   } finally {
     WebAssembly.instantiate = originalInstantiate;
   }
@@ -273,7 +296,7 @@ test('Direct rejects error envelopes with operations outside the closed public c
   const { createDirectAnnotator } = await import(directEntry);
   const originalInstantiate = WebAssembly.instantiate;
   const fakeRuntime = fakeRuntimeExports(['QUERY_INVALID']);
-  fakeRuntime.exports.cdr3po_runtime_annotate_json = () => {
+  fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
     fakeRuntime.incrementAnnotateCalls();
     return fakeRuntime.writeJson({
       schema: 'cdr3po.error/1',
@@ -294,6 +317,551 @@ test('Direct rejects error envelopes with operations outside the closed public c
       () => annotator.annotate('ATGC'),
       (error) => error?.code === 'ANNOTATION_FAILED' && error?.operation === 'annotation.annotate',
     );
+    annotator.dispose();
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Direct preserves Rust profile-scope locus details', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fakeRuntime = fakeRuntimeExports([]);
+  fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
+    fakeRuntime.incrementAnnotateCalls();
+    return fakeRuntime.writeJson({
+      schema: 'cdr3po.error/1',
+      code: 'PROFILE_SCOPE_MISMATCH',
+      operation: 'annotation.annotate',
+      message: 'query receptor locus is outside the selected compatibility profile',
+      details: {
+        profile: 'human-bcr',
+        organism: 'human',
+        locus: 'TRA',
+      },
+    });
+  };
+  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+
+  try {
+    const annotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    assert.throws(
+      () => annotator.annotate('ATGC'),
+      (error) => assert.deepEqual(error?.toJSON(), {
+        schema: 'cdr3po.error/1',
+        code: 'PROFILE_SCOPE_MISMATCH',
+        operation: 'annotation.annotate',
+        message: 'query receptor locus is outside the selected compatibility profile',
+        details: {
+          profile: 'human-bcr',
+          organism: 'human',
+          locus: 'TRA',
+        },
+      }) === undefined,
+    );
+    annotator.dispose();
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Direct derives prepared-query correlation from the bound annotation result', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fakeRuntime = fakeRuntimeExports([]);
+  let standalonePreparationCalls = 0;
+  fakeRuntime.exports.cdr3po_prepare_query_binding_json = () => {
+    standalonePreparationCalls += 1;
+    return fakeRuntime.writeJson({
+      schema: 'cdr3po.prepared-query-binding/1',
+      queryLength: 4,
+      querySha256: 'bad',
+      rawQuerySha256: '9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c',
+    });
+  };
+  fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
+    fakeRuntime.incrementAnnotateCalls();
+    const envelope = annotationEnvelopeFor({});
+    fakeRuntime.setPendingResultBinding(envelope.binding);
+    return fakeRuntime.writeJson(envelope);
+  };
+  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+  try {
+    const annotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/2');
+    assert.equal(standalonePreparationCalls, 0);
+    assert.equal(fakeRuntime.annotateCalls(), 1);
+    annotator.dispose();
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Direct maps malformed annotation JSON to a terminal contract violation', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fakeRuntime = fakeRuntimeExports([]);
+  let disposeAllCalls = 0;
+  fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
+    fakeRuntime.incrementAnnotateCalls();
+    const bytes = new TextEncoder().encode('{not-json\0');
+    const pointer = fakeRuntime.reserve(bytes.length);
+    new Uint8Array(fakeRuntime.exports.memory.buffer, pointer, bytes.length).set(bytes);
+    return pointer;
+  };
+  fakeRuntime.exports.cdr3po_runtime_dispose_all = () => {
+    disposeAllCalls += 1;
+    return 1;
+  };
+  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+  try {
+    const annotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    assert.throws(
+      () => annotator.annotate('ATGC'),
+      (error) => error?.code === 'RESULT_CONTRACT_VIOLATION' &&
+        assert.deepEqual(error.details, { path: 'record', category: 'json' }) === undefined,
+    );
+    assert.equal(disposeAllCalls, 1);
+    assert.throws(() => annotator.annotate('ATGC'), (error) => error?.code === 'RUNTIME_TERMINATED');
+    annotator.dispose();
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Direct canonicalizes untrusted contract violation envelopes', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fakeRuntime = fakeRuntimeExports([]);
+  fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => fakeRuntime.writeJson({
+    schema: 'cdr3po.error/1',
+    code: 'RESULT_CONTRACT_VIOLATION',
+    operation: 'reference.load',
+    message: 'controlled-sequence-content',
+    details: {
+      path: 'controlled-sequence-content',
+      category: 'controlled-sequence-content',
+    },
+  });
+  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+  try {
+    const annotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    assert.throws(
+      () => annotator.annotate('ATGC'),
+      (error) => assert.deepEqual(error?.toJSON(), {
+        schema: 'cdr3po.error/1',
+        code: 'RESULT_CONTRACT_VIOLATION',
+        operation: 'annotation.annotate',
+        message: 'annotation runtime returned an invalid Annotation Record',
+        details: { path: 'record', category: 'value' },
+      }) === undefined,
+    );
+    annotator.dispose();
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+for (const mutant of annotationRecordMutants()) {
+  test(`Direct rejects independent ${mutant.name} Annotation Record mutant and retires the runtime`, async () => {
+    const { createDirectAnnotator } = await import(directEntry);
+    const originalInstantiate = WebAssembly.instantiate;
+    const fakeRuntime = fakeRuntimeExports([]);
+    let disposeAllCalls = 0;
+    fakeRuntime.exports.cdr3po_validate_annotation_record_json = () => {
+      throw new Error(`shared TypeScript validator did not reject ${mutant.name}`);
+    };
+    fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
+      fakeRuntime.incrementAnnotateCalls();
+      const envelope = annotationEnvelopeFor(mutant);
+      mutant.mutate(envelope);
+      fakeRuntime.setPendingResultBinding(mutant.independentBinding === true
+        ? annotationEnvelopeFor(mutant).binding
+        : envelope.binding);
+      return fakeRuntime.writeJson(envelope);
+    };
+    fakeRuntime.exports.cdr3po_runtime_dispose_all = () => {
+      disposeAllCalls += 1;
+      return 1;
+    };
+    WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+
+    try {
+      const annotator = await createDirectAnnotator({
+        reference: mutant.profile === undefined
+          ? { kind: 'custom', bytes: fixture }
+          : { kind: 'profile', profile: mutant.profile },
+        locateAsset: (asset) => asset === 'wasm' ? wasmUrl : fixtureUrl,
+      });
+      assert.throws(
+        () => annotator.annotate(requestForAnnotationMutant(mutant)),
+        (error) =>
+          error?.code === 'RESULT_CONTRACT_VIOLATION' &&
+          error?.operation === 'annotation.annotate' &&
+          assert.deepEqual(error.details, mutant.details) === undefined,
+        mutant.name,
+      );
+      assert.equal(disposeAllCalls, 1, mutant.name);
+      assert.throws(
+        () => annotator.annotate('ATGC'),
+        (error) => error?.code === 'RUNTIME_TERMINATED' && error?.operation === 'runtime.lifecycle',
+        `${mutant.name} future work`,
+      );
+      assert.equal(fakeRuntime.annotateCalls(), 1, mutant.name);
+      annotator.dispose();
+    } finally {
+      WebAssembly.instantiate = originalInstantiate;
+    }
+  });
+}
+
+for (const mutant of annotationRecordMutants().filter((candidate) => candidate.rustRecord === true)) {
+  test(`Direct real Rust validator rejects independent ${mutant.name} mutant`, async () => {
+    const { createDirectAnnotator } = await import(directEntry);
+    const originalInstantiate = WebAssembly.instantiate;
+    WebAssembly.instantiate = async (...args) => {
+      const instantiated = await originalInstantiate(...args);
+      const instance = instantiated instanceof WebAssembly.Instance ? instantiated : instantiated.instance;
+      const exports = instance.exports;
+      const originalValidateRecord = exports.cdr3po_validate_annotation_record_json;
+      const originalFreeString = exports.cdr3po_free_string;
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      const encoder = new TextEncoder();
+      let mutateValidationInput = false;
+      const wrappedExports = Object.create(exports);
+      Object.defineProperty(wrappedExports, 'cdr3po_runtime_annotate_bound_json', {
+        enumerable: true,
+        value(...callArgs) {
+          mutateValidationInput = true;
+          return exports.cdr3po_runtime_annotate_bound_json(...callArgs);
+        },
+      });
+      Object.defineProperty(wrappedExports, 'cdr3po_validate_annotation_record_json', {
+        enumerable: true,
+        value(inputPointer, inputLength) {
+          if (!mutateValidationInput) {
+            return originalValidateRecord(inputPointer, inputLength);
+          }
+          mutateValidationInput = false;
+          const bytes = new Uint8Array(exports.memory.buffer, inputPointer, inputLength);
+          const input = JSON.parse(decoder.decode(bytes));
+          const fixtureEnvelope = annotationEnvelopeFor(mutant);
+          input.record = fixtureEnvelope.record;
+          input.runtimeValidation = runtimeValidationFor(mutant);
+          input.scope = fixtureEnvelope.binding.scope;
+          mutant.mutate(input);
+          const encoded = encoder.encode(JSON.stringify(input));
+          const replacementPointer = exports.cdr3po_alloc(encoded.length);
+          if (replacementPointer === 0) throw new Error('failed to allocate injected validation input');
+          new Uint8Array(exports.memory.buffer, replacementPointer, encoded.length).set(encoded);
+          try {
+            return originalValidateRecord(replacementPointer, encoded.length);
+          } finally {
+            exports.cdr3po_dealloc(replacementPointer, encoded.length);
+          }
+        },
+      });
+      const wrapped = { exports: wrappedExports };
+      return instantiated instanceof WebAssembly.Instance ? wrapped : { ...instantiated, instance: wrapped };
+    };
+
+    try {
+      const annotator = await createDirectAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      });
+      assert.throws(
+        () => annotator.annotate('ATGC'),
+        (error) => {
+          if (error?.code !== 'RESULT_CONTRACT_VIOLATION') {
+            throw new Error(`unexpected ${mutant.name} error: ${error?.code} ${error?.message}`, {
+              cause: error,
+            });
+          }
+          assert.deepEqual(error.details, mutant.details);
+          return true;
+        },
+      );
+      annotator.dispose();
+    } finally {
+      WebAssembly.instantiate = originalInstantiate;
+    }
+  });
+}
+
+test('Direct rejects a coordinated custom-reference qualification forgery before readiness', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fakeRuntime = fakeRuntimeExports([]);
+  const forged = coordinatedQualificationForgery();
+  fakeRuntime.exports.cdr3po_runtime_create_custom = () => {
+    return fakeRuntime.writeJson({
+      schema: 'cdr3po.runtime-handle/1',
+      handle: 1,
+      validation: forged.validation,
+    });
+  };
+  fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
+    fakeRuntime.incrementAnnotateCalls();
+    fakeRuntime.setPendingResultBinding(forged.envelope.binding);
+    return fakeRuntime.writeJson(forged.envelope);
+  };
+  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+
+  try {
+    await assert.rejects(
+      createDirectAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      }),
+      (error) =>
+        error?.code === 'INITIALIZATION_FAILED' &&
+        error?.operation === 'runtime.initialize',
+    );
+    assert.equal(fakeRuntime.annotateCalls(), 0);
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+for (const scenario of [
+  {
+    name: 'custom creation attesting a different raw reference digest',
+    reference: () => ({ kind: 'custom', bytes: fixture }),
+    forgery: () => coordinatedCustomReferenceForgery(),
+  },
+  {
+    name: 'custom creation attesting a bundled profile',
+    reference: () => ({ kind: 'custom', bytes: fixture }),
+    forgery: () => coordinatedProfileForgery(),
+  },
+  {
+    name: 'Human profile creation attesting the Mouse profile',
+    reference: () => ({ kind: 'profile', profile: 'human-bcr' }),
+    forgery: () => coordinatedProfileForgery({ profile: 'mouse-bcr' }),
+  },
+  {
+    name: 'Human profile creation attesting the Mouse pack',
+    reference: () => ({ kind: 'profile', profile: 'human-bcr' }),
+    forgery: () => coordinatedProfileForgery({
+      profile: 'human-bcr',
+      packId: 'mouse-bcr@1',
+      rawSha256: '76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2',
+    }),
+  },
+  {
+    name: 'custom creation attesting a different package version',
+    reference: () => ({ kind: 'custom', bytes: fixture }),
+    forgery: () => coordinatedRuntimeForgery({ field: 'cdr3poVersion', value: '9.9.9' }),
+  },
+  {
+    name: 'custom creation attesting a different algorithm',
+    reference: () => ({ kind: 'custom', bytes: fixture }),
+    forgery: () => coordinatedRuntimeForgery({ field: 'algorithm', value: 'other' }),
+  },
+  {
+    name: 'custom creation attesting a different query policy',
+    reference: () => ({ kind: 'custom', bytes: fixture }),
+    forgery: () => coordinatedRuntimeForgery({ field: 'queryPreparationPolicy', value: 'other' }),
+  },
+  {
+    name: 'custom creation attesting a different limit policy',
+    reference: () => ({ kind: 'custom', bytes: fixture }),
+    forgery: () => coordinatedRuntimeForgery({ field: 'runtimeLimitPolicy', value: 'other' }),
+  },
+  {
+    name: 'Human profile creation attesting a different TRUST4 baseline',
+    reference: () => ({ kind: 'profile', profile: 'human-bcr' }),
+    forgery: () => {
+      const forged = coordinatedProfileForgery();
+      forged.validation.trust4Baseline.version = 'v0';
+      forged.envelope.record.provenance.trust4Baseline.version = 'v0';
+      forged.envelope.binding.provenance = bindingProvenance(forged.envelope.record.provenance);
+      return forged;
+    },
+  },
+]) {
+  test(`Direct rejects coordinated ${scenario.name} initialization and record forgery`, async () => {
+    const { createDirectAnnotator } = await import(directEntry);
+    const originalInstantiate = WebAssembly.instantiate;
+    const fakeRuntime = fakeRuntimeExports([]);
+    const forged = scenario.forgery();
+    let annotationCalls = 0;
+    const create = () => fakeRuntime.writeJson({
+      schema: 'cdr3po.runtime-handle/1',
+      handle: 1,
+      validation: forged.validation,
+    });
+    fakeRuntime.exports.cdr3po_runtime_create_custom = create;
+    fakeRuntime.exports.cdr3po_runtime_create_verified = create;
+    fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
+      annotationCalls += 1;
+      return fakeRuntime.writeJson(forged.envelope);
+    };
+    WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+
+    try {
+      await assert.rejects(
+        createDirectAnnotator({
+          reference: scenario.reference(),
+          locateAsset: (asset) => asset === 'wasm' ? wasmUrl : fixtureUrl,
+        }),
+        (error) => error?.code === 'INITIALIZATION_FAILED' && error?.operation === 'runtime.initialize',
+      );
+      assert.equal(annotationCalls, 0);
+    } finally {
+      WebAssembly.instantiate = originalInstantiate;
+    }
+  });
+}
+
+test('Direct rejects a non-exact bound transport envelope and retires the runtime', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fakeRuntime = fakeRuntimeExports([]);
+  let disposeAllCalls = 0;
+  fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
+    const envelope = annotationEnvelopeFor({});
+    envelope.extra = true;
+    fakeRuntime.setPendingResultBinding(envelope.binding);
+    return fakeRuntime.writeJson(envelope);
+  };
+  fakeRuntime.exports.cdr3po_runtime_dispose_all = () => {
+    disposeAllCalls += 1;
+    return 1;
+  };
+  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+
+  try {
+    const annotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    assert.throws(
+      () => annotator.annotate('ATGC'),
+      (error) =>
+        error?.code === 'RESULT_CONTRACT_VIOLATION' &&
+        assert.deepEqual(error.details, { path: 'record', category: 'type' }) === undefined,
+    );
+    assert.equal(disposeAllCalls, 1);
+    assert.throws(() => annotator.annotate('ATGC'), (error) => error?.code === 'RUNTIME_TERMINATED');
+    annotator.dispose();
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Direct rejects an inherited bound transport field and retires the runtime', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fakeRuntime = fakeRuntimeExports([]);
+  let disposeAllCalls = 0;
+  const envelope = annotationEnvelopeFor({});
+  fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
+    fakeRuntime.setPendingResultBinding(envelope.binding);
+    return fakeRuntime.writeJson({ record: envelope.record, extra: true });
+  };
+  fakeRuntime.exports.cdr3po_runtime_dispose_all = () => {
+    disposeAllCalls += 1;
+    return 1;
+  };
+  Object.defineProperty(Object.prototype, 'binding', {
+    configurable: true,
+    value: envelope.binding,
+  });
+  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+
+  try {
+    const annotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    assert.throws(
+      () => annotator.annotate('ATGC'),
+      (error) => error?.code === 'RESULT_CONTRACT_VIOLATION' &&
+        assert.deepEqual(error.details, { path: 'record', category: 'type' }) === undefined,
+    );
+    assert.equal(disposeAllCalls, 1);
+    assert.throws(() => annotator.annotate('ATGC'), (error) => error?.code === 'RUNTIME_TERMINATED');
+    annotator.dispose();
+  } finally {
+    delete Object.prototype.binding;
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Direct validation keeps the initialized reference kind when caller options mutate', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fakeRuntime = fakeRuntimeExports([]);
+  fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
+    const envelope = annotationEnvelopeFor({});
+    fakeRuntime.setPendingResultBinding(envelope.binding);
+    return fakeRuntime.writeJson(envelope);
+  };
+  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+  const reference = { kind: 'custom', bytes: fixture };
+
+  try {
+    const annotator = await createDirectAnnotator({
+      reference,
+      locateAsset: () => wasmUrl,
+    });
+    reference.kind = 'profile';
+    reference.profile = 'human-bcr';
+    delete reference.bytes;
+    assert.equal(annotator.annotate('ATGC').provenance.reference.kind, 'custom');
+    annotator.dispose();
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Direct snapshots custom reference bytes exactly once before asynchronous asset work', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fakeRuntime = fakeRuntimeExports([]);
+  let initializedBytes;
+  fakeRuntime.exports.cdr3po_runtime_create_custom = (pointer, length) => {
+    initializedBytes = new Uint8Array(fakeRuntime.exports.memory.buffer, pointer, length).slice();
+    return fakeRuntime.writeJson({
+      schema: 'cdr3po.runtime-handle/1',
+      handle: 1,
+      validation: runtimeValidationFor({}),
+    });
+  };
+  fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
+    const envelope = annotationEnvelopeFor({});
+    fakeRuntime.setPendingResultBinding(envelope.binding);
+    return fakeRuntime.writeJson(envelope);
+  };
+  let resolveWasm;
+  const wasmLocation = new Promise((resolve) => { resolveWasm = resolve; });
+  const bytes = new Uint8Array(fixture);
+  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+
+  try {
+    const creating = createDirectAnnotator({
+      reference: { kind: 'custom', bytes },
+      locateAsset: () => wasmLocation,
+    });
+    bytes.fill(0);
+    resolveWasm(wasmUrl);
+    const annotator = await creating;
+    assert.deepEqual(initializedBytes, new Uint8Array(fixture));
+    assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/2');
     annotator.dispose();
   } finally {
     WebAssembly.instantiate = originalInstantiate;
@@ -663,7 +1231,7 @@ test('Direct delegates prepared query limit enforcement to the Rust runtime', as
     return fakeRuntime.reserve(length);
   };
   const scenario = runtimeLimitCase(runtimeLimits, 'query-bytes-over-limit');
-  fakeRuntime.exports.cdr3po_runtime_annotate_json = () => {
+  fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
     fakeRuntime.incrementAnnotateCalls();
     return fakeRuntime.writeJson(expectedRuntimeLimitError(scenario));
   };
@@ -698,10 +1266,23 @@ test('Direct enforces the raw UTF-8 query transport boundary before WASM allocat
     allocationCalls += 1;
     return fakeRuntime.reserve(length);
   };
-  fakeRuntime.exports.cdr3po_runtime_annotate_json = () => {
+  fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
     fakeRuntime.incrementAnnotateCalls();
-    return fakeRuntime.writeJson(minimalAnnotationRecord('ATGC'));
+    const binding = resultBinding('ATGC');
+    binding.rawQuerySha256 = 'b65e890c8e970f6125fd54d651526586588ab8738d2105104c5e3973d660194f';
+    fakeRuntime.setPendingResultBinding(binding);
+    return fakeRuntime.writeJson({
+      record: minimalAnnotationRecord('ATGC'),
+      binding,
+    });
   };
+  fakeRuntime.exports.cdr3po_prepare_query_binding_json = () =>
+    fakeRuntime.writeJson({
+      schema: 'cdr3po.prepared-query-binding/1',
+      queryLength: 4,
+      querySha256: '9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c',
+      rawQuerySha256: 'b65e890c8e970f6125fd54d651526586588ab8738d2105104c5e3973d660194f',
+    });
   WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
 
   try {
@@ -713,7 +1294,7 @@ test('Direct enforces the raw UTF-8 query transport boundary before WASM allocat
     const exact = `${'\u3000'.repeat(1_364)}ATGC`;
     assert.equal(new TextEncoder().encode(exact).byteLength, runtimeLimits.limits.queryTransportBytes);
     assert.equal(annotator.annotate(exact).schema, 'cdr3po.annotation/2');
-    assert.equal(allocationCalls, allocationsAfterInitialization + 1);
+    assert.equal(allocationCalls, allocationsAfterInitialization + 2);
     assert.equal(fakeRuntime.annotateCalls(), 1);
 
     const scenario = runtimeLimitCase(runtimeLimits, 'query-transport-bytes-over-limit');
@@ -743,7 +1324,7 @@ test('Direct enforces the raw UTF-8 query transport boundary before WASM allocat
       (error) =>
         assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(scenario)) === undefined,
     );
-    assert.equal(allocationCalls, allocationsAfterInitialization + 1);
+    assert.equal(allocationCalls, allocationsAfterInitialization + 2);
     assert.equal(fakeRuntime.annotateCalls(), 1);
     annotator.dispose();
   } finally {
@@ -1013,7 +1594,14 @@ test('direct adapter reacquires memory views after growth and balances ownership
       deallocations += 1;
       return exports.cdr3po_dealloc(pointer, length);
     };
-    for (const name of ['cdr3po_runtime_create_custom', 'cdr3po_runtime_annotate_json']) {
+    for (const name of [
+      'cdr3po_runtime_create_custom',
+      'cdr3po_prepare_query_binding_json',
+      'cdr3po_custom_reference_binding_json',
+      'cdr3po_validate_annotation_record_json',
+      'cdr3po_runtime_annotate_bound_json',
+      'cdr3po_runtime_take_result_binding_json',
+    ]) {
       wrapped[name] = (...callArgs) => {
         const pointer = exports[name](...callArgs);
         if (pointer !== 0) returnedStrings += 1;
@@ -1058,7 +1646,7 @@ test('unexpected WASM failures terminate the direct annotator', async () => {
     const exports = instance.exports;
     const wrapped = Object.create(null);
     Object.assign(wrapped, exports);
-    wrapped.cdr3po_runtime_annotate_json = () => {
+    wrapped.cdr3po_runtime_annotate_bound_json = () => {
       annotateCalls += 1;
       throw new WebAssembly.RuntimeError('injected trap');
     };
@@ -1104,10 +1692,10 @@ test('runtime-terminated envelopes make the direct annotator terminal', async ()
     const exports = instance.exports;
     const wrapped = Object.create(null);
     Object.assign(wrapped, exports);
-    wrapped.cdr3po_runtime_annotate_json = (handle, ...callArgs) => {
+    wrapped.cdr3po_runtime_annotate_bound_json = (handle, ...callArgs) => {
       annotateCalls += 1;
       exports.cdr3po_runtime_dispose(handle);
-      return exports.cdr3po_runtime_annotate_json(handle, ...callArgs);
+      return exports.cdr3po_runtime_annotate_bound_json(handle, ...callArgs);
     };
     wrapped.cdr3po_runtime_dispose_all = () => {
       disposeAllCalls += 1;
@@ -1238,7 +1826,7 @@ function minimalAnnotationRecord(sequence) {
     result: {
       engine: 'trust4-port',
       queryLength: sequence.length,
-      reverseComplemented: false,
+      revComp: 'F',
       vCall: null,
       dCall: null,
       jCall: null,
@@ -1246,11 +1834,6 @@ function minimalAnnotationRecord(sequence) {
       junction: null,
       airr: {
         sequence,
-        revComp: 'F',
-        vCall: '',
-        dCall: '',
-        jCall: '',
-        cCall: '',
         vCigar: '',
         dCigar: '',
         jCigar: '',
@@ -1259,9 +1842,6 @@ function minimalAnnotationRecord(sequence) {
         germlineAlignment: '',
         cdr1: '',
         cdr2: '',
-        junction: '',
-        junctionAa: '',
-        productive: 'F',
         vIdentity: '',
         jIdentity: '',
         completeVdj: 'F',
@@ -1278,12 +1858,80 @@ function minimalAnnotationRecord(sequence) {
       },
       queryPreparationPolicy: 'iupac-query-preparation/1',
       runtimeLimitPolicy: 'runtime-limits/1',
-      profileId: null,
-      reference: { packId: null, rawSha256: 'fixture' },
-      qualification: { state: 'unqualified', evidenceId: null, reason: 'CUSTOM_REFERENCE' },
-      researchOnly: true,
+      compatibilityProfile: null,
+      reference: {
+        kind: 'custom',
+        packId: null,
+        rawSha256: 'ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c',
+      },
+      trust4Baseline: null,
+      qualification: { status: 'unqualified', evidenceId: null, reason: 'CUSTOM_REFERENCE' },
     },
   };
+}
+
+function resultBinding(sequence, scope = { kind: 'unspecified' }) {
+  if (sequence !== 'ATGC') throw new Error('fixture binding only supports ATGC');
+  const provenance = bindingProvenance(minimalAnnotationRecord(sequence).provenance);
+  return {
+    schema: 'cdr3po.result-binding/1',
+    engine: 'trust4-port',
+    queryLength: sequence.length,
+    querySha256: '9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c',
+    rawQuerySha256: '9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c',
+    rawReferenceSha256: 'ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c',
+    scope,
+    provenance,
+  };
+}
+
+function semanticViolationForRecord(record) {
+  const result = record.result;
+  if (!['T', 'F', ''].includes(result.revComp)) {
+    return { path: 'result.revComp', category: 'value' };
+  }
+  if (!['T', 'F', ''].includes(result.airr.completeVdj)) {
+    return { path: 'result.airr.completeVdj', category: 'value' };
+  }
+  for (const field of ['vIdentity', 'jIdentity']) {
+    const value = result.airr[field];
+    if (!/^(?:100\.00|(?:0|[1-9]\d?)\.\d{2})$/.test(value)) {
+      const numeric = Number(value);
+      return {
+        path: `result.airr.${field}`,
+        category: Number.isFinite(numeric) && numeric > 100 ? 'range' : 'format',
+      };
+    }
+  }
+  const allowedWarnings = new Set([
+    'no D segment assigned between V and J calls',
+    'no J segment passed the seed threshold',
+    'no V segment passed the seed threshold',
+  ]);
+  const invalidWarning = result.warnings.findIndex((warning) => !allowedWarnings.has(warning));
+  if (invalidWarning !== -1) {
+    return { path: `result.warnings[${invalidWarning}]`, category: 'value' };
+  }
+  for (const field of ['vCall', 'dCall', 'jCall', 'cCall']) {
+    const call = result[field];
+    if (call === null) continue;
+    if (
+      call.queryStart > call.queryEnd ||
+      call.referenceStart > call.referenceEnd ||
+      call.queryEnd > result.queryLength
+    ) {
+      return { path: `result.${field}`, category: 'coordinates' };
+    }
+  }
+  const junction = result.junction;
+  if (junction !== null) {
+    const oneNull = (junction.queryStart === null) !== (junction.queryEnd === null);
+    const invalidRange = junction.queryStart !== null && (
+      junction.queryStart > junction.queryEnd || junction.queryEnd > result.queryLength
+    );
+    if (oneNull || invalidRange) return { path: 'result.junction', category: 'coordinates' };
+  }
+  return null;
 }
 
 function fakeRuntimeExports(returnedCodes) {
@@ -1291,6 +1939,9 @@ function fakeRuntimeExports(returnedCodes) {
   const encoder = new TextEncoder();
   let nextPointer = 8;
   let annotateCalls = 0;
+  let codes = [...returnedCodes];
+  let pendingResultBinding = null;
+  let lastPreparedQueryBinding = null;
 
   const reserve = (length) => {
     const pointer = nextPointer;
@@ -1310,6 +1961,12 @@ function fakeRuntimeExports(returnedCodes) {
     incrementAnnotateCalls: () => {
       annotateCalls += 1;
     },
+    setReturnedCodes(next) {
+      codes = [...next];
+    },
+    setPendingResultBinding(binding) {
+      pendingResultBinding = structuredClone(binding);
+    },
     reserve,
     writeJson,
     exports: {
@@ -1318,19 +1975,58 @@ function fakeRuntimeExports(returnedCodes) {
       cdr3po_dealloc() {},
       cdr3po_free_string() {},
       cdr3po_runtime_create_custom: () =>
-        writeJson({ schema: 'cdr3po.runtime-handle/1', handle: 1 }),
+        writeJson({
+          schema: 'cdr3po.runtime-handle/1',
+          handle: 1,
+          validation: runtimeValidationFor({}),
+        }),
       cdr3po_runtime_create_verified: () =>
-        writeJson({ schema: 'cdr3po.runtime-handle/1', handle: 1 }),
+        writeJson({
+          schema: 'cdr3po.runtime-handle/1',
+          handle: 1,
+          validation: runtimeValidationFor({ profile: 'human-bcr' }),
+        }),
+      cdr3po_prepare_query_binding_json: () => {
+        lastPreparedQueryBinding = {
+          schema: 'cdr3po.prepared-query-binding/1',
+          queryLength: 4,
+          querySha256: '9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c',
+          rawQuerySha256: '9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c',
+        };
+        return writeJson(lastPreparedQueryBinding);
+      },
+      cdr3po_custom_reference_binding_json: () =>
+        writeJson({
+          schema: 'cdr3po.custom-reference-binding/1',
+          rawSha256: 'ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c',
+        }),
+      cdr3po_validate_annotation_record_json: () => writeJson({ schema: 'cdr3po.annotation/2' }),
       cdr3po_runtime_annotate_json: () => {
-        const code = returnedCodes[annotateCalls];
+        const code = codes[0];
+        return writeJson({
+          schema: 'cdr3po.error/1',
+          code,
+          operation: 'annotation.annotate',
+          message: `injected ${code}`,
+          details: {},
+        });
+      },
+      cdr3po_runtime_annotate_bound_json: () => {
+        const code = codes[0];
         annotateCalls += 1;
         return writeJson({
           schema: 'cdr3po.error/1',
           code,
           operation: 'annotation.annotate',
           message: `injected ${code}`,
-          details: { code },
+          details: {},
         });
+      },
+      cdr3po_runtime_take_result_binding_json: () => {
+        if (pendingResultBinding === null) return 0;
+        const binding = pendingResultBinding;
+        pendingResultBinding = null;
+        return writeJson(binding);
       },
       cdr3po_runtime_dispose: () => 1,
       cdr3po_runtime_dispose_all: () => 1,

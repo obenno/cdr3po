@@ -1,6 +1,15 @@
 import type { AssetId, LocateAsset } from "./assets.js";
 import { createDirectAnnotator, type DirectAnnotator } from "./direct.js";
-import { Cdr3poError, isCdr3poError } from "./errors.js";
+import {
+  enableInternalResultBindings,
+  internalRuntimeValidation,
+  takeInternalResultBinding
+} from "./direct-internal.js";
+import {
+  Cdr3poError,
+  isCdr3poError,
+  safeContractViolationDetails
+} from "./errors.js";
 import {
   WORKER_PROTOCOL_SCHEMA,
   type ResolvedAssetLocation,
@@ -54,9 +63,14 @@ async function initialize(message: WorkerInitializeRequest): Promise<void> {
       created.dispose();
       return;
     }
+    enableInternalResultBindings(created);
     annotator = created;
     initialized = true;
-    post({ schema: WORKER_PROTOCOL_SCHEMA, type: "initialized" });
+    post({
+      schema: WORKER_PROTOCOL_SCHEMA,
+      type: "initialized",
+      validation: internalRuntimeValidation(created)
+    });
   } catch (error) {
     if (terminal) return;
     failTerminal(toCdr3poError(error, startError()), null);
@@ -80,9 +94,14 @@ async function executeAnnotation(message: WorkerAnnotateRequest): Promise<void> 
   if (terminal || annotator === null) return;
   try {
     const record = annotator.annotate(message.request);
-    post({ schema: WORKER_PROTOCOL_SCHEMA, type: "result", id: message.id, record });
+    const binding = takeInternalResultBinding(annotator);
+    post({ schema: WORKER_PROTOCOL_SCHEMA, type: "result", id: message.id, record, binding });
   } catch (error) {
     const converted = toCdr3poError(error, terminatedError());
+    if (converted.code === "RESULT_CONTRACT_VIOLATION") {
+      failTerminal(contractProtocolError(converted), message.id);
+      return;
+    }
     post({
       schema: WORKER_PROTOCOL_SCHEMA,
       type: "error",
@@ -90,6 +109,10 @@ async function executeAnnotation(message: WorkerAnnotateRequest): Promise<void> 
       error: converted.toJSON()
     });
     if (converted.code === "RUNTIME_TERMINATED") {
+      failTerminal(terminatedError(), null, true, "terminated");
+      return;
+    }
+    if (!isCdr3poError(error)) {
       failTerminal(terminatedError(), null, true, "terminated");
     }
   }
@@ -187,6 +210,20 @@ function protocolError(message: string): Cdr3poError {
     message,
     details: Object.freeze({})
   });
+}
+
+function contractProtocolError(error: Cdr3poError): Cdr3poError {
+  const details = safeContractDetails(error.details);
+  return new Cdr3poError({
+    code: "WORKER_PROTOCOL_ERROR",
+    operation: "worker.protocol",
+    message: "worker returned an invalid Annotation Record",
+    details
+  });
+}
+
+function safeContractDetails(details: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  return safeContractViolationDetails(details);
 }
 
 function terminatedError(): Cdr3poError {

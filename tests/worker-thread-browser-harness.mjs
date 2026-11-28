@@ -1,4 +1,9 @@
 import { parentPort, workerData } from 'node:worker_threads';
+import {
+  annotationRecordMutant,
+  annotationEnvelopeFor,
+  bindingProvenance,
+} from './support/annotation_record_mutants.mjs';
 
 if (parentPort === null) throw new Error('browser-worker harness requires a parent port');
 
@@ -22,6 +27,98 @@ globalThis.postMessage = (message, transfer = []) => {
 globalThis.close = () => {
   process.exit(0);
 };
+
+const runtimeMutant = typeof workerData.runtimeMutant === 'string'
+  ? annotationRecordMutant(workerData.runtimeMutant)
+  : null;
+const runtimeCreateCounter = workerData.runtimeCreateCounter instanceof SharedArrayBuffer
+  ? new Int32Array(workerData.runtimeCreateCounter)
+  : null;
+if (runtimeMutant !== null || runtimeCreateCounter !== null) {
+  const originalInstantiate = WebAssembly.instantiate;
+  WebAssembly.instantiate = async (...args) => {
+    const instantiated = await originalInstantiate(...args);
+    const instance = instantiated instanceof WebAssembly.Instance ? instantiated : instantiated.instance;
+    const exports = instance.exports;
+    const originalAnnotate = exports.cdr3po_runtime_annotate_bound_json;
+    const originalTakeBinding = exports.cdr3po_runtime_take_result_binding_json;
+    const originalValidateRecord = exports.cdr3po_validate_annotation_record_json;
+    const originalFreeString = exports.cdr3po_free_string;
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    const encoder = new TextEncoder();
+    const injectedAllocationLengths = new Map();
+    let injectedBinding = null;
+    const wrappedExports = Object.create(exports);
+    if (runtimeCreateCounter !== null) {
+      for (const name of ['cdr3po_runtime_create_custom', 'cdr3po_runtime_create_verified']) {
+        const originalCreate = exports[name];
+        Object.defineProperty(wrappedExports, name, {
+          enumerable: true,
+          value(...callArgs) {
+            Atomics.add(runtimeCreateCounter, 0, 1);
+            return originalCreate(...callArgs);
+          },
+        });
+      }
+    }
+    if (runtimeMutant === null) {
+      const wrapped = { exports: wrappedExports };
+      return instantiated instanceof WebAssembly.Instance ? wrapped : { ...instantiated, instance: wrapped };
+    }
+    Object.defineProperty(wrappedExports, 'cdr3po_runtime_annotate_bound_json', {
+      enumerable: true,
+      value(...callArgs) {
+        const outputPointer = originalAnnotate(...callArgs);
+        const bytes = new Uint8Array(exports.memory.buffer);
+        let end = outputPointer;
+        while (bytes[end] !== 0) end += 1;
+        const parsed = JSON.parse(decoder.decode(bytes.subarray(outputPointer, end)));
+        exports.cdr3po_free_string(outputPointer);
+        const replacement = annotationEnvelopeFor(runtimeMutant);
+        replacement.binding = {
+          ...parsed.binding,
+          provenance: bindingProvenance(replacement.record.provenance),
+        };
+        runtimeMutant.mutate(replacement);
+        injectedBinding = runtimeMutant.independentBinding === true
+          ? parsed.binding
+          : replacement.binding;
+        const encoded = encoder.encode(`${JSON.stringify(replacement)}\0`);
+        const replacementPointer = exports.cdr3po_alloc(encoded.length);
+        if (replacementPointer === 0) throw new Error('failed to allocate injected worker result');
+        new Uint8Array(exports.memory.buffer, replacementPointer, encoded.length).set(encoded);
+        injectedAllocationLengths.set(replacementPointer, encoded.length);
+        return replacementPointer;
+      },
+    });
+    Object.defineProperty(wrappedExports, 'cdr3po_runtime_take_result_binding_json', {
+      enumerable: true,
+      value() {
+        const originalPointer = originalTakeBinding();
+        if (originalPointer !== 0) originalFreeString(originalPointer);
+        if (injectedBinding === null) return 0;
+        const encoded = encoder.encode(`${JSON.stringify(injectedBinding)}\0`);
+        const replacementPointer = exports.cdr3po_alloc(encoded.length);
+        if (replacementPointer === 0) throw new Error('failed to allocate injected worker binding');
+        new Uint8Array(exports.memory.buffer, replacementPointer, encoded.length).set(encoded);
+        injectedAllocationLengths.set(replacementPointer, encoded.length);
+        injectedBinding = null;
+        return replacementPointer;
+      },
+    });
+    Object.defineProperty(wrappedExports, 'cdr3po_free_string', {
+      enumerable: true,
+      value(pointer) {
+        const length = injectedAllocationLengths.get(pointer);
+        if (length === undefined) return originalFreeString(pointer);
+        exports.cdr3po_dealloc(pointer, length);
+        injectedAllocationLengths.delete(pointer);
+      },
+    });
+    const wrapped = { exports: wrappedExports };
+    return instantiated instanceof WebAssembly.Instance ? wrapped : { ...instantiated, instance: wrapped };
+  };
+}
 
 parentPort.on('message', (message) => {
   if (messageListeners.size === 0) {

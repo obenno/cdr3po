@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -1605,6 +1605,58 @@ test('browser smoke rejects uncontrolled and symlinked Chrome profiles before sp
       await rm(external, { recursive: true, force: true });
       await rm(workspace, { recursive: true, force: true });
     }
+  }
+});
+
+test('browser smoke does not hang when Chrome already exited before cleanup', async () => {
+  const workspace = await mkdtemp('/data/tmp/opencode/cdr3po-browser-exited-child-');
+  try {
+    const packageRoot = resolve(workspace, 'package');
+    const fixture = resolve(workspace, 'fixture.fa');
+    const chrome = resolve(workspace, 'fake-chrome');
+    const profile = resolve(workspace, 'profile');
+    await mkdir(resolve(packageRoot, 'npm/dist'), { recursive: true });
+    await writeFile(resolve(packageRoot, 'npm/dist/worker.js'), 'export {};\n');
+    await writeFile(fixture, '>fixture\nATGC\n');
+    await writeFile(
+      chrome,
+      `#!/bin/sh
+for argument in "$@"; do
+  case "$argument" in
+    --user-data-dir=*) profile="\${argument#*=}" ;;
+  esac
+done
+mkdir -p "$profile"
+printf '1\\n' > "$profile/DevToolsActivePort"
+exit 0
+`,
+    );
+    await chmod(chrome, 0o700);
+
+    const started = Date.now();
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [workerBrowserSmoke, packageRoot, fixture],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            CDR3PO_CHROME_PROFILE: profile,
+            CHROME_PATH: chrome,
+          },
+          timeout: 3_000,
+        },
+      ),
+      (error) => {
+        assert.equal(error.killed, false);
+        assert.match(error.stderr, /fetch failed|ECONNREFUSED/u);
+        return true;
+      },
+    );
+    assert.ok(Date.now() - started < 3_000, 'cleanup must observe an already-emitted child exit');
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
   }
 });
 

@@ -34,6 +34,8 @@ test('compiled retained ABI stays bounded across repeated success and failure cl
     'cdr3po_free_string',
     'cdr3po_runtime_create_custom',
     'cdr3po_runtime_annotate_json',
+    'cdr3po_runtime_annotate_bound_json',
+    'cdr3po_runtime_take_result_binding_json',
     'cdr3po_runtime_dispose',
     'cdr3po_runtime_dispose_all',
     'cdr3po_runtime_live_count',
@@ -45,6 +47,7 @@ test('compiled retained ABI stays bounded across repeated success and failure cl
     exports.cdr3po_runtime_create_custom(pointer, length, 0),
   );
   assert.equal(created.schema, 'cdr3po.runtime-handle/1');
+  assert.match(created.validation.reference.rawSha256, /^[0-9a-f]{64}$/);
   assert.equal(exports.cdr3po_runtime_live_count(), 1);
   const { handle } = created;
 

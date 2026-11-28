@@ -1,4 +1,10 @@
-import type { Organism, ProfileId, ReceptorLocus, ReferencePackId } from "./contracts.js";
+import type {
+  Organism,
+  ProfileId,
+  QualificationProvenance,
+  ReceptorLocus,
+  ReferencePackId
+} from "./contracts.js";
 
 function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
   if ((typeof value !== "object" && typeof value !== "function") || value === null) return value;
@@ -49,6 +55,13 @@ export const RESEARCH_ONLY = true as const;
 export const PUBLICATION_STATUS =
   "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION" as const;
 export const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment" as const;
+export const INTERNAL_RUNTIME_ALGORITHM = deepFreeze({
+  id: "trust4-standalone-port",
+  sourceBaselineVersion: "v1.1.10",
+  sourceBaselineCommit: "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c"
+} as const);
+export const INTERNAL_QUERY_PREPARATION_POLICY_ID = "iupac-query-preparation/1" as const;
+export const INTERNAL_RUNTIME_LIMIT_POLICY_ID = "runtime-limits/1" as const;
 
 export const COMPARED_FIELDS = deepFreeze([
   "sequence",
@@ -198,12 +211,15 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
     organism: "human",
     loci: ["IGH", "IGK", "IGL"] as const,
     referencePack: HUMAN_PACK,
-    trust4Baseline: { version: "v1.1.10", commit: "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c" },
+    trust4Baseline: {
+      version: INTERNAL_RUNTIME_ALGORITHM.sourceBaselineVersion,
+      commit: INTERNAL_RUNTIME_ALGORITHM.sourceBaselineCommit
+    },
     qualificationCorpus: CORPUS,
     invocation: INVOCATION,
     comparedFields: COMPARED_FIELDS,
-    queryPreparationPolicy: "iupac-query-preparation/1",
-    runtimeLimitPolicy: "runtime-limits/1",
+    queryPreparationPolicy: INTERNAL_QUERY_PREPARATION_POLICY_ID,
+    runtimeLimitPolicy: INTERNAL_RUNTIME_LIMIT_POLICY_ID,
     qualificationState: "pending",
     qualificationEvidenceId: null,
     researchOnly: true,
@@ -216,18 +232,51 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
     organism: "mouse",
     loci: ["IGH", "IGK", "IGL"] as const,
     referencePack: MOUSE_PACK,
-    trust4Baseline: { version: "v1.1.10", commit: "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c" },
+    trust4Baseline: {
+      version: INTERNAL_RUNTIME_ALGORITHM.sourceBaselineVersion,
+      commit: INTERNAL_RUNTIME_ALGORITHM.sourceBaselineCommit
+    },
     qualificationCorpus: CORPUS,
     invocation: INVOCATION,
     comparedFields: COMPARED_FIELDS,
-    queryPreparationPolicy: "iupac-query-preparation/1",
-    runtimeLimitPolicy: "runtime-limits/1",
+    queryPreparationPolicy: INTERNAL_QUERY_PREPARATION_POLICY_ID,
+    runtimeLimitPolicy: INTERNAL_RUNTIME_LIMIT_POLICY_ID,
     qualificationState: "pending",
     qualificationEvidenceId: null,
     researchOnly: true,
     useLimitation: USE_LIMITATION
   }
 ]);
+
+export function qualificationContractForReference(
+  profile?: CompatibilityProfileDescriptor
+): DeepReadonly<{
+  unspecifiedScope: QualificationProvenance;
+  knownScope: QualificationProvenance;
+}> {
+  if (profile === undefined) {
+    const custom = { status: "unqualified", evidenceId: null, reason: "CUSTOM_REFERENCE" } as const;
+    return deepFreeze({ unspecifiedScope: custom, knownScope: custom });
+  }
+  const unspecifiedScope = {
+    status: "unqualified",
+    evidenceId: null,
+    reason: "SCOPE_UNVERIFIED"
+  } as const;
+  const knownScope = profile.qualificationState === "qualified" &&
+      profile.qualificationEvidenceId !== null
+    ? {
+        status: "qualified" as const,
+        evidenceId: profile.qualificationEvidenceId,
+        reason: null
+      }
+    : {
+        status: "unqualified" as const,
+        evidenceId: profile.qualificationEvidenceId,
+        reason: "PROFILE_NOT_QUALIFIED"
+      };
+  return deepFreeze({ unspecifiedScope, knownScope });
+}
 
 export const PACKAGE_METADATA: PackageMetadata = deepFreeze({
   name: PACKAGE_NAME,

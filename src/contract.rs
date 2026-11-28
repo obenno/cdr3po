@@ -8,6 +8,12 @@ use crate::runtime::{
 };
 use crate::Cdr3poOperation;
 
+const ALLOWED_WARNINGS: [&str; 3] = [
+    "no D segment assigned between V and J calls",
+    "no J segment passed the seed threshold",
+    "no V segment passed the seed threshold",
+];
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum AnnotationEngine {
     #[serde(rename = "trust4-port")]
@@ -131,6 +137,10 @@ impl AnnotationResult {
                 "annotation AIRR sequence mismatch",
             ));
         }
+        self.validate_semantics()
+    }
+
+    pub(crate) fn validate_semantics(&self) -> Result<(), AnnotationResultError> {
         if !matches!(self.rev_comp.as_str(), "T" | "F" | "") {
             return Err(AnnotationResultError::new(
                 AnnotationResultErrorCode::MalformedResult,
@@ -143,7 +153,18 @@ impl AnnotationResult {
                 "annotation AIRR completeVdj must be T, F, or empty",
             ));
         }
-
+        validate_airr_identity("vIdentity", &self.airr.v_identity)?;
+        validate_airr_identity("jIdentity", &self.airr.j_identity)?;
+        if self
+            .warnings
+            .iter()
+            .any(|warning| !ALLOWED_WARNINGS.contains(&warning.as_str()))
+        {
+            return Err(AnnotationResultError::new(
+                AnnotationResultErrorCode::MalformedResult,
+                "annotation warning is unsupported",
+            ));
+        }
         for (field, call) in [
             ("vCall", self.v_call.as_ref()),
             ("dCall", self.d_call.as_ref()),
@@ -157,7 +178,36 @@ impl AnnotationResult {
         if let Some(junction) = &self.junction {
             validate_junction(junction, self.query_length)?;
         }
+        Ok(())
+    }
 
+    pub(crate) fn validate_semantics_with_details(&self) -> Result<(), AnnotationResultViolation> {
+        if !matches!(self.rev_comp.as_str(), "T" | "F" | "") {
+            return violation("result.revComp", "value");
+        }
+        if !matches!(self.airr.complete_vdj.as_str(), "T" | "F" | "") {
+            return violation("result.airr.completeVdj", "value");
+        }
+        validate_airr_identity_details("result.airr.vIdentity", &self.airr.v_identity)?;
+        validate_airr_identity_details("result.airr.jIdentity", &self.airr.j_identity)?;
+        for (index, warning) in self.warnings.iter().enumerate() {
+            if !ALLOWED_WARNINGS.contains(&warning.as_str()) {
+                return violation(&format!("result.warnings[{index}]"), "value");
+            }
+        }
+        for (field, call) in [
+            ("vCall", self.v_call.as_ref()),
+            ("dCall", self.d_call.as_ref()),
+            ("jCall", self.j_call.as_ref()),
+            ("cCall", self.c_call.as_ref()),
+        ] {
+            if let Some(call) = call {
+                validate_gene_call_details(field, call, self.query_length)?;
+            }
+        }
+        if let Some(junction) = &self.junction {
+            validate_junction_details(junction, self.query_length)?;
+        }
         Ok(())
     }
 
@@ -200,6 +250,12 @@ pub enum AnnotationResultErrorCode {
     AirrSequenceMismatch,
     GeneCallCoordinates,
     JunctionCoordinates,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct AnnotationResultViolation {
+    pub path: String,
+    pub category: &'static str,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -400,6 +456,35 @@ fn validate_gene_call(
     Ok(())
 }
 
+fn validate_gene_call_details(
+    field: &str,
+    call: &GeneCall,
+    query_length: usize,
+) -> Result<(), AnnotationResultViolation> {
+    if call.id.is_empty() {
+        return violation(&format!("result.{field}.id"), "value");
+    }
+    if call.query_start < 1 {
+        return violation(&format!("result.{field}.queryStart"), "range");
+    }
+    if call.query_end < 1 {
+        return violation(&format!("result.{field}.queryEnd"), "range");
+    }
+    if call.reference_start < 1 {
+        return violation(&format!("result.{field}.referenceStart"), "range");
+    }
+    if call.reference_end < 1 {
+        return violation(&format!("result.{field}.referenceEnd"), "range");
+    }
+    if call.query_start > call.query_end
+        || call.query_end > query_length
+        || call.reference_start > call.reference_end
+    {
+        return violation(&format!("result.{field}"), "coordinates");
+    }
+    Ok(())
+}
+
 fn validate_junction(
     junction: &Junction,
     query_length: usize,
@@ -412,6 +497,93 @@ fn validate_junction(
             "annotation junction coordinates are malformed",
         )),
     }
+}
+
+fn validate_junction_details(
+    junction: &Junction,
+    query_length: usize,
+) -> Result<(), AnnotationResultViolation> {
+    match (junction.query_start, junction.query_end) {
+        (None, None) => Ok(()),
+        (Some(0), _) => violation("result.junction.queryStart", "range"),
+        (_, Some(0)) => violation("result.junction.queryEnd", "range"),
+        (Some(start), Some(end)) if start <= end && end <= query_length => Ok(()),
+        (Some(_), Some(_)) => violation("result.junction", "coordinates"),
+        _ => violation("result.junction", "coordinates"),
+    }
+}
+
+fn validate_airr_identity(field: &str, value: &str) -> Result<(), AnnotationResultError> {
+    if value.is_empty() {
+        return Ok(());
+    }
+    let bytes = value.as_bytes();
+    let Some(dot) = bytes.iter().position(|byte| *byte == b'.') else {
+        return malformed_airr_identity(field);
+    };
+    let integer = &bytes[..dot];
+    let fraction = &bytes[dot + 1..];
+    if integer.is_empty()
+        || integer.len() > 3
+        || fraction.len() != 2
+        || !integer.iter().all(|byte| byte.is_ascii_digit())
+        || !fraction.iter().all(|byte| byte.is_ascii_digit())
+        || (integer.len() > 1 && integer[0] == b'0')
+    {
+        return malformed_airr_identity(field);
+    }
+    let integer = integer
+        .iter()
+        .fold(0_u16, |total, digit| total * 10 + u16::from(*digit - b'0'));
+    if integer > 100 || (integer == 100 && fraction != b"00") {
+        return malformed_airr_identity(field);
+    }
+    Ok(())
+}
+
+fn malformed_airr_identity(field: &str) -> Result<(), AnnotationResultError> {
+    Err(AnnotationResultError::new(
+        AnnotationResultErrorCode::MalformedResult,
+        format!("annotation AIRR {field} must be empty or a canonical percentage"),
+    ))
+}
+
+fn validate_airr_identity_details(
+    path: &str,
+    value: &str,
+) -> Result<(), AnnotationResultViolation> {
+    if value.is_empty() {
+        return Ok(());
+    }
+    let bytes = value.as_bytes();
+    let Some(dot) = bytes.iter().position(|byte| *byte == b'.') else {
+        return violation(path, "format");
+    };
+    let integer = &bytes[..dot];
+    let fraction = &bytes[dot + 1..];
+    if integer.is_empty()
+        || integer.len() > 3
+        || fraction.len() != 2
+        || !integer.iter().all(|byte| byte.is_ascii_digit())
+        || !fraction.iter().all(|byte| byte.is_ascii_digit())
+        || (integer.len() > 1 && integer[0] == b'0')
+    {
+        return violation(path, "format");
+    }
+    let integer = integer
+        .iter()
+        .fold(0_u16, |total, digit| total * 10 + u16::from(*digit - b'0'));
+    if integer > 100 || (integer == 100 && fraction != b"00") {
+        return violation(path, "range");
+    }
+    Ok(())
+}
+
+fn violation<T>(path: &str, category: &'static str) -> Result<T, AnnotationResultViolation> {
+    Err(AnnotationResultViolation {
+        path: path.to_string(),
+        category,
+    })
 }
 
 #[cfg(test)]
@@ -497,5 +669,44 @@ mod tests {
             AnnotationResultErrorCode::ResourceLimitExceeded
         );
         assert_eq!(error.to_string(), "runtime resource limit exceeded");
+    }
+
+    #[test]
+    fn prepared_query_validation_rejects_noncanonical_airr_identity() {
+        let mut result: AnnotationResult =
+            serde_json::from_str(VALID_RESULT_JSON).expect("fixture result should parse");
+        result.airr.v_identity = "100.0".to_string();
+
+        let error = result
+            .validate_for_prepared_query("A", AnnotationEngine::Trust4Port)
+            .expect_err("noncanonical identity must fail in the Rust-owned contract");
+
+        assert_eq!(error.code(), AnnotationResultErrorCode::MalformedResult);
+    }
+
+    #[test]
+    fn prepared_query_validation_rejects_oversized_airr_identity_without_overflow() {
+        let mut result: AnnotationResult =
+            serde_json::from_str(VALID_RESULT_JSON).expect("fixture result should parse");
+        result.airr.v_identity = format!("{}.00", "9".repeat(256));
+
+        let error = result
+            .validate_for_prepared_query("A", AnnotationEngine::Trust4Port)
+            .expect_err("oversized identity must fail without integer overflow");
+
+        assert_eq!(error.code(), AnnotationResultErrorCode::MalformedResult);
+    }
+
+    #[test]
+    fn prepared_query_validation_rejects_unknown_warning() {
+        let mut result: AnnotationResult =
+            serde_json::from_str(VALID_RESULT_JSON).expect("fixture result should parse");
+        result.warnings.push("unknown warning".to_string());
+
+        let error = result
+            .validate_for_prepared_query("A", AnnotationEngine::Trust4Port)
+            .expect_err("unknown warning must fail in the Rust-owned contract");
+
+        assert_eq!(error.code(), AnnotationResultErrorCode::MalformedResult);
     }
 }

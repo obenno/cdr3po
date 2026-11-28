@@ -1,5 +1,164 @@
 # Development Notes
 
+## November 28, 2026: Ticket #18 Request-Aware Annotation Record Validation
+
+### Scope
+
+- Added one production validator in `npm/src/record-validation.ts` and routed
+  both Direct and Worker results through it before resolving public calls.
+- Added a private Rust/WASM result-binding envelope carrying the engine,
+  prepared-query length and digest, raw-request digest, normalized scope, and
+  runtime-loaded raw-reference digest. Runtime creation separately returns an
+  immutable Rust-authored validation contract for package, algorithm, policy,
+  profile, reference, and TRUST4-baseline correlation. Per-result qualification
+  stays Rust-authored and is correlated between the record and binding.
+- Added independently executed synthetic Direct and Worker mutants covering
+  record/result/provenance/AIRR/gene-call/junction/binding/warning families.
+
+### Key Decisions
+
+- Rust remains the sole owner of `iupac-query-preparation/1`. JavaScript checks
+  only the Rust-produced prepared-query digest/length and hashes the raw request
+  for correlation; it does not remove whitespace, map symbols, or reproduce the
+  accepted alphabet or preparation policy.
+- Runtime creation returns a Rust-authoritative validation contract with the
+  private handle envelope. Direct binds every later private result envelope to
+  that initialization identity, including decompressed custom gzip identity,
+  without using JavaScript package metadata as a second policy authority. The
+  contract also carries the exact Rust-authored qualification values for
+  unspecified and verified-known scope, preventing coordinated record/binding
+  qualification forgery without moving qualification policy into JavaScript.
+- The initialization contract is also anchored to the selected package
+  metadata and profile descriptor: package version, algorithm/source baseline,
+  query-preparation policy, runtime-limit policy, selected profile revision,
+  selected pack/raw digest, and selected TRUST4 baseline must match before the
+  annotator becomes ready. Qualification values are accepted only from the
+  Rust-authored initialization contract and correlated with each Rust-authored
+  result binding; JavaScript does not reconstruct expected qualification
+  reasons or evidence from package descriptors. Worker startup
+  derives that identity independently through a validation-only host WASM
+  instance over the same fixed asset locations. It never constructs or retains
+  a second annotation runtime; the worker remains the sole owner of one Direct
+  Annotator and one retained annotation context.
+- For custom references, the validation-only host instance obtains the
+  Rust-decoded raw-reference digest through a separate binding export before it
+  accepts the runtime-validation contract. This prevents a coordinated forged
+  validation contract and Worker initialization response from substituting a
+  different custom-reference identity.
+- Direct snapshots custom-reference bytes synchronously before its first
+  asynchronous asset-resolution step and reuses that one owned copy for runtime
+  creation and validation identity, so later caller mutation cannot change the
+  initialized runtime.
+- Direct contract failures expose only `{ path, category }`, throw
+  `RESULT_CONTRACT_VIOLATION`, dispose all retained runtime state, and make the
+  instance terminal. Worker converts the same malformed result to terminal
+  `WORKER_PROTOCOL_ERROR`; the triggering, pending, and future requests share
+  that same error object and preserve only the sanitized path/category detail.
+- The validation-only host WASM instance has its own ready/terminated/disposed
+  lifecycle. A trap or malformed Rust result contract terminalizes that
+  instance; Worker retires both host validator and worker, preserving the
+  triggering `RUNTIME_TERMINATED` error while pending/future work receives the
+  shared terminal `WORKER_TERMINATED` error. The trapped instance is never
+  invoked again.
+- JavaScript error-envelope validation accepts every safe Rust detail key,
+  including the `organism` field in locus-only `PROFILE_SCOPE_MISMATCH`
+  failures, so Direct and Worker preserve Rust `code`, `operation`, and details
+  instead of falling back to adapter errors.
+- AIRR identities are empty or the exact Rust/TRUST4 fixed-two-decimal form.
+  Nonempty values are bounded to 0.00–100.00. Coordinates are positive safe
+  integers, inclusive, ordered, and bounded by the prepared query length.
+  Warning strings use the closed public allowlist. These semantic invariants
+  are enforced by the Rust checked-result contract; the shared JavaScript
+  validator repeats their public-seam rejection without becoming an alternate
+  authority.
+- Closed JavaScript transport objects reject inherited properties, accessors,
+  symbols, non-enumerable extras, missing fields, and enumerable extras. Arrays
+  likewise require the exact dense own-data index set; JSON transport naturally
+  produces enumerable own-data properties, while scripted Worker tests exercise
+  hostile in-memory object descriptors directly.
+- The bound result transport is paired with a second, take-once Rust/WASM
+  binding export. Direct compares the envelope binding with that independently
+  retained per-request binding before validating the record, so a coordinated
+  record-plus-binding mutation cannot substitute a different prepared query.
+  The Worker-owned Direct path carries only the accepted retained binding to
+  the host protocol.
+- Private Direct-to-Worker binding access is enabled only for the worker-owned
+  Direct instance and transferred through module-private weak-map state; it is
+  absent from the public `DirectAnnotator` type and returned object keys.
+- Before a Worker request is posted, the host-side validator obtains a
+  Rust-authored prepared-query attestation for that exact raw sequence. The host
+  retains it by request ID and supplies the decoded Worker runtime contract for
+  provenance validation while using its own WASM only for prepared-query,
+  reference, and semantic attestations. Prepared-query-limit failure therefore
+  produces zero annotation posts.
+- Contract-diagnostic sanitization, result/runtime identity comparison, and
+  Rust runtime-validation assembly each have one shared implementation. Direct,
+  Worker, worker runtime, and validation-only creation call those shared seams
+  rather than maintaining parallel field lists or policy-sensitive assembly.
+- Rust record revalidation now receives the exact initialized
+  `cdr3po.runtime-validation/1` contract and result-binding scope. It checks raw
+  JSON object fields and scalar forms before typed deserialization, then binds
+  package/algorithm/policy, custom or packed reference identity, profile,
+  TRUST4 baseline, qualification branch, prepared-query length/digest, AIRR,
+  warnings, flags, and coordinates to that authority. This preserves safe
+  field-level diagnostics for malformed enums and required nullable fields.
+
+### Validation Performed
+
+- `pixi run package-build` succeeds and emits the shared validator module and
+  declarations into `npm/dist`.
+- Focused Direct and Worker mutation matrices execute every mutant as its own
+  test, require terminal failure, and use repository-safe `ATGC`/synthetic
+  records only. Worker settlement additionally proves triggering, pending, and
+  future rejection ordering.
+- Focused validation after the latest review fixes passes the complete Direct
+  suite 338/338 and Worker suite 252/252 (590/590 package tests), runtime
+  architecture 5/5, Rust WASM ABI 19/19, compiled WASM lifecycle 14/14, and the
+  local browser Worker smoke. The
+  semantic mutant families execute through the real Rust validator on Direct
+  and through the real worker-owned Direct runtime where applicable. Public
+  regressions also preserve Rust profile-scope details and prove a trapped host
+  validator is never reused.
+- Rust/WASM tests cover private bound transport, validation-only reference
+  identity, and the guarantee that validation-only custom-reference inspection
+  leaves the retained-runtime count unchanged. Public Worker construction now
+  also measures zero caller-thread runtime creations and exactly one
+  worker-owned retained Direct runtime. Architecture checks remain limited to
+  stable adapter/runtime ownership and JavaScript query-policy boundaries.
+- The closing source-tree dry-run inventory passes at 39 files and 1,160,520
+  unpacked bytes. Both controlled inventory contracts pin 41 packed paths,
+  including the two controlled reference sidecars that remain absent from the
+  source tree, and the stage contract additionally pins three staging-only
+  helpers.
+- Final sequential `pixi run validate` passed on November 28, 2026 after the
+  adversarial review corrections. Its retained log is
+  `/data/tmp/opencode/ticket18-validate-final-source-20261128-v2.log`, 153,060
+  bytes and 2,466 lines, SHA-256
+  `2bbc106a0a26c13a1203de0cc752457f0918e461337be40d42ab496ac72feb80`.
+  The gate includes all 60 candidate-qualification mutation tests, all four
+  candidate surface-runner tests, 590 package tests, 14 compiled-WASM lifecycle
+  tests, exact package inventory, and real browser Worker smoke.
+- No real `npm pack` command was run; inventory validation used only
+  `npm pack --dry-run --json --ignore-scripts`. No controlled candidate,
+  reference sidecar, corpus row, oracle output, sequence, or qualification
+  payload was added or logged.
+- Final-tree validation exposed a pre-existing browser-smoke cleanup race: when
+  Chrome had already exited, cleanup subscribed to a past `exit` event and could
+  wait indefinitely after a successful smoke. Cleanup now observes the child
+  state before signaling, subscribes before each bounded wait, escalates only
+  for a still-live child, and awaits localhost-server closure. A fake-Chrome
+  regression proves an already-exited child cannot hang validation.
+
+### Files to Check for Future Changes
+
+- `src/runtime.rs`, `src/wasm.rs`
+- `npm/src/record-validation.ts`, `npm/src/direct.ts`, `npm/src/worker.ts`
+- `npm/src/worker-runtime.ts`, `npm/src/worker-protocol.ts`
+- `tests/support/annotation_record_mutants.mjs`
+- `tests/direct_package.test.mjs`, `tests/worker_package.test.mjs`
+- `qualification/reference-packs/package-inventory.json`
+- `qualification/reference-packs/packed-inventory.json`
+
 ## November 28, 2026: Ticket #19 Review-Gap Replacement
 
 ### Scope

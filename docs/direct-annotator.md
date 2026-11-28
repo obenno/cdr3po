@@ -96,6 +96,14 @@ custom reference cannot inherit `human-bcr` or `mouse-bcr` qualification.
 - `annotate(request | sequence)` is synchronous after creation. It performs no
   filesystem or network I/O and returns one checked `cdr3po.annotation/2`
   record.
+- Before returning a record, the adapter applies one shared deep validator to
+  the Rust-produced result and provenance. It requires exact nested fields and
+  types, one-based bounded coordinates, canonical two-decimal AIRR identities
+  from `0.00` through `100.00`,
+  request/result correlation, initialized reference/profile identity, and the
+  closed warning policy. It then asks the same Rust/WASM core to revalidate the
+  accepted record against the exact initialization contract, prepared-query
+  binding, and selected scope before exposing it.
 - The adapter computes the complete raw UTF-8 query length and rejects values
   above 4,096 bytes before WASM allocation. It does not remove whitespace or
   enforce the 1,024-byte prepared-query ceiling; the Rust Annotation Runtime is
@@ -112,6 +120,9 @@ custom reference cannot inherit `human-bcr` or `mouse-bcr` qualification.
 - An unexpected WASM exception or `RUNTIME_TERMINATED` result permanently
   terminates that annotator. The adapter performs best-effort retained-runtime
   cleanup, returns `RUNTIME_TERMINATED`, and never reuses the instance.
+- An invalid Rust/WASM result returns `RESULT_CONTRACT_VIOLATION` with only safe
+  `{ path, category }` details, retires the runtime, and makes future calls fail
+  with `RUNTIME_TERMINATED`.
 
 Direct annotation runs on the caller's thread. Use it only when synchronous work
 is acceptable. For asynchronous FIFO work off the UI thread, use

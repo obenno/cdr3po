@@ -2,6 +2,7 @@ import type { AnnotationRecord, AnnotationRequest } from "./contracts.js";
 import type { AssetId } from "./assets.js";
 import type { DirectReferenceSource, ReferenceEncoding } from "./direct.js";
 import type { Cdr3poErrorEnvelope } from "./errors.js";
+import type { ResultBinding, RuntimeValidationContract } from "./record-validation.js";
 
 export const WORKER_PROTOCOL_SCHEMA = "cdr3po.worker/1" as const;
 
@@ -35,6 +36,7 @@ export interface WorkerAnnotateRequest {
 export interface WorkerInitializedResponse {
   readonly schema: typeof WORKER_PROTOCOL_SCHEMA;
   readonly type: "initialized";
+  readonly validation: RuntimeValidationContract;
 }
 
 export interface WorkerResultResponse {
@@ -42,6 +44,7 @@ export interface WorkerResultResponse {
   readonly type: "result";
   readonly id: number;
   readonly record: AnnotationRecord;
+  readonly binding: ResultBinding;
 }
 
 export interface WorkerErrorResponse {

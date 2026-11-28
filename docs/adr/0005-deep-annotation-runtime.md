@@ -467,6 +467,34 @@ filesystem path, asset URL, worker/request ID, host name, random value,
 publication status, or error stack. Complete canonical result and provenance
 bytes must agree across Rust, CLI, Direct WASM, and Worker WASM.
 
+Direct and Worker also share one request-aware JavaScript validation boundary
+before returning those Rust-owned records. A private Rust binding envelope
+attests the prepared-query length and digest, raw-request digest, normalized
+scope, engine, runtime-loaded raw-reference digest, and the exact Rust-authored
+per-result provenance used for correlation. Runtime initialization separately
+attests immutable package, algorithm, policy, profile, reference, baseline, and
+the exact qualification values for unspecified and verified-known scope. The
+adapter anchors that initialization attestation to the selected package/profile
+descriptor before becoming ready; it does not infer those values from a later
+result. The Rust checked-result contract remains authoritative for semantic
+warning vocabulary, canonical AIRR identities, coordinates, flags, and
+result/query agreement. After the JavaScript boundary has rejected
+descriptor-hostile transport values and correlated the private attestations, a
+validation-only Rust/WASM export revalidates the accepted record against the
+exact initialized runtime-validation contract, prepared-query binding, and
+selected result scope. It checks raw JSON shape before typed deserialization so
+malformed enum values, missing nullable fields, and malformed nested objects
+retain safe field-level diagnostics instead of collapsing into a generic parse
+failure. The shared JavaScript boundary repeats the externally visible
+structural and correlation rejection needed at the untrusted adapter seam; it
+does not make values valid that Rust rejects or define an alternate accepted
+result language.
+JavaScript transports the Rust-authored qualification branches and selected
+scope to Rust revalidation; it does not derive qualification policy. Adapter
+validation rejects malformed or inconsistent nested values with content-free
+diagnostics; Direct retires the runtime and the Worker treats the response as a
+terminal protocol failure.
+
 ## One typed error model
 
 All core and adapter failures serialize as one closed envelope:
@@ -521,8 +549,8 @@ does not reuse the instance.
 | Native CLI | argument parsing, local file reads, stdout/stderr, exit status | reference interpretation, profile qualification, query preparation, or JSON construction |
 | Comparator | TRUST4 AIRR/query evidence parsing, exact comparison, diagnostics, evidence output | an alternate cdr3po annotation path or runtime qualification state |
 | Low-level WASM | byte/string transfer, opaque handles, allocation cleanup, error/record transport | public pointer management, biological logic, or independent serialization rules |
-| Direct Annotator | package-relative/relocated asset resolution, fetch, WASM instantiation, lifecycle | decompression, digest checks, FASTA parsing, limits, query normalization, or result validation |
-| Worker Annotator | module-worker startup, FIFO request correlation, `maxPending`, termination and promise settlement | a second asset policy, Direct behavior fork, or biological implementation |
+| Direct Annotator | package-relative/relocated asset resolution, fetch, WASM instantiation, lifecycle, and shared structural/correlation rejection of returned records | decompression, digest checks, FASTA parsing, limit policy, query normalization, biological result construction, or independently defined result semantics |
+| Worker Annotator | module-worker startup, FIFO request correlation, `maxPending`, validation-only host WASM attestations, termination and promise settlement | a second retained annotation runtime, a second asset policy, Direct behavior fork, or biological implementation |
 
 The ESM package root is a side-effect-free descriptor/type entry point and is
 not an annotation adapter. `locateAsset("wasm" | ReferencePackId)` is the sole
@@ -639,7 +667,10 @@ gate. #15–#19 implement their focused cases at these already chosen seams.
   ABI suitable for Direct initialization and repeated annotation.
 - Encapsulate every allocator/handle operation in the Direct adapter and prove
   lifecycle behavior required by #17.
-- Build Worker as a transport over Direct, not over a second WASM contract.
+- Build Worker as a transport over exactly one Direct Annotator retained inside
+  the worker. Caller-thread validation may use the same WASM contract only
+  through validation-only exports that never construct or retain an annotation
+  context.
 
 ### 4. Contract after all callers move
 

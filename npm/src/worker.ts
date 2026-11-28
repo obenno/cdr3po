@@ -5,13 +5,24 @@ import {
   type AssetId
 } from "./assets.js";
 import type { CreateDirectAnnotatorOptions } from "./direct.js";
+import { createRuntimeValidator, type RuntimeValidator } from "./runtime-validator.js";
 import {
   Cdr3poError,
-  errorFromEnvelope,
-  isCdr3poErrorEnvelope
+  isCdr3poErrorEnvelope,
+  safeContractViolationDetails,
+  workerErrorFromEnvelope
 } from "./errors.js";
-import { RUNTIME_LIMITS, profileDescriptor } from "./metadata.js";
+import {
+  RUNTIME_LIMITS,
+  profileDescriptor
+} from "./metadata.js";
 import { enforceRawQueryTransportLimit } from "./query-transport.js";
+import {
+  decodeRuntimeValidationContract,
+  sameRuntimeValidationContract,
+  type PreparedQueryBinding,
+  type RuntimeValidationContract
+} from "./record-validation.js";
 import { annotationRequestSequence, normalizeAnnotationRequest } from "./request.js";
 import {
   WORKER_PROTOCOL_SCHEMA,
@@ -32,6 +43,8 @@ export interface WorkerAnnotator {
 interface PendingRequest {
   readonly resolve: (record: AnnotationRecord) => void;
   readonly reject: (error: Cdr3poError) => void;
+  readonly request: Required<AnnotationRequest>;
+  readonly preparedQueryBinding: PreparedQueryBinding;
 }
 
 const DEFAULT_MAX_PENDING = 64;
@@ -42,9 +55,27 @@ export async function createWorkerAnnotator(
   options: CreateWorkerAnnotatorOptions
 ): Promise<WorkerAnnotator> {
   validateOptions(options);
+  const startupDeadline = Date.now() + STARTUP_TIMEOUT_MS;
   const maxPending = validateMaxPending(options.maxPending ?? DEFAULT_MAX_PENDING);
-  const located = await resolveAssets(options);
   const reference = workerReference(options.reference);
+  let located: readonly ResolvedAssetLocation[];
+  try {
+    located = await withinStartupDeadline(() => resolveAssets(options), startupDeadline);
+  } catch (error) {
+    if (error instanceof Cdr3poError) throw error;
+    throw startError();
+  }
+  let validator: RuntimeValidator;
+  try {
+    validator = await withinStartupDeadline(
+      () => createRuntimeValidator(validationReference(reference), fixedLocateAsset(located)),
+      startupDeadline,
+      (lateValidator) => lateValidator.dispose()
+    );
+  } catch (error) {
+    if (error instanceof Cdr3poError) throw error;
+    throw startError();
+  }
   const disposalFailure = disposedError();
   const postedIds: number[] = [];
   let worker: Worker;
@@ -54,11 +85,13 @@ export async function createWorkerAnnotator(
       name: "cdr3po-annotator"
     });
   } catch {
+    validator.dispose();
     throw startError();
   }
 
   let state: "initializing" | "ready" | "terminal" | "disposed" = "initializing";
   let terminalFailure: Cdr3poError | null = null;
+  let runtimeValidation: RuntimeValidationContract | null = null;
   let nextId = 1;
   let lastSettledId = 0;
   const pending = new Map<number, PendingRequest>();
@@ -70,7 +103,7 @@ export async function createWorkerAnnotator(
   });
   const startupTimeout = setTimeout(() => {
     terminate(startError("worker annotator initialization timed out"));
-  }, STARTUP_TIMEOUT_MS);
+  }, remainingStartupTime(startupDeadline));
 
   const onMessage = (event: MessageEvent<unknown>): void => {
     if (state === "disposed" || state === "terminal") return;
@@ -84,6 +117,14 @@ export async function createWorkerAnnotator(
         terminate(protocolError("worker returned duplicate initialization"));
         return;
       }
+      try {
+        const validatorValidation = validator.runtimeValidation;
+        runtimeValidation = decodeRuntimeValidationContract(message.validation);
+        requireSameRuntimeIdentity(runtimeValidation, validatorValidation);
+      } catch {
+        terminate(protocolError("worker returned an invalid runtime validation contract"));
+        return;
+      }
       state = "ready";
       clearTimeout(startupTimeout);
       settleStartup();
@@ -91,14 +132,25 @@ export async function createWorkerAnnotator(
     }
     if (state === "initializing") {
       if (message.type === "error" && message.id === null) {
-        terminate(errorFromEnvelope(message.error, startError().toJSON()), false);
+        const error = workerErrorFromEnvelope(message.error);
+        terminate(
+          error === null || !isWorkerStartupError(error)
+            ? protocolError("worker returned an invalid startup error")
+            : error,
+          false
+        );
       } else {
         terminate(protocolError("worker returned a response before initialization"));
       }
       return;
     }
     if (message.type === "terminated") {
-      terminate(errorFromEnvelope(message.error, terminatedError().toJSON()));
+      const error = workerErrorFromEnvelope(message.error);
+      if (error === null || error.code !== "WORKER_TERMINATED") {
+        terminate(protocolError("worker returned an invalid terminal error"));
+      } else {
+        terminate(error);
+      }
       return;
     }
     if (
@@ -112,10 +164,55 @@ export async function createWorkerAnnotator(
     }
     postedIds.shift();
     const request = pending.get(message.id)!;
-    pending.delete(message.id);
-    lastSettledId = message.id;
-    if (message.type === "result") request.resolve(message.record);
-    else request.reject(errorFromEnvelope(message.error, protocolError("worker returned an invalid error").toJSON()));
+    if (message.type === "result") {
+      try {
+        const record = validator.validateRecord(
+          message.record,
+          message.binding,
+          request.preparedQueryBinding,
+          runtimeValidation!,
+          request.request
+        );
+        pending.delete(message.id);
+        lastSettledId = message.id;
+        request.resolve(record);
+      } catch (cause) {
+        pending.delete(message.id);
+        lastSettledId = message.id;
+        if (cause instanceof Cdr3poError && cause.code === "RUNTIME_TERMINATED") {
+          request.reject(cause);
+          terminate(terminatedError());
+          return;
+        }
+        const error = validationProtocolError(cause);
+        request.reject(error);
+        terminate(error);
+      }
+    } else {
+      pending.delete(message.id);
+      lastSettledId = message.id;
+      if (message.error.code === "RESULT_CONTRACT_VIOLATION") {
+        const protocolFailure = validationProtocolError(new Cdr3poError({
+          code: "RESULT_CONTRACT_VIOLATION",
+          operation: "annotation.annotate",
+          message: "annotation runtime returned an invalid Annotation Record",
+          details: safeContractViolationDetails(message.error.details)
+        }));
+        request.reject(protocolFailure);
+        terminate(protocolFailure);
+        return;
+      }
+      const error = workerErrorFromEnvelope(message.error);
+      if (error === null || !isWorkerRequestError(error)) {
+        const protocolFailure = protocolError("worker returned an invalid error");
+        request.reject(protocolFailure);
+        terminate(protocolFailure);
+        return;
+      }
+      request.reject(error);
+      if (error.code === "WORKER_PROTOCOL_ERROR") terminate(error);
+      else if (error.code === "RUNTIME_TERMINATED") terminate(terminatedError());
+    }
   };
   const onError = (event: ErrorEvent): void => {
     event.preventDefault?.();
@@ -142,18 +239,24 @@ export async function createWorkerAnnotator(
     clearTimeout(startupTimeout);
     detach();
     if (terminateWorker) worker.terminate();
+    validator.dispose();
     if (wasInitializing) rejectStartup(error);
     if (rejectPending) rejectAll(pending, error);
     postedIds.length = 0;
   }
 
   try {
-    const transfer: Transferable[] = reference.kind === "custom" ? [reference.bytes] : [];
+    const workerInitReference = reference.kind === "custom"
+      ? Object.freeze({ ...reference, bytes: reference.bytes.slice(0) })
+      : reference;
+    const transfer: Transferable[] = workerInitReference.kind === "custom"
+      ? [workerInitReference.bytes]
+      : [];
     worker.postMessage(
       {
         schema: WORKER_PROTOCOL_SCHEMA,
         type: "initialize",
-        reference,
+        reference: workerInitReference,
         assets: located
       },
       transfer
@@ -180,10 +283,30 @@ export async function createWorkerAnnotator(
       if (pending.size >= maxPending) {
         return rejected(capacityError(pending.size, maxPending));
       }
+      let preparedQueryBinding: PreparedQueryBinding;
+      try {
+        preparedQueryBinding = validator.prepareQueryBinding(normalized.sequence);
+      } catch (error) {
+        if (error instanceof Cdr3poError) {
+          if (error.code === "RESULT_CONTRACT_VIOLATION") {
+            const failure = validationProtocolError(error);
+            terminate(failure);
+            return rejected(failure);
+          }
+          if (error.code === "RUNTIME_TERMINATED") {
+            terminate(terminatedError());
+            return rejected(error);
+          }
+          return rejected(error);
+        }
+        const failure = validationProtocolError(error);
+        terminate(failure);
+        return rejected(failure);
+      }
       const id = nextId;
       nextId += 1;
       return new Promise<AnnotationRecord>((resolve, reject) => {
-        pending.set(id, { resolve, reject });
+        pending.set(id, { resolve, reject, request: normalized, preparedQueryBinding });
         try {
           worker.postMessage({ schema: WORKER_PROTOCOL_SCHEMA, type: "annotate", id, request: normalized });
           postedIds.push(id);
@@ -198,6 +321,7 @@ export async function createWorkerAnnotator(
       clearTimeout(startupTimeout);
       detach();
       worker.terminate();
+      validator.dispose();
       rejectAll(pending, disposalFailure);
       postedIds.length = 0;
     }
@@ -336,6 +460,85 @@ function workerReference(reference: CreateDirectAnnotatorOptions["reference"]): 
   });
 }
 
+function validationReference(
+  reference: WorkerReferenceSource
+): CreateDirectAnnotatorOptions["reference"] {
+  if (reference.kind === "profile") return reference;
+  return {
+    kind: "custom",
+    bytes: reference.bytes.slice(0),
+    encoding: reference.encoding
+  };
+}
+
+function requireSameRuntimeIdentity(
+  worker: RuntimeValidationContract,
+  validator: RuntimeValidationContract
+): void {
+  if (!sameRuntimeValidationContract(worker, validator)) {
+    throw new Error("worker runtime identity does not match the host validator");
+  }
+}
+
+function remainingStartupTime(deadline: number): number {
+  return Math.max(0, deadline - Date.now());
+}
+
+function withinStartupDeadline<T>(
+  start: () => Promise<T>,
+  deadline: number,
+  disposeLateValue?: (value: T) => void
+): Promise<T> {
+  const remaining = remainingStartupTime(deadline);
+  if (remaining === 0) return Promise.reject(startError("worker annotator initialization timed out"));
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timeout = setTimeout(
+      () => {
+        settled = true;
+        reject(startError("worker annotator initialization timed out"));
+      },
+      remaining
+    );
+    let promise: Promise<T>;
+    try {
+      promise = start();
+    } catch (error) {
+      clearTimeout(timeout);
+      reject(error);
+      return;
+    }
+    promise.then(
+      (value) => {
+        if (settled) {
+          disposeLateValue?.(value);
+          return;
+        }
+        settled = true;
+        clearTimeout(timeout);
+        resolve(value);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        reject(error);
+      }
+    );
+  });
+}
+
+function fixedLocateAsset(
+  assets: readonly ResolvedAssetLocation[]
+): NonNullable<CreateDirectAnnotatorOptions["locateAsset"]> {
+  const locations = new Map(assets.map(({ asset, href }) => [asset, new URL(href)] as const));
+  return (asset) => {
+    const location = locations.get(asset);
+    if (location === undefined) throw startError("worker validator asset location is missing");
+    return location;
+  };
+}
+
 function copyBufferSource(
   source: BufferSource,
   resource: string,
@@ -369,26 +572,61 @@ function resourceLimitError(resource: string, actual: number, limit: number): Cd
 }
 
 function isHostResponse(value: unknown): value is WorkerHostResponse {
-  if (typeof value !== "object" || value === null || !("schema" in value) || value.schema !== WORKER_PROTOCOL_SCHEMA) {
+  if (!isPlainDataObject(value) || !exactResponseKeysForKnownType(value)) {
     return false;
   }
-  if (!("type" in value)) return false;
-  if (value.type === "initialized") return true;
-  if (value.type === "terminated") return "error" in value && isCdr3poErrorEnvelope(value.error);
-  if (!("id" in value)) return false;
-  const id = value.id;
-  if (id !== null && (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0)) return false;
-  if (value.type === "result") {
+  const type = Object.getOwnPropertyDescriptor(value, "type")!.value;
+  const schema = Object.getOwnPropertyDescriptor(value, "schema")!.value;
+  if (schema !== WORKER_PROTOCOL_SCHEMA) return false;
+  if (type === "initialized") {
     return (
-      value.id !== null &&
-      "record" in value &&
-      typeof value.record === "object" &&
-      value.record !== null &&
-      "schema" in value.record &&
-      value.record.schema === "cdr3po.annotation/2"
+      exactResponseKeys(value, ["schema", "type", "validation"]) &&
+      "validation" in value
     );
   }
-  return value.type === "error" && "error" in value && isCdr3poErrorEnvelope(value.error);
+  if (type === "terminated") {
+    return exactResponseKeys(value, ["error", "schema", "type"]) &&
+      "error" in value && isCdr3poErrorEnvelope(value.error);
+  }
+  const id = Object.getOwnPropertyDescriptor(value, "id")?.value;
+  if (id !== null && (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0)) return false;
+  if (type === "result") {
+    return value.id !== null &&
+      exactResponseKeys(value, ["binding", "id", "record", "schema", "type"]) &&
+      "record" in value && "binding" in value;
+  }
+  return type === "error" &&
+    exactResponseKeys(value, ["error", "id", "schema", "type"]) &&
+    "error" in value && isCdr3poErrorEnvelope(value.error);
+}
+
+function exactResponseKeysForKnownType(value: object): boolean {
+  const type = Object.getOwnPropertyDescriptor(value, "type");
+  const schema = Object.getOwnPropertyDescriptor(value, "schema");
+  return type !== undefined && "value" in type && type.enumerable === true &&
+    schema !== undefined && "value" in schema && schema.enumerable === true;
+}
+
+function exactResponseKeys(value: object, expected: readonly string[]): boolean {
+  const ownKeys = Reflect.ownKeys(value);
+  if (ownKeys.some((key) => typeof key !== "string")) return false;
+  const actual = (ownKeys as string[]).sort();
+  const sortedExpected = [...expected].sort();
+  return actual.length === sortedExpected.length &&
+    actual.every((key, index) => {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      return key === sortedExpected[index] &&
+        descriptor !== undefined &&
+        "value" in descriptor &&
+        descriptor.enumerable === true;
+    });
+}
+
+function isPlainDataObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.getPrototypeOf(value) === Object.prototype;
 }
 
 function rejectAll(pending: Map<number, PendingRequest>, error: Cdr3poError): void {
@@ -436,6 +674,47 @@ function protocolError(message: string): Cdr3poError {
     message,
     details: Object.freeze({})
   });
+}
+
+function validationProtocolError(cause: unknown): Cdr3poError {
+  const details = cause instanceof Cdr3poError && cause.code === "RESULT_CONTRACT_VIOLATION"
+    ? safeValidationDetails(cause.details)
+    : Object.freeze({});
+  return new Cdr3poError({
+    code: "WORKER_PROTOCOL_ERROR",
+    operation: "worker.protocol",
+    message: "worker returned an invalid Annotation Record",
+    details
+  });
+}
+
+function isWorkerStartupError(error: Cdr3poError): boolean {
+  return error.code === "WORKER_START_FAILED" || isRuntimeRequestError(error);
+}
+
+function isWorkerRequestError(error: Cdr3poError): boolean {
+  return error.code === "WORKER_PROTOCOL_ERROR" || isRuntimeRequestError(error);
+}
+
+function isRuntimeRequestError(error: Cdr3poError): boolean {
+  return error.code === "QUERY_REQUIRED" ||
+    error.code === "QUERY_INVALID" ||
+    error.code === "RESOURCE_LIMIT_EXCEEDED" ||
+    error.code === "REFERENCE_DECOMPRESSION_FAILED" ||
+    error.code === "REFERENCE_INTEGRITY_MISMATCH" ||
+    error.code === "REFERENCE_FORMAT_INVALID" ||
+    error.code === "REFERENCE_MANIFEST_INVALID" ||
+    error.code === "REFERENCE_PROFILE_MISMATCH" ||
+    error.code === "PROFILE_SCOPE_MISMATCH" ||
+    error.code === "PROFILE_UNSUPPORTED" ||
+    error.code === "CONTEXT_BUILD_FAILED" ||
+    error.code === "ANNOTATION_FAILED" ||
+    error.code === "RESULT_CONTRACT_VIOLATION" ||
+    error.code === "RUNTIME_TERMINATED";
+}
+
+function safeValidationDetails(details: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  return safeContractViolationDetails(details);
 }
 
 function terminatedError(message = "worker annotator terminated unexpectedly"): Cdr3poError {

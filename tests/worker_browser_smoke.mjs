@@ -88,17 +88,43 @@ try {
   }
   console.log('local browser worker smoke passed');
 } finally {
-  child.kill('SIGTERM');
-  const exited = await Promise.race([
-    new Promise((resolveExit) => child.once('exit', () => resolveExit(true))),
-    new Promise((resolveDelay) => setTimeout(() => resolveDelay(false), 500)),
-  ]);
-  if (!exited) {
-    child.kill('SIGKILL');
-    await new Promise((resolveExit) => child.once('exit', resolveExit));
-  }
-  server.close();
+  await terminateChild(child);
+  await new Promise((resolveClose, rejectClose) => {
+    server.close((error) => {
+      if (error === undefined) resolveClose();
+      else rejectClose(error);
+    });
+  });
   await removeProfile(profile);
+}
+
+async function terminateChild(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const terminated = waitForChildExit(child, 500);
+  child.kill('SIGTERM');
+  if (await terminated) return;
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const killed = waitForChildExit(child);
+  child.kill('SIGKILL');
+  await killed;
+}
+
+function waitForChildExit(child, timeoutMs) {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise((resolveExit) => {
+    let timeout;
+    const onExit = () => {
+      if (timeout !== undefined) clearTimeout(timeout);
+      resolveExit(true);
+    };
+    child.once('exit', onExit);
+    if (timeoutMs !== undefined) {
+      timeout = setTimeout(() => {
+        child.off('exit', onExit);
+        resolveExit(child.exitCode !== null || child.signalCode !== null);
+      }, timeoutMs);
+    }
+  });
 }
 
 async function waitForDebuggerUrl(profile) {

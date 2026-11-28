@@ -1,0 +1,510 @@
+import type { AnnotationRecord, AnnotationRequest } from "./contracts.js";
+import {
+  loadAssetBytes,
+  resolveAssetLocation,
+  type LocateAsset
+} from "./assets.js";
+import type {
+  DirectReferenceSource,
+  ReferenceEncoding
+} from "./direct.js";
+import { Cdr3poError, errorFromEnvelope, isCdr3poError } from "./errors.js";
+import {
+  INTERNAL_QUERY_PREPARATION_POLICY_ID,
+  INTERNAL_RUNTIME_ALGORITHM,
+  INTERNAL_RUNTIME_LIMIT_POLICY_ID,
+  PACKAGE_METADATA,
+  RUNTIME_LIMITS,
+  manifestEntryForProfile,
+  profileDescriptor,
+  qualificationContractForReference
+} from "./metadata.js";
+import {
+  decodeAnnotationRecord,
+  decodePreparedQueryBinding,
+  decodeRuntimeValidationContract,
+  type AnnotationReferenceBinding,
+  type PreparedQueryBinding,
+  type ResultBinding,
+  type RuntimeValidationContract
+} from "./record-validation.js";
+
+interface ValidatorExports extends WebAssembly.Exports {
+  readonly memory: WebAssembly.Memory;
+  readonly cdr3po_alloc: (length: number) => number;
+  readonly cdr3po_dealloc: (pointer: number, length: number) => void;
+  readonly cdr3po_free_string: (pointer: number) => void;
+  readonly cdr3po_prepare_query_binding_json: (
+    queryPointer: number,
+    queryLength: number
+  ) => number;
+  readonly cdr3po_runtime_validation_custom_json: (
+    referencePointer: number,
+    referenceLength: number,
+    encoding: number
+  ) => number;
+  readonly cdr3po_runtime_validation_verified_json: (
+    compressedPointer: number,
+    compressedLength: number,
+    manifestPointer: number,
+    manifestLength: number,
+    profile: number
+  ) => number;
+  readonly cdr3po_custom_reference_binding_json: (
+    referencePointer: number,
+    referenceLength: number,
+    encoding: number
+  ) => number;
+  readonly cdr3po_validate_annotation_record_json: (
+    inputPointer: number,
+    inputLength: number
+  ) => number;
+}
+
+interface Allocation {
+  readonly pointer: number;
+  readonly length: number;
+}
+
+export interface RuntimeValidator {
+  readonly runtimeValidation: RuntimeValidationContract;
+  prepareQueryBinding(sequence: string): PreparedQueryBinding;
+  validateRecord(
+    record: unknown,
+    binding: ResultBinding,
+    preparedQueryBinding: PreparedQueryBinding,
+    runtimeValidation: RuntimeValidationContract,
+    request: Required<AnnotationRequest>
+  ): AnnotationRecord;
+  dispose(): void;
+}
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { fatal: true });
+
+export async function createRuntimeValidator(
+  reference: DirectReferenceSource,
+  locateAsset: LocateAsset
+): Promise<RuntimeValidator> {
+  const wasmLocation = await resolveAssetLocation(locateAsset, "wasm");
+  const wasmBytes = await loadAssetBytes(wasmLocation, "wasm");
+  let exports: ValidatorExports;
+  try {
+    const instantiated = (await WebAssembly.instantiate(
+      wasmBytes,
+      {}
+    )) as unknown as WebAssembly.WebAssemblyInstantiatedSource | WebAssembly.Instance;
+    const instance = instantiated instanceof WebAssembly.Instance ? instantiated : instantiated.instance;
+    exports = requireValidatorExports(instance.exports);
+  } catch (error) {
+    if (isCdr3poError(error)) throw error;
+    throw initializationError("WebAssembly validator could not be initialized");
+  }
+
+  let runtimeValidation: RuntimeValidationContract;
+  try {
+    runtimeValidation = await validateReference(exports, reference, locateAsset);
+  } catch (error) {
+    if (
+      isCdr3poError(error) &&
+      error.code !== "RUNTIME_TERMINATED" &&
+      error.code !== "RESULT_CONTRACT_VIOLATION"
+    ) {
+      throw error;
+    }
+    throw initializationError("annotation runtime validation could not be initialized");
+  }
+
+  let state: "ready" | "terminated" | "disposed" = "ready";
+  return Object.freeze({
+    runtimeValidation,
+    prepareQueryBinding(sequence: string): PreparedQueryBinding {
+      requireReady(state);
+      try {
+        const query = encoder.encode(sequence);
+        const output = callWithAllocation(
+          exports,
+          query,
+          (allocation) =>
+            exports.cdr3po_prepare_query_binding_json(allocation.pointer, allocation.length)
+        );
+        return decodePreparedQueryBinding(parseOutput(output));
+      } catch (error) {
+        if (isCdr3poError(error)) {
+          if (isTerminalValidatorError(error)) state = "terminated";
+          throw error;
+        }
+        state = "terminated";
+        throw runtimeTerminatedError();
+      }
+    },
+    validateRecord(
+      record: unknown,
+      binding: ResultBinding,
+      preparedQueryBinding: PreparedQueryBinding,
+      validation: RuntimeValidationContract,
+      request: Required<AnnotationRequest>
+    ): AnnotationRecord {
+      requireReady(state);
+      try {
+        const decoded = decodeAnnotationRecord(record, {
+          binding,
+          preparedQueryBinding,
+          runtime: validation
+        }, request);
+        const input = encoder.encode(JSON.stringify({
+          record: decoded,
+          preparedQueryBinding,
+          runtimeValidation: validation,
+          scope: binding.scope
+        }));
+        const output = callWithAllocation(
+          exports,
+          input,
+          (allocation) =>
+            exports.cdr3po_validate_annotation_record_json(allocation.pointer, allocation.length)
+        );
+        parseOutput(output);
+        return decoded;
+      } catch (error) {
+        if (isCdr3poError(error)) {
+          if (isTerminalValidatorError(error)) state = "terminated";
+          throw error;
+        }
+        state = "terminated";
+        throw runtimeTerminatedError();
+      }
+    },
+    dispose(): void {
+      state = "disposed";
+    }
+  });
+}
+
+function requireReady(state: "ready" | "terminated" | "disposed"): void {
+  if (state === "disposed") throw disposedError();
+  if (state === "terminated") throw runtimeTerminatedError();
+}
+
+function isTerminalValidatorError(error: Cdr3poError): boolean {
+  return error.code === "RUNTIME_TERMINATED" || error.code === "RESULT_CONTRACT_VIOLATION";
+}
+
+async function validateReference(
+  exports: ValidatorExports,
+  reference: DirectReferenceSource,
+  locateAsset: LocateAsset
+): Promise<RuntimeValidationContract> {
+  if (reference.kind === "custom") {
+    const encoding = reference.encoding ?? "fasta";
+    const bytes = copyBufferSource(reference.bytes, encoding);
+    const rawSha256 = customReferenceBinding(exports, bytes, referenceEncodingCode(encoding));
+    const output = callWithAllocation(
+      exports,
+      bytes,
+      (allocation) =>
+        exports.cdr3po_runtime_validation_custom_json(
+          allocation.pointer,
+          allocation.length,
+          referenceEncodingCode(encoding)
+        )
+    );
+    return decodeValidation(output, {
+      kind: "custom",
+      rawSha256,
+      cdr3poVersion: PACKAGE_METADATA.version,
+      algorithm: INTERNAL_RUNTIME_ALGORITHM,
+      queryPreparationPolicy: INTERNAL_QUERY_PREPARATION_POLICY_ID,
+      runtimeLimitPolicy: INTERNAL_RUNTIME_LIMIT_POLICY_ID,
+      qualification: qualificationContractForReference()
+    });
+  }
+
+  const descriptor = profileDescriptor(reference.profile);
+  const manifestEntry = manifestEntryForProfile(reference.profile);
+  if (descriptor === undefined || manifestEntry === undefined) throw profileUnsupportedError(reference.profile);
+  const location = await resolveAssetLocation(locateAsset, descriptor.referencePack.id);
+  const compressed = await loadAssetBytes(location, descriptor.referencePack.id, {
+    policy: "runtime-limits/1",
+    resource: "compressed_reference_bytes",
+    bytes: RUNTIME_LIMITS.compressedReferenceBytes
+  });
+  const manifest = encoder.encode(JSON.stringify(manifestEntry));
+  const output = callWithAllocations(
+    exports,
+    [compressed, manifest],
+    ([pack, entry]) =>
+      exports.cdr3po_runtime_validation_verified_json(
+        pack.pointer,
+        pack.length,
+        entry.pointer,
+        entry.length,
+        profileCode(reference.profile)
+      )
+  );
+  return decodeValidation(output, {
+    kind: "profile",
+    profile: descriptor.id,
+    revision: descriptor.revision,
+    packId: descriptor.referencePack.id,
+    rawSha256: descriptor.referencePack.rawSha256,
+    cdr3poVersion: PACKAGE_METADATA.version,
+    algorithm: INTERNAL_RUNTIME_ALGORITHM,
+    queryPreparationPolicy: descriptor.queryPreparationPolicy,
+    runtimeLimitPolicy: descriptor.runtimeLimitPolicy,
+    trust4Baseline: descriptor.trust4Baseline,
+    qualification: qualificationContractForReference(descriptor)
+  });
+}
+
+function decodeValidation(
+  json: string,
+  referenceBinding: AnnotationReferenceBinding
+): RuntimeValidationContract {
+  const value = parseOutput(json);
+  try {
+    return decodeRuntimeValidationContract(value, referenceBinding);
+  } catch (error) {
+    if (isCdr3poError(error) && error.code === "RESULT_CONTRACT_VIOLATION") {
+      throw initializationError("annotation runtime returned invalid validation metadata");
+    }
+    throw error;
+  }
+}
+
+function requireValidatorExports(value: WebAssembly.Exports): ValidatorExports {
+  const required = [
+    "memory",
+    "cdr3po_alloc",
+    "cdr3po_dealloc",
+    "cdr3po_free_string",
+    "cdr3po_prepare_query_binding_json",
+    "cdr3po_runtime_validation_custom_json",
+    "cdr3po_runtime_validation_verified_json",
+    "cdr3po_custom_reference_binding_json",
+    "cdr3po_validate_annotation_record_json"
+  ] as const;
+  for (const name of required) {
+    const expectedType = name === "memory" ? "object" : "function";
+    if (!(name in value) || typeof value[name] !== expectedType) {
+      throw new Error(`missing WebAssembly export ${name}`);
+    }
+  }
+  return value as ValidatorExports;
+}
+
+function customReferenceBinding(
+  exports: ValidatorExports,
+  reference: Uint8Array,
+  encoding: number
+): string {
+  const output = callWithAllocation(
+    exports,
+    reference,
+    (allocation) =>
+      exports.cdr3po_custom_reference_binding_json(
+        allocation.pointer,
+        allocation.length,
+        encoding
+      )
+  );
+  const value = parseOutput(output);
+  if (!isExactDataObject(value, ["rawSha256", "schema"])) {
+    throw initializationError("annotation runtime returned invalid reference metadata");
+  }
+  const binding = value as Record<string, unknown>;
+  if (
+    binding.schema !== "cdr3po.custom-reference-binding/1" ||
+    typeof binding.rawSha256 !== "string" ||
+    !/^[0-9a-f]{64}$/.test(binding.rawSha256)
+  ) {
+    throw initializationError("annotation runtime returned invalid reference metadata");
+  }
+  return binding.rawSha256;
+}
+
+function isExactDataObject(value: unknown, expected: readonly string[]): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Object.getPrototypeOf(value) !== Object.prototype) {
+    return false;
+  }
+  const ownKeys = Reflect.ownKeys(value);
+  if (ownKeys.some((key) => typeof key !== "string")) return false;
+  const actual = (ownKeys as string[]).sort();
+  const sortedExpected = [...expected].sort();
+  return actual.length === sortedExpected.length &&
+    actual.every((key, index) => {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      return key === sortedExpected[index] &&
+        descriptor !== undefined &&
+        "value" in descriptor &&
+        descriptor.enumerable === true;
+    });
+}
+
+function callWithAllocation(
+  exports: ValidatorExports,
+  bytes: Uint8Array,
+  call: (allocation: Allocation) => number
+): string {
+  return callWithAllocations(exports, [bytes], ([allocation]) => call(allocation));
+}
+
+function callWithAllocations(
+  exports: ValidatorExports,
+  values: readonly Uint8Array[],
+  call: (allocations: readonly Allocation[]) => number
+): string {
+  const allocations: Allocation[] = [];
+  let resultPointer = 0;
+  let output = "";
+  let failed = false;
+  let failure: unknown;
+  let callInvoked = false;
+  try {
+    for (const bytes of values) {
+      const pointer = bytes.length === 0 ? 0 : exports.cdr3po_alloc(bytes.length);
+      if (pointer === 0 && bytes.length !== 0) throw runtimeTerminatedError();
+      allocations.push({ pointer, length: bytes.length });
+      if (bytes.length !== 0) {
+        new Uint8Array(exports.memory.buffer, pointer, bytes.length).set(bytes);
+      }
+    }
+    callInvoked = true;
+    resultPointer = call(allocations);
+    if (resultPointer === 0) throw runtimeTerminatedError();
+    output = readCString(exports.memory, resultPointer);
+  } catch (error) {
+    failed = true;
+    failure = error;
+  }
+
+  let cleanupFailed = false;
+  if (resultPointer !== 0) {
+    try {
+      exports.cdr3po_free_string(resultPointer);
+    } catch {
+      cleanupFailed = true;
+    }
+  }
+  for (const allocation of allocations.reverse()) {
+    try {
+      if (allocation.pointer !== 0) exports.cdr3po_dealloc(allocation.pointer, allocation.length);
+    } catch {
+      cleanupFailed = true;
+    }
+  }
+  if (failed) throw failure;
+  if (cleanupFailed || !callInvoked) throw runtimeTerminatedError();
+  return output;
+}
+
+function parseOutput(json: string): unknown {
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    throw new Cdr3poError({
+      code: "RESULT_CONTRACT_VIOLATION",
+      operation: "annotation.annotate",
+      message: "annotation runtime returned an invalid Annotation Record",
+      details: Object.freeze({ path: "record", category: "json" })
+    });
+  }
+  if (isErrorEnvelope(value)) {
+    throw errorFromEnvelope(value, runtimeTerminatedError().toJSON());
+  }
+  return value;
+}
+
+function isErrorEnvelope(value: unknown): value is Parameters<typeof errorFromEnvelope>[0] {
+  return typeof value === "object" && value !== null && "schema" in value && value.schema === "cdr3po.error/1";
+}
+
+function readCString(memory: WebAssembly.Memory, pointer: number): string {
+  const bytes = new Uint8Array(memory.buffer);
+  let end = pointer;
+  while (end < bytes.length && bytes[end] !== 0) end += 1;
+  if (end === bytes.length) throw runtimeTerminatedError();
+  try {
+    return decoder.decode(bytes.subarray(pointer, end));
+  } catch {
+    throw runtimeTerminatedError();
+  }
+}
+
+function copyBufferSource(source: BufferSource, encoding: ReferenceEncoding): Uint8Array<ArrayBuffer> {
+  const resource = encoding === "gzip" ? "compressed_reference_bytes" : "decompressed_reference_bytes";
+  const limit = encoding === "gzip"
+    ? RUNTIME_LIMITS.compressedReferenceBytes
+    : RUNTIME_LIMITS.decompressedReferenceBytes;
+  try {
+    if (source.byteLength > limit) {
+      throw new Cdr3poError({
+        code: "RESOURCE_LIMIT_EXCEEDED",
+        operation: "reference.load",
+        message: "runtime resource limit exceeded",
+        details: Object.freeze({ policy: "runtime-limits/1", resource, actual: source.byteLength, limit })
+      });
+    }
+    if (source instanceof ArrayBuffer) return new Uint8Array(source.slice(0));
+    const copy = new Uint8Array(source.byteLength);
+    copy.set(new Uint8Array(source.buffer, source.byteOffset, source.byteLength));
+    return copy;
+  } catch (error) {
+    if (error instanceof Cdr3poError) throw error;
+    throw initializationError("custom reference bytes must be attached");
+  }
+}
+
+function referenceEncodingCode(encoding: ReferenceEncoding): number {
+  if (encoding === "fasta") return 0;
+  if (encoding === "gzip") return 1;
+  throw new Cdr3poError({
+    code: "REFERENCE_FORMAT_INVALID",
+    operation: "reference.load",
+    message: "reference encoding is unsupported",
+    details: Object.freeze({ field: "encoding", value: encoding })
+  });
+}
+
+function profileCode(profile: string): number {
+  if (profile === "human-bcr") return 1;
+  if (profile === "mouse-bcr") return 2;
+  throw profileUnsupportedError(profile);
+}
+
+function profileUnsupportedError(profile: unknown): Cdr3poError {
+  return new Cdr3poError({
+    code: "PROFILE_UNSUPPORTED",
+    operation: "reference.load",
+    message: "compatibility profile is unsupported",
+    details: Object.freeze({ field: "profile", value: profile })
+  });
+}
+
+function initializationError(message: string): Cdr3poError {
+  return new Cdr3poError({
+    code: "INITIALIZATION_FAILED",
+    operation: "runtime.initialize",
+    message,
+    details: Object.freeze({})
+  });
+}
+
+function disposedError(): Cdr3poError {
+  return new Cdr3poError({
+    code: "ANNOTATOR_DISPOSED",
+    operation: "runtime.lifecycle",
+    message: "annotator has been disposed",
+    details: Object.freeze({})
+  });
+}
+
+function runtimeTerminatedError(): Cdr3poError {
+  return new Cdr3poError({
+    code: "RUNTIME_TERMINATED",
+    operation: "runtime.lifecycle",
+    message: "annotation runtime is not available",
+    details: Object.freeze({})
+  });
+}

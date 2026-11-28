@@ -1,5 +1,7 @@
 use std::ffi::CStr;
 
+use sha2::{Digest, Sha256};
+
 const QUERY: &str =
     "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
 const REFERENCE: &[u8] = include_bytes!("fixtures/trust4_port_toy.fa");
@@ -43,11 +45,82 @@ fn annotate(handle: u32, query: &[u8]) -> serde_json::Value {
     })
 }
 
+fn prepared_query_binding(query: &[u8]) -> serde_json::Value {
+    take_json(unsafe {
+        cdr3po::wasm::cdr3po_prepare_query_binding_json(query.as_ptr(), query.len())
+    })
+}
+
+fn custom_reference_binding(reference: &[u8], encoding: u32) -> serde_json::Value {
+    take_json(unsafe {
+        cdr3po::wasm::cdr3po_custom_reference_binding_json(
+            reference.as_ptr(),
+            reference.len(),
+            encoding,
+        )
+    })
+}
+
+fn custom_runtime_validation(reference: &[u8], encoding: u32) -> serde_json::Value {
+    take_json(unsafe {
+        cdr3po::wasm::cdr3po_runtime_validation_custom_json(
+            reference.as_ptr(),
+            reference.len(),
+            encoding,
+        )
+    })
+}
+
+#[test]
+fn validation_only_custom_reference_does_not_retain_a_runtime() {
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_live_count(), 0);
+    let validation = custom_runtime_validation(REFERENCE, 0);
+    assert_eq!(validation["schema"], "cdr3po.runtime-validation/1");
+    assert_eq!(
+        validation["reference"]["rawSha256"],
+        "ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"
+    );
+    assert_eq!(
+        validation["qualification"]["knownScope"]["reason"],
+        "CUSTOM_REFERENCE"
+    );
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_live_count(), 0);
+}
+
 #[test]
 fn retained_runtime_returns_annotation_2_and_reuses_one_context() {
     assert_eq!(cdr3po::wasm::cdr3po_runtime_live_count(), 0);
     let created = create_custom(REFERENCE);
     assert_eq!(created["schema"], "cdr3po.runtime-handle/1");
+    assert_eq!(
+        created["validation"]["reference"]["rawSha256"],
+        "ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"
+    );
+    assert_eq!(
+        created["validation"]["schema"],
+        "cdr3po.runtime-validation/1"
+    );
+    assert_eq!(created["validation"]["cdr3poVersion"], "0.2.0");
+    assert_eq!(
+        created["validation"]["queryPreparationPolicy"],
+        "iupac-query-preparation/1"
+    );
+    assert_eq!(
+        created["validation"]["runtimeLimitPolicy"],
+        "runtime-limits/1"
+    );
+    assert_eq!(
+        created["validation"]["qualification"]["unspecifiedScope"],
+        serde_json::json!({
+            "status": "unqualified",
+            "evidenceId": null,
+            "reason": "CUSTOM_REFERENCE",
+        })
+    );
+    assert_eq!(
+        created["validation"]["qualification"]["knownScope"],
+        created["validation"]["qualification"]["unspecifiedScope"]
+    );
     let handle = created["handle"].as_u64().expect("handle must be numeric") as u32;
     assert_ne!(handle, 0);
     assert_eq!(cdr3po::wasm::cdr3po_runtime_live_count(), 1);
@@ -71,6 +144,41 @@ fn retained_runtime_returns_annotation_2_and_reuses_one_context() {
 }
 
 #[test]
+fn retained_runtime_bound_transport_carries_request_and_reference_identity() {
+    let created = create_custom(REFERENCE);
+    let handle = created["handle"].as_u64().expect("runtime handle") as u32;
+    let result = take_json(unsafe {
+        cdr3po::wasm::cdr3po_runtime_annotate_bound_json(handle, b"ATGC".as_ptr(), 4, 0, 0)
+    });
+
+    assert_eq!(result["record"]["schema"], "cdr3po.annotation/2");
+    assert_eq!(result["binding"]["schema"], "cdr3po.result-binding/1");
+    assert_eq!(result["binding"]["engine"], "trust4-port");
+    assert_eq!(result["binding"]["queryLength"], 4);
+    assert_eq!(
+        result["binding"]["querySha256"],
+        "9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c"
+    );
+    assert_eq!(
+        result["binding"]["rawQuerySha256"],
+        "9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c"
+    );
+    assert_eq!(
+        result["binding"]["rawReferenceSha256"],
+        created["validation"]["reference"]["rawSha256"]
+    );
+    assert_eq!(result["binding"]["scope"]["kind"], "unspecified");
+    assert_eq!(
+        result["binding"]["provenance"]["qualification"],
+        result["record"]["provenance"]["qualification"]
+    );
+    let retained_binding = take_json(cdr3po::wasm::cdr3po_runtime_take_result_binding_json());
+    assert_eq!(retained_binding, result["binding"]);
+    assert!(cdr3po::wasm::cdr3po_runtime_take_result_binding_json().is_null());
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
+}
+
+#[test]
 fn retained_runtime_preserves_the_iupac_query_policy() {
     let created = create_custom(REFERENCE);
     let handle = created["handle"].as_u64().expect("runtime handle") as u32;
@@ -84,6 +192,33 @@ fn retained_runtime_preserves_the_iupac_query_policy() {
         "iupac-query-preparation/1"
     );
     assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
+}
+
+#[test]
+fn rust_owned_prepared_query_binding_attests_raw_and_prepared_identity() {
+    let raw_query = " acgtryswkmbdhvn-5\u{0085}é\n";
+    let binding = prepared_query_binding(raw_query.as_bytes());
+
+    assert_eq!(binding["schema"], "cdr3po.prepared-query-binding/1");
+    assert_eq!(binding["queryLength"], 19);
+    assert_eq!(
+        binding["rawQuerySha256"],
+        format!("{:x}", Sha256::digest(raw_query.as_bytes()))
+    );
+    assert_eq!(
+        binding["querySha256"],
+        format!("{:x}", Sha256::digest(b"ACGTRYSWKMBDHVNNNNN"))
+    );
+}
+
+#[test]
+fn rust_owned_custom_reference_binding_uses_decompressed_reference_identity() {
+    let binding = custom_reference_binding(REFERENCE, 0);
+    assert_eq!(binding["schema"], "cdr3po.custom-reference-binding/1");
+    assert_eq!(
+        binding["rawSha256"],
+        "ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"
+    );
 }
 
 #[test]
