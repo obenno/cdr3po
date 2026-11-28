@@ -109,7 +109,11 @@ export async function runBrowserValidation(options = {}) {
       await readFile(resolve(root, 'qualification/browser/installed-inventory.json'), 'utf8'),
     );
     verifyInstalledCandidateBinding(expectedInventory, before);
-    await verifyInstalledPackageInventory(installedRoot, expectedInventory);
+    await verifyInstalledPackageInventory(
+      installedRoot,
+      expectedInventory,
+      before.receipt.artifact.version,
+    );
     await writeFile(
       resolve(workspaceRoot, 'installed-inventory.json'),
       `${JSON.stringify(expectedInventory, null, 2)}\n`,

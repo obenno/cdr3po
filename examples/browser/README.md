@@ -15,7 +15,7 @@ assets only from that installed package:
 
 ```bash
 pixi run browser-example-validate \
-  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-0.2.0.tgz \
+  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.0.0.tgz \
   /data/tmp/opencode/CONTROLLED/candidate-receipt.json \
   /data/tmp/opencode/CONTROLLED/browser-workspace \
   /data/tmp/opencode/CONTROLLED/query-root

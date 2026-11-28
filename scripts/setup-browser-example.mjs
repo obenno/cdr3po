@@ -18,7 +18,7 @@ const browserCopyPaths = Object.freeze([
   'references/mouse-bcr@1.fa.gz',
 ]);
 
-export async function verifyInstalledPackageInventory(installedRootInput, inventory) {
+export async function verifyInstalledPackageInventory(installedRootInput, inventory, expectedVersion) {
   const installedRoot = resolve(installedRootInput);
   assert.equal(
     inventory?.schema,
@@ -26,7 +26,11 @@ export async function verifyInstalledPackageInventory(installedRootInput, invent
     'invalid browser installed-package inventory',
   );
   assert.equal(inventory.package, '@obenno/cdr3po', 'installed package name mismatch');
-  assert.equal(inventory.version, '0.2.0', 'installed package version mismatch');
+  assert.ok(
+    typeof expectedVersion === 'string' && expectedVersion.length > 0,
+    'expected installed package version is required',
+  );
+  assert.equal(inventory.version, expectedVersion, 'installed package version mismatch');
   assert.notEqual(
     inventory.status,
     'SUPERSEDED_HISTORICAL_CANDIDATE_DO_NOT_USE_FOR_TICKET_19',

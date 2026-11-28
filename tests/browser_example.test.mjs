@@ -348,7 +348,7 @@ test('browser setup copies only verified installed package assets and creates an
     const inventory = {
       schema: 'cdr3po.browser-installed-inventory/1',
       package: '@obenno/cdr3po',
-      version: '0.2.0',
+      version: '1.0.0',
       candidateSha256: 'test-candidate',
       paths: Object.keys(files).sort(),
       sha256: Object.fromEntries(
@@ -358,7 +358,7 @@ test('browser setup copies only verified installed package assets and creates an
       ),
     };
 
-    const verified = await verifyInstalledPackageInventory(installedRoot, inventory);
+    const verified = await verifyInstalledPackageInventory(installedRoot, inventory, '1.0.0');
     assert.deepEqual(verified.paths, inventory.paths);
     const copied = await copyInstalledPackageForBrowser({ installedRoot, publicRoot });
 
@@ -381,7 +381,7 @@ test('browser setup copies only verified installed package assets and creates an
 
     await writeFile(resolve(installedRoot, 'unexpected.txt'), 'unexpected');
     await assert.rejects(
-      verifyInstalledPackageInventory(installedRoot, inventory),
+      verifyInstalledPackageInventory(installedRoot, inventory, '1.0.0'),
       /installed package inventory mismatch/,
     );
   } finally {

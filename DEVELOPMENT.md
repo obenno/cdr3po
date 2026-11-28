@@ -1,5 +1,57 @@
 # Development Notes
 
+## November 28, 2026: Final 1.0.0 Candidate Source Freeze
+
+### Scope
+
+- Advanced the current Cargo, Pixi, npm, runtime metadata, reference manifest,
+  browser lock template, package inventory, documentation examples, and
+  current-version tests from `0.2.0` to the release identity `1.0.0`.
+- Preserved every historical `0.2.0` candidate, receipt, report, browser
+  binding, and qualification statement as immutable historical evidence. The
+  consumed historical candidate SHA-256
+  `42490fd14c79a425d02201984471b65746963f4214af69e72a5f1920e622fa5a`
+  was neither rebuilt nor repacked.
+- Rebuilt the generated WASM and JavaScript package graph before controlled
+  staging. The current 1.0.0 WASM SHA-256 is
+  `423916fc09ffa9f8f1abe7de1a381d7402c9eab97d8cf935a83c58ab5d5817fb`.
+
+### Key Decisions
+
+- Version changes are candidate-byte changes, so both exact package inventory
+  contracts now pin the complete 41-file `1.0.0` package graph and its new
+  generated digests.
+- Browser installed-inventory validation receives the expected version from the
+  candidate receipt instead of embedding a release version in reusable tooling.
+  The tracked ticket #19 browser contract and inventory remain historical and
+  continue to bind their exact `0.2.0` candidate.
+- Exactly one successful real `npm pack --json` is permitted after this source
+  is committed, clean, reviewed, and staged. Candidate preparation,
+  qualification, npm/Bun/browser checks, and Distribution Qualification must
+  consume those bytes unchanged.
+
+### Validation Performed
+
+- `pixi run validate` passed sequentially for the 1.0.0 source and generated
+  package graph: Rust formatting/check/tests, architecture contracts, candidate
+  preparation and qualification mutation suites, native/WASM builds and parity,
+  compiled-WASM lifecycle, 590 Direct/Worker package tests, exact dry-run
+  inventory, and local browser Worker smoke. The retained log is
+  `/data/tmp/opencode/cdr3po-final13-version-validate-20261128.log`, 152,872
+  bytes and 2,466 lines, SHA-256
+  `0043c5bd8e96bae80640b1a241556944105ec1921388879d07e279cae5e438f9`.
+- No real `npm pack` was run during source validation. Controlled reference,
+  corpus, and oracle payloads were not copied into Git or printed to logs.
+
+### Files to Check for Future Changes
+
+- `Cargo.toml`, `Cargo.lock`, `pixi.toml`, `package.json`
+- `npm/src/metadata.ts`, `references/manifest.json`
+- `qualification/reference-packs/package-inventory.json`
+- `qualification/reference-packs/packed-inventory.json`
+- `scripts/setup-browser-example.mjs`
+- current-version tests and browser package-lock template
+
 ## November 28, 2026: Ticket #18 Request-Aware Annotation Record Validation
 
 ### Scope

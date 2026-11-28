@@ -19,7 +19,7 @@ full requalification.
 
 The controlled validation inputs are supplied explicitly for the current sealed
 ticket #19 candidate. The tracked browser contract and installed-package
-inventory bind that exact `0.2.0` tarball, while the tarball, receipt, Reference
+inventory bind that exact `1.0.0` tarball, while the tarball, receipt, Reference
 Packs, queries, and generated browser evidence remain in controlled storage.
 
 Required inputs are:
@@ -35,7 +35,7 @@ Run:
 ```bash
 pixi run browser-example-test
 pixi run browser-example-validate \
-  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-0.2.0.tgz \
+  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.0.0.tgz \
   /data/tmp/opencode/CONTROLLED/candidate-receipt.json \
   /data/tmp/opencode/CONTROLLED/browser-workspace \
   /data/tmp/opencode/cdr3po-candidate-natural-v1-762
@@ -56,7 +56,7 @@ All candidate paths are explicit:
 
 ```bash
 node scripts/run-browser-example-validation.mjs \
-  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-0.2.0.tgz \
+  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.0.0.tgz \
   /data/tmp/opencode/CONTROLLED/qualification-receipt.json \
   /data/tmp/opencode/CONTROLLED/browser-workspace \
   /data/tmp/opencode/CONTROLLED/query-root
@@ -74,7 +74,7 @@ workspace and rewrites only that copy's dependency to the absolute local `.tgz`:
 ```json
 {
   "dependencies": {
-    "@obenno/cdr3po": "file:/data/tmp/opencode/.../obenno-cdr3po-0.2.0.tgz"
+    "@obenno/cdr3po": "file:/data/tmp/opencode/.../obenno-cdr3po-1.0.0.tgz"
   }
 }
 ```
@@ -89,7 +89,7 @@ Bun consumers can use the same local artifact without rebuilding:
 
 ```bash
 bun add --ignore-scripts --no-save \
-  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-0.2.0.tgz
+  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.0.0.tgz
 ```
 
 No application module imports `npm/src`, `npm/dist` from the repository, or any

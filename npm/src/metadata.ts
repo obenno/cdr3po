@@ -50,7 +50,7 @@ type PackageMetadata = DeepReadonly<{
 }>;
 
 export const PACKAGE_NAME = "@obenno/cdr3po" as const;
-export const VERSION = "0.2.0" as const;
+export const VERSION = "1.0.0" as const;
 export const RESEARCH_ONLY = true as const;
 export const PUBLICATION_STATUS =
   "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION" as const;

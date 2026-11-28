@@ -485,7 +485,7 @@ test('reference manifest writer emits canonical blocked component-specific metad
     assert.equal(text, `${canonicalJson(manifest)}\n`);
     assert.equal(manifest.schema, 'cdr3po.reference-manifest/1');
     assert.equal(manifest.package.name, '@obenno/cdr3po');
-    assert.equal(manifest.package.version, '0.2.0');
+    assert.equal(manifest.package.version, '1.0.0');
     assert.equal(manifest.publication.status, 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION');
     assert.equal(manifest.publication.researchOnly, true);
     assert.deepEqual(manifest.notices, ['LICENSE', 'LICENSES.md', 'NOTICE', 'README.md']);

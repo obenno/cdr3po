@@ -176,7 +176,7 @@ const root = await import('@obenno/cdr3po');
 WebAssembly.instantiate = originalInstantiate;
 globalThis.fetch = originalFetch;
 assert.equal(root.PACKAGE_NAME, '@obenno/cdr3po');
-assert.equal(root.VERSION, '0.2.0');
+assert.equal(root.VERSION, '1.0.0');
 assert.equal(root.COMPATIBILITY_PROFILES.length, 2);
 assert.equal(root.REFERENCE_PACKS.length, 2);
 assert.equal(rootInstantiations, 0);

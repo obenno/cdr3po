@@ -1,6 +1,6 @@
 [package]
 name = "cdr3po"
-version = "0.2.0"
+version = "1.0.0"
 edition = "2021"
 description = "Native and WebAssembly V(D)J annotation engine aligned with the TRUST4 standalone path."
 license = "MIT"
