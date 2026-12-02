@@ -16,7 +16,7 @@
 - Read `PRODUCT.md` for supported targets, distribution commitments, and non-goals when it exists.
 - Read `GLOSSARY.md` and applicable records in `docs/adr/` before changing domain vocabulary or durable architecture. See `docs/agents/domain.md`.
 - Use GitHub Issues for active work, dependencies, acceptance criteria, and status. See `docs/agents/issue-tracker.md`.
-- Read `DEVELOPMENT.md` for implementation intent and validation history. Update it with substantive behavior, architecture, packaging, testing, release, or workflow changes.
+- Read `DEVELOPMENT.md` (`## STATE` and recent `## LOG`) first. For a specific historical decision or regression, use `rg` on `docs/dev-log/`; never load archives in full. For substantive behavior, architecture, packaging, testing, release, or workflow changes, update `## STATE` and prepend a compact 1-line `## LOG` entry per `DEVELOPMENT.md ## META` (distinct from AOCI-CODE `aoci.txt` maintenance).
 
 ## Workflow
 

@@ -9,6 +9,7 @@ default-run = "cdr3po"
 exclude = [
     "AGENTS.md",
     "DEVELOPMENT.md",
+    "docs/dev-log/**",
     "LICENSES.md",
     "PRODUCT.md",
     "docs/direct-annotator.md",
