@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -368,7 +369,54 @@ test('Direct preserves Rust profile-scope locus details', async () => {
   }
 });
 
-test('Direct derives prepared-query correlation from the bound annotation result', async () => {
+test('Direct preserves Rust profile-scope organism details', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fakeRuntime = fakeRuntimeExports([]);
+  fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
+    fakeRuntime.incrementAnnotateCalls();
+    return fakeRuntime.writeJson({
+      schema: 'cdr3po.error/1',
+      code: 'PROFILE_SCOPE_MISMATCH',
+      operation: 'annotation.annotate',
+      message: 'query organism is outside the selected compatibility profile',
+      details: {
+        profile: 'human-bcr',
+        expectedOrganism: 'human',
+        actualOrganism: 'mouse',
+        locus: 'IGH',
+      },
+    });
+  };
+  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+
+  try {
+    const annotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    assert.throws(
+      () => annotator.annotate('ATGC'),
+      (error) => assert.deepEqual(error?.toJSON(), {
+        schema: 'cdr3po.error/1',
+        code: 'PROFILE_SCOPE_MISMATCH',
+        operation: 'annotation.annotate',
+        message: 'query organism is outside the selected compatibility profile',
+        details: {
+          profile: 'human-bcr',
+          expectedOrganism: 'human',
+          actualOrganism: 'mouse',
+          locus: 'IGH',
+        },
+      }) === undefined,
+    );
+    annotator.dispose();
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Direct validates each request without independently preparing it a second time', async () => {
   const { createDirectAnnotator } = await import(directEntry);
   const originalInstantiate = WebAssembly.instantiate;
   const fakeRuntime = fakeRuntimeExports([]);
@@ -378,7 +426,7 @@ test('Direct derives prepared-query correlation from the bound annotation result
     return fakeRuntime.writeJson({
       schema: 'cdr3po.prepared-query-binding/1',
       queryLength: 4,
-      querySha256: 'bad',
+      querySha256: '9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c',
       rawQuerySha256: '9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c',
     });
   };
@@ -397,6 +445,49 @@ test('Direct derives prepared-query correlation from the bound annotation result
     assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/2');
     assert.equal(standalonePreparationCalls, 0);
     assert.equal(fakeRuntime.annotateCalls(), 1);
+    annotator.dispose();
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Direct rejects a coordinated record and binding prepared-query forgery', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fakeRuntime = fakeRuntimeExports([]);
+  const forgedSequence = 'TGCA';
+  const forgedDigest = createHash('sha256').update(forgedSequence).digest('hex');
+  let disposeAllCalls = 0;
+  fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
+    fakeRuntime.incrementAnnotateCalls();
+    const envelope = annotationEnvelopeFor({});
+    envelope.record.result.airr.sequence = forgedSequence;
+    envelope.record.result.airr.sequenceAlignment = forgedSequence;
+    envelope.record.result.airr.germlineAlignment = forgedSequence;
+    envelope.binding.querySha256 = forgedDigest;
+    fakeRuntime.setPendingResultBinding(envelope.binding);
+    return fakeRuntime.writeJson(envelope);
+  };
+  fakeRuntime.exports.cdr3po_runtime_dispose_all = () => {
+    disposeAllCalls += 1;
+    return 1;
+  };
+  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
+
+  try {
+    const annotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    assert.throws(
+      () => annotator.annotate('ATGC'),
+      (error) =>
+        error?.code === 'RESULT_CONTRACT_VIOLATION' &&
+        error?.operation === 'annotation.annotate' &&
+        assert.deepEqual(error.details, { path: 'binding', category: 'mismatch' }) === undefined,
+    );
+    assert.equal(disposeAllCalls, 1);
+    assert.throws(() => annotator.annotate('ATGC'), (error) => error?.code === 'RUNTIME_TERMINATED');
     annotator.dispose();
   } finally {
     WebAssembly.instantiate = originalInstantiate;
@@ -1046,6 +1137,114 @@ test('Direct bounds fetched profile assets by Content-Length before consuming a 
   }
 });
 
+test('Direct streams a bounded fetched profile asset even with exact Content-Length', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalFetch = globalThis.fetch;
+  const exactLength = runtimeLimits.limits.compressedReferenceBytes - 1;
+  const responseBytes = new Uint8Array(exactLength);
+  let arrayBufferRequests = 0;
+  let readerRequests = 0;
+  let reads = 0;
+  let released = false;
+  globalThis.fetch = async () => ({
+    ok: true,
+    headers: new Headers({ 'content-length': String(responseBytes.byteLength) }),
+    async arrayBuffer() {
+      arrayBufferRequests += 1;
+      throw new Error('bounded response loading must not allocate the complete body through arrayBuffer()');
+    },
+    body: {
+      getReader() {
+        readerRequests += 1;
+        return {
+          async read() {
+            reads += 1;
+            return reads === 1
+              ? { done: false, value: responseBytes }
+              : { done: true, value: undefined };
+          },
+          async cancel() {},
+          releaseLock() {
+            released = true;
+          },
+        };
+      },
+    },
+  });
+  try {
+    await assert.rejects(
+      createDirectAnnotator({
+        reference: { kind: 'profile', profile: 'human-bcr' },
+        locateAsset: (asset) =>
+          asset === 'wasm' ? wasmUrl : new URL('https://example.invalid/human-bcr.fa.gz'),
+      }),
+      (error) => error?.code === 'REFERENCE_INTEGRITY_MISMATCH',
+    );
+    assert.equal(arrayBufferRequests, 0);
+    assert.equal(readerRequests, 1);
+    assert.equal(reads, 2);
+    assert.equal(released, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Direct bounds decoded fetched bytes even when Content-Encoding has an under-limit Content-Length', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalFetch = globalThis.fetch;
+  const scenario = runtimeLimitCase(runtimeLimits, 'compressed-reference-bytes-over-limit');
+  let arrayBufferRequests = 0;
+  let reads = 0;
+  let cancelled = false;
+  let released = false;
+  globalThis.fetch = async () => ({
+    ok: true,
+    headers: new Headers({
+      'content-encoding': 'gzip',
+      'content-length': '8176',
+    }),
+    async arrayBuffer() {
+      arrayBufferRequests += 1;
+      throw new Error('encoded bounded responses must not use arrayBuffer()');
+    },
+    body: {
+      getReader() {
+        return {
+          async read() {
+            reads += 1;
+            return {
+              done: false,
+              value: new Uint8Array(reads === 1 ? scenario.limit : scenario.actual - scenario.limit),
+            };
+          },
+          async cancel() {
+            cancelled = true;
+          },
+          releaseLock() {
+            released = true;
+          },
+        };
+      },
+    },
+  });
+  try {
+    await assert.rejects(
+      createDirectAnnotator({
+        reference: { kind: 'profile', profile: 'human-bcr' },
+        locateAsset: (asset) =>
+          asset === 'wasm' ? wasmUrl : new URL('https://example.invalid/human-bcr.fa.gz'),
+      }),
+      (error) => assert.deepEqual(error?.toJSON(), expectedRuntimeLimitError(scenario)) === undefined,
+    );
+    assert.equal(arrayBufferRequests, 0);
+    assert.equal(reads, 2);
+    assert.equal(cancelled, true);
+    assert.equal(released, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('Direct cancels fetched profile streams at the first byte over the ceiling', async () => {
   const { createDirectAnnotator } = await import(directEntry);
   const originalFetch = globalThis.fetch;
@@ -1276,13 +1475,6 @@ test('Direct enforces the raw UTF-8 query transport boundary before WASM allocat
       binding,
     });
   };
-  fakeRuntime.exports.cdr3po_prepare_query_binding_json = () =>
-    fakeRuntime.writeJson({
-      schema: 'cdr3po.prepared-query-binding/1',
-      queryLength: 4,
-      querySha256: '9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c',
-      rawQuerySha256: 'b65e890c8e970f6125fd54d651526586588ab8738d2105104c5e3973d660194f',
-    });
   WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
 
   try {
@@ -1596,11 +1788,11 @@ test('direct adapter reacquires memory views after growth and balances ownership
     };
     for (const name of [
       'cdr3po_runtime_create_custom',
-      'cdr3po_prepare_query_binding_json',
       'cdr3po_custom_reference_binding_json',
       'cdr3po_validate_annotation_record_json',
       'cdr3po_runtime_annotate_bound_json',
       'cdr3po_runtime_take_result_binding_json',
+      'cdr3po_runtime_take_query_binding_json',
     ]) {
       wrapped[name] = (...callArgs) => {
         const pointer = exports[name](...callArgs);
@@ -1941,7 +2133,7 @@ function fakeRuntimeExports(returnedCodes) {
   let annotateCalls = 0;
   let codes = [...returnedCodes];
   let pendingResultBinding = null;
-  let lastPreparedQueryBinding = null;
+  let pendingQueryBinding = null;
 
   const reserve = (length) => {
     const pointer = nextPointer;
@@ -1966,6 +2158,12 @@ function fakeRuntimeExports(returnedCodes) {
     },
     setPendingResultBinding(binding) {
       pendingResultBinding = structuredClone(binding);
+      pendingQueryBinding = {
+        schema: 'cdr3po.prepared-query-binding/1',
+        queryLength: 4,
+        querySha256: '9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c',
+        rawQuerySha256: binding.rawQuerySha256,
+      };
     },
     reserve,
     writeJson,
@@ -1986,15 +2184,6 @@ function fakeRuntimeExports(returnedCodes) {
           handle: 1,
           validation: runtimeValidationFor({ profile: 'human-bcr' }),
         }),
-      cdr3po_prepare_query_binding_json: () => {
-        lastPreparedQueryBinding = {
-          schema: 'cdr3po.prepared-query-binding/1',
-          queryLength: 4,
-          querySha256: '9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c',
-          rawQuerySha256: '9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c',
-        };
-        return writeJson(lastPreparedQueryBinding);
-      },
       cdr3po_custom_reference_binding_json: () =>
         writeJson({
           schema: 'cdr3po.custom-reference-binding/1',
@@ -2026,6 +2215,12 @@ function fakeRuntimeExports(returnedCodes) {
         if (pendingResultBinding === null) return 0;
         const binding = pendingResultBinding;
         pendingResultBinding = null;
+        return writeJson(binding);
+      },
+      cdr3po_runtime_take_query_binding_json: () => {
+        if (pendingQueryBinding === null) return 0;
+        const binding = pendingQueryBinding;
+        pendingQueryBinding = null;
         return writeJson(binding);
       },
       cdr3po_runtime_dispose: () => 1,

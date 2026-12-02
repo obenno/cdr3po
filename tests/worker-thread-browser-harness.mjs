@@ -20,7 +20,13 @@ globalThis.removeEventListener = (type, listener) => {
   if (type === 'message') messageListeners.delete(listener);
 };
 
+let resultPostExceptionPending = workerData.workerException === 'result-post';
+
 globalThis.postMessage = (message, transfer = []) => {
+  if (resultPostExceptionPending && message?.type === 'result') {
+    resultPostExceptionPending = false;
+    throw new Error('injected unexpected worker result-post exception');
+  }
   parentPort.postMessage(message, transfer);
 };
 

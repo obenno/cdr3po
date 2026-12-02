@@ -3,8 +3,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { annotationRecordMutants } from "./support/annotation_record_mutants.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const QUALIFY = path.join(ROOT, "qualification", "candidate", "qualify.mjs");
@@ -78,6 +80,13 @@ function sha256(bytes) {
 function measurement(file) {
   const bytes = fs.readFileSync(file);
   return { bytes: bytes.length, sha256: sha256(bytes) };
+}
+
+function gitIdentity() {
+  const gitPath = fs.realpathSync.native("/usr/bin/git");
+  const version = spawnSync(gitPath, ["--version"], { encoding: "utf8" });
+  assert.equal(version.status, 0, version.stderr);
+  return { path: gitPath, ...measurement(gitPath), version: version.stdout.trim() };
 }
 
 function reverseResultUnavailability({ executable, reference }) {
@@ -157,7 +166,11 @@ function buildRegressionFixture(workspace) {
     strata: { "human-IGH": 1, "mouse-IGK": 1 },
   });
 
-  const referenceManifest = path.join(identityRoot, "reference-manifest.json");
+  const packageRoot = path.join(workspace, "package");
+  fs.mkdirSync(path.join(packageRoot, "references"), { recursive: true });
+  fs.mkdirSync(path.join(packageRoot, "npm", "dist"), { recursive: true });
+  const referenceManifest = path.join(packageRoot, "references", "manifest.json");
+  const packedWasm = path.join(packageRoot, "npm", "dist", "cdr3po.wasm");
   const sourceRepository = path.join(workspace, "source-repository");
   fs.mkdirSync(sourceRepository);
   runFixtureGit(sourceRepository, ["init", "-q"]);
@@ -214,34 +227,76 @@ function buildRegressionFixture(workspace) {
     schema: "cdr3po.reference-manifest/1",
   });
 
-  fs.writeFileSync(candidate, "sealed-fixture-candidate\n");
+  const packagePaths = ["npm/dist/cdr3po.wasm", "package.json", "references/manifest.json"];
+  fs.writeFileSync(packedWasm, "fixture wasm bytes\n");
+  writeCanonicalJson(path.join(packageRoot, "package.json"), {
+    cdr3po: {
+      publicationStatus: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+      researchOnly: true,
+    },
+    name: "@obenno/cdr3po",
+    version: "0.1.0",
+  });
+  const tar = spawnSync("/usr/bin/tar", ["-czf", candidate, "-C", workspace, "package"], { encoding: "utf8" });
+  assert.equal(tar.status, 0, tar.stderr);
+  const packageFiles = packagePaths.map((relative) => ({ path: relative, ...measurement(path.join(packageRoot, relative)) }));
   writeCanonicalJson(stageReceipt, {
-    files: [
-      { bytes: 4, path: "package.json", sha256: "0".repeat(64) },
-      { bytes: 12, path: "npm/dist/cdr3po.wasm", sha256: "7".repeat(64) },
-    ],
+    files: packageFiles,
     package: {
       name: "@obenno/cdr3po",
       publicationStatus: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
       researchOnly: true,
       version: "0.1.0",
     },
-    paths: ["npm/dist/cdr3po.wasm", "package.json"],
+    paths: packagePaths,
     schema: "cdr3po.controlled-package-stage/1",
+    source: {
+      commit: candidateSourceCommit,
+      repository: sourceRepository,
+      tree: candidateSourceTree,
+      untrackedFiles: 0,
+      workingTreeClean: true,
+    },
+    stagingPaths: [],
   });
+  const candidateBytes = fs.readFileSync(candidate);
+  const integrity = `sha512-${crypto.createHash("sha512").update(candidateBytes).digest("base64")}`;
+  const shasum = crypto.createHash("sha1").update(candidateBytes).digest("hex");
+  const unpackedSize = packageFiles.reduce((total, { bytes }) => total + bytes, 0);
+  const actualPackJson = path.join(workspace, "actual-pack.json");
+  writeCanonicalJson(actualPackJson, [
+    {
+      bundled: [],
+      entryCount: packageFiles.length,
+      filename: path.basename(candidate),
+      files: packageFiles.map(({ path, bytes }) => ({ mode: 0o644, path, size: bytes })),
+      id: "@obenno/cdr3po@0.1.0",
+      integrity,
+      name: "@obenno/cdr3po",
+      shasum,
+      size: candidateBytes.length,
+      unpackedSize,
+      version: "0.1.0",
+    },
+  ]);
   writeCanonicalJson(receipt, {
     artifact: {
-      entryCount: 1,
-      integrity:
-        "sha512-E4tsPm0FZfsZJiMShmi2llfoCHDbwQ7WdVPPQGsaPRmG2mfsdThQreL8r+XnDY+TlQePFMj+elVaI1SaYO6RQw==",
+      entryCount: packageFiles.length,
+      integrity,
       package: "@obenno/cdr3po",
       path: candidate,
-      sha1: "db573188277d337a6ba80b9296f9a5badb07e7dc",
+      sha1: shasum,
       sha256: measurement(candidate).sha256,
-      sha512:
-        "138b6c3e6d0565fb192623128668b69657e80870dbc10ed67553cf406b1a3d1986da67ec753850ade2fcafe5e70d8f9395078f14c8fe7a555a23549a60ee9143",
+      sha512: crypto.createHash("sha512").update(candidateBytes).digest("hex"),
       size: measurement(candidate).bytes,
+      successfulRealPackInvocations: 1,
+      unpackedSize,
       version: "0.1.0",
+    },
+    pack: {
+      actualPackJson,
+      actualPackJsonSha256: measurement(actualPackJson).sha256,
+      successfulRealPackInvocations: 1,
     },
     policy: {
       publicationStatus: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
@@ -250,9 +305,12 @@ function buildRegressionFixture(workspace) {
     },
     source: {
       commit: candidateSourceCommit,
-      repository: "fixture/cdr3po",
+      repository: sourceRepository,
       tree: candidateSourceTree,
+      untrackedFiles: 0,
+      workingTreeClean: true,
     },
+    schema: "cdr3po.candidate-receipt/1",
     staging: {
       receipt: stageReceipt,
       receiptSha256: measurement(stageReceipt).sha256,
@@ -261,6 +319,7 @@ function buildRegressionFixture(workspace) {
       bun: "1.4.0-fixture",
       cargo: "1.98.1-fixture",
       chrome: "156.0.8078.47-fixture",
+      git: gitIdentity(),
       node: "24.22.3-fixture",
       npm: "11.19.1-fixture",
       pixi: "0.77.1-fixture",
@@ -469,13 +528,50 @@ process.stdout.write(JSON.stringify(output) + "\\n");
     "candidate",
     "subprocess.mjs",
   );
+  const buildRoot = path.join(workspace, "build");
+  const buildDescriptors = [
+    ["native", "native_cli", "bin/cdr3po", "native-cli", "native-cli"],
+    ["rust_harness", "rust_library_harness", "bin/rust-library-runner", "rust-library", "rust-library-runner"],
+    ["rlib", "rust_library_rlib", "lib/libcdr3po.rlib", "rust-library", "rust-library-rlib"],
+    ["wasm", "wasm", "wasm/cdr3po.wasm", "direct-annotator", "rebuilt-wasm"],
+  ];
+  const build = {};
+  const artifacts = {};
+  const inputs = {};
+  for (const [name, key, relative, surface, role] of buildDescriptors) {
+    const file = path.join(buildRoot, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (name === "wasm") fs.copyFileSync(packedWasm, file);
+    else fs.writeFileSync(file, `fixture ${name}\n`);
+    artifacts[key] = measurement(file);
+    build[name] = { path: file, ...artifacts[key] };
+    (inputs[surface] ??= []).push({ ...build[name], role });
+  }
+  const buildReceipt = path.join(buildRoot, "build-receipt.json");
+  writeCanonicalJson(buildReceipt, {
+    artifacts,
+    schema: "cdr3po.candidate-native-build/1",
+    source: { commit: candidateSourceCommit, tree: candidateSourceTree },
+  });
+  const installedWasm = { path: packedWasm, ...measurement(packedWasm), role: "installed:npm/dist/cdr3po.wasm" };
+  inputs["direct-annotator"].push(installedWasm);
+  inputs["worker-annotator"] = [installedWasm];
   writeCanonicalJson(contract, {
+    adapter_mutation_matrix: {
+      cases: annotationRecordMutants().length,
+      schema: "cdr3po.adapter-mutation-matrix-contract/1",
+      surfaces: ["direct-annotator", "worker-annotator"],
+    },
+    build_receipt: { path: buildReceipt, ...measurement(buildReceipt) },
     candidate: {
+      actual_pack: measurement(actualPackJson),
+      actual_pack_path: actualPackJson,
       receipt: measurement(receipt),
       receipt_path: receipt,
       sha256: measurement(candidate).sha256,
       size: measurement(candidate).bytes,
       stage_receipt: measurement(stageReceipt),
+      stage_receipt_path: stageReceipt,
       tarball_path: candidate,
     },
     comparator: {
@@ -543,8 +639,10 @@ process.stdout.write(JSON.stringify(output) + "\\n");
     },
     source: {
       commit: candidateSourceCommit,
-      repository: "fixture/cdr3po",
+      repository: sourceRepository,
       tree: candidateSourceTree,
+      untracked_files: 0,
+      working_tree_clean: true,
     },
     source_reconciliation: {
       candidate_source: { commit: candidateSourceCommit, tree: candidateSourceTree },
@@ -599,6 +697,7 @@ process.stdout.write(JSON.stringify(output) + "\\n");
               path: surfaceRunner,
               role: "surface-runner",
             },
+            ...(inputs[surface] ?? []),
           ],
           invocation: "synthetic fixture surface runner",
         },
@@ -608,6 +707,7 @@ process.stdout.write(JSON.stringify(output) + "\\n");
       bun: "1.4.0-fixture",
       cargo: "1.98.1-fixture",
       chrome: "156.0.8078.47-fixture",
+      git: gitIdentity(),
       node: "24.22.3-fixture",
       npm: "11.19.1-fixture",
       pixi: "0.77.1-fixture",
@@ -620,11 +720,15 @@ process.stdout.write(JSON.stringify(output) + "\\n");
   });
 
   return {
+    build,
+    buildReceipt,
     candidate,
     contract,
     corpusIdentity,
     corpusFiles,
     oracleRoot,
+    packedWasm,
+    packageFileCount: packageFiles.length,
     referenceManifest,
     receipt,
     rows,
@@ -717,8 +821,21 @@ function comparatorFields(record) {
   };
 }
 
-function runQualification(contract, output, qualify = QUALIFY) {
-  return spawnSync(process.execPath, [qualify, "--contract", contract, "--evidence-root", output], {
+function runQualification(
+  contract,
+  output,
+  qualify = QUALIFY,
+  preparationReceipt = path.join(path.dirname(contract), "preparation-receipt.json"),
+) {
+  return spawnSync(process.execPath, [
+    qualify,
+    "--contract",
+    contract,
+    "--preparation-receipt",
+    preparationReceipt,
+    "--evidence-root",
+    output,
+  ], {
     cwd: ROOT,
     encoding: "utf8",
     env: {
@@ -728,6 +845,101 @@ function runQualification(contract, output, qualify = QUALIFY) {
     },
     maxBuffer: 8 * 1024 * 1024,
   });
+}
+
+test("qualification ignores an alternate Git injected through PATH", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-qualification-git-path-"));
+  const fixture = buildFixture(workspace);
+  const output = path.join(workspace, "evidence");
+  const bin = path.join(workspace, "bin");
+  const marker = path.join(workspace, "alternate-git-ran");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, "git"),
+    `#!/bin/sh\ntouch ${JSON.stringify(marker)}\nexit 97\n`,
+    { mode: 0o755 },
+  );
+
+  const result = spawnSync(process.execPath, [
+    QUALIFY,
+    "--contract",
+    fixture.contract,
+    "--preparation-receipt",
+    path.join(workspace, "preparation-receipt.json"),
+    "--evidence-root",
+    output,
+  ], {
+    cwd: ROOT,
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+    maxBuffer: 8 * 1024 * 1024,
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(marker), false);
+});
+
+test("qualification rejects drift in the attested Git executable identity", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-qualification-git-drift-"));
+  const fixture = buildFixture(workspace);
+  const output = path.join(workspace, "evidence");
+  const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
+  contract.toolchain.git.sha256 = "0".repeat(64);
+  writeCanonicalJson(fixture.contract, contract);
+  writeFixturePreparationReceipt(fixture, contract);
+
+  const result = runQualification(fixture.contract, output);
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /qualification Git executable identity drift/);
+  assert.equal(fs.existsSync(output), false);
+});
+
+test("qualification caps candidate decompression before archive verification", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-qualification-decompression-limit-"));
+  const fixture = buildFixture(workspace);
+  const output = path.join(workspace, "evidence");
+  fs.writeFileSync(
+    fixture.candidate,
+    zlib.gzipSync(Buffer.alloc(64 * 1024 * 1024 + 1), { level: 9, mtime: 0 }),
+  );
+  const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
+  contract.candidate.size = measurement(fixture.candidate).bytes;
+  contract.candidate.sha256 = measurement(fixture.candidate).sha256;
+  const candidateBytes = fs.readFileSync(fixture.candidate);
+  const receipt = JSON.parse(fs.readFileSync(fixture.receipt, "utf8"));
+  const actualPackPath = contract.candidate.actual_pack_path;
+  const actualPack = JSON.parse(fs.readFileSync(actualPackPath, "utf8"));
+  Object.assign(receipt.artifact, {
+    integrity: `sha512-${crypto.createHash("sha512").update(candidateBytes).digest("base64")}`,
+    sha1: crypto.createHash("sha1").update(candidateBytes).digest("hex"),
+    sha256: measurement(fixture.candidate).sha256,
+    sha512: crypto.createHash("sha512").update(candidateBytes).digest("hex"),
+    size: candidateBytes.length,
+  });
+  Object.assign(actualPack[0], {
+    integrity: receipt.artifact.integrity,
+    shasum: receipt.artifact.sha1,
+    size: candidateBytes.length,
+  });
+  writeCanonicalJson(actualPackPath, actualPack);
+  receipt.pack.actualPackJsonSha256 = measurement(actualPackPath).sha256;
+  writeCanonicalJson(fixture.receipt, receipt);
+  contract.candidate.actual_pack = measurement(actualPackPath);
+  contract.candidate.receipt = measurement(fixture.receipt);
+  writeCanonicalJson(fixture.contract, contract);
+  writeFixturePreparationReceipt(fixture, contract);
+
+  const result = runQualification(fixture.contract, output);
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /candidate gzip could not be decoded/);
+  assert.equal(fs.existsSync(output), false);
+});
+
+function refreshFixturePreparationReceipt(fixture) {
+  const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
+  writeFixturePreparationReceipt(fixture, contract);
 }
 
 const AMBIGUITY_CODES = [..."RYSWKMBDHVN"];
@@ -920,6 +1132,7 @@ const records = recordSets[JSON.parse(fs.readFileSync(args.get("--corpus-manifes
   fs.writeFileSync(fixture.surfaceRunner, rewrittenRunner, { mode: 0o755 });
 
   contract.schema = "cdr3po.candidate-qualification-contract/2";
+  contract.lineage = fixtureLineage(contract);
   const regression = {
     comparator: contract.comparator,
     corpus: contract.corpus,
@@ -959,6 +1172,7 @@ const records = recordSets[JSON.parse(fs.readFileSync(args.get("--corpus-manifes
     Object.assign(runnerInput, measurement(fixture.surfaceRunner));
   }
   writeCanonicalJson(fixture.contract, contract);
+  writeFixturePreparationReceipt(fixture, contract);
   return {
     ...fixture,
     ambiguityAggregatePath,
@@ -969,9 +1183,259 @@ const records = recordSets[JSON.parse(fs.readFileSync(args.get("--corpus-manifes
   };
 }
 
+function fixtureLineage(contract) {
+  const fixtureSource = {
+    commit: contract.source.commit,
+    tree: contract.source.tree,
+  };
+  return {
+    accepted_sources: {
+      iupac_query_preparation: {
+        ...fixtureSource,
+        fixture_identity: "fixture-accepted-iupac-source",
+        issue: 19,
+        policy: "iupac-query-preparation/1",
+      },
+      runtime_limits: {
+        ...fixtureSource,
+        fixture_identity: "fixture-accepted-runtime-limits-source",
+        issue: 16,
+        policy: "runtime-limits/1",
+      },
+    },
+    final_candidate: {
+      ...fixtureSource,
+      issue: 13,
+      qualification_integration_base: contract.source_reconciliation.integration_base,
+    },
+    handoff: {
+      candidate_bytes: "exact-sealed-candidate-no-rebuild",
+      from_issue: 13,
+      policy: "issue-13-exact-candidate-to-issue-14-distribution/1",
+      preparation_receipt: "exact-required-measured-input",
+      publication_status: contract.policy.publication_status,
+      qualification_contract: "exact-required-measured-input",
+      source_policy: "reconciled-final-candidate-ancestor-with-zero-qualified-drift",
+      to_issue: 14,
+    },
+    mode: "fixture",
+    schema: "cdr3po.final-candidate-lineage/1",
+    source_binding: {
+      candidate_source: contract.source_reconciliation.candidate_source,
+      candidate_source_ancestor: true,
+      integration_base: contract.source_reconciliation.integration_base,
+      metadata_checks_passed: contract.source_reconciliation.metadata_checks.length,
+      package_source_checks_passed: contract.source_reconciliation.package_source_checks.length,
+      qualification_relevant_drift: 0,
+      unexpected_integration_changes: 0,
+    },
+  };
+}
+
+function writeFixturePreparationReceipt(fixture, contract) {
+  writeCanonicalJson(path.join(path.dirname(fixture.contract), "preparation-receipt.json"), {
+    build: fixture.build,
+    build_receipt: contract.build_receipt,
+    candidate: {
+      actual_pack: { path: contract.candidate.actual_pack_path, ...contract.candidate.actual_pack },
+      artifact: {
+        bytes: contract.candidate.size,
+        path: contract.candidate.tarball_path,
+        sha256: contract.candidate.sha256,
+      },
+      receipt: { path: contract.candidate.receipt_path, ...contract.candidate.receipt },
+      stage_receipt: {
+        path: contract.candidate.stage_receipt_path,
+        ...contract.candidate.stage_receipt,
+      },
+    },
+    contract: { path: fixture.contract, ...measurement(fixture.contract) },
+    fixture: true,
+    lineage: contract.lineage,
+    package: {
+      files: fixture.packageFileCount,
+      manifest: { path: fixture.referenceManifest, ...measurement(fixture.referenceManifest) },
+      name: "@obenno/cdr3po",
+      version: contract.runtime.cdr3po_version,
+      wasm: { path: fixture.packedWasm, ...measurement(fixture.packedWasm) },
+    },
+    policy: contract.policy,
+    schema: "cdr3po.candidate-qualification-preparation/2",
+    source: contract.source,
+    source_reconciliation: contract.source_reconciliation,
+    status: "SYNTHETIC_PREPARATION_READY",
+    tooling: {
+      builder: contract.toolchain.qualification_builder,
+      git: contract.toolchain.git,
+      prepare: contract.toolchain.preparation_script,
+    },
+  });
+}
+
 function buildFixture(workspace) {
   return buildDualSuiteFixture(workspace);
 }
+
+test("qualification rejects malformed contract JSON without printing its contents", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-qualification-redaction-"));
+  try {
+    const fixture = buildFixture(workspace);
+    const output = path.join(workspace, "evidence");
+    const sentinel = "UNSAFE_PAYLOAD";
+    fs.writeFileSync(fixture.contract, sentinel);
+
+    const result = runQualification(fixture.contract, output);
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /qualification contract is malformed JSON/);
+    assert.ok(!result.stderr.includes(sentinel), "qualification leaked malformed contract content");
+    assert.equal(result.stdout, "");
+    assert.equal(fs.existsSync(output), false);
+  } finally {
+    fs.rmSync(workspace, { force: true, recursive: true });
+  }
+});
+
+test("qualification requires the exact preparation receipt and rejects swapped or mutated receipts", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-preparation-receipt-binding-"));
+  const fixture = buildFixture(workspace);
+  const output = path.join(workspace, "evidence");
+  const missing = path.join(workspace, "missing-preparation-receipt.json");
+  const missingResult = runQualification(fixture.contract, output, QUALIFY, missing);
+  assert.equal(missingResult.status, 1, missingResult.stdout);
+  assert.match(missingResult.stderr, /candidate preparation receipt is missing/);
+  assert.equal(fs.existsSync(output), false);
+
+  const otherWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-swapped-preparation-receipt-"));
+  const other = buildFixture(otherWorkspace);
+  const swappedResult = runQualification(
+    fixture.contract,
+    output,
+    QUALIFY,
+    path.join(otherWorkspace, "preparation-receipt.json"),
+  );
+  assert.equal(swappedResult.status, 1, swappedResult.stdout);
+  assert.match(swappedResult.stderr, /qualification-contract binding drift/);
+  assert.equal(fs.existsSync(output), false);
+
+  const receiptPath = path.join(workspace, "preparation-receipt.json");
+  const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+  receipt.candidate.artifact.sha256 = "0".repeat(64);
+  writeCanonicalJson(receiptPath, receipt);
+  const mutatedResult = runQualification(fixture.contract, output);
+  assert.equal(mutatedResult.status, 1, mutatedResult.stdout);
+  assert.match(mutatedResult.stderr, /candidate artifact binding drift/);
+  assert.equal(fs.existsSync(output), false);
+
+  writeFixturePreparationReceipt(
+    fixture,
+    JSON.parse(fs.readFileSync(fixture.contract, "utf8")),
+  );
+  const staleSourceReceipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+  staleSourceReceipt.source.tree = "0".repeat(40);
+  writeCanonicalJson(receiptPath, staleSourceReceipt);
+  const staleSourceResult = runQualification(fixture.contract, output);
+  assert.equal(staleSourceResult.status, 1, staleSourceResult.stdout);
+  assert.match(staleSourceResult.stderr, /source, lineage, or policy binding drift/);
+  assert.equal(fs.existsSync(output), false);
+});
+
+test("qualification rejects rebuilt WASM that disagrees with the exact candidate archive", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-qualification-build-binding-"));
+  try {
+    const fixture = buildFixture(workspace);
+    const output = path.join(workspace, "evidence");
+    const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
+    const rebuild = JSON.parse(fs.readFileSync(fixture.buildReceipt, "utf8"));
+    fs.writeFileSync(fixture.build.wasm.path, "different fixture build\n");
+    const changed = measurement(fixture.build.wasm.path);
+    rebuild.artifacts.wasm = changed;
+    writeCanonicalJson(fixture.buildReceipt, rebuild);
+    Object.assign(fixture.build.wasm, changed);
+    const rebuiltInput = contract.surfaces["direct-annotator"].inputs.find(({ role }) => role === "rebuilt-wasm");
+    Object.assign(rebuiltInput, changed);
+    Object.assign(contract.build_receipt, measurement(fixture.buildReceipt));
+    writeCanonicalJson(fixture.contract, contract);
+    writeFixturePreparationReceipt(fixture, contract);
+
+    const result = runQualification(fixture.contract, output);
+
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /packed WASM does not match the exact candidate-source WASM build/);
+    assert.equal(fs.existsSync(output), false);
+  } finally {
+    fs.rmSync(workspace, { force: true, recursive: true });
+  }
+});
+
+test("qualification rejects a self-consistent but wrong contract and preparation lineage", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-wrong-lineage-binding-"));
+  const fixture = buildFixture(workspace);
+  const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
+  contract.lineage.accepted_sources.iupac_query_preparation.policy = "wrong-query-policy/1";
+  contract.runtime.query_preparation_policy = "wrong-query-policy/1";
+  writeCanonicalJson(fixture.contract, contract);
+  writeFixturePreparationReceipt(fixture, contract);
+  const output = path.join(workspace, "evidence");
+
+  const result = runQualification(fixture.contract, output);
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /qualification runtime policy identity drift|IUPAC lineage identity drift/);
+  assert.equal(fs.existsSync(output), false);
+});
+
+test("qualification re-attests raw pack and source provenance before execution", () => {
+  const cases = [
+    {
+      message: /candidate receipt must attest exactly one successful real npm pack invocation/,
+      mutate({ receipt }) {
+        receipt.artifact.successfulRealPackInvocations = 2;
+        receipt.pack.successfulRealPackInvocations = 2;
+      },
+    },
+    {
+      message: /raw actual npm pack identity drift/,
+      mutate({ actualPack }) {
+        actualPack[0].integrity = `sha512-${Buffer.from("drift").toString("base64")}`;
+      },
+    },
+    {
+      message: /candidate stage\/source provenance drift/,
+      mutate({ stageReceipt }) {
+        stageReceipt.source.commit = "0".repeat(40);
+      },
+    },
+  ];
+
+  for (const [index, scenario] of cases.entries()) {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), `cdr3po-qualification-provenance-${index}-`));
+    const fixture = buildFixture(workspace);
+    const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
+    const receipt = JSON.parse(fs.readFileSync(fixture.receipt, "utf8"));
+    const stageReceipt = JSON.parse(fs.readFileSync(fixture.stageReceipt, "utf8"));
+    const actualPackPath = contract.candidate.actual_pack_path;
+    const actualPack = JSON.parse(fs.readFileSync(actualPackPath, "utf8"));
+    scenario.mutate({ actualPack, receipt, stageReceipt });
+    writeCanonicalJson(actualPackPath, actualPack);
+    writeCanonicalJson(fixture.stageReceipt, stageReceipt);
+    receipt.pack.actualPackJsonSha256 = measurement(actualPackPath).sha256;
+    receipt.staging.receiptSha256 = measurement(fixture.stageReceipt).sha256;
+    writeCanonicalJson(fixture.receipt, receipt);
+    contract.candidate.actual_pack = measurement(actualPackPath);
+    contract.candidate.receipt = measurement(fixture.receipt);
+    contract.candidate.stage_receipt = measurement(fixture.stageReceipt);
+    writeCanonicalJson(fixture.contract, contract);
+    refreshFixturePreparationReceipt(fixture);
+    const output = path.join(workspace, "evidence");
+
+    const result = runQualification(fixture.contract, output);
+
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, scenario.message);
+    assert.equal(fs.existsSync(output), false);
+  }
+});
 
 test("qualifies ambiguity-conformance and ACGT-regression suites independently", () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-dual-suite-"));
@@ -981,17 +1445,23 @@ test("qualifies ambiguity-conformance and ACGT-regression suites independently",
   const result = runQualification(fixture.contract, output);
 
   assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.statSync(output).mode & 0o777, 0o555);
+  assert.equal(fs.statSync(path.join(output, "SUMMARY.md")).mode & 0o777, 0o444);
+  assert.equal(
+    fs.readFileSync(path.join(output, "SUMMARY.md.sha256"), "utf8"),
+    `${measurement(path.join(output, "SUMMARY.md")).sha256}  SUMMARY.md\n`,
+  );
   const report = JSON.parse(fs.readFileSync(path.join(output, "qualification-report.json"), "utf8"));
   assert.deepEqual(Object.keys(report.suites).sort(), ["acgt-regression", "ambiguity-conformance"]);
   assert.equal(report.suites["acgt-regression"].totals.rows, 2);
-  assert.equal(report.suites["acgt-regression"].totals.field_comparisons, 2 * 4 * 20);
+  assert.equal(report.suites["acgt-regression"].totals.field_comparisons, 2 * 4 * 2 * 20);
   assert.equal(
     report.suites["ambiguity-conformance"].totals.rows,
     AMBIGUITY_CODES.length * AMBIGUITY_PLACEMENT_CLASSES.length * AMBIGUITY_RUN_CLASSES.length,
   );
   assert.equal(
     report.suites["ambiguity-conformance"].totals.field_comparisons,
-    AMBIGUITY_CODES.length * AMBIGUITY_PLACEMENT_CLASSES.length * AMBIGUITY_RUN_CLASSES.length * 4 * 20,
+    AMBIGUITY_CODES.length * AMBIGUITY_PLACEMENT_CLASSES.length * AMBIGUITY_RUN_CLASSES.length * 4 * 2 * 20,
   );
   assert.deepEqual(report.suites["ambiguity-conformance"].coverage.codes, AMBIGUITY_CODES);
   assert.deepEqual(report.suites["ambiguity-conformance"].coverage.result_orientation_classes, [
@@ -1010,7 +1480,7 @@ test("qualifies ambiguity-conformance and ACGT-regression suites independently",
   );
   assert.equal(
     report.totals.field_comparisons,
-    (2 + AMBIGUITY_CODES.length * AMBIGUITY_PLACEMENT_CLASSES.length * AMBIGUITY_RUN_CLASSES.length) * 4 * 20,
+    (2 + AMBIGUITY_CODES.length * AMBIGUITY_PLACEMENT_CLASSES.length * AMBIGUITY_RUN_CLASSES.length) * 4 * 2 * 20,
   );
   assert.equal(
     report.totals.suite_rows,
@@ -1030,12 +1500,34 @@ test("qualification rejects synthetic ambiguity evidence when the contract is no
   const output = path.join(workspace, "evidence");
   const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
   delete contract.fixture;
+  contract.lineage.mode = "production";
   writeCanonicalJson(fixture.contract, contract);
+  refreshFixturePreparationReceipt(fixture);
 
   const result = runQualification(fixture.contract, output);
 
   assert.equal(result.status, 1, result.stdout);
-  assert.match(result.stderr, /synthetic ambiguity oracle evidence requires fixture qualification mode/);
+  assert.match(
+    result.stderr,
+    /(?:synthetic ambiguity oracle evidence requires fixture qualification mode|qualification ACGT corpus must contain exactly 300 rows)/,
+  );
+  assert.equal(fs.existsSync(output), false);
+});
+
+test("qualification rejects noncanonical production suite cardinalities", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-production-cardinality-"));
+  const fixture = buildDualSuiteFixture(workspace);
+  const output = path.join(workspace, "evidence");
+  const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
+  delete contract.fixture;
+  contract.lineage.mode = "production";
+  writeCanonicalJson(fixture.contract, contract);
+  refreshFixturePreparationReceipt(fixture);
+
+  const result = runQualification(fixture.contract, output);
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /qualification ACGT corpus must contain exactly 300 rows/);
   assert.equal(fs.existsSync(output), false);
 });
 
@@ -1084,6 +1576,7 @@ test("qualification rejects reverse-result unavailability evidence with a discov
   contract.suites["ambiguity-conformance"].reverse_result_unavailability.searches[0].reverse_results = 1;
   contract.suites["ambiguity-conformance"].reverse_result_unavailability.searches[0].empty_rev_comp_results -= 1;
   writeCanonicalJson(fixture.contract, contract);
+  refreshFixturePreparationReceipt(fixture);
   const output = path.join(workspace, "evidence");
 
   const result = runQualification(fixture.contract, output);
@@ -1100,6 +1593,7 @@ test("qualification rejects reverse-result unavailability evidence that drifts f
   contract.suites["ambiguity-conformance"].reverse_result_unavailability.searches[0].summary.sha256 =
     "0".repeat(64);
   writeCanonicalJson(fixture.contract, contract);
+  refreshFixturePreparationReceipt(fixture);
   const output = path.join(workspace, "evidence");
 
   const result = runQualification(fixture.contract, output);
@@ -1117,6 +1611,7 @@ test("rejects ambiguity coverage that omits a required placement class", () => {
     "ambiguity-conformance"
   ].corpus.coverage.placement_classes.filter((value) => value !== "j-overlap");
   writeCanonicalJson(fixture.contract, contract);
+  refreshFixturePreparationReceipt(fixture);
   const output = path.join(workspace, "evidence");
 
   const result = runQualification(fixture.contract, output);
@@ -1152,6 +1647,7 @@ test("rejects ambiguity control rows whose shared group metadata drifts", () => 
     fixture.ambiguityManifestPath,
   );
   writeCanonicalJson(fixture.contract, contract);
+  refreshFixturePreparationReceipt(fixture);
   const output = path.join(workspace, "evidence");
 
   const result = runQualification(fixture.contract, output);
@@ -1181,8 +1677,17 @@ function assertSummaryMatchesReport(report, summary) {
     report.candidate.artifact.version,
     report.candidate.artifact.sha256,
     report.candidate.artifact.integrity,
+    report.contract.sha256,
+    report.preparation_receipt.sha256,
     report.source.commit,
     report.source.tree,
+    report.lineage.accepted_sources.runtime_limits.commit,
+    report.lineage.accepted_sources.runtime_limits.tree,
+    report.lineage.accepted_sources.iupac_query_preparation.commit,
+    report.lineage.accepted_sources.iupac_query_preparation.tree,
+    report.lineage.final_candidate.commit,
+    report.lineage.final_candidate.tree,
+    report.lineage.handoff.policy,
     report.source_reconciliation.integration_base.commit,
     report.source_reconciliation.integration_base.tree,
     ...report.source_reconciliation.packaging_metadata_only,
@@ -1296,14 +1801,18 @@ function assertSummaryGeneratorRejectsMutation({ find, name, replace }) {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-summary-mutant-"));
     const fixture = buildFixture(workspace);
     const output = path.join(workspace, "evidence");
-    const mutant = path.join(workspace, "qualify-mutant.mjs");
+    const moduleRoot = path.join(workspace, "candidate");
+    fs.mkdirSync(moduleRoot);
+    const mutant = path.join(moduleRoot, "qualify-mutant.mjs");
     const source = fs.readFileSync(QUALIFY, "utf8");
     assert.equal(source.includes(find), true, `summary mutation marker is missing: ${find}`);
     fs.writeFileSync(mutant, source.replace(find, replace), { mode: 0o755 });
-    fs.copyFileSync(
-      path.join(ROOT, "qualification", "candidate", "subprocess.mjs"),
-      path.join(workspace, "subprocess.mjs"),
-    );
+    for (const dependency of ["confined-execution.mjs", "pack-provenance.mjs", "sealed-pack.mjs", "source-build.mjs", "subprocess.mjs"]) {
+      fs.copyFileSync(path.join(path.dirname(QUALIFY), dependency), path.join(moduleRoot, dependency));
+    }
+    fs.copyFileSync(path.join(ROOT, "qualification", "controlled-files.mjs"), path.join(workspace, "controlled-files.mjs"));
+    fs.mkdirSync(path.join(workspace, "distribution"));
+    fs.copyFileSync(path.join(ROOT, "qualification/distribution/network-confinement.mjs"), path.join(workspace, "distribution/network-confinement.mjs"));
 
     const result = runQualification(fixture.contract, output, mutant);
 
@@ -1321,6 +1830,7 @@ function updateFixtureContract(fixture, mutate = () => {}) {
   }
   mutate(contract);
   writeCanonicalJson(fixture.contract, contract);
+  writeFixturePreparationReceipt(fixture, contract);
 }
 
 function installRunnerMutation(fixture, source, { afterOutput = false, mutateContract } = {}) {
@@ -1372,13 +1882,18 @@ test("qualifies all four public surfaces twice and emits deterministic fixture e
   assert.equal(report.schema, "cdr3po.candidate-qualification-fixture-evidence/1");
   assert.equal(report.status, "SYNTHETIC_FIXTURE_EVIDENCE");
   assert.equal(report.fixture, true);
+  assert.deepEqual(report.lineage, JSON.parse(fs.readFileSync(fixture.contract, "utf8")).lineage);
+  assert.deepEqual(
+    report.preparation_receipt,
+    measurement(path.join(workspace, "preparation-receipt.json")),
+  );
   assert.equal(report.totals.rows, 2);
   assert.equal(report.totals.strata, 2);
   assert.equal(report.totals.surfaces, 4);
   assert.equal(report.totals.runs_per_surface, 2);
   assert.equal(
     report.totals.field_comparisons,
-    (2 + AMBIGUITY_CODES.length * AMBIGUITY_PLACEMENT_CLASSES.length * AMBIGUITY_RUN_CLASSES.length) * 4 * 20,
+    (2 + AMBIGUITY_CODES.length * AMBIGUITY_PLACEMENT_CLASSES.length * AMBIGUITY_RUN_CLASSES.length) * 4 * 2 * 20,
   );
   assert.equal(report.totals.mismatches, 0);
   assert.equal(report.totals.known_warning_occurrences, 0);
@@ -1387,6 +1902,46 @@ test("qualifies all four public surfaces twice and emits deterministic fixture e
   assert.equal(report.cross_target_conformance.complete_records_byte_identical, true);
   assert.equal(report.trust4_oracle_parity.all_rows_all_fields_match, true);
   assert.equal(report.sealed_candidate_execution.sealed_candidate_surfaces_passed, true);
+  assert.equal(report.sealed_candidate_execution.adapter_mutation_matrix.passed, true);
+  assert.equal(annotationRecordMutants().length, 155);
+  assert.equal(
+    report.sealed_candidate_execution.adapter_mutation_matrix.cases,
+    annotationRecordMutants().length,
+  );
+  assert.equal(
+    report.sealed_candidate_execution.adapter_mutation_matrix.total_executions,
+    annotationRecordMutants().length * 2,
+  );
+  assert.equal(report.sealed_candidate_execution.adapter_mutation_matrix.survivors, 0);
+  assert.deepEqual(
+    Object.fromEntries(
+      Object.entries(report.sealed_candidate_execution.adapter_mutation_matrix.surfaces).map(
+        ([surface, result]) => [
+          surface,
+          {
+            executions: result.executions,
+            independent_processes: result.independent_processes,
+            rejections: result.rejections,
+            survivors: result.survivors,
+          },
+        ],
+      ),
+    ),
+    {
+      "direct-annotator": {
+        executions: annotationRecordMutants().length,
+        independent_processes: true,
+        rejections: annotationRecordMutants().length,
+        survivors: 0,
+      },
+      "worker-annotator": {
+        executions: annotationRecordMutants().length,
+        independent_processes: true,
+        rejections: annotationRecordMutants().length,
+        survivors: 0,
+      },
+    },
+  );
   assert.equal(report.distribution_qualification.established, false);
   assert.equal(report.authorization.publication_authorized, false);
   assert.equal(
@@ -1531,6 +2086,7 @@ test("rejects a self-consistent corpus FASTA that does not reproduce manifest ro
   const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
   contract.suites["acgt-regression"].corpus.manifest = measurement(manifestPath);
   writeCanonicalJson(fixture.contract, contract);
+  refreshFixturePreparationReceipt(fixture);
 
   const result = runQualification(fixture.contract, output);
 

@@ -64,62 +64,63 @@ mean that no evidence is required.
 
 ## Controlled candidate assembly
 
-First build and validate the software-only worktree. Then assemble the approved
-inventory under controlled storage:
+Build and validate the software-only worktree with the pinned Pixi environment.
+After source review and integration, use the clean, committed source and its
+generated package graph to assemble the approved inventory under controlled
+storage. Here `$NODE` is the absolute pinned Node executable and `$NPM_CLI` is
+the absolute `npm-cli.js` from the same environment:
 
 ```bash
-node scripts/stage-controlled-package.mjs \
+"$NODE" scripts/stage-controlled-package.mjs \
   --source-root "$PWD" \
-  --assets-root /data/tmp/opencode/cdr3po-reference-assets \
+  --assets-root "$CONTROLLED_REFERENCE_ASSETS" \
   --contract qualification/reference-packs/package-inventory.json \
-  --output /data/tmp/opencode/cdr3po-ticket9-package-root \
-  --receipt /data/tmp/opencode/cdr3po-ticket9-stage-receipt.json
-
-node scripts/check-package-inventory.mjs \
-  --package-root /data/tmp/opencode/cdr3po-ticket9-package-root \
-  --contract qualification/reference-packs/package-inventory.json
+  --output "$STAGE_ROOT" \
+  --receipt "$STAGE_RECEIPT"
 ```
 
 The staging command copies exactly the contract paths, sources the two sidecars
 only from the controlled asset root, verifies every pinned digest, and writes no
 sequence content to logs. It also copies digest-pinned lifecycle-check helpers
 listed as `stagingPaths`; npm's package allowlist excludes those helpers from the
-tarball. The inventory command inspects `npm pack --dry-run
---json --ignore-scripts`, requires the exact allowlist, and rejects corpus,
-oracle, query, source-download, research-capture, or other uncontrolled data.
-Destructive workspaces are required to remain disjoint from controlled inputs,
-the staged package, query roots, receipts, and the candidate tarball.
+tarball. The inventory gate requires the exact allowlist and rejects corpus,
+oracle, query, source-download, research-capture, and other unapproved data.
+Choose disjoint controlled paths for staging, candidate, receipts, and
+qualification workspaces.
 
-After final integration, review, and green validation, run `npm pack` exactly
-once from that controlled package root with scripts enabled; its non-mutating
-`prepack` gate rechecks declarations and inventory but does not rebuild. Inspect
-the returned JSON and unpacked
-tarball with the same inventory contract. Use that exact `.tgz` for local npm
-and Bun smoke tests; do not rebuild between testing and retention. Run the pack
-through the repository's pinned Pixi environment because `prepack` invokes the
-pinned TypeScript compiler rather than an ambient host installation.
+Seal the candidate through the claim-enforcing command below. Supply the
+reviewed commit and tree, the archived-source build receipt and its SHA-256,
+the measured toolchain identity file, and distinct controlled outputs. First
+run the same command with `--preflight` appended to verify the staged inventory,
+the archived WASM, tool bytes, and the confined pack invocation without spending
+the claim. Run the command without `--preflight` only after review. The absolute
+npm CLI packs the exact stage offline with lifecycle scripts disabled. Starting
+`npm pack` spends the content-keyed claim even if the process fails or its
+outcome is ambiguous. Preserve the claim, both receipts, and exact pack stdout.
 
 ```bash
-node scripts/check-package-inventory.mjs \
-  --package-root /data/tmp/opencode/cdr3po-ticket9-package-root \
+"$NODE" scripts/stage-controlled-package.mjs pack-candidate \
+  --stage-root "$STAGE_ROOT" \
+  --stage-receipt "$STAGE_RECEIPT" \
   --contract qualification/reference-packs/package-inventory.json \
-  --tarball /data/tmp/opencode/CONTROLLED/cdr3po-1.0.0.tgz
-
-node scripts/smoke-packed-consumer.mjs npm \
-  /data/tmp/opencode/CONTROLLED/cdr3po-1.0.0.tgz \
-  /data/tmp/opencode/cdr3po-ticket9-npm-smoke \
-  --exact-query-root /data/tmp/opencode/cdr3po-candidate-natural-v1-762
-
-node scripts/smoke-packed-consumer.mjs bun \
-  /data/tmp/opencode/CONTROLLED/cdr3po-1.0.0.tgz \
-  /data/tmp/opencode/cdr3po-ticket9-bun-smoke \
-  --exact-query-root /data/tmp/opencode/cdr3po-candidate-natural-v1-762
+  --candidate-directory "$CANDIDATE_DIRECTORY" \
+  --actual-pack-json "$ACTUAL_PACK_JSON" \
+  --candidate-receipt "$CANDIDATE_RECEIPT" \
+  --node "$NODE" \
+  --npm-cli "$NPM_CLI" \
+  --toolchain "$PACK_TOOLCHAIN_IDENTITY" \
+  --reviewed-commit "$REVIEWED_COMMIT" \
+  --reviewed-tree "$REVIEWED_TREE" \
+  --build-receipt "$ARCHIVED_BUILD_RECEIPT" \
+  --build-receipt-sha256 "$ARCHIVED_BUILD_RECEIPT_SHA256"
 ```
 
-The smoke harness verifies the pinned human/mouse IGH query-file hashes before
-reading one safe query from each controlled file. It exercises both Direct and
-Worker profile initialization, default/relocated assets, and exact record parity
-without printing query or reference sequence content.
+Pass the sealed `.tgz`, exact pack stdout, and stage and candidate receipts to
+candidate qualification. Distribution Qualification consumes the accepted
+candidate and qualification evidence unchanged; its clean npm and Bun installs
+use the local tarball and frozen locks, run offline, and disable lifecycle
+scripts. The localhost browser check uses the same bytes. None of these checks
+rebuilds or repacks the candidate.
 
 ## Built-in Direct and Worker initialization
 

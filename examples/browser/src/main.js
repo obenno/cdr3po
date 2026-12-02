@@ -2,6 +2,7 @@ import {
   COMPATIBILITY_PROFILES,
   PACKAGE_METADATA,
   REFERENCE_PACKS,
+  RUNTIME_LIMITS,
   Cdr3poError,
 } from '@obenno/cdr3po';
 import { createDirectAnnotator } from '@obenno/cdr3po/direct';
@@ -34,6 +35,8 @@ const checks = [];
 const errors = Object.create(null);
 const profiles = Object.create(null);
 const cleanup = [];
+const resources = createResourceTracker();
+const nativeWorkers = installNativeWorkerTracker();
 
 window.__CDR3PO_BROWSER_REPORT__ = null;
 
@@ -50,19 +53,30 @@ try {
 
   const customReference = await fetchOk('./fixtures/trust4_port_toy.fa', 'custom fixture');
   const customBytes = await customReference.arrayBuffer();
-  const direct = await createDirectAnnotator({
+  const direct = await createTrackedDirect({
     reference: { kind: 'custom', bytes: customBytes },
   });
   cleanup.push(() => direct.dispose());
   const directRecord = direct.annotate(customQuery);
   assert(directRecord.provenance.qualification.reason === 'CUSTOM_REFERENCE', 'custom provenance');
+  assert(JSON.stringify(direct.annotate(customQuery)) === JSON.stringify(directRecord), 'Direct determinism');
+  const prepared = direct.annotate(' acgtryswkmbdhvn-5\u0085é\n');
+  assert(prepared.result.airr.sequence === 'ACGTRYSWKMBDHVNNNNN', 'query preparation result');
+  errors.queryBytes = captureSyncError('RESOURCE_LIMIT_EXCEEDED', () =>
+    direct.annotate('A'.repeat(RUNTIME_LIMITS.queryBytes + 1)),
+    'query_bytes',
+  );
+  errors.queryTransportBytes = captureSyncError('RESOURCE_LIMIT_EXCEEDED', () =>
+    direct.annotate('A'.repeat(RUNTIME_LIMITS.queryTransportBytes + 1)),
+    'query_transport_bytes',
+  );
   pass('direct-custom', 'Direct initialized asynchronously, annotated synchronously, and returned provenance.');
   direct.dispose();
   direct.dispose();
   errors.disposed = captureSyncError('ANNOTATOR_DISPOSED', () => direct.annotate(customQuery));
 
   const relocatedAssets = [];
-  const relocated = await createDirectAnnotator({
+  const relocated = await createTrackedDirect({
     reference: { kind: 'custom', bytes: customBytes },
     locateAsset(asset) {
       relocatedAssets.push(asset);
@@ -98,7 +112,11 @@ try {
     const queryResponse = await fetchOk(`./queries/${profileCase.queryFile}`, profileCase.queryFile);
     const query = firstFastaSequence(await queryResponse.text());
     const located = [];
-    const directProfile = await createDirectAnnotator({
+    const defaultDirect = await createTrackedDirect({
+      reference: { kind: 'profile', profile: profileCase.id },
+    });
+    cleanup.push(() => defaultDirect.dispose());
+    const directProfile = await createTrackedDirect({
       reference: { kind: 'profile', profile: profileCase.id },
       locateAsset(asset) {
         located.push(asset);
@@ -110,7 +128,9 @@ try {
       sequence: query,
       scope: { kind: 'known', organism: profileCase.organism, locus: 'IGH' },
     };
+    const defaultRecord = defaultDirect.annotate(request);
     const directProfileRecord = directProfile.annotate(request);
+    assert(JSON.stringify(directProfileRecord) === JSON.stringify(defaultRecord), 'default/relocated Direct equality');
     assert(directProfileRecord.provenance.reference.packId === profileCase.pack, 'profile pack identity');
     assert(
       directProfileRecord.provenance.qualification.reason === 'PROFILE_NOT_QUALIFIED',
@@ -122,21 +142,42 @@ try {
     );
     directProfile.dispose();
 
-    const workerProfile = await createWorkerAnnotator({
+    const workerProfile = await createTrackedWorker({
       reference: { kind: 'profile', profile: profileCase.id },
     });
     cleanup.push(() => workerProfile.dispose());
     const workerProfileRecord = await workerProfile.annotate(request);
     workerProfile.dispose();
     assert(JSON.stringify(workerProfileRecord) === JSON.stringify(directProfileRecord), 'Direct/Worker record equality');
+    const workerLocated = [];
+    const relocatedWorker = await createTrackedWorker({
+      reference: { kind: 'profile', profile: profileCase.id },
+      locateAsset(asset) {
+        workerLocated.push(asset);
+        return relocatedAsset(asset);
+      },
+    });
+    cleanup.push(() => relocatedWorker.dispose());
+    assert(
+      JSON.stringify(await relocatedWorker.annotate(request)) === JSON.stringify(defaultRecord),
+      'relocated Worker record equality',
+    );
+    assert(
+      JSON.stringify(workerLocated) === JSON.stringify(['wasm', profileCase.pack]),
+      'Worker relocation order',
+    );
+    relocatedWorker.dispose();
+    defaultDirect.dispose();
     profiles[profileCase.id] = directProfileRecord.provenance;
     renderProfile(profileCase.id, directProfileRecord.provenance);
   }
   pass('profiles', 'Human BCR and Mouse BCR profiles loaded gzip assets and matched across Direct and Worker.');
 
-  errors.scope = await captureProfileScopeError();
+  const scopeErrors = await captureProfileScopeErrors();
+  errors.scopeOrganism = scopeErrors.organism;
+  errors.scopeLocus = scopeErrors.locus;
 
-  const worker = await createWorkerAnnotator({
+  const worker = await createTrackedWorker({
     reference: { kind: 'custom', bytes: customBytes },
     locateAsset: relocatedAsset,
     maxPending: 2,
@@ -158,6 +199,15 @@ try {
   );
   await Promise.all(accepted);
   assert(JSON.stringify(completionOrder) === JSON.stringify(['ATGC', 'ATGCA']), 'worker FIFO');
+  errors.workerQueryBytes = await captureAsyncError('RESOURCE_LIMIT_EXCEEDED', () =>
+    worker.annotate('A'.repeat(RUNTIME_LIMITS.queryBytes + 1)),
+    'query_bytes',
+  );
+  errors.workerQueryTransportBytes = await captureAsyncError('RESOURCE_LIMIT_EXCEEDED', () =>
+    worker.annotate('A'.repeat(RUNTIME_LIMITS.queryTransportBytes + 1)),
+    'query_transport_bytes',
+  );
+  assert(errors.capacity.code !== errors.workerQueryBytes.code, 'capacity and runtime limits must differ');
   const pending = worker.annotate(customQuery);
   worker.dispose();
   worker.dispose();
@@ -168,11 +218,29 @@ try {
   pass('worker-lifecycle', 'Worker ran off-thread with FIFO, backpressure, pending rejection, and deterministic cleanup.');
 
   errors.worker = await captureWorkerStartError(customBytes);
+  errors.workerReference = await captureAsyncError('REFERENCE_INTEGRITY_MISMATCH', () =>
+    createWorkerAnnotator({
+      reference: { kind: 'profile', profile: 'human-bcr' },
+      locateAsset(asset) {
+        return asset === 'wasm'
+          ? relocatedAsset(asset)
+          : new URL('./failures/human-bcr@1-integrity-mutant.fa.gz', location.href);
+      },
+    }),
+  );
+  const workerProtocol = await captureWorkerProtocolError(customBytes);
+  errors.workerProtocol = workerProtocol.triggering;
   pass('typed-errors', 'Representative stable typed errors were rendered for every required category.');
 
   for (const [name, envelope] of Object.entries(errors)) renderError(name, envelope);
   const cleanupFailures = disposeAll();
   assert(cleanupFailures.length === 0, `browser cleanup failed: ${cleanupFailures.join('; ')}`);
+  const cleanupMeasurements = resources.snapshot();
+  const workerMeasurements = nativeWorkers.snapshot();
+  assert(cleanupMeasurements.activeDirect === 0, 'browser left an active Direct annotator');
+  assert(cleanupMeasurements.activeWorkers === 0, 'browser left an active Worker annotator');
+  assert(cleanupMeasurements.pendingWorkerRequests === 0, 'browser left a pending Worker request');
+  assert(workerMeasurements.active === 0, 'browser left an active native Worker');
   document.documentElement.dataset.status = 'passed';
   overallStatus.textContent = 'Passed';
   overallStatus.className = 'passed';
@@ -182,6 +250,17 @@ try {
     profiles,
     errors,
     policy: PACKAGE_METADATA,
+    workerProtocol,
+    cleanup: {
+      complete: true,
+      unsettled:
+        cleanupMeasurements.activeDirect +
+        cleanupMeasurements.activeWorkers +
+        cleanupMeasurements.pendingWorkerRequests +
+        workerMeasurements.active,
+      resources: cleanupMeasurements,
+      nativeWorkers: workerMeasurements,
+    },
   });
   console.info('cdr3po browser validation passed');
 } catch (error) {
@@ -194,6 +273,7 @@ try {
   console.info('cdr3po browser validation failed', String(error));
 } finally {
   disposeAll();
+  nativeWorkers.restore();
 }
 
 function relocatedAsset(asset) {
@@ -213,19 +293,30 @@ function disposeAll() {
   return failures;
 }
 
-async function captureProfileScopeError() {
-  const annotator = await createDirectAnnotator({
+async function captureProfileScopeErrors() {
+  const annotator = await createTrackedDirect({
     reference: { kind: 'profile', profile: 'human-bcr' },
     locateAsset: relocatedAsset,
   });
   cleanup.push(() => annotator.dispose());
   try {
-    return captureSyncError('PROFILE_SCOPE_MISMATCH', () =>
+    const organism = captureSyncError('PROFILE_SCOPE_MISMATCH', () =>
       annotator.annotate({
         sequence: customQuery,
         scope: { kind: 'known', organism: 'mouse', locus: 'IGH' },
       }),
     );
+    assert(organism.details.profile === 'human-bcr', 'scope organism profile detail');
+    assert(organism.details.expectedOrganism === 'human', 'scope expected organism detail');
+    assert(organism.details.actualOrganism === 'mouse', 'scope actual organism detail');
+    assert(organism.details.locus === 'IGH', 'scope organism locus detail');
+    const locus = captureSyncError('PROFILE_SCOPE_MISMATCH', () =>
+      annotator.annotate({
+        sequence: customQuery,
+        scope: { kind: 'known', organism: 'human', locus: 'TRA' },
+      }),
+    );
+    return Object.freeze({ organism, locus });
   } finally {
     annotator.dispose();
   }
@@ -243,7 +334,7 @@ async function captureWorkerStartError(referenceBytes) {
         }
       },
     });
-    return await captureAsyncError('WORKER_START_FAILED', () => createWorkerAnnotator({
+    return await captureAsyncError('WORKER_START_FAILED', () => createTrackedWorker({
       reference: { kind: 'custom', bytes: referenceBytes },
       locateAsset: relocatedAsset,
     }));
@@ -256,20 +347,69 @@ async function captureWorkerStartError(referenceBytes) {
   }
 }
 
-function captureSyncError(code, operation) {
+async function captureWorkerProtocolError(referenceBytes) {
+  const OriginalWorker = globalThis.Worker;
+  const mutantRuntime = new URL(
+    './failures/protocol/npm/dist/worker-runtime.js',
+    location.href,
+  );
+  try {
+    Object.defineProperty(globalThis, 'Worker', {
+      configurable: true,
+      writable: true,
+      value: class {
+        constructor(_moduleUrl, options) {
+          return new OriginalWorker(mutantRuntime, options);
+        }
+      },
+    });
+    const annotator = await createTrackedWorker({
+      reference: { kind: 'custom', bytes: referenceBytes },
+      locateAsset: relocatedAsset,
+    });
+    cleanup.push(() => annotator.dispose());
+    try {
+      const triggering = annotator.annotate(customQuery);
+      const pending = annotator.annotate('ATGC');
+      const triggeringError = await rejectedError(triggering, 'WORKER_PROTOCOL_ERROR');
+      const pendingError = await rejectedError(pending, 'WORKER_PROTOCOL_ERROR');
+      assert(pendingError === triggeringError, 'pending Worker protocol rejection must share the terminal error');
+      const futureError = await rejectedError(
+        annotator.annotate('ATGC'),
+        'WORKER_PROTOCOL_ERROR',
+      );
+      assert(futureError === triggeringError, 'future Worker protocol rejection must share the terminal error');
+      return Object.freeze({
+        triggering: triggeringError.toJSON(),
+        pendingShared: true,
+        futureShared: true,
+      });
+    } finally {
+      annotator.dispose();
+    }
+  } finally {
+    Object.defineProperty(globalThis, 'Worker', {
+      configurable: true,
+      writable: true,
+      value: OriginalWorker,
+    });
+  }
+}
+
+function captureSyncError(code, operation, resource) {
   try {
     operation();
   } catch (error) {
-    return requireTypedError(error, code);
+    return requireTypedError(error, code, resource);
   }
   throw new Error(`expected ${code}`);
 }
 
-async function captureAsyncError(code, operation) {
+async function captureAsyncError(code, operation, resource) {
   try {
     await operation();
   } catch (error) {
-    return requireTypedError(error, code);
+    return requireTypedError(error, code, resource);
   }
   throw new Error(`expected ${code}`);
 }
@@ -286,7 +426,126 @@ async function capturePromiseError(code, promise) {
 function requireTypedError(error, code) {
   assert(error instanceof Cdr3poError, `${code} must be a Cdr3poError`);
   assert(error.code === code, `expected ${code}, got ${error.code}`);
+  if (arguments.length >= 3 && arguments[2] !== undefined) {
+    assert(error.details.resource === arguments[2], `expected ${arguments[2]}, got ${error.details.resource}`);
+  }
   return error.toJSON();
+}
+
+async function rejectedError(promise, code) {
+  try {
+    await promise;
+  } catch (error) {
+    assert(error instanceof Cdr3poError, `${code} must be a Cdr3poError`);
+    assert(error.code === code, `expected ${code}, got ${error.code}`);
+    return error;
+  }
+  throw new Error(`expected ${code}`);
+}
+
+async function createTrackedDirect(options) {
+  return resources.trackDirect(await createDirectAnnotator(options));
+}
+
+async function createTrackedWorker(options) {
+  return resources.trackWorker(await createWorkerAnnotator(options));
+}
+
+function createResourceTracker() {
+  const state = {
+    activeDirect: 0,
+    activeWorkers: 0,
+    createdDirect: 0,
+    createdWorkers: 0,
+    disposedDirect: 0,
+    disposedWorkers: 0,
+    pendingWorkerRequests: 0,
+  };
+  return Object.freeze({
+    trackDirect(annotator) {
+      state.activeDirect += 1;
+      state.createdDirect += 1;
+      let disposed = false;
+      return Object.freeze({
+        annotate(request) {
+          return annotator.annotate(request);
+        },
+        dispose() {
+          annotator.dispose();
+          if (disposed) return;
+          disposed = true;
+          state.activeDirect -= 1;
+          state.disposedDirect += 1;
+        },
+      });
+    },
+    trackWorker(annotator) {
+      state.activeWorkers += 1;
+      state.createdWorkers += 1;
+      let disposed = false;
+      return Object.freeze({
+        annotate(request) {
+          state.pendingWorkerRequests += 1;
+          return annotator.annotate(request).finally(() => {
+            state.pendingWorkerRequests -= 1;
+          });
+        },
+        dispose() {
+          annotator.dispose();
+          if (disposed) return;
+          disposed = true;
+          state.activeWorkers -= 1;
+          state.disposedWorkers += 1;
+        },
+      });
+    },
+    snapshot() {
+      return Object.freeze({ ...state });
+    },
+  });
+}
+
+function installNativeWorkerTracker() {
+  const OriginalWorker = globalThis.Worker;
+  const state = { active: 0, created: 0, terminated: 0 };
+  class TrackedWorker {
+    constructor(...args) {
+      const worker = new OriginalWorker(...args);
+      const terminate = worker.terminate.bind(worker);
+      let terminated = false;
+      state.active += 1;
+      state.created += 1;
+      Object.defineProperty(worker, 'terminate', {
+        configurable: true,
+        value() {
+          if (!terminated) {
+            terminated = true;
+            state.active -= 1;
+            state.terminated += 1;
+          }
+          return terminate();
+        },
+      });
+      return worker;
+    }
+  }
+  Object.defineProperty(globalThis, 'Worker', {
+    configurable: true,
+    writable: true,
+    value: TrackedWorker,
+  });
+  return Object.freeze({
+    snapshot() {
+      return Object.freeze({ ...state });
+    },
+    restore() {
+      Object.defineProperty(globalThis, 'Worker', {
+        configurable: true,
+        writable: true,
+        value: OriginalWorker,
+      });
+    },
+  });
 }
 
 async function fetchOk(path, label) {

@@ -1,7 +1,8 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
 import process from "node:process";
 import { spawnSync } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
+import { identityForBytes, openRegularFilePath, readBoundedFileDescriptor } from "../controlled-files.mjs";
 
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
@@ -20,15 +21,7 @@ export function reexecWithQualificationEnvironment() {
 
 export function runQualificationProcess(command, args, options = {}) {
   const label = options.label ?? command;
-  const result = spawnSync(command, args, {
-    cwd: options.cwd,
-    encoding: null,
-    env: QUALIFICATION_PROCESS_ENVIRONMENT,
-    input: options.input,
-    maxBuffer: options.maxBuffer,
-    stdio: options.stdio ?? [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-    timeout: options.timeout,
-  });
+  const result = spawnQualificationProcess(command, args, options);
   if (result.error) throw new Error(`${label} failed: ${stableProcessError(result.error)}`);
   if (result.signal) throw new Error(`${label} was terminated by ${result.signal}`);
   const stdout = Buffer.from(result.stdout ?? []);
@@ -40,6 +33,38 @@ export function runQualificationProcess(command, args, options = {}) {
   return { status: result.status, stderr, stdout };
 }
 
+export function spawnQualificationProcess(command, args, options = {}) {
+  let fd;
+  try {
+    fd = openRegularFilePath(command);
+  } catch (error) {
+    if (typeof error?.code === "string") return { error };
+    throw error;
+  }
+  try {
+    if (options.expected !== undefined) {
+      const { bytes, sha256 } = options.expected;
+      const measured = identityForBytes(readBoundedFileDescriptor(fd, bytes, "qualification executable"));
+      if (!isDeepStrictEqual(measured, { bytes, sha256 })) throw new Error("qualification executable identity drift");
+    }
+    const stdio = options.stdio ?? [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"];
+    // Already descriptor-mounted at an immutable private mountpoint by bubblewrap.
+    const privatelyMounted = command.startsWith("/run/cdr3po-pinned/qualification/bin/");
+    return spawnSync(privatelyMounted ? command : "/proc/self/fd/3", args, {
+      argv0: command,
+      cwd: options.cwd,
+      encoding: null,
+      env: QUALIFICATION_PROCESS_ENVIRONMENT,
+      input: options.input,
+      maxBuffer: options.maxBuffer,
+      stdio: privatelyMounted ? stdio : [...stdio, fd],
+      timeout: options.timeout,
+    });
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export function decodeUtf8(bytes, label) {
   try {
     return UTF8_DECODER.decode(bytes);
@@ -49,13 +74,12 @@ export function decodeUtf8(bytes, label) {
 }
 
 export function executableIdentity(executable) {
-  const resolvedPath = fs.realpathSync.native(executable);
-  const bytes = fs.readFileSync(resolvedPath);
-  return {
-    bytes: bytes.length,
-    path: resolvedPath,
-    sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
-  };
+  const fd = openRegularFilePath(executable);
+  try {
+    return { path: executable, ...identityForBytes(readBoundedFileDescriptor(fd, 128 * 1024 * 1024, "qualification executable")) };
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function sameEnvironment(actual, expected) {

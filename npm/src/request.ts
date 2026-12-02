@@ -1,5 +1,16 @@
-import type { AnnotationRequest } from "./contracts.js";
+import type { AnnotationRequest, Organism, QueryScopeEvidence, ReceptorLocus } from "./contracts.js";
 import { Cdr3poError } from "./errors.js";
+
+const ORGANISM_CODES: Readonly<Record<Organism, number>> = { human: 1, mouse: 2 };
+const LOCUS_CODES: Readonly<Record<ReceptorLocus, number>> = {
+  IGH: 1, IGK: 2, IGL: 3, TRA: 4, TRB: 5, TRD: 6, TRG: 7
+};
+
+export function encodeScope(scope: QueryScopeEvidence): { readonly organism: number; readonly locus: number } {
+  return scope.kind === "unspecified"
+    ? { organism: 0, locus: 0 }
+    : { organism: ORGANISM_CODES[scope.organism], locus: LOCUS_CODES[scope.locus] };
+}
 
 export function normalizeAnnotationRequest(
   request: AnnotationRequest | string,

@@ -3,6 +3,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import {
   decodeUtf8,
@@ -54,7 +55,14 @@ function parseArgs(argv) {
     if (values.has(option)) fail(`duplicate argument: ${option}`);
     values.set(option, value);
   }
-  const required = ["--harness-source", "--output-root", "--pixi-executable", "--source-root"];
+  const required = [
+    "--harness-source",
+    "--output-root",
+    "--pixi-executable",
+    "--source-commit",
+    "--source-root",
+    "--source-tree",
+  ];
   for (const option of required) {
     if (!values.has(option)) fail(`missing required argument: ${option}`);
   }
@@ -81,7 +89,9 @@ function parseArgs(argv) {
     harnessSource: path.resolve(values.get("--harness-source")),
     outputRoot: path.resolve(values.get("--output-root")),
     pixiExecutable: path.resolve(values.get("--pixi-executable")),
+    sourceCommit: values.get("--source-commit"),
     sourceRoot: path.resolve(values.get("--source-root")),
+    sourceTree: values.get("--source-tree"),
     toolingRoot: path.resolve(values.get("--tooling-root") ?? values.get("--source-root")),
   };
 }
@@ -90,7 +100,8 @@ function validateBuildDiagnostics(stderr, label) {
   if (stderr.length === 0) return { bytes: 0, lines: 0, sha256: sha256(stderr) };
   const lines = stderr.endsWith("\n") ? stderr.slice(0, -1).split("\n") : stderr.split("\n");
   const supported = lines.every((line) =>
-    /^(?:$|warning:|\s+= note:|\s+--> |\s+\||\s*\d+\s+\||\s+\^+|\s*Compiling |\s*Finished |\s*Fresh |\s*Checking |\s*Building |\s*Blocking waiting for file lock on )/.test(line),
+    // rustc prints a literal ellipsis between separated source excerpts.
+    /^(?:$|\.\.\.$|warning:|\s+= note:|\s+--> |\s+\||\s*\d+\s+\||\s+\^+|\s*Compiling |\s*Finished |\s*Fresh |\s*Checking |\s*Building |\s*Blocking waiting for file lock on )/.test(line),
   );
   if (!supported) fail(`${label} emitted unknown diagnostic`);
   return { bytes: Buffer.byteLength(stderr), lines: lines.length, sha256: sha256(stderr) };
@@ -110,17 +121,30 @@ function run(command, args, { cwd, label, requireEmptyStderr = true, validateStd
   return { diagnostics, stdout: decodeUtf8(result.stdout, `${label} output`).trim() };
 }
 
-function pixiCommand(pixi, toolingRoot, executable, args) {
+function pixiCommand(toolingRoot, executable, args) {
   return [
     "run",
     "--manifest-path",
     path.join(toolingRoot, "pixi.toml"),
     "--frozen",
+    "--offline",
+    "--no-install",
     "--no-progress",
     "--executable",
     executable,
     ...args,
   ];
+}
+
+function toolIdentities(args) {
+  const environment = fs.realpathSync.native(path.join(args.toolingRoot, ".pixi", "envs", "default"));
+  const executables = {
+    cargo: executableIdentity(path.join(environment, "bin", "cargo")),
+    node: executableIdentity(path.join(environment, "bin", "node")),
+    npm_cli: executableIdentity(path.join(environment, "lib", "node_modules", "npm", "bin", "npm-cli.js")),
+    rustc: executableIdentity(path.join(environment, "bin", "rustc")),
+  };
+  return { executables, pixiIdentity: executableIdentity(args.pixiExecutable) };
 }
 
 function normalizeVersion(name, output) {
@@ -159,6 +183,12 @@ function ensureInputs(args) {
   if (!fs.existsSync(args.pixiExecutable) || !fs.statSync(args.pixiExecutable).isFile()) {
     fail(`pinned Pixi executable is missing: ${args.pixiExecutable}`);
   }
+  if (!/^[0-9a-f]{40}$/.test(args.sourceCommit) || !/^[0-9a-f]{40}$/.test(args.sourceTree)) {
+    fail("source commit/tree identity is malformed");
+  }
+  if (fs.lstatSync(path.join(args.sourceRoot, "target"), { throwIfNoEntry: false })) {
+    fail("source build requires a fresh Cargo target directory");
+  }
   if (fs.existsSync(args.outputRoot)) {
     if (!fs.statSync(args.outputRoot).isDirectory() || fs.readdirSync(args.outputRoot).length > 0) {
       fail(`native build output must be an empty directory: ${args.outputRoot}`);
@@ -181,7 +211,8 @@ function locateRlib(sourceRoot) {
 function main() {
   const args = parseArgs(process.argv.slice(2));
   ensureInputs(args);
-  const pixiIdentity = executableIdentity(args.pixiExecutable);
+  const identities = toolIdentities(args);
+  const { executables, pixiIdentity } = identities;
   const pixi = pixiIdentity.path;
   const toolchain = {
     pixi: verifyVersion(
@@ -191,9 +222,12 @@ function main() {
     ),
   };
   for (const name of ["node", "npm", "rustc", "cargo"]) {
+    const versionCommand = name === "npm"
+      ? pixiCommand(args.toolingRoot, executables.node.path, [executables.npm_cli.path, "--version"])
+      : pixiCommand(args.toolingRoot, executables[name].path, ["--version"]);
     toolchain[name] = verifyVersion(
       name,
-      run(pixi, pixiCommand(pixi, args.toolingRoot, name, ["--version"]), {
+      run(pixi, versionCommand, {
         cwd: args.sourceRoot,
         label: `${name} version`,
       }).stdout,
@@ -202,7 +236,8 @@ function main() {
   }
 
   const commands = [];
-  const cargoBuild = pixiCommand(pixi, args.toolingRoot, "cargo", [
+  const source = { commit: args.sourceCommit, tree: args.sourceTree };
+  const cargoBuild = pixiCommand(args.toolingRoot, executables.cargo.path, [
     "build",
     "--manifest-path",
     path.join(args.sourceRoot, "Cargo.toml"),
@@ -220,17 +255,50 @@ function main() {
   });
   commands.push({ argv: [pixi, ...cargoBuild], cwd: args.sourceRoot });
 
+  const wasmBuild = pixiCommand(args.toolingRoot, executables.cargo.path, [
+    "build",
+    "--manifest-path",
+    path.join(args.sourceRoot, "Cargo.toml"),
+    "--target-dir",
+    path.join(args.sourceRoot, "target"),
+    "--lib",
+    "--target",
+    "wasm32-unknown-unknown",
+    "--release",
+    "--locked",
+    "--offline",
+  ]);
+  const wasmResult = run(pixi, wasmBuild, {
+    cwd: args.sourceRoot,
+    label: "WASM release build",
+    requireEmptyStderr: false,
+    validateStderr: validateBuildDiagnostics,
+  });
+  commands.push({ argv: [pixi, ...wasmBuild], cwd: args.sourceRoot });
+
   const nativeSource = path.join(args.sourceRoot, "target", "release", "cdr3po");
   const rlibSource = locateRlib(args.sourceRoot);
+  const wasmSource = path.join(
+    args.sourceRoot,
+    "target",
+    "wasm32-unknown-unknown",
+    "release",
+    "cdr3po.wasm",
+  );
   if (!fs.existsSync(nativeSource)) fail(`native CLI build artifact is missing: ${nativeSource}`);
+  if (!fs.existsSync(wasmSource)) fail(`WASM build artifact is missing: ${wasmSource}`);
   fs.mkdirSync(path.join(args.outputRoot, "bin"), { recursive: true, mode: 0o700 });
   fs.mkdirSync(path.join(args.outputRoot, "lib"), { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.join(args.outputRoot, "wasm"), { recursive: true, mode: 0o700 });
   const native = path.join(args.outputRoot, "bin", "cdr3po");
   const rlib = path.join(args.outputRoot, "lib", "libcdr3po.rlib");
   fs.copyFileSync(nativeSource, native);
   fs.chmodSync(native, 0o700);
   fs.copyFileSync(rlibSource, rlib);
   fs.chmodSync(rlib, 0o600);
+  const wasm = path.join(args.outputRoot, "wasm", "cdr3po.wasm");
+  fs.copyFileSync(wasmSource, wasm);
+  fs.chmodSync(wasm, 0o600);
 
   const harness = path.join(args.outputRoot, "bin", "rust-library-runner");
   const rustcArgs = [
@@ -244,7 +312,7 @@ function main() {
     "-o",
     harness,
   ];
-  const harnessBuild = pixiCommand(pixi, args.toolingRoot, "rustc", rustcArgs);
+  const harnessBuild = pixiCommand(args.toolingRoot, executables.rustc.path, rustcArgs);
   const harnessResult = run(pixi, harnessBuild, {
     cwd: args.sourceRoot,
     label: "Rust library qualification harness build",
@@ -254,17 +322,23 @@ function main() {
   commands.push({ argv: [pixi, ...harnessBuild], cwd: args.sourceRoot });
   fs.chmodSync(harness, 0o700);
 
+  if (!isDeepStrictEqual(toolIdentities(args), identities)) {
+    fail("build executable identity changed during the build");
+  }
   const receipt = {
     artifacts: {
       native_cli: measurement(native),
       rust_library_harness: measurement(harness),
       rust_library_rlib: measurement(rlib),
+      wasm: measurement(wasm),
     },
     commands,
     diagnostics: {
       native_release_build: cargoResult.diagnostics,
       rust_library_harness_build: harnessResult.diagnostics,
+      wasm_release_build: wasmResult.diagnostics,
     },
+    executables,
     inputs: {
       cargo_lock: measurement(path.join(args.sourceRoot, "Cargo.lock")),
       cargo_manifest: measurement(path.join(args.sourceRoot, "Cargo.toml")),
@@ -277,6 +351,7 @@ function main() {
     pixi_executable: pixiIdentity,
     process_environment: QUALIFICATION_PROCESS_ENVIRONMENT,
     schema: "cdr3po.candidate-native-build/1",
+    source,
     toolchain,
   };
   fs.writeFileSync(
@@ -284,7 +359,7 @@ function main() {
     `${JSON.stringify(canonical(receipt), null, 2)}\n`,
     { mode: 0o600 },
   );
-  process.stdout.write(`built exact native qualification artifacts at ${args.outputRoot}\n`);
+  process.stdout.write("built exact native and WASM qualification artifacts\n");
 }
 
 try {

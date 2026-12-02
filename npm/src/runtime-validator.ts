@@ -28,15 +28,19 @@ import {
   type ResultBinding,
   type RuntimeValidationContract
 } from "./record-validation.js";
+import { encodeScope } from "./request.js";
 
 interface ValidatorExports extends WebAssembly.Exports {
   readonly memory: WebAssembly.Memory;
   readonly cdr3po_alloc: (length: number) => number;
   readonly cdr3po_dealloc: (pointer: number, length: number) => void;
   readonly cdr3po_free_string: (pointer: number) => void;
-  readonly cdr3po_prepare_query_binding_json: (
+  readonly cdr3po_prepare_scoped_query_binding_json: (
     queryPointer: number,
-    queryLength: number
+    queryLength: number,
+    profile: number,
+    organism: number,
+    locus: number
   ) => number;
   readonly cdr3po_runtime_validation_custom_json: (
     referencePointer: number,
@@ -68,7 +72,7 @@ interface Allocation {
 
 export interface RuntimeValidator {
   readonly runtimeValidation: RuntimeValidationContract;
-  prepareQueryBinding(sequence: string): PreparedQueryBinding;
+  prepareQueryBinding(request: Required<AnnotationRequest>): PreparedQueryBinding;
   validateRecord(
     record: unknown,
     binding: ResultBinding,
@@ -115,18 +119,22 @@ export async function createRuntimeValidator(
     throw initializationError("annotation runtime validation could not be initialized");
   }
 
+  const profile = reference.kind === "custom" ? 0 : profileCode(reference.profile);
   let state: "ready" | "terminated" | "disposed" = "ready";
   return Object.freeze({
     runtimeValidation,
-    prepareQueryBinding(sequence: string): PreparedQueryBinding {
+    prepareQueryBinding(request: Required<AnnotationRequest>): PreparedQueryBinding {
       requireReady(state);
       try {
-        const query = encoder.encode(sequence);
+        const query = encoder.encode(request.sequence);
+        const { organism, locus } = encodeScope(request.scope);
         const output = callWithAllocation(
           exports,
           query,
           (allocation) =>
-            exports.cdr3po_prepare_query_binding_json(allocation.pointer, allocation.length)
+            exports.cdr3po_prepare_scoped_query_binding_json(
+              allocation.pointer, allocation.length, profile, organism, locus
+            )
         );
         return decodePreparedQueryBinding(parseOutput(output));
       } catch (error) {
@@ -278,7 +286,7 @@ function requireValidatorExports(value: WebAssembly.Exports): ValidatorExports {
     "cdr3po_alloc",
     "cdr3po_dealloc",
     "cdr3po_free_string",
-    "cdr3po_prepare_query_binding_json",
+    "cdr3po_prepare_scoped_query_binding_json",
     "cdr3po_runtime_validation_custom_json",
     "cdr3po_runtime_validation_verified_json",
     "cdr3po_custom_reference_binding_json",

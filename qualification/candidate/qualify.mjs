@@ -4,24 +4,39 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
-import { spawnSync } from "node:child_process";
 
+import { createEvidenceStaging, freezeDirectory } from "../controlled-files.mjs";
+import { runConfinedQualification } from "./confined-execution.mjs";
+import { verifyPreparedSourceBuild } from "./source-build.mjs";
+import { parseActualPackOutput } from "./pack-provenance.mjs";
+import { readSealedPackInput, verifyApprovedPackedWasm, verifyPackProcessOutput, verifySealedPackClaim } from "./sealed-pack.mjs";
 import {
   decodeUtf8,
-  QUALIFICATION_PROCESS_ENVIRONMENT,
+  executableIdentity,
   reexecWithQualificationEnvironment,
   runQualificationProcess,
+  spawnQualificationProcess,
 } from "./subprocess.mjs";
 
 const SCRIPT_PATH = path.resolve(process.argv[1]);
+const QUALIFICATION_CONTRACT_SCHEMA = "cdr3po.candidate-qualification-contract/2";
+const PREPARATION_RECEIPT_SCHEMA = "cdr3po.candidate-qualification-preparation/2";
+const FINAL_LINEAGE_SCHEMA = "cdr3po.final-candidate-lineage/1";
+const FINAL_HANDOFF_POLICY = "issue-13-exact-candidate-to-issue-14-distribution/1";
+const RUNTIME_LIMIT_POLICY = "runtime-limits/1";
+const QUERY_PREPARATION_POLICY = "iupac-query-preparation/1";
+const ACCEPTED_RUNTIME_LIMITS_COMMIT = "f1632b3f5bf1300eda542ac26c0df1179e6a7d73";
+const ACCEPTED_IUPAC_COMMIT = "6963c87ea6d12ada526a9c52dc5b552b20c74da2";
 const CHILD_OUTPUT_MAX_BYTES = 128 * 1024 * 1024;
 const CHILD_TIMEOUT_MS = 30 * 60 * 1000;
+const MAX_CANDIDATE_TAR_BYTES = 64 * 1024 * 1024;
 const SURFACE_NAMES = [
   "rust-library",
   "native-cli",
   "direct-annotator",
   "worker-annotator",
 ];
+const PRODUCTION_ADAPTER_MUTATION_CASES = 155;
 const COMPARATOR_FIELDS = [
   "sequence",
   "rev_comp",
@@ -105,6 +120,8 @@ const PRODUCTION_CORPUS_ROW_FIELDS = [
   "source",
   "study",
 ];
+const PINNED_GIT_EXECUTABLE = "/usr/bin/git";
+let pinnedGit;
 
 function fail(message) {
   throw new Error(message);
@@ -123,18 +140,22 @@ function parseArgs(argv) {
     values.set(argument, value);
     index += 1;
   }
-  for (const required of ["--contract", "--evidence-root"]) {
+  for (const required of ["--contract", "--evidence-root", "--preparation-receipt"]) {
     if (!values.has(required)) fail(`missing required argument: ${required}`);
   }
-  if (values.size !== 2) {
+  if (values.size !== 3) {
     const unknown = [...values.keys()].find(
-      (value) => value !== "--contract" && value !== "--evidence-root",
+      (value) =>
+        value !== "--contract" &&
+        value !== "--evidence-root" &&
+        value !== "--preparation-receipt",
     );
     fail(`unknown option: ${unknown}`);
   }
   return {
     contract: path.resolve(values.get("--contract")),
     evidenceRoot: path.resolve(values.get("--evidence-root")),
+    preparationReceipt: path.resolve(values.get("--preparation-receipt")),
   };
 }
 
@@ -178,14 +199,16 @@ function sameValue(left, right) {
   return canonicalJson(left) === canonicalJson(right);
 }
 
-function readJson(file, label) {
-  if (!fs.existsSync(file)) fail(`${label} is missing: ${file}`);
-  const bytes = fs.readFileSync(file);
+function readJson(file, label, bytes) {
+  if (bytes === undefined) {
+    if (!fs.existsSync(file)) fail(`${label} is missing: ${file}`);
+    bytes = fs.readFileSync(file);
+  }
   const text = decodeUtf8(bytes, label);
   try {
     return { bytes, value: JSON.parse(text) };
-  } catch (error) {
-    fail(`${label} is malformed JSON: ${error.message}`);
+  } catch {
+    fail(`${label} is malformed JSON`);
   }
 }
 
@@ -206,6 +229,14 @@ function verifyMeasurement(file, expected, label) {
     );
   }
   return actual;
+}
+
+function measuredCandidateInput(file, expected, label, options) {
+  validateMeasurement(expected, label);
+  const bytes = readSealedPackInput(file, label, options);
+  const identity = { bytes: bytes.length, sha256: sha256(bytes) };
+  if (!sameMeasurement(identity, expected)) fail(`${label} identity drift`);
+  return { bytes, identity };
 }
 
 function validateMeasurement(expected, label) {
@@ -288,7 +319,7 @@ function verifyControlledEvidenceRoot(evidenceRoot, storage) {
     return { declared, real: fs.realpathSync.native(declared) };
   });
   const approved = roots
-    .filter(({ declared }) => isPathWithin(evidenceRoot, declared))
+    .filter(({ declared }) => evidenceRoot !== declared && isPathWithin(evidenceRoot, declared))
     .sort((left, right) => right.declared.length - left.declared.length)[0];
   if (!approved) fail(`evidence root is outside approved controlled roots: ${evidenceRoot}`);
   rejectSymlinkComponents(approved.declared, evidenceRoot, "evidence root");
@@ -305,20 +336,19 @@ function verifyControlledEvidenceRoot(evidenceRoot, storage) {
     }
   }
   const parent = path.dirname(evidenceRoot);
-  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
   rejectSymlinkComponents(approved.declared, parent, "evidence parent");
-  if (!isPathWithin(fs.realpathSync.native(parent), approved.real)) {
+  if (!isPathWithin(fs.realpathSync.native(nearestExistingAncestor(parent)), approved.real)) {
     fail(`evidence parent escapes its approved controlled root: ${parent}`);
   }
   return approved;
 }
 
 function validateContract(contract) {
-  if (contract.schema !== "cdr3po.candidate-qualification-contract/2") {
+  if (contract.schema !== QUALIFICATION_CONTRACT_SCHEMA) {
     fail(`unsupported qualification contract schema: ${contract.schema}`);
   }
   const suiteContracts = validateSuiteSet(contract.suites);
-  for (const suite of suiteContracts) validateSuiteContract(suite);
+  for (const suite of suiteContracts) validateSuiteContract(suite, contract.fixture === true);
   if (!contract.policy?.research_only) fail("qualification must remain research-only");
   if (
     contract.policy.publication_status !==
@@ -331,14 +361,27 @@ function validateContract(contract) {
   }
   assertString(contract.candidate?.tarball_path, "candidate tarball path");
   assertString(contract.candidate?.receipt_path, "candidate receipt path");
+  assertString(contract.candidate?.stage_receipt_path, "candidate stage receipt path");
+  assertString(contract.candidate?.actual_pack_path, "raw actual npm pack JSON path");
+  validateMeasurement(contract.candidate?.receipt, "candidate receipt identity");
+  validateMeasurement(contract.candidate?.stage_receipt, "candidate stage receipt identity");
+  validateMeasurement(contract.candidate?.actual_pack, "raw actual npm pack JSON identity");
+  if (contract.fixture !== true || contract.candidate?.pack_claim !== undefined) {
+    validatePackClaimContract(contract.candidate?.pack_claim, contract.fixture === true);
+  }
   for (const field of ["commit", "repository", "tree"]) {
     assertString(contract.source?.[field], `qualification source ${field}`);
+  }
+  if (contract.source?.working_tree_clean !== true || contract.source?.untracked_files !== 0) {
+    fail("qualification source must bind a clean committed worktree");
   }
   validateSourceReconciliation(contract.source_reconciliation, contract.source);
   validateReferenceContract(contract.references, contract.profiles, contract.policy);
   validateToolchainContract(contract.toolchain);
   validateRuntimeContract(contract.runtime);
+  validateAdapterMutationContract(contract.adapter_mutation_matrix);
   validateProfileContracts(contract.profiles);
+  validateFinalLineage(contract.lineage, contract);
   if (!contract.surfaces || typeof contract.surfaces !== "object") {
     fail("qualification surface contract is missing");
   }
@@ -389,6 +432,298 @@ function validateContract(contract) {
   }
 }
 
+function validatePackClaimContract(value, fixture) {
+  assertExactKeys(
+    value,
+    ["marker", "path", "schema", "stage_identity", "verified"],
+    "candidate pack claim contract",
+  );
+  if (
+    value.schema !== "cdr3po.candidate-pack-claim/1" ||
+    value.verified !== true ||
+    typeof value.path !== "string" ||
+    typeof value.stage_identity !== "string" ||
+    !/^[0-9a-f]{64}$/.test(value.stage_identity)
+  ) {
+    fail("candidate pack claim contract drift");
+  }
+  assertExactKeys(value.marker, ["bytes", "path", "sha256"], "candidate pack claim marker contract");
+  validateMeasurement(value.marker, "candidate pack claim marker identity");
+  if (!fixture && (!path.isAbsolute(value.path) || !path.isAbsolute(value.marker.path))) {
+    fail("candidate pack claim contract paths must be absolute");
+  }
+}
+
+function validateAdapterMutationContract(value) {
+  assertExactKeys(
+    value,
+    ["cases", "schema", "surfaces"],
+    "adapter mutation matrix contract",
+  );
+  if (
+    value.schema !== "cdr3po.adapter-mutation-matrix-contract/1" ||
+    !Number.isSafeInteger(value.cases) ||
+    value.cases <= 0 ||
+    !sameValue(value.surfaces, ["direct-annotator", "worker-annotator"])
+  ) {
+    fail("adapter mutation matrix contract drift");
+  }
+  if (value.cases !== PRODUCTION_ADAPTER_MUTATION_CASES) {
+    fail("production adapter mutation matrix must contain exactly 155 cases");
+  }
+}
+
+function validateFinalLineage(lineage, contract) {
+  assertExactKeys(
+    lineage,
+    ["accepted_sources", "final_candidate", "handoff", "mode", "schema", "source_binding"],
+    "final candidate lineage",
+  );
+  if (
+    lineage.schema !== FINAL_LINEAGE_SCHEMA ||
+    lineage.mode !== (contract.fixture === true ? "fixture" : "production")
+  ) {
+    fail("final candidate lineage mode or schema drift");
+  }
+  assertExactKeys(
+    lineage.accepted_sources,
+    ["iupac_query_preparation", "runtime_limits"],
+    "accepted dependency lineage",
+  );
+  const runtimeLimits = lineage.accepted_sources.runtime_limits;
+  const iupacQuery = lineage.accepted_sources.iupac_query_preparation;
+  const finalCandidate = lineage.final_candidate;
+  for (const [name, source, issue, policy] of [
+    ["runtime-limits", runtimeLimits, 16, RUNTIME_LIMIT_POLICY],
+    ["IUPAC", iupacQuery, 19, QUERY_PREPARATION_POLICY],
+  ]) {
+    assertString(source?.commit, `${name} lineage commit`);
+    assertString(source?.tree, `${name} lineage tree`);
+    if (source.issue !== issue || source.policy !== policy) {
+      fail(`${name} lineage identity drift`);
+    }
+  }
+  assertString(finalCandidate?.commit, "final candidate lineage commit");
+  assertString(finalCandidate?.tree, "final candidate lineage tree");
+  if (
+    finalCandidate.issue !== 13 ||
+    finalCandidate.commit !== contract.source.commit ||
+    finalCandidate.tree !== contract.source.tree ||
+    !sameValue(finalCandidate.qualification_integration_base, contract.source_reconciliation.integration_base)
+  ) {
+    fail("final issue #13 candidate lineage drift");
+  }
+  if (
+    lineage.handoff?.from_issue !== 13 ||
+    lineage.handoff?.to_issue !== 14 ||
+    lineage.handoff?.policy !== FINAL_HANDOFF_POLICY ||
+    lineage.handoff?.candidate_bytes !== "exact-sealed-candidate-no-rebuild" ||
+    lineage.handoff?.preparation_receipt !== "exact-required-measured-input" ||
+    lineage.handoff?.qualification_contract !== "exact-required-measured-input" ||
+    lineage.handoff?.source_policy !==
+      "reconciled-final-candidate-ancestor-with-zero-qualified-drift" ||
+    lineage.handoff?.publication_status !== contract.policy.publication_status
+  ) {
+    fail("final issue #13/#14 handoff policy drift");
+  }
+  if (
+    lineage.source_binding?.candidate_source?.commit !== contract.source.commit ||
+    lineage.source_binding?.candidate_source?.tree !== contract.source.tree ||
+    lineage.source_binding?.candidate_source_ancestor !== true ||
+    !sameValue(lineage.source_binding?.integration_base, contract.source_reconciliation.integration_base) ||
+    lineage.source_binding?.qualification_relevant_drift !== 0 ||
+    lineage.source_binding?.unexpected_integration_changes !== 0 ||
+    lineage.source_binding?.package_source_checks_passed !==
+      contract.source_reconciliation.package_source_checks.length ||
+    lineage.source_binding?.metadata_checks_passed !==
+      contract.source_reconciliation.metadata_checks.length
+  ) {
+    fail("final candidate lineage reconciliation drift");
+  }
+  if (contract.fixture === true) {
+    for (const [name, source] of [
+      ["runtime-limits", runtimeLimits],
+      ["IUPAC", iupacQuery],
+    ]) {
+      assertString(source.fixture_identity, `${name} fixture lineage identity`);
+    }
+  } else {
+    if (runtimeLimits.commit !== ACCEPTED_RUNTIME_LIMITS_COMMIT) {
+      fail("accepted runtime-limits lineage commit drift");
+    }
+    if (iupacQuery.commit !== ACCEPTED_IUPAC_COMMIT) {
+      fail("accepted IUPAC lineage commit drift");
+    }
+  }
+  if (
+    contract.runtime.query_preparation_policy !== iupacQuery.policy ||
+    contract.runtime.runtime_limit_policy !== runtimeLimits.policy
+  ) {
+    fail("runtime policy lineage drift");
+  }
+}
+
+function verifyFinalLineageAncestry(lineage, contract) {
+  if (contract.fixture === true) return;
+  const repositoryRoot = contract.source_reconciliation.repository_root;
+  for (const [source, label] of [
+    [lineage.accepted_sources.runtime_limits, "accepted runtime-limits source"],
+    [lineage.accepted_sources.iupac_query_preparation, "accepted IUPAC source"],
+    [lineage.final_candidate, "final issue #13 candidate source"],
+  ]) {
+    const commit = runGit(repositoryRoot, ["rev-parse", `${source.commit}^{commit}`]);
+    const tree = runGit(repositoryRoot, ["rev-parse", `${source.commit}^{tree}`]);
+    if (commit !== source.commit || tree !== source.tree) {
+      fail(`${label} commit/tree identity drift`);
+    }
+  }
+  for (const [ancestor, descendant, label] of [
+    [
+      lineage.accepted_sources.runtime_limits.commit,
+      lineage.accepted_sources.iupac_query_preparation.commit,
+      "runtime-limits to IUPAC",
+    ],
+    [
+      lineage.accepted_sources.iupac_query_preparation.commit,
+      lineage.final_candidate.commit,
+      "IUPAC to final candidate",
+    ],
+    [
+      lineage.final_candidate.commit,
+      contract.source_reconciliation.integration_base.commit,
+      "final candidate to qualification integration base",
+    ],
+  ]) {
+    const ancestry = spawnQualificationProcess(
+      PINNED_GIT_EXECUTABLE,
+      ["-C", repositoryRoot, "merge-base", "--is-ancestor", ancestor, descendant],
+      { expected: pinnedGit, maxBuffer: 1024 * 1024 },
+    );
+    if (ancestry.error || ancestry.status !== 0 || ancestry.stderr?.length > 0) {
+      fail(`${label} ancestry drift`);
+    }
+  }
+}
+
+function verifyPreparationReceipt(file, contractFile, contractBytes, contract, candidate) {
+  const receiptRead = readJson(file, "candidate preparation receipt");
+  const receipt = receiptRead.value;
+  if (receipt.schema !== PREPARATION_RECEIPT_SCHEMA) {
+    fail(`unsupported preparation receipt schema: ${receipt.schema}`);
+  }
+  if (
+    receipt.fixture !== (contract.fixture === true) ||
+    receipt.status !==
+      (contract.fixture === true
+        ? "SYNTHETIC_PREPARATION_READY"
+        : "EXACT_CANDIDATE_PREPARATION_READY")
+  ) {
+    fail("preparation receipt mode or status drift");
+  }
+  const contractMeasurement = { bytes: contractBytes.length, sha256: sha256(contractBytes) };
+  if (
+    path.resolve(receipt.contract?.path ?? "") !== contractFile ||
+    !sameMeasurement(receipt.contract, contractMeasurement)
+  ) {
+    fail("preparation receipt qualification-contract binding drift");
+  }
+  const expectedCandidate = {
+    actual_pack: {
+      path: path.resolve(contract.candidate.actual_pack_path),
+      ...contract.candidate.actual_pack,
+    },
+    artifact: {
+      path: path.resolve(contract.candidate.tarball_path),
+      bytes: contract.candidate.size,
+      sha256: contract.candidate.sha256,
+    },
+    receipt: {
+      path: path.resolve(contract.candidate.receipt_path),
+      ...contract.candidate.receipt,
+    },
+    stage_receipt: {
+      path: path.resolve(contract.candidate.stage_receipt_path),
+      ...contract.candidate.stage_receipt,
+    },
+    ...(contract.candidate.pack_claim === undefined ? {} : { pack_claim: contract.candidate.pack_claim }),
+  };
+  for (const [name, expected] of Object.entries(expectedCandidate)) {
+    const actual = receipt.candidate?.[name];
+    if (name === "pack_claim") {
+      if (!sameValue(actual, expected)) {
+        fail("preparation receipt candidate pack-claim binding drift");
+      }
+      continue;
+    }
+    if (
+      path.resolve(actual?.path ?? "") !== expected.path ||
+      !sameMeasurement(actual, expected)
+    ) {
+      fail(`preparation receipt candidate ${name.replaceAll("_", "-")} binding drift`);
+    }
+  }
+  if (
+    !sameValue(receipt.lineage, contract.lineage) ||
+    !sameValue(receipt.source, contract.source) ||
+    !sameValue(receipt.source_reconciliation, contract.source_reconciliation) ||
+    !sameValue(receipt.policy, contract.policy)
+  ) {
+    fail("preparation receipt source, lineage, or policy binding drift");
+  }
+  const candidateClaim = candidate.pack_claim;
+  if (contract.candidate.pack_claim !== undefined && !sameValue(candidateClaim, contract.candidate.pack_claim)) {
+    fail("preparation receipt candidate pack-claim binding drift");
+  }
+  if (receipt.package?.name !== candidate.artifact.package) {
+    fail("preparation receipt package name drift");
+  }
+  if (receipt.package?.version !== contract.runtime.cdr3po_version) {
+    fail("preparation receipt package version drift");
+  }
+  validateMeasurement(receipt.package?.manifest, "preparation receipt package manifest identity");
+  validateMeasurement(receipt.package?.wasm, "preparation receipt package WASM identity");
+  if (
+    !Number.isSafeInteger(receipt.package?.files) ||
+    receipt.package.files <= 0 ||
+    receipt.package.files !== candidate.artifact.entry_count
+  ) {
+    fail("preparation receipt package file count drift");
+  }
+  for (const [name, artifact] of Object.entries(receipt.tooling ?? {})) {
+    if (name === "git") {
+      validateGitIdentity(artifact, "preparation receipt Git identity");
+    } else {
+      validateMeasurement(artifact, `preparation receipt tooling ${name} identity`);
+    }
+    const expected = {
+      builder: contract.toolchain.qualification_builder,
+      git: contract.toolchain.git,
+      prepare: contract.toolchain.preparation_script,
+    }[name];
+    if (
+      expected === undefined ||
+      (name === "git" ? !sameValue(artifact, expected) : !sameMeasurement(artifact, expected))
+    ) {
+      fail(`preparation receipt tooling ${name} binding drift`);
+    }
+  }
+  if (!sameValue(Object.keys(receipt.tooling ?? {}).sort(), ["builder", "git", "prepare"])) {
+    fail("preparation receipt tooling set drift");
+  }
+  for (const [name, artifact] of [
+    ["package manifest", receipt.package.manifest],
+    ["package WASM", receipt.package.wasm],
+  ]) {
+    assertString(artifact?.path, `preparation receipt ${name} path`);
+    verifyMeasurement(artifact.path, artifact, `preparation receipt ${name}`);
+  }
+  verifyFinalLineageAncestry(receipt.lineage, contract);
+  return {
+    measurement: { bytes: receiptRead.bytes.length, sha256: sha256(receiptRead.bytes) },
+    value: receipt,
+  };
+}
+
 function validateSuiteSet(suites) {
   if (!suites || typeof suites !== "object" || Array.isArray(suites)) {
     fail("qualification suite contract is missing");
@@ -400,7 +735,7 @@ function validateSuiteSet(suites) {
   return names.map((name) => ({ ...suites[name], name }));
 }
 
-function validateSuiteContract(suite) {
+function validateSuiteContract(suite, fixture) {
   if (suite.kind !== suite.name) fail(`qualification suite kind drift: ${suite.name}`);
   if (
     !suite.comparator ||
@@ -413,6 +748,12 @@ function validateSuiteContract(suite) {
   const corpus = suite.corpus;
   if (!Number.isSafeInteger(corpus?.records) || corpus.records <= 0) {
     fail(`qualification corpus record count is malformed: ${suite.name}`);
+  }
+  if (!fixture && suite.name === "acgt-regression" && corpus.records !== 300) {
+    fail("qualification ACGT corpus must contain exactly 300 rows");
+  }
+  if (!fixture && suite.name === "ambiguity-conformance" && corpus.records !== 264) {
+    fail("qualification ambiguity corpus must contain exactly 264 rows");
   }
   const expectedAlphabet = suite.kind === "ambiguity-conformance" ? "ACGTRYSWKMBDHVN" : "ACGT";
   if (corpus.alphabet !== expectedAlphabet) {
@@ -630,8 +971,8 @@ function verifyCurrentSourceReconciliation(reconciliation, source) {
   ) {
     fail("qualification integration base identity drift");
   }
-  const ancestry = spawnSync(
-    "git",
+  const ancestry = spawnQualificationProcess(
+    PINNED_GIT_EXECUTABLE,
     [
       "-C",
       repositoryRoot,
@@ -640,7 +981,7 @@ function verifyCurrentSourceReconciliation(reconciliation, source) {
       source.commit,
       reconciliation.integration_base.commit,
     ],
-    { encoding: null, env: QUALIFICATION_PROCESS_ENVIRONMENT, maxBuffer: 1024 * 1024 },
+    { expected: pinnedGit, maxBuffer: 1024 * 1024 },
   );
   if (ancestry.error || ancestry.status !== 0) {
     fail("candidate source ancestry changed after preparation");
@@ -658,10 +999,40 @@ function verifyCurrentSourceReconciliation(reconciliation, source) {
   }
 }
 
+function currentGitIdentity(expected) {
+  if (!path.isAbsolute(PINNED_GIT_EXECUTABLE) || !fs.existsSync(PINNED_GIT_EXECUTABLE)) {
+    fail(`pinned Git executable is missing: ${PINNED_GIT_EXECUTABLE}`);
+  }
+  const identity = executableIdentity(PINNED_GIT_EXECUTABLE);
+  if (expected.path !== identity.path || !sameMeasurement(expected, identity)) fail("qualification Git executable identity drift");
+  const version = runGitVersion(identity);
+  return Object.freeze({ ...identity, version });
+}
+
+function validateGitIdentity(identity, label) {
+  assertExactKeys(identity, ["bytes", "path", "sha256", "version"], label);
+  validateMeasurement(identity, label);
+  if (!path.isAbsolute(identity.path)) fail(`${label} path must be absolute`);
+  if (!/^git version \d+(?:\.\d+)+(?:[.-][0-9A-Za-z]+)*$/.test(identity.version)) {
+    fail(`${label} version is malformed`);
+  }
+}
+
+function verifyCurrentGitIdentity(expected) {
+  validateGitIdentity(expected, "qualification Git identity");
+  const actual = currentGitIdentity(expected);
+  if (!sameValue(actual, expected)) fail("qualification Git executable identity drift");
+  return actual;
+}
+
+function runGitVersion(executable) {
+  const result = runQualificationProcess(executable.path, ["--version"], { expected: executable, label: "Git version" });
+  return decodeUtf8(result.stdout, "Git version output").trim();
+}
+
 function runGit(repositoryRoot, args) {
-  const result = spawnSync("git", ["-C", repositoryRoot, ...args], {
-    encoding: null,
-    env: QUALIFICATION_PROCESS_ENVIRONMENT,
+  const result = spawnQualificationProcess(PINNED_GIT_EXECUTABLE, ["-C", repositoryRoot, ...args], {
+    expected: pinnedGit,
     maxBuffer: CHILD_OUTPUT_MAX_BYTES,
   });
   if (result.error) fail(`git source reconciliation failed: ${result.error.code ?? "could not be started"}`);
@@ -672,14 +1043,9 @@ function runGit(repositoryRoot, args) {
 }
 
 function gitBlobMeasurement(repositoryRoot, commit, relative) {
-  const result = spawnSync("git", ["-C", repositoryRoot, "show", `${commit}:${relative}`], {
-    encoding: null,
-    env: QUALIFICATION_PROCESS_ENVIRONMENT,
-    maxBuffer: CHILD_OUTPUT_MAX_BYTES,
+  const { stdout: bytes } = runQualificationProcess(PINNED_GIT_EXECUTABLE, ["-C", repositoryRoot, "show", `${commit}:${relative}`], {
+    expected: pinnedGit, maxBuffer: CHILD_OUTPUT_MAX_BYTES, label: "git package-source reconciliation",
   });
-  if (result.error) fail(`git package-source reconciliation failed: ${result.error.message}`);
-  if (result.status !== 0) fail(`git package-source reconciliation exited ${result.status}: ${relative}`);
-  const bytes = Buffer.from(result.stdout ?? []);
   return { bytes: bytes.length, sha256: sha256(bytes) };
 }
 
@@ -715,6 +1081,7 @@ function validateToolchainContract(toolchain) {
   for (const name of ["bun", "cargo", "chrome", "node", "npm", "pixi", "rustc", "wasmTools"]) {
     assertString(toolchain[name], `qualification toolchain ${name}`);
   }
+  validateGitIdentity(toolchain.git, "qualification Git identity");
 }
 
 function validateRuntimeContract(runtime) {
@@ -750,6 +1117,12 @@ function validateRuntimeContract(runtime) {
     trust4_version: runtime.trust4_baseline.version,
   })) {
     assertString(value, `qualification runtime ${field}`);
+  }
+  if (
+    runtime.query_preparation_policy !== QUERY_PREPARATION_POLICY ||
+    runtime.runtime_limit_policy !== RUNTIME_LIMIT_POLICY
+  ) {
+    fail("qualification runtime policy identity drift");
   }
 }
 
@@ -819,22 +1192,29 @@ function verifyEvidenceModes(contract) {
 }
 
 function verifyCandidate(contract) {
+  const sealed = contract.fixture !== true;
   const candidate = path.resolve(contract.candidate.tarball_path);
   const receiptPath = path.resolve(contract.candidate.receipt_path);
+  const actualPackPath = path.resolve(contract.candidate.actual_pack_path);
   const stageReceiptPath = contract.candidate.stage_receipt_path
     ? path.resolve(contract.candidate.stage_receipt_path)
     : null;
-  const candidateMeasurement = verifyMeasurement(
+  const { identity: candidateMeasurement, bytes: candidateBytes } = measuredCandidateInput(
     candidate,
     { bytes: contract.candidate.size, sha256: contract.candidate.sha256 },
     "sealed candidate",
+    { sealed, limit: MAX_CANDIDATE_TAR_BYTES },
   );
-  const receiptMeasurement = verifyMeasurement(
+  const { identity: receiptMeasurement, bytes: receiptBytes } = measuredCandidateInput(
     receiptPath,
     contract.candidate.receipt,
     "candidate qualification receipt",
+    { sealed },
   );
-  const receipt = readJson(receiptPath, "candidate qualification receipt").value;
+  const receipt = readJson(receiptPath, "candidate qualification receipt", receiptBytes).value;
+  if (receipt.schema !== "cdr3po.candidate-receipt/1") {
+    fail("candidate receipt schema drift");
+  }
   if (
     receipt.artifact?.sha256 !== candidateMeasurement.sha256 ||
     receipt.artifact?.size !== candidateMeasurement.bytes
@@ -843,7 +1223,10 @@ function verifyCandidate(contract) {
   }
   if (
     receipt.source?.commit !== contract.source.commit ||
-    receipt.source?.tree !== contract.source.tree
+    receipt.source?.tree !== contract.source.tree ||
+    path.resolve(receipt.source?.repository ?? "") !== path.resolve(contract.source.repository) ||
+    receipt.source?.workingTreeClean !== true ||
+    receipt.source?.untrackedFiles !== 0
   ) {
     fail("candidate/source identity mismatch");
   }
@@ -859,20 +1242,28 @@ function verifyCandidate(contract) {
       fail(`candidate toolchain identity drift: ${name}`);
     }
   }
-  let stageReceipt;
-  let stageMeasurement;
   const declaredStagePath = stageReceiptPath ??
     (receipt.staging?.receipt ? path.resolve(receipt.staging.receipt) : null);
   if (declaredStagePath === null) fail("candidate stage receipt path is missing");
-  stageMeasurement = verifyMeasurement(
+  const { identity: stageMeasurement, bytes: stageBytes } = measuredCandidateInput(
     declaredStagePath,
     contract.candidate.stage_receipt,
     "candidate stage receipt",
+    { sealed },
   );
   if (receipt.staging?.receiptSha256 !== stageMeasurement.sha256) {
     fail("candidate receipt stage identity drift");
   }
-  stageReceipt = readJson(declaredStagePath, "candidate stage receipt").value;
+  const stageReceipt = readJson(declaredStagePath, "candidate stage receipt", stageBytes).value;
+  if (
+    stageReceipt.source?.commit !== contract.source.commit ||
+    stageReceipt.source?.tree !== contract.source.tree ||
+    path.resolve(stageReceipt.source?.repository ?? "") !== path.resolve(contract.source.repository) ||
+    stageReceipt.source?.workingTreeClean !== true ||
+    stageReceipt.source?.untrackedFiles !== 0
+  ) {
+    fail("candidate stage/source provenance drift");
+  }
   if (
     receipt.artifact?.package !== stageReceipt.package?.name ||
     receipt.artifact?.version !== stageReceipt.package?.version ||
@@ -881,7 +1272,6 @@ function verifyCandidate(contract) {
     fail("candidate package identity drift");
   }
 
-  const candidateBytes = fs.readFileSync(candidate);
   const artifactIdentity = {
     bytes: candidateBytes.length,
     integrity: integritySha512(candidateBytes),
@@ -890,33 +1280,76 @@ function verifyCandidate(contract) {
     sha512: digest(candidateBytes, "sha512"),
   };
   for (const field of ["integrity", "sha1", "sha256", "sha512"]) {
-    if (receipt.artifact?.[field] !== undefined && receipt.artifact[field] !== artifactIdentity[field]) {
+    if (receipt.artifact?.[field] !== artifactIdentity[field]) {
       fail(`candidate ${field} identity drift`);
     }
   }
+  if (
+    receipt.artifact?.successfulRealPackInvocations !== 1 ||
+    receipt.pack?.successfulRealPackInvocations !== 1
+  ) {
+    fail("candidate receipt must attest exactly one successful real npm pack invocation");
+  }
+  const packClaim = sealed ? verifySealedPackClaim(receipt, stageReceipt) : contractFixturePackClaim(receipt);
+  if (sealed && !sameValue(receipt.toolchainExact, contract.toolchain_exact)) {
+    fail("qualification contract exact toolchain differs from the sealed receipt");
+  }
+  if (contract.candidate.pack_claim !== undefined && !sameValue(packClaim, contract.candidate.pack_claim)) {
+    fail("candidate pack claim contract binding drift");
+  }
+  const { identity: actualPackMeasurement, bytes: actualPackBytes } = measuredCandidateInput(
+    actualPackPath,
+    contract.candidate.actual_pack,
+    "raw actual npm pack JSON",
+    { sealed },
+  );
+  if (
+    path.resolve(receipt.pack?.actualPackJson ?? "") !== actualPackPath ||
+    receipt.pack?.actualPackJsonSha256 !== actualPackMeasurement.sha256
+  ) {
+    fail("candidate receipt raw actual npm pack binding drift");
+  }
+  if (sealed) verifyPackProcessOutput(receipt, actualPackBytes);
+  const actualPack = parseActualPackOutput(actualPackBytes);
+  if (!Array.isArray(actualPack) || actualPack.length !== 1) {
+    fail("raw actual npm pack JSON must contain exactly one package record");
+  }
+  const packRecord = actualPack[0];
+  if (
+    !packRecord ||
+    typeof packRecord !== "object" ||
+    Array.isArray(packRecord) ||
+    !Array.isArray(packRecord.files) ||
+    packRecord.files.length !== packRecord.entryCount ||
+    packRecord.name !== receipt.artifact.package ||
+    packRecord.version !== receipt.artifact.version ||
+    packRecord.filename !== path.basename(candidate) ||
+    packRecord.size !== candidateMeasurement.bytes ||
+    packRecord.unpackedSize !== receipt.artifact.unpackedSize ||
+    packRecord.entryCount !== receipt.artifact.entryCount ||
+    packRecord.shasum !== artifactIdentity.sha1 ||
+    packRecord.integrity !== artifactIdentity.integrity
+  ) {
+    fail("raw actual npm pack identity drift");
+  }
 
-  let inventory = null;
-  if (contract.fixture === true) {
-    inventory = {
-      files: stageReceipt.files?.length ?? 0,
-      fixture_bypass: true,
-      paths: stageReceipt.paths ?? [],
-    };
-  } else {
-    inventory = verifyPackedInventory(candidateBytes, stageReceipt, receipt);
-    if (!sameValue(inventory.manifest, contract.references.manifest)) {
-      fail("candidate reference manifest identity drift");
-    }
+  const inventory = verifyPackedInventory(candidateBytes, stageReceipt, receipt);
+  if (sealed) verifyApprovedPackedWasm(receipt, inventory.wasm);
+  if (!sameValue(inventory.manifest, contract.references.manifest)) {
+    fail("candidate reference manifest identity drift");
   }
   return {
     artifact: {
       ...artifactIdentity,
       entry_count: receipt.artifact?.entryCount,
+      unpacked_size: receipt.artifact?.unpackedSize,
       package: receipt.artifact?.package,
       version: receipt.artifact?.version,
     },
     inventory,
+    pack_claim: packClaim,
     receipt: receiptMeasurement,
+    actual_pack: actualPackMeasurement,
     policy: {
       publication_status: receipt.policy.publicationStatus,
       research_only: receipt.policy.researchOnly,
@@ -926,15 +1359,34 @@ function verifyCandidate(contract) {
       commit: receipt.source.commit,
       repository: receipt.source.repository,
       tree: receipt.source.tree,
+      untracked_files: receipt.source.untrackedFiles,
+      working_tree_clean: receipt.source.workingTreeClean,
     },
     stage_receipt: stageMeasurement,
+  };
+}
+
+function contractFixturePackClaim(receipt) {
+  return {
+    marker: {
+      bytes: Number.isSafeInteger(receipt.pack?.claim?.markerBytes) ? receipt.pack.claim.markerBytes : 0,
+      path: receipt.pack?.claim?.markerPath ?? "fixture-candidate-pack-claim",
+      sha256: receipt.pack?.claim?.markerSha256 ?? "0".repeat(64),
+    },
+    path: receipt.pack?.claim?.path ?? "fixture-candidate-pack-claim",
+    schema: "cdr3po.candidate-pack-claim/1",
+    stage_identity: receipt.pack?.claim?.stageIdentity ?? "0".repeat(64),
+    verified: true,
   };
 }
 
 function parseTarString(buffer, start, length) {
   const slice = buffer.subarray(start, start + length);
   const zero = slice.indexOf(0);
-  return slice.subarray(0, zero === -1 ? slice.length : zero).toString("utf8");
+  return decodeUtf8(
+    slice.subarray(0, zero === -1 ? slice.length : zero),
+    "candidate archive header",
+  );
 }
 
 function parseTarNumber(buffer, start, length, label) {
@@ -946,7 +1398,7 @@ function parseTarNumber(buffer, start, length, label) {
 function verifyPackedInventory(candidateBytes, stageReceipt, receipt) {
   let tar;
   try {
-    tar = zlib.gunzipSync(candidateBytes);
+    tar = zlib.gunzipSync(candidateBytes, { maxOutputLength: MAX_CANDIDATE_TAR_BYTES });
   } catch (error) {
     fail(`candidate gzip could not be decoded: ${error.message}`);
   }
@@ -995,7 +1447,9 @@ function verifyPackedInventory(candidateBytes, stageReceipt, receipt) {
     }
   }
   if (entries.size !== receipt.artifact.entryCount) fail("candidate tar entry-count drift");
-  const packageJson = JSON.parse(entries.get("package/package.json").toString("utf8"));
+  const packageJson = JSON.parse(
+    decodeUtf8(entries.get("package/package.json"), "candidate package.json"),
+  );
   if (
     packageJson.name !== stageReceipt.package.name ||
     packageJson.version !== stageReceipt.package.version ||
@@ -1424,8 +1878,8 @@ function loadOracle(contract, suite, corpus) {
     let row;
     try {
       row = JSON.parse(line);
-    } catch (error) {
-      fail(`TRUST4 oracle aggregate row ${index + 1} is malformed: ${error.message}`);
+    } catch {
+      fail(`TRUST4 oracle aggregate row ${index + 1} is malformed`);
     }
     assertExactKeys(row, ["fields", "id", "schema"], `oracle row ${index + 1}`);
     if (
@@ -1466,25 +1920,183 @@ function runSurfaces(contract, suite, corpus, oracle, stagingRoot) {
   return surfaceResults;
 }
 
+function confinedRun(contract, suite, surface, argv, traceDirectory, label, nodeExecutions = 1) {
+  const { inputs } = contract.surfaces[surface];
+  const input = (role) => {
+    const found = inputs.find((candidate) => candidate.role === role);
+    if (found === undefined) fail(`${surface} is missing measured input ${role}`);
+    return found;
+  };
+  const node = input("node-runtime");
+  if (!sameMeasurement(node, contract.toolchain_exact?.node) || node.path !== contract.toolchain_exact.node.path || argv[0] !== node.path) {
+    fail("qualification Node identity does not match the approved pack tool");
+  }
+  const nativeInput = surface === "native-cli" ? input("native-cli")
+    : surface === "rust-library" ? input("rust-library-runner") : undefined;
+  const native = nativeInput === undefined ? undefined : {
+    ...nativeInput,
+    executions: surface === "native-cli" ? suite.corpus.records : 1,
+  };
+  if (native !== undefined && argv[argv.indexOf("--binary") + 1] !== native.path) {
+    fail(`${surface} executable is not the archived build artifact`);
+  }
+  const runner = nodeExecutions === 1 ? input("surface-runner") : input("adapter-mutation-runner");
+  if (argv[1] !== runner.path) fail(`${surface} runner does not match the archived source`);
+  const readInputs = inputs.filter(({ role }) =>
+    role.startsWith("installed:") || [
+      "adapter-mutation-definitions", "adapter-mutation-injection", "adapter-mutation-reference",
+      "adapter-mutation-runner", "candidate-stage-receipt", "controlled-files-helper",
+      "node-worker-host", "subprocess-helper", "surface-runner",
+    ].includes(role));
+  readInputs.push({ path: suite.corpus.manifest_path, ...suite.corpus.manifest });
+  fs.mkdirSync(traceDirectory, { mode: 0o700 });
+  return runConfinedQualification({
+    node, native, nodeExecutions, args: argv.slice(1), inputs: readInputs,
+    tracePrefix: path.join(traceDirectory, "trace"), label,
+    maxBuffer: CHILD_OUTPUT_MAX_BYTES, timeout: CHILD_TIMEOUT_MS,
+  });
+}
+
+function runAdapterMutationMatrix(contract, suite, stagingRoot) {
+  if (contract.fixture === true) {
+    const cases = contract.adapter_mutation_matrix.cases;
+    const totalExecutions = cases * 2;
+    const fixtureEvidence = {
+      cases,
+      executions: [],
+      passed: true,
+      schema: "cdr3po.adapter-mutation-matrix-fixture/1",
+      surfaces: {
+        "direct-annotator": {
+          executions: cases,
+          independent_processes: true,
+          rejections: cases,
+          survivors: 0,
+        },
+        "worker-annotator": {
+          executions: cases,
+          independent_processes: true,
+          rejections: cases,
+          survivors: 0,
+        },
+      },
+      survivors: 0,
+      total_executions: totalExecutions,
+    };
+    const outputFile = path.join(stagingRoot, "adapter-mutation-matrix.json");
+    writeCanonicalJson(outputFile, fixtureEvidence);
+    return {
+      cases,
+      evidence: measurement(outputFile),
+      passed: true,
+      surfaces: fixtureEvidence.surfaces,
+      survivors: 0,
+      total_executions: totalExecutions,
+    };
+  }
+  const direct = contract.surfaces["direct-annotator"];
+  const input = (role) => {
+    const value = direct.inputs.find((candidate) => candidate.role === role);
+    if (value === undefined) fail(`adapter mutation input is missing: ${role}`);
+    return value.path;
+  };
+  const runner = input("adapter-mutation-runner");
+  const surfaceRunner = input("surface-runner");
+  const mutationReference = input("adapter-mutation-reference");
+  const packageRoot = path.dirname(input("installed:package.json"));
+  const stageReceipt = input("candidate-stage-receipt");
+  const argv = [
+    input("node-runtime"),
+    runner,
+    "--corpus-manifest",
+    path.resolve(suite.corpus.manifest_path),
+    "--mutation-reference",
+    mutationReference,
+    "--package-root",
+    packageRoot,
+    "--stage-receipt",
+    stageReceipt,
+    "--surface-runner",
+    surfaceRunner,
+  ];
+  const result = confinedRun(contract, suite, "direct-annotator", argv,
+    path.join(stagingRoot, "mutation-traces"), "sealed adapter mutation matrix", 1 + 2 * contract.adapter_mutation_matrix.cases);
+  let output;
+  try {
+    output = JSON.parse(decodeUtf8(result.stdout, "sealed adapter mutation matrix output"));
+  } catch {
+    fail("sealed adapter mutation matrix output is malformed JSON");
+  }
+  assertExactKeys(
+    output,
+    ["cases", "executions", "passed", "schema", "surfaces", "survivors", "total_executions"],
+    "sealed adapter mutation matrix",
+  );
+  if (
+    output.schema !== "cdr3po.adapter-mutation-matrix/1" ||
+    output.passed !== true ||
+    !Number.isSafeInteger(output.cases) ||
+    output.cases !== contract.adapter_mutation_matrix.cases ||
+    output.total_executions !== output.cases * 2 ||
+    output.survivors !== 0 ||
+    !Array.isArray(output.executions) ||
+    output.executions.length !== output.total_executions
+  ) {
+    fail("sealed adapter mutation matrix did not reject every mutant");
+  }
+  assertExactKeys(
+    output.surfaces,
+    ["direct-annotator", "worker-annotator"],
+    "sealed adapter mutation matrix surfaces",
+  );
+  for (const surface of ["direct-annotator", "worker-annotator"]) {
+    const summary = output.surfaces[surface];
+    assertExactKeys(
+      summary,
+      ["executions", "independent_processes", "rejections", "survivors"],
+      `sealed adapter mutation matrix ${surface}`,
+    );
+    if (
+      summary.executions !== output.cases ||
+      summary.independent_processes !== true ||
+      summary.rejections !== output.cases ||
+      summary.survivors !== 0
+    ) {
+      fail(`sealed adapter mutation matrix ${surface} execution drift`);
+    }
+  }
+  const outputFile = path.join(stagingRoot, "adapter-mutation-matrix.json");
+  writeCanonicalJson(outputFile, output);
+  return {
+    confinement: result.audit,
+    cases: output.cases,
+    evidence: measurement(outputFile),
+    passed: true,
+    surfaces: output.surfaces,
+    survivors: 0,
+    total_executions: output.total_executions,
+  };
+}
+
 function runSurface(contract, suite, corpus, oracle, surface, runNumber, surfaceRoot) {
   const command = expandCommand(contract.surfaces[surface].command, {
     corpusManifest: path.resolve(suite.corpus.manifest_path),
     run: runNumber,
     surface,
   });
-  const result = runQualificationProcess(command[0], command.slice(1), {
-    cwd: path.dirname(command[0]),
-    label: `${surface} run ${runNumber}`,
-    maxBuffer: CHILD_OUTPUT_MAX_BYTES,
-    timeout: CHILD_TIMEOUT_MS,
-  });
+  const label = `${surface} run ${runNumber}`;
+  const result = contract.fixture === true
+    ? runQualificationProcess(command[0], command.slice(1), {
+      cwd: path.dirname(command[0]), label, maxBuffer: CHILD_OUTPUT_MAX_BYTES, timeout: CHILD_TIMEOUT_MS,
+    })
+    : confinedRun(contract, suite, surface, command, path.join(surfaceRoot, `run-${runNumber}-traces`), label);
   const stdout = result.stdout;
   const text = decodeUtf8(stdout, `${surface} run ${runNumber} output`);
   let output;
   try {
     output = JSON.parse(text);
-  } catch (error) {
-    fail(`${surface} run ${runNumber} output is malformed JSON: ${error.message}`);
+  } catch {
+    fail(`${surface} run ${runNumber} output is malformed JSON`);
   }
   validateSurfaceOutput(output, surface, corpus, oracle, contract, suite);
   const runFile = path.join(surfaceRoot, `run-${runNumber}.json`);
@@ -1497,6 +2109,7 @@ function runSurface(contract, suite, corpus, oracle, surface, runNumber, surface
   writeControlledFile(path.join(surfaceRoot, `run-${runNumber}.records.jsonl`), recordsBytes);
   return {
     canonicalOutput,
+    confinement: result.audit,
     lifecycle: output.lifecycle,
     output,
     records,
@@ -1877,6 +2490,7 @@ function buildSuiteReport(
         lifecycle: surface.runs[0].lifecycle,
         records: rows,
         runs: surface.runs.map((run, index) => ({
+          ...(run.confinement === undefined ? {} : { confinement: run.confinement }),
           record_aggregate: run.recordsMeasurement,
           run: index + 1,
           run_output: run.runMeasurement,
@@ -1927,7 +2541,8 @@ function buildSuiteReport(
     },
     surfaces: surfaceSummaries,
     totals: {
-      field_comparisons: rows * SURFACE_NAMES.length * COMPARATOR_FIELDS.length,
+      field_comparisons:
+        rows * SURFACE_NAMES.length * surfaceSummaries[SURFACE_NAMES[0]].runs.length * COMPARATOR_FIELDS.length,
       known_warning_occurrences: knownWarningOccurrences,
       mismatches: 0,
       rows,
@@ -1957,9 +2572,11 @@ function buildSuiteReport(
 function buildReport(
   contract,
   contractMeasurement,
+  preparationReceiptMeasurement,
   candidate,
   suiteReports,
   surfaceInputs,
+  adapterMutationMatrix,
 ) {
   const fixture = contract.fixture === true;
   const suiteEntries = Object.entries(suiteReports);
@@ -1980,8 +2597,11 @@ function buildReport(
       publication_status: contract.policy.publication_status,
       redistribution_authorized: false,
     },
+    build_receipt: contract.build_receipt,
     candidate,
     contract: contractMeasurement,
+    lineage: contract.lineage,
+    preparation_receipt: preparationReceiptMeasurement,
     contract_validation: {
       all_records_checked: true,
       malformed_records: 0,
@@ -2002,6 +2622,7 @@ function buildReport(
       reason: "CLEAN_CONSUMER_ENVIRONMENT_VALIDATION_REQUIRED",
     },
     sealed_candidate_execution: {
+      adapter_mutation_matrix: adapterMutationMatrix,
       passed: true,
       sealed_candidate_surfaces: ["direct-annotator", "worker-annotator"],
       sealed_candidate_surfaces_passed: true,
@@ -2166,10 +2787,17 @@ ${fixtureNotice}
 - Candidate bytes: ${report.candidate.artifact.bytes}; packed entries: ${report.candidate.artifact.entry_count}
 - SHA-256: \`${report.candidate.artifact.sha256}\`
 - npm integrity: \`${report.candidate.artifact.integrity}\`
+- SHA-512: \`${report.candidate.artifact.sha512}\`; npm shasum: \`${report.candidate.artifact.sha1}\`; unpacked bytes: ${report.candidate.artifact.unpacked_size}
+- Raw actual \`npm pack --json\` SHA-256: \`${report.candidate.actual_pack.sha256}\`
 - Candidate receipt SHA-256: \`${report.candidate.receipt.sha256}\`; stage receipt SHA-256: \`${report.candidate.stage_receipt.sha256}\`
-- Packed manifest SHA-256: \`${report.candidate.inventory.manifest?.sha256 ?? report.references.manifest.sha256}\`; packed WASM SHA-256: \`${report.candidate.inventory.wasm?.sha256 ?? "fixture-bypass"}\`
+- Qualification contract SHA-256: \`${report.contract.sha256}\`; preparation receipt SHA-256: \`${report.preparation_receipt.sha256}\`
+- Packed manifest SHA-256: \`${report.candidate.inventory.manifest.sha256}\`; packed WASM SHA-256: \`${report.candidate.inventory.wasm.sha256}\`
+- Independent native/WASM build receipt SHA-256: \`${report.build_receipt.sha256}\`
 - Source repository: \`${report.source.repository}\`
 - Source commit/tree: \`${report.source.commit}\` / \`${report.source.tree}\`
+- Accepted issue #16 runtime-limits source: \`${report.lineage.accepted_sources.runtime_limits.commit}\` / \`${report.lineage.accepted_sources.runtime_limits.tree}\`
+- Accepted issue #19 IUPAC source: \`${report.lineage.accepted_sources.iupac_query_preparation.commit}\` / \`${report.lineage.accepted_sources.iupac_query_preparation.tree}\`
+- Final issue #13 handoff policy: \`${report.lineage.handoff.policy}\` to issue #${report.lineage.handoff.to_issue}
 - Fixed integration base commit/tree: \`${report.source_reconciliation.integration_base.commit}\` / \`${report.source_reconciliation.integration_base.tree}\`
 - Candidate source is an ancestor of the fixed integration base: **${report.source_reconciliation.candidate_source_ancestor ? "yes" : "no"}**
 - Qualification-relevant source drift: ${report.source_reconciliation.qualification_relevant_drift.length}; package-source identity checks: ${report.source_reconciliation.package_source_checks.length}/${report.source_reconciliation.package_source_checks.length} passed
@@ -2262,6 +2890,8 @@ ${surfaceInputs}
 - **Cross-target Conformance:** complete result and Annotation Provenance bytes agree across Rust library, native CLI, Direct Annotator, and Worker Annotator.
 - **TRUST4 Oracle Parity:** every row agrees on all 20 frozen AIRR fields.
 - **Sealed-candidate execution:** the Direct and Worker surfaces passed without rebuilding or mutating candidate bytes.
+- **Sealed-adapter mutation matrix:** ${report.sealed_candidate_execution.adapter_mutation_matrix.total_executions} independent executions rejected ${report.sealed_candidate_execution.adapter_mutation_matrix.cases} shared mutants through both adapters with zero survivors; evidence SHA-256 \
+  \`${report.sealed_candidate_execution.adapter_mutation_matrix.evidence.sha256}\`.
 - **Distribution Qualification:** not established by this report; clean npm, Bun, and localhost-browser consumer validation remains separate.
 - **Redistribution authorization:** not granted. Technical qualification does not clear the Publication Gate.
 
@@ -2296,10 +2926,24 @@ function validateHumanSummary(report, summary) {
     report.candidate.artifact.package,
     report.candidate.artifact.version,
     report.candidate.artifact.sha256,
+    report.candidate.artifact.sha512,
+    report.candidate.artifact.sha1,
     report.candidate.artifact.integrity,
+    String(report.candidate.artifact.unpacked_size),
+    report.candidate.actual_pack.sha256,
+    report.contract.sha256,
+    report.preparation_receipt.sha256,
+    report.build_receipt.sha256,
     report.source.repository,
     report.source.commit,
     report.source.tree,
+    report.lineage.accepted_sources.runtime_limits.commit,
+    report.lineage.accepted_sources.runtime_limits.tree,
+    report.lineage.accepted_sources.iupac_query_preparation.commit,
+    report.lineage.accepted_sources.iupac_query_preparation.tree,
+    report.lineage.final_candidate.commit,
+    report.lineage.final_candidate.tree,
+    report.lineage.handoff.policy,
     report.source_reconciliation.integration_base.commit,
     report.source_reconciliation.integration_base.tree,
     ...report.source_reconciliation.integration_changes,
@@ -2390,6 +3034,9 @@ function validateHumanSummary(report, summary) {
     String(report.totals.field_comparisons),
     report.authorization.publication_status,
     report.reverse_result_unavailability.status,
+    String(report.sealed_candidate_execution.adapter_mutation_matrix.cases),
+    String(report.sealed_candidate_execution.adapter_mutation_matrix.total_executions),
+    report.sealed_candidate_execution.adapter_mutation_matrix.evidence.sha256,
   ];
   for (const value of requiredValues) {
     if (!summary.includes(String(value))) {
@@ -2413,45 +3060,38 @@ function writeCanonicalJson(file, value) {
   writeControlledFile(file, canonicalJson(value));
 }
 
-function publish(evidenceRoot, stagingRoot) {
-  if (fs.existsSync(evidenceRoot)) fs.rmdirSync(evidenceRoot);
-  fs.renameSync(stagingRoot, evidenceRoot);
-}
-
-function makeImmutable(root) {
-  const entries = fs.readdirSync(root, { withFileTypes: true });
-  for (const entry of entries) {
-    const target = path.join(root, entry.name);
-    if (entry.isDirectory()) {
-      makeImmutable(target);
-      fs.chmodSync(target, 0o555);
-    } else {
-      fs.chmodSync(target, 0o444);
-    }
-  }
-  fs.chmodSync(root, 0o555);
-}
-
 function main() {
   const args = parseArgs(process.argv.slice(2));
   const contractRead = readJson(args.contract, "qualification contract");
   const contract = contractRead.value;
+  const gitIdentity = verifyCurrentGitIdentity(contract.toolchain.git);
+  pinnedGit = gitIdentity;
   validateContract(contract);
+  const candidateBefore = verifyCandidate(contract);
+  const preparationReceipt = verifyPreparationReceipt(
+    args.preparationReceipt,
+    args.contract,
+    contractRead.bytes,
+    contract,
+    candidateBefore,
+  );
   verifyEvidenceModes(contract);
   verifyCurrentSourceReconciliation(contract.source_reconciliation, contract.source);
   verifyControlledEvidenceRoot(args.evidenceRoot, contract.storage);
   const surfaceInputsBefore = verifySurfaceInputs(contract);
-  const candidateBefore = verifyCandidate(contract);
-  const suites = validateSuiteSet(contract.suites);
-  const stagingRoot = fs.mkdtempSync(
-    path.join(path.dirname(args.evidenceRoot), `.${path.basename(args.evidenceRoot)}.staging-`),
+  const sourceBuild = verifyPreparedSourceBuild(
+    contract, preparationReceipt.value, args.preparationReceipt, candidateBefore.inventory.wasm,
   );
+  const suites = validateSuiteSet(contract.suites);
+  const staging = createEvidenceStaging(args.evidenceRoot, { allowEmptyDestination: true });
+  const stagingRoot = staging.path;
   try {
     const suiteReports = {};
     for (const suite of suites) {
       const corpus = loadCorpus(contract, suite);
       const oracle = loadOracle(contract, suite, corpus);
       const surfaces = runSurfaces(contract, suite, corpus, oracle, stagingRoot);
+      staging.assertStaged();
       suiteReports[suite.name] = buildSuiteReport(
         contract,
         suite,
@@ -2461,19 +3101,42 @@ function main() {
         surfaceInputsBefore,
       );
     }
+    const adapterMutationMatrix = runAdapterMutationMatrix(
+      contract,
+      contract.suites["acgt-regression"],
+      stagingRoot,
+    );
+    staging.assertStaged();
     const surfaceInputsAfter = verifySurfaceInputs(contract);
     if (!sameValue(surfaceInputsBefore, surfaceInputsAfter)) {
       fail("qualification surface input identity changed during execution");
     }
     const candidateAfter = verifyCandidate(contract);
     if (!sameValue(candidateBefore, candidateAfter)) fail("sealed candidate identity changed during qualification");
+    const preparationReceiptAfter = verifyPreparationReceipt(
+      args.preparationReceipt,
+      args.contract,
+      contractRead.bytes,
+      contract,
+      candidateAfter,
+    );
+    if (!sameValue(preparationReceipt, preparationReceiptAfter)) {
+      fail("preparation receipt identity changed during qualification");
+    }
+    const sourceBuildAfter = verifyPreparedSourceBuild(
+      contract, preparationReceiptAfter.value, args.preparationReceipt, candidateAfter.inventory.wasm,
+    );
+    if (!sameValue(sourceBuild, sourceBuildAfter)) fail("source build receipt changed during qualification");
     verifyCurrentSourceReconciliation(contract.source_reconciliation, contract.source);
+    verifyCurrentGitIdentity(gitIdentity);
     const report = buildReport(
       contract,
       { bytes: contractRead.bytes.length, sha256: sha256(contractRead.bytes) },
+      preparationReceipt.measurement,
       candidateBefore,
       suiteReports,
       surfaceInputsBefore,
+      adapterMutationMatrix,
     );
     const reportBytes = canonicalBytes(report);
     const summary = humanSummary(report);
@@ -2484,14 +3147,17 @@ function main() {
       path.join(stagingRoot, "qualification-report.json.sha256"),
       `${sha256(reportBytes)}  qualification-report.json\n`,
     );
-    publish(args.evidenceRoot, stagingRoot);
-    makeImmutable(args.evidenceRoot);
+    writeControlledFile(path.join(stagingRoot, "SUMMARY.md.sha256"), `${sha256(summary)}  SUMMARY.md\n`);
+    freezeDirectory(staging.fd);
+    staging.promote();
     process.stdout.write(
       `qualified ${report.totals.suite_rows} suite rows across ${report.totals.suites} suites and ${report.totals.surfaces} surfaces at ${args.evidenceRoot}\n`,
     );
   } catch (error) {
-    fs.rmSync(stagingRoot, { force: true, recursive: true });
+    staging.rollback();
     throw error;
+  } finally {
+    staging.close();
   }
 }
 

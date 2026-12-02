@@ -1,0 +1,4634 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import zlib from 'node:zlib';
+
+import {
+  HISTORICAL_CANDIDATE_SHA256,
+  INVALID_HISTORICAL_CANDIDATE_SHA256,
+  INVALID_HISTORICAL_RECEIPT_SHA256,
+  PUBLICATION_STATUS,
+  RUNTIME_LIMIT_POLICY,
+  QUERY_PREPARATION_POLICY,
+  browserCandidateContract,
+  browserInstalledInventory,
+  decodeUtf8 as decodeDistributionUtf8,
+  inspectCandidateTarball,
+  verifyFinalCandidateBinding,
+} from '../qualification/distribution/binding.mjs';
+import {
+  auditCandidateLeaks,
+  auditGeneratedEvidence,
+  auditMetadataAndRights,
+  auditNoUpload,
+} from '../qualification/distribution/audits.mjs';
+import {
+  assertInstalledTypeConsumerCoverage,
+  installedTypeConsumerSource,
+  parseBunConsumerLock,
+  publicDeclarationExports,
+  verifyBunConsumerLock,
+  verifyNpmConsumerLock,
+} from '../qualification/distribution/consumer.mjs';
+import {
+  buildDistributionReport,
+  buildCompletedEvidenceIdentity,
+  buildEvidenceInventory,
+  buildFinalArtifactManifest,
+  buildFreezeRecord,
+  buildPostFreezeAttestation,
+  buildTerminalEvidenceEnvelope,
+  storageFreezePlan,
+  distributionSummary,
+  makeImmutableTree,
+  validateDistributionReport,
+  validateCompletedEvidenceIdentity,
+  validateDistributionSummary,
+  validateEvidenceInventory,
+  validateFinalArtifactManifest,
+  validateFreezeRecord,
+  validatePostFreezeAttestation,
+  validateTerminalEvidenceEnvelope,
+} from '../qualification/distribution/report.mjs';
+import {
+  distributionExecutionContract,
+  distributionQualificationOptions,
+  markInjectedTestRunner,
+  preparePinnedRuntime,
+  runDistributionQualification as qualifyDistribution,
+  validateNetworkConfinementEvidence,
+  verifyRootImportSideEffects,
+} from '../qualification/distribution/qualify.mjs';
+import {
+  auditNetworkTrace,
+  createNetworkTracePrefix,
+  networkConfinementCommand,
+  removeNetworkTraceFiles,
+  retainNetworkTraceFiles,
+  runNetworkConfinement,
+} from '../qualification/distribution/network-confinement.mjs';
+import { verifyStorageControl } from '../qualification/distribution/storage-control.mjs';
+
+const CONTROLLED_ROOT = '/data/tmp/opencode';
+const FROZEN_AIRR_FIELDS = Object.freeze([
+  'sequence',
+  'rev_comp',
+  'v_call',
+  'd_call',
+  'j_call',
+  'c_call',
+  'v_cigar',
+  'd_cigar',
+  'j_cigar',
+  'c_cigar',
+  'sequence_alignment',
+  'germline_alignment',
+  'cdr1',
+  'cdr2',
+  'junction',
+  'junction_aa',
+  'productive',
+  'v_identity',
+  'j_identity',
+  'complete_vdj',
+]);
+let finalCandidateFixtureOrdinal = 0;
+
+function makeTestTreeWritable(root) {
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const absolute = path.join(root, entry.name);
+    if (entry.isDirectory()) makeTestTreeWritable(absolute);
+    else if (entry.isFile()) fs.chmodSync(absolute, 0o600);
+  }
+  fs.chmodSync(root, 0o700);
+}
+
+function removeFinalCandidateFixture(root) {
+  if (!fs.existsSync(root)) return;
+  makeTestTreeWritable(root);
+  fs.rmSync(root, { force: true, recursive: true });
+}
+
+function runDistributionQualification(options, dependencies) {
+  return qualifyDistribution(options, {
+    ...dependencies,
+    fixtureClaimRoot: path.join(path.dirname(options.stage_receipt), '.cdr3po-candidate-pack-claims'),
+  });
+}
+
+test('distribution authoritative UTF-8 decoding is fatal', () => {
+  assert.throws(
+    () => decodeDistributionUtf8(Buffer.from([0x7b, 0xff, 0x7d]), 'authoritative evidence'),
+    /authoritative evidence contains invalid UTF-8/,
+  );
+});
+
+test('candidate tar inspection rejects malformed UTF-8 headers', () => {
+  const tar = Buffer.alloc(1024);
+  tar[0] = 0xff;
+  tar.write('00000000000', 124, 'ascii');
+  tar[156] = '0'.charCodeAt(0);
+  assert.throws(
+    () => inspectCandidateTarball(zlib.gzipSync(tar)),
+    /candidate archive header contains invalid UTF-8/,
+  );
+});
+
+test('candidate tar inspection caps decompression before archive parsing', () => {
+  const oversizedTar = Buffer.alloc(64 * 1024 * 1024 + 1);
+  assert.throws(
+    () => inspectCandidateTarball(zlib.gzipSync(oversizedTar, { level: 9, mtime: 0 })),
+    /candidate gzip could not be decoded/,
+  );
+});
+
+test('final-candidate binding accepts exact final #13 evidence and derives browser inputs', () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const binding = verifyFinalCandidateBinding(fixture);
+
+    assert.equal(binding.schema, 'cdr3po.final-candidate-binding/1');
+    assert.equal(binding.status, 'FINAL_13_QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED');
+    assert.equal(binding.candidate.package, '@obenno/cdr3po');
+    assert.equal(binding.candidate.version, '1.0.0');
+    assert.equal(binding.candidate.entryCount, 15);
+    assert.equal(binding.policy.queryPreparationPolicy, QUERY_PREPARATION_POLICY);
+    assert.equal(binding.policy.runtimeLimitPolicy, RUNTIME_LIMIT_POLICY);
+    assert.equal(binding.policy.publicationStatus, PUBLICATION_STATUS);
+    assert.equal(binding.evidence.qualificationContract.path, fixture.qualificationContractPath);
+    assert.equal(binding.evidence.preparationReceipt.path, fixture.preparationReceiptPath);
+    assert.deepEqual(binding.evidence.sourceBuildReceipt, {
+      path: fixture.buildReceiptPath,
+      ...measurement(fixture.buildReceiptPath),
+    });
+    assert.equal(binding.lineage.handoff.to_issue, 14);
+    assert.deepEqual(
+      JSON.parse(fs.readFileSync(fixture.preparationReceiptPath, 'utf8')).tooling,
+      {
+        builder: JSON.parse(fs.readFileSync(fixture.qualificationContractPath, 'utf8')).toolchain.qualification_builder,
+        git: JSON.parse(fs.readFileSync(fixture.qualificationContractPath, 'utf8')).toolchain.git,
+        prepare: JSON.parse(fs.readFileSync(fixture.qualificationContractPath, 'utf8')).toolchain.preparation_script,
+      },
+    );
+    assert.deepEqual(browserCandidateContract(binding).source, binding.source);
+    assert.deepEqual(browserInstalledInventory(binding).paths, binding.inventory.paths);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('final-candidate binding requires exact preparation receipt and qualification contract paths', () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const { preparationReceiptPath, ...missingPreparation } = fixture;
+    assert.throws(
+      () => verifyFinalCandidateBinding(missingPreparation),
+      /preparation receipt path is required/,
+    );
+    const { qualificationContractPath, ...missingContract } = fixture;
+    assert.throws(
+      () => verifyFinalCandidateBinding(missingContract),
+      /qualification contract path is required/,
+    );
+
+    const other = createFinalCandidateFixture();
+    try {
+      assert.throws(
+        () => verifyFinalCandidateBinding({
+          ...fixture,
+          preparationReceiptPath: other.preparationReceiptPath,
+        }),
+        /qualification-contract binding drift|candidate pack claim marker SHA-256 drift/,
+      );
+      assert.throws(
+        () => verifyFinalCandidateBinding({
+          ...fixture,
+          qualificationContractPath: other.qualificationContractPath,
+        }),
+        /qualification contract candidate path drift/,
+      );
+    } finally {
+      removeFinalCandidateFixture(other.root);
+    }
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('final-candidate binding rejects a self-consistent source build for different WASM bytes', () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const preparation = JSON.parse(fs.readFileSync(fixture.preparationReceiptPath, 'utf8'));
+    const contract = JSON.parse(fs.readFileSync(fixture.qualificationContractPath, 'utf8'));
+    const build = JSON.parse(fs.readFileSync(fixture.buildReceiptPath, 'utf8'));
+    fs.writeFileSync(preparation.build.wasm.path, 'different fixture WASM bytes\n');
+    build.artifacts.wasm = measurement(preparation.build.wasm.path);
+    writeCanonicalJson(fixture.buildReceiptPath, build);
+    Object.assign(preparation.build.wasm, build.artifacts.wasm);
+    Object.assign(
+      contract.surfaces['direct-annotator'].inputs.find(({ role }) => role === 'rebuilt-wasm'),
+      build.artifacts.wasm,
+    );
+    Object.assign(contract.build_receipt, measurement(fixture.buildReceiptPath));
+    preparation.build_receipt = contract.build_receipt;
+    writeCanonicalJson(fixture.preparationReceiptPath, preparation);
+    writeCanonicalJson(fixture.qualificationContractPath, contract);
+    const report = JSON.parse(fs.readFileSync(fixture.qualificationReportPath, 'utf8'));
+    report.build_receipt = contract.build_receipt;
+    writeCanonicalJson(fixture.qualificationReportPath, report);
+    refreshBindingInputIdentities(fixture);
+
+    assert.throws(
+      () => verifyFinalCandidateBinding(fixture),
+      /packed WASM does not match the exact candidate-source WASM build/,
+    );
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('final-candidate binding rejects an unpinned WASM build command even when all receipt hashes agree', () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const build = JSON.parse(fs.readFileSync(fixture.buildReceiptPath, 'utf8'));
+    build.commands[1].argv.pop(); // Remove Cargo's --offline, keeping the Pixi wrapper's flag.
+    writeCanonicalJson(fixture.buildReceiptPath, build);
+    const preparation = JSON.parse(fs.readFileSync(fixture.preparationReceiptPath, 'utf8'));
+    const contract = JSON.parse(fs.readFileSync(fixture.qualificationContractPath, 'utf8'));
+    const report = JSON.parse(fs.readFileSync(fixture.qualificationReportPath, 'utf8'));
+    for (const [file, value] of [
+      [fixture.qualificationContractPath, contract],
+      [fixture.preparationReceiptPath, preparation],
+      [fixture.qualificationReportPath, report],
+    ]) {
+      Object.assign(value.build_receipt, measurement(fixture.buildReceiptPath));
+      writeCanonicalJson(file, value);
+    }
+    refreshBindingInputIdentities(fixture);
+
+    assert.throws(() => verifyFinalCandidateBinding(fixture), /source build receipt WASM command drift/);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('final-candidate binding accepts measured build tools from a relocated Pixi environment', () => {
+  const fixture = createFinalCandidateFixture({ relocatedPixi: true });
+  try {
+    const binding = verifyFinalCandidateBinding(fixture);
+    assert.equal(binding.evidence.sourceBuildReceipt.sha256, measurement(fixture.buildReceiptPath).sha256);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('final-candidate binding rejects mutated, stale-source, and self-consistent wrong lineage', () => {
+  const mutated = createFinalCandidateFixture();
+  try {
+    const preparation = JSON.parse(fs.readFileSync(mutated.preparationReceiptPath, 'utf8'));
+    preparation.candidate.artifact.sha256 = '0'.repeat(64);
+    writeCanonicalJson(mutated.preparationReceiptPath, preparation);
+    assert.throws(() => verifyFinalCandidateBinding(mutated), /preparation receipt artifact drift/);
+  } finally {
+    removeFinalCandidateFixture(mutated.root);
+  }
+
+  const stale = createFinalCandidateFixture();
+  try {
+    const contract = JSON.parse(fs.readFileSync(stale.qualificationContractPath, 'utf8'));
+    contract.source_reconciliation.qualification_relevant_drift = ['src/runtime.rs'];
+    contract.lineage.source_binding.qualification_relevant_drift = 1;
+    writeCanonicalJson(stale.qualificationContractPath, contract);
+    const preparation = JSON.parse(fs.readFileSync(stale.preparationReceiptPath, 'utf8'));
+    preparation.contract = { path: stale.qualificationContractPath, ...measurement(stale.qualificationContractPath) };
+    preparation.source_reconciliation = contract.source_reconciliation;
+    preparation.lineage = contract.lineage;
+    writeCanonicalJson(stale.preparationReceiptPath, preparation);
+    const report = JSON.parse(fs.readFileSync(stale.qualificationReportPath, 'utf8'));
+    report.contract = measurement(stale.qualificationContractPath);
+    report.preparation_receipt = measurement(stale.preparationReceiptPath);
+    report.lineage = contract.lineage;
+    writeCanonicalJson(stale.qualificationReportPath, report);
+    assert.throws(() => verifyFinalCandidateBinding(stale), /qualified source drift is nonempty/);
+  } finally {
+    removeFinalCandidateFixture(stale.root);
+  }
+
+  const wrong = createFinalCandidateFixture();
+  try {
+    const contract = JSON.parse(fs.readFileSync(wrong.qualificationContractPath, 'utf8'));
+    contract.lineage.accepted_sources.runtime_limits.commit = '1'.repeat(40);
+    writeCanonicalJson(wrong.qualificationContractPath, contract);
+    const preparation = JSON.parse(fs.readFileSync(wrong.preparationReceiptPath, 'utf8'));
+    preparation.contract = { path: wrong.qualificationContractPath, ...measurement(wrong.qualificationContractPath) };
+    preparation.lineage = contract.lineage;
+    writeCanonicalJson(wrong.preparationReceiptPath, preparation);
+    const report = JSON.parse(fs.readFileSync(wrong.qualificationReportPath, 'utf8'));
+    report.contract = measurement(wrong.qualificationContractPath);
+    report.preparation_receipt = measurement(wrong.preparationReceiptPath);
+    report.lineage = contract.lineage;
+    writeCanonicalJson(wrong.qualificationReportPath, report);
+    assert.throws(
+      () => verifyFinalCandidateBinding(wrong),
+      /accepted runtime-limits lineage commit drift/,
+    );
+  } finally {
+    removeFinalCandidateFixture(wrong.root);
+  }
+});
+
+test('final-candidate binding rejects historical and synthetic evidence fail-closed', () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const report = JSON.parse(fs.readFileSync(fixture.qualificationReportPath, 'utf8'));
+    report.fixture = true;
+    writeCanonicalJson(fixture.qualificationReportPath, report);
+    assert.throws(() => verifyFinalCandidateBinding(fixture), /synthetic qualification report is forbidden/);
+
+    const receipt = JSON.parse(fs.readFileSync(fixture.candidateReceiptPath, 'utf8'));
+    receipt.artifact.sha256 = HISTORICAL_CANDIDATE_SHA256;
+    writeCanonicalJson(fixture.candidateReceiptPath, receipt);
+    assert.throws(() => verifyFinalCandidateBinding(fixture), /candidate SHA-256 drift/);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('final-candidate binding explicitly rejects every superseded candidate and receipt identity', () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    for (const digest of [HISTORICAL_CANDIDATE_SHA256, INVALID_HISTORICAL_CANDIDATE_SHA256]) {
+      const receipt = JSON.parse(fs.readFileSync(fixture.candidateReceiptPath, 'utf8'));
+      receipt.artifact.sha256 = digest;
+      writeCanonicalJson(fixture.candidateReceiptPath, receipt);
+      assert.throws(() => verifyFinalCandidateBinding(fixture), /candidate SHA-256 drift/);
+    }
+    for (const digest of [INVALID_HISTORICAL_RECEIPT_SHA256]) {
+      const receipt = JSON.parse(fs.readFileSync(fixture.candidateReceiptPath, 'utf8'));
+      receipt.invalidHistoricalReceiptPadding = digest;
+      writeCanonicalJson(fixture.candidateReceiptPath, receipt);
+      assert.notEqual(measurement(fixture.candidateReceiptPath).sha256, digest);
+    }
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('final-candidate binding rejects raw actual-pack and report provenance drift', () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const pack = JSON.parse(fs.readFileSync(fixture.actualPackJsonPath, 'utf8'));
+    pack[0].files[0].size += 1;
+    writeCanonicalJson(fixture.actualPackJsonPath, pack);
+    const receipt = JSON.parse(fs.readFileSync(fixture.candidateReceiptPath, 'utf8'));
+    receipt.pack.actualPackJsonSha256 = measurement(fixture.actualPackJsonPath).sha256;
+    receipt.pack.rawStdout = measurement(fixture.actualPackJsonPath);
+    writeCanonicalJson(fixture.candidateReceiptPath, receipt);
+    refreshBindingInputIdentities(fixture);
+    assert.throws(() => verifyFinalCandidateBinding(fixture), /raw actual npm pack size drift/);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+
+  const reportFixture = createFinalCandidateFixture();
+  try {
+    const report = JSON.parse(fs.readFileSync(reportFixture.qualificationReportPath, 'utf8'));
+    report.source.tree = 'b'.repeat(40);
+    writeCanonicalJson(reportFixture.qualificationReportPath, report);
+    assert.throws(() => verifyFinalCandidateBinding(reportFixture), /qualification source drift/);
+  } finally {
+    removeFinalCandidateFixture(reportFixture.root);
+  }
+});
+
+test('final-candidate handoff rejects a writable pack receipt or raw stdout before interpreting it', () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    fs.chmodSync(fixture.candidateReceiptPath, 0o600);
+    assert.throws(() => verifyFinalCandidateBinding(fixture), /candidate receipt mode drift/);
+    fs.chmodSync(fixture.candidateReceiptPath, 0o444);
+    fs.chmodSync(fixture.actualPackJsonPath, 0o600);
+    assert.throws(() => verifyFinalCandidateBinding(fixture), /raw actual npm pack JSON mode drift/);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('final-candidate binding requires 90,240 frozen-field comparisons and bound mutation evidence', () => {
+  const missingComparisons = createFinalCandidateFixture();
+  try {
+    const report = JSON.parse(fs.readFileSync(missingComparisons.qualificationReportPath, 'utf8'));
+    delete report.totals.field_comparisons;
+    writeCanonicalJson(missingComparisons.qualificationReportPath, report);
+    writeFixtureQualificationSummary(missingComparisons, report);
+    assert.throws(
+      () => verifyFinalCandidateBinding(missingComparisons),
+      /qualification field-comparison count drift/,
+    );
+  } finally {
+    removeFinalCandidateFixture(missingComparisons.root);
+  }
+
+  const wrongFields = createFinalCandidateFixture();
+  try {
+    const report = JSON.parse(fs.readFileSync(wrongFields.qualificationReportPath, 'utf8'));
+    report.trust4_oracle_parity.compared_fields = report.trust4_oracle_parity.compared_fields.slice(1);
+    writeCanonicalJson(wrongFields.qualificationReportPath, report);
+    writeFixtureQualificationSummary(wrongFields, report);
+    assert.throws(
+      () => verifyFinalCandidateBinding(wrongFields),
+      /qualification frozen comparator fields drift/,
+    );
+  } finally {
+    removeFinalCandidateFixture(wrongFields.root);
+  }
+
+  const mutatedMatrix = createFinalCandidateFixture();
+  try {
+    fs.appendFileSync(mutatedMatrix.adapterMutationEvidencePath, 'drift');
+    assert.throws(
+      () => verifyFinalCandidateBinding(mutatedMatrix),
+      /adapter mutation evidence bytes drift/,
+    );
+  } finally {
+    removeFinalCandidateFixture(mutatedMatrix.root);
+  }
+});
+
+test('distribution audits accept the exact candidate and reject leak, rights, and upload drift', () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const binding = verifyFinalCandidateBinding(fixture);
+    const cargoManifestPath = path.join(fixture.root, 'Cargo.toml');
+    fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.0.0"\n');
+    const digestIndexPath = path.join(fixture.root, 'controlled-digests.json');
+    writeCanonicalJson(digestIndexPath, {
+      entries: [],
+      schema: 'cdr3po.controlled-digest-index/1',
+    });
+    assert.equal(
+      auditCandidateLeaks({
+        candidatePath: fixture.candidatePath,
+        controlledDigestIndexPath: digestIndexPath,
+      }).status,
+      'passed',
+    );
+    assert.equal(auditMetadataAndRights(binding, cargoManifestPath).status, 'passed');
+    fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "0.9.0"\n');
+    assert.throws(
+      () => auditMetadataAndRights(binding, cargoManifestPath),
+      /Cargo package version drift/,
+    );
+    assert.equal(
+      auditNoUpload({
+        commands: [
+          {
+            argv: ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund', '--offline'],
+            cwd: fixture.root,
+            environment: { LC_ALL: 'C', TZ: 'UTC' },
+          },
+          {
+            argv: ['node', 'tests/browser_example_smoke.mjs'],
+            bindAddress: '127.0.0.1',
+            cwd: fixture.root,
+            environment: { LC_ALL: 'C', TZ: 'UTC' },
+          },
+        ],
+        schema: 'cdr3po.distribution-command-manifest/1',
+      }, { browserRequests: ['http://127.0.0.1:4173/index.html'] }).status,
+      'passed',
+    );
+    assert.throws(
+      () => auditNoUpload({
+        commands: [{ argv: ['npm', 'publish'], cwd: fixture.root, environment: { LC_ALL: 'C', TZ: 'UTC' } }],
+        schema: 'cdr3po.distribution-command-manifest/1',
+      }),
+      /no-upload audit found 1 violation/,
+    );
+    for (const argv of [
+      ['/pinned/node', '/pinned/lib/node_modules/npm/bin/npm-cli.js', 'publish'],
+      ['/pinned/node', '/pinned/lib/node_modules/npm/bin/npm-cli.js', 'stage', 'publish'],
+      ['/pinned/node', '/pinned/lib/node_modules/npm/bin/npm-cli.js', 'dist-tag', 'add'],
+      ['/pinned/node', '/pinned/lib/node_modules/npm/bin/npm-cli.js', 'pack', '--json'],
+      ['/pinned/node', '/pinned/lib/node_modules/npm/bin/npm-cli.js', 'ci', '--ignore-scripts'],
+    ]) {
+      assert.throws(
+        () => auditNoUpload({
+          commands: [{ argv, cwd: fixture.root, environment: { LC_ALL: 'C', TZ: 'UTC' } }],
+          schema: 'cdr3po.distribution-command-manifest/1',
+        }),
+        /no-upload audit found 1 violation/,
+      );
+    }
+    assert.equal(
+      auditNoUpload({
+        commands: [{
+          argv: [
+            '/pinned/node',
+            '/pinned/lib/node_modules/npm/bin/npm-cli.js',
+            'ci',
+            '--ignore-scripts',
+            '--offline',
+          ],
+          cwd: fixture.root,
+          environment: { LC_ALL: 'C', TZ: 'UTC' },
+        }],
+        schema: 'cdr3po.distribution-command-manifest/1',
+      }).status,
+      'passed',
+    );
+    const unsafeConfiguration = path.join(fixture.root, 'unsafe-command.mjs');
+    fs.writeFileSync(unsafeConfiguration, 'const command = "npm publish";\n');
+    assert.throws(
+      () => auditNoUpload({ commands: [], schema: 'cdr3po.distribution-command-manifest/1' }, {
+        configurationFiles: [unsafeConfiguration],
+      }),
+      /no-upload audit found 1 violation/,
+    );
+
+    const leakPackage = { ...fixture.packageFiles, 'npm/dist/leak.map': '{"sourcesContent":["secret"]}\n' };
+    writeTarGzip(fixture.candidatePath, fixture.packageRoot, Object.keys(leakPackage), leakPackage);
+    assert.throws(
+      () => auditCandidateLeaks({
+        candidatePath: fixture.candidatePath,
+        controlledDigestIndexPath: digestIndexPath,
+      }),
+      /candidate leak audit found/,
+    );
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('candidate leak audit finds controlled chunks at arbitrary byte offsets', () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const controlled = Buffer.from('controlled-fragment-for-offset-regression');
+    const offset = 3;
+    const packageFiles = {
+      ...fixture.packageFiles,
+      'npm/dist/embedded.bin': Buffer.concat([Buffer.from('abc'), controlled, Buffer.from('tail')]),
+    };
+    writeTarGzip(fixture.candidatePath, fixture.packageRoot, Object.keys(packageFiles), packageFiles);
+    const digestIndexPath = path.join(fixture.root, 'controlled-digests.json');
+    writeCanonicalJson(digestIndexPath, {
+      entries: [
+        {
+          approvedPackagePaths: [],
+          category: 'controlled-regression-fixture',
+          chunkSha256: [{ bytes: controlled.length, sha256: sha256Bytes(controlled) }],
+          evidenceId: 'controlled-offset-regression',
+          sha256: sha256Bytes(Buffer.from('different-complete-controlled-object')),
+        },
+      ],
+      schema: 'cdr3po.controlled-digest-index/1',
+    });
+    assert.throws(
+      () => auditCandidateLeaks({
+        candidatePath: fixture.candidatePath,
+        controlledDigestIndexPath: digestIndexPath,
+      }),
+      /candidate leak audit found 1 prohibited match/,
+    );
+    assert.notEqual(offset % controlled.length, 0);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('generated evidence leak audit scans produced artifacts against controlled digests', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-generated-evidence-'));
+  try {
+    const controlled = Buffer.from('controlled-generated-evidence-fragment');
+    const digestIndexPath = path.join(root, 'controlled-digests.json');
+    const evidenceRoot = path.join(root, 'evidence');
+    fs.mkdirSync(evidenceRoot);
+    writeCanonicalJson(digestIndexPath, {
+      entries: [
+        {
+          approvedPackagePaths: [],
+          category: 'controlled-regression-fixture',
+          chunkSha256: [{ bytes: controlled.length, sha256: sha256Bytes(controlled) }],
+          evidenceId: 'controlled-generated-evidence-regression',
+          sha256: sha256Bytes(Buffer.from('different-controlled-object')),
+        },
+      ],
+      schema: 'cdr3po.controlled-digest-index/1',
+    });
+    fs.writeFileSync(path.join(evidenceRoot, 'safe.json'), canonicalJson({ status: 'passed' }));
+    assert.equal(
+      auditGeneratedEvidence({ root: evidenceRoot, controlledDigestIndexPath: digestIndexPath }).status,
+      'passed',
+    );
+    const excludedLeak = path.join(evidenceRoot, 'excluded-leak.bin');
+    fs.writeFileSync(
+      excludedLeak,
+      Buffer.concat([Buffer.from('prefix'), controlled, Buffer.from('suffix')]),
+    );
+    const excludedAudit = auditGeneratedEvidence({
+      root: evidenceRoot,
+      controlledDigestIndexPath: digestIndexPath,
+      excludedFiles: [excludedLeak],
+    });
+    assert.deepEqual(excludedAudit.excludedFiles, [excludedLeak]);
+    fs.rmSync(excludedLeak);
+    fs.writeFileSync(
+      path.join(evidenceRoot, 'leak.bin'),
+      Buffer.concat([Buffer.from('prefix'), controlled, Buffer.from('suffix')]),
+    );
+    assert.throws(
+      () => auditGeneratedEvidence({ root: evidenceRoot, controlledDigestIndexPath: digestIndexPath }),
+      /generated evidence leak audit found 1 prohibited match/,
+    );
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('package-manager-generated npm and Bun locks bind the exact candidate', () => {
+  const fixture = createFinalCandidateFixture();
+  const projectRoot = path.join(fixture.root, 'generated-lock-consumer');
+  try {
+    fs.mkdirSync(projectRoot);
+    fs.writeFileSync(
+      path.join(projectRoot, 'package.json'),
+      canonicalJson({
+        dependencies: { '@obenno/cdr3po': `file:${fixture.candidatePath}` },
+        name: 'cdr3po-generated-lock-consumer',
+        private: true,
+        version: '1.0.0',
+      }),
+    );
+    const binding = verifyFinalCandidateBinding(fixture);
+    const contract = distributionExecutionContract(path.join(fixture.root, 'evidence'));
+    const npmBootstrap = spawnSync(
+      contract.executables.node,
+      [
+        contract.executables.npmCli,
+        'install',
+        '--package-lock-only',
+        '--ignore-scripts',
+        '--no-audit',
+        '--no-fund',
+        '--offline',
+      ],
+      { cwd: projectRoot, encoding: 'utf8', env: { LC_ALL: 'C', TZ: 'UTC' } },
+    );
+    assert.equal(npmBootstrap.status, 0, npmBootstrap.stderr);
+    const npmLock = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package-lock.json'), 'utf8'));
+    assert.equal(verifyNpmConsumerLock(npmLock, binding, projectRoot).status, 'passed');
+    fs.rmSync(path.join(projectRoot, 'package-lock.json'));
+
+    const bunBootstrap = spawnSync(
+      contract.executables.bun,
+      ['install', '--lockfile-only', '--ignore-scripts', '--offline', '--save-text-lockfile'],
+      { cwd: projectRoot, encoding: 'utf8', env: { LC_ALL: 'C', TZ: 'UTC' } },
+    );
+    assert.equal(bunBootstrap.status, 0, bunBootstrap.stderr);
+    const bunLock = parseBunConsumerLock(fs.readFileSync(path.join(projectRoot, 'bun.lock')));
+    assert.equal(verifyBunConsumerLock(bunLock, binding, projectRoot).status, 'passed');
+    const drifted = structuredClone(bunLock);
+    drifted.packages['@obenno/cdr3po'][2] = 'sha512-invalid';
+    assert.throws(
+      () => verifyBunConsumerLock(drifted, binding, projectRoot),
+      /Bun consumer lock candidate integrity drift/,
+    );
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('installed declaration audit enumerates public value and type exports', () => {
+  assert.deepEqual(
+    publicDeclarationExports([
+      'export type { Alpha, Beta as RenamedBeta } from "./types.js";',
+      'export { value, type Gamma } from "./values.js";',
+      'export interface Delta {}',
+      'export type Epsilon = string;',
+      'export declare function createThing(): void;',
+    ].join('\n')),
+    ['Alpha', 'Delta', 'Epsilon', 'Gamma', 'RenamedBeta', 'createThing', 'value'],
+  );
+});
+
+test('strict installed consumer imports every public value and type export', () => {
+  const declarations = {
+    '.': fs.readFileSync('npm/dist/index.d.ts', 'utf8'),
+    './direct': fs.readFileSync('npm/dist/direct.d.ts', 'utf8'),
+    './worker': fs.readFileSync('npm/dist/worker.d.ts', 'utf8'),
+  };
+  const coverage = assertInstalledTypeConsumerCoverage(installedTypeConsumerSource(), declarations);
+  assert.equal(coverage.status, 'passed');
+  assert.equal(coverage.imports.length, 3);
+
+  const missing = installedTypeConsumerSource().replace('  type AssetId,\n', '');
+  assert.throws(
+    () => assertInstalledTypeConsumerCoverage(missing, declarations),
+    /strict consumer does not import every public declaration export/,
+  );
+});
+
+test('organization storage authorization is exact, canonical, current, and fail-closed', async () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const storageRoot = path.join(fixture.root, 'approved-storage');
+    const evidenceRoot = path.join(storageRoot, 'distribution-evidence');
+    fs.mkdirSync(storageRoot);
+    const storageControlPath = path.join(fixture.root, 'storage-control.json');
+    writeCanonicalJson(storageControlPath, storageControl(storageRoot));
+    const verified = await verifyStorageControl(storageControlPath, {
+      evidenceRoot,
+      now: new Date('2026-11-28T12:00:00Z'),
+    });
+    assert.equal(verified.status, 'APPROVED');
+    assert.equal(verified.root, storageRoot);
+    assert.deepEqual(verified.rootIdentity, {
+      device: fs.statSync(storageRoot).dev.toString(),
+      inode: fs.statSync(storageRoot).ino.toString(),
+    });
+    assert.deepEqual(verified.approvalIds, ['storage-approval-1', 'release-approval-1']);
+
+    const futureApproval = storageControl(storageRoot);
+    futureApproval.approvals[0].at = '2026-11-28T12:00:01Z';
+    writeCanonicalJson(storageControlPath, futureApproval);
+    await assert.rejects(
+      verifyStorageControl(storageControlPath, {
+        evidenceRoot,
+        now: new Date('2026-11-28T12:00:00Z'),
+      }),
+      /storage approval is dated in the future/,
+    );
+
+    const duplicateRole = storageControl(storageRoot);
+    duplicateRole.approvals[1].role = duplicateRole.approvals[0].role;
+    writeCanonicalJson(storageControlPath, duplicateRole);
+    await assert.rejects(
+      verifyStorageControl(storageControlPath, {
+        evidenceRoot,
+        now: new Date('2026-11-28T12:00:00Z'),
+      }),
+      /storage approval role is duplicated/,
+    );
+
+    const duplicateEvidence = storageControl(storageRoot);
+    duplicateEvidence.approvals[1].evidenceId = duplicateEvidence.approvals[0].evidenceId;
+    writeCanonicalJson(storageControlPath, duplicateEvidence);
+    await assert.rejects(
+      verifyStorageControl(storageControlPath, {
+        evidenceRoot,
+        now: new Date('2026-11-28T12:00:00Z'),
+      }),
+      /storage approval evidence ID is duplicated/,
+    );
+
+    const expired = storageControl(storageRoot);
+    expired.access.reviewExpiresAt = '2026-11-28T11:59:59Z';
+    writeCanonicalJson(storageControlPath, expired);
+    await assert.rejects(
+      verifyStorageControl(storageControlPath, {
+        evidenceRoot,
+        now: new Date('2026-11-28T12:00:00Z'),
+      }),
+      /storage approval is expired/,
+    );
+
+    const symlinkRoot = path.join(fixture.root, 'approved-storage-link');
+    fs.symlinkSync(storageRoot, symlinkRoot, 'dir');
+    writeCanonicalJson(storageControlPath, storageControl(symlinkRoot));
+    await assert.rejects(
+      verifyStorageControl(storageControlPath, {
+        evidenceRoot: path.join(symlinkRoot, 'distribution-evidence'),
+        now: new Date('2026-11-28T12:00:00Z'),
+      }),
+      /(?:approved storage root|distribution evidence root) must not contain symbolic links/,
+    );
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('distribution freeze refuses a descendant candidate symlink', async () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const run = createDistributionRunFixture(fixture, 'candidate-symlink');
+    const outside = path.join(fixture.root, 'outside-candidate-storage');
+    fs.mkdirSync(outside);
+    fs.symlinkSync(outside, path.join(run.storageRoot, 'candidate'), 'dir');
+    await assert.rejects(
+      runDistributionQualification(run.options, {
+        commandNow: monotonicNow(),
+        now: monotonicNow(),
+        runBrowser: markedBrowserStub(),
+        runProcess: markedProcessStub(),
+      }),
+      /controlled candidate destination must not contain symbolic links/,
+    );
+    assert.deepEqual(fs.readdirSync(outside), []);
+    assert.equal(fs.existsSync(run.evidenceRoot), false);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('distribution freeze resists candidate-directory symlink replacement', async () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const run = createDistributionRunFixture(fixture, 'candidate-symlink-swap');
+    const outside = path.join(fixture.root, 'outside-candidate-swap');
+    fs.mkdirSync(outside);
+    const originalOpenSync = fs.openSync;
+    let swapped = false;
+    fs.openSync = function swapCandidateDirectory(file, flags, ...rest) {
+      if (
+        !swapped &&
+        typeof file === 'string' &&
+        file.endsWith('/candidate') &&
+        file.startsWith('/proc/self/fd/') &&
+        (flags & fs.constants.O_DIRECTORY) !== 0 &&
+        fs.existsSync(path.join(run.storageRoot, 'candidate'))
+      ) {
+        swapped = true;
+        const candidateParent = path.join(run.storageRoot, 'candidate');
+        fs.renameSync(candidateParent, `${candidateParent}.original`);
+        fs.symlinkSync(outside, candidateParent, 'dir');
+      }
+      return originalOpenSync.call(fs, file, flags, ...rest);
+    };
+    try {
+      await assert.rejects(
+        runDistributionQualification(run.options, {
+          commandNow: monotonicNow(),
+          now: monotonicNow(),
+          runBrowser: markedBrowserStub(),
+          runProcess: markedProcessStub(),
+        }),
+        /(?:controlled candidate destination|ENOTDIR|symbolic link)/,
+      );
+    } finally {
+      fs.openSync = originalOpenSync;
+    }
+    assert.equal(swapped, true);
+    assert.deepEqual(fs.readdirSync(outside), []);
+    assert.equal(fs.existsSync(run.evidenceRoot), false);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('immutable evidence traversal rejects a directory swapped for a symlink', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-immutable-swap-'));
+  const child = path.join(root, 'child');
+  const outside = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-immutable-swap-outside-'));
+  fs.mkdirSync(child);
+  fs.writeFileSync(path.join(child, 'inside.json'), '{}\n');
+  fs.writeFileSync(path.join(outside, 'outside.json'), '{}\n', { mode: 0o600 });
+  const originalOpenSync = fs.openSync;
+  let swapped = false;
+  fs.openSync = function swapImmutableDirectory(file, flags, ...rest) {
+    if (
+      !swapped &&
+      typeof file === 'string' &&
+      file.startsWith('/proc/self/fd/') &&
+      file.endsWith('/child') &&
+      (flags & fs.constants.O_DIRECTORY) !== 0
+    ) {
+      swapped = true;
+      fs.renameSync(child, `${child}.original`);
+      fs.symlinkSync(outside, child, 'dir');
+    }
+    return originalOpenSync.call(fs, file, flags, ...rest);
+  };
+  try {
+    assert.throws(() => makeImmutableTree(root), /(?:symbolic link|ENOTDIR)/);
+    assert.equal(swapped, true);
+    assert.equal(fs.statSync(path.join(outside, 'outside.json')).mode & 0o777, 0o600);
+  } finally {
+    fs.openSync = originalOpenSync;
+    fs.rmSync(root, { force: true, recursive: true });
+    fs.rmSync(outside, { force: true, recursive: true });
+  }
+});
+
+test('immutable evidence verification rejects a directory swapped for a symlink', async () => {
+  const fixture = createFinalCandidateFixture();
+  let run;
+  let displacedAudits;
+  try {
+    run = createDistributionRunFixture(fixture, 'immutable-verification-swap');
+    const outside = path.join(fixture.root, 'outside-immutable-verification');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'sentinel'), 'outside\n', { mode: 0o600 });
+    const originalOpenSync = fs.openSync;
+    let verifyingPublishedTree = false;
+    let swapped = false;
+    fs.openSync = function swapImmutableVerificationDirectory(file, flags, ...rest) {
+      if (
+        verifyingPublishedTree &&
+        !swapped &&
+        typeof file === 'string' &&
+        file.startsWith('/proc/self/fd/') &&
+        file.endsWith('/audits') &&
+        fs.readlinkSync(path.dirname(file)) === run.evidenceRoot &&
+        (flags & fs.constants.O_DIRECTORY) !== 0
+      ) {
+        swapped = true;
+        const audits = path.join(run.evidenceRoot, 'audits');
+        displacedAudits = `${audits}.original`;
+        makeTestTreeWritable(run.evidenceRoot);
+        fs.renameSync(audits, displacedAudits);
+        fs.symlinkSync(outside, audits, 'dir');
+      }
+      return originalOpenSync.call(fs, file, flags, ...rest);
+    };
+    try {
+      await assert.rejects(
+        runDistributionQualification(run.options, {
+          commandNow: monotonicNow(),
+          now: monotonicNow(),
+          runBrowser: markedBrowserStub(),
+          runProcess: markedProcessStub(),
+          verifyPublishedEvidence() { verifyingPublishedTree = true; },
+        }),
+        /(?:immutable evidence|rollback tree|ENOTDIR|symbolic link)/,
+      );
+    } finally {
+      fs.openSync = originalOpenSync;
+    }
+    assert.equal(swapped, true);
+    assert.equal(fs.readFileSync(path.join(outside, 'sentinel'), 'utf8'), 'outside\n');
+  } finally {
+    if (run && fs.existsSync(path.join(run.evidenceRoot, 'audits')) && fs.lstatSync(path.join(run.evidenceRoot, 'audits')).isSymbolicLink()) {
+      fs.unlinkSync(path.join(run.evidenceRoot, 'audits'));
+    }
+    if (displacedAudits && fs.existsSync(displacedAudits)) {
+      makeTestTreeWritable(displacedAudits);
+      fs.rmSync(displacedAudits, { force: true, recursive: true });
+    }
+    makeTestTreeWritable(fixture.root);
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('network trace audit requires runtime descendant evidence and rejects forbidden sockets', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-network-trace-'));
+  try {
+    const prefix = path.join(root, 'trace');
+    fs.writeFileSync(
+      `${prefix}.100`,
+      'execve("/usr/bin/bwrap", ["bwrap"], 0x0) = 0\nclone(child_stack=NULL, flags=SIGCHLD) = 101\n',
+    );
+    fs.writeFileSync(
+      `${prefix}.101`,
+      'execve("/bin/true", ["true"], 0x0) = 0\nsocket(AF_INET, SOCK_STREAM, IPPROTO_IP) = 3\nconnect(3, {sa_family=AF_INET, sin_port=htons(1), sin_addr=inet_addr("127.0.0.1")}, 16) = 0\n',
+    );
+    const passed = auditNetworkTrace(prefix);
+    assert.equal(passed.descendantProcessTraceCount, 1);
+    assert.equal(passed.nonemptyDescendantTraceCount, 1);
+    assert.equal(passed.runtimeExecCount, 1);
+
+    fs.writeFileSync(
+      `${prefix}.101`,
+      [
+        'execve("/bin/true", ["true"], 0x0) = 0',
+        'connect(3, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("8.8.8.8")}, 16) = -1 ENETUNREACH (Network is unreachable)',
+        'connect(4, {sa_family=AF_INET6, sin6_port=htons(443), sin6_addr=inet_pton(AF_INET6, "2001:4860:4860::8888")}, 28) = -1 ENETUNREACH (Network is unreachable)',
+      ].join('\n'),
+    );
+    const blockedExternalProbe = auditNetworkTrace(prefix);
+    assert.equal(blockedExternalProbe.internetSocketCount, 0);
+    assert.deepEqual(blockedExternalProbe.violations, []);
+
+    fs.writeFileSync(
+      `${prefix}.101`,
+      [
+        'execve("/bin/true", ["true"], 0x0) = 0',
+        'bind(3, {sa_family=AF_INET, sin_port=htons(22289), sin_addr=inet_addr("0.0.0.0")}, 16) = 0',
+        'connect(3, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")}, 16) = 0',
+      ].join('\n'),
+    );
+    const localDnsProbe = auditNetworkTrace(prefix);
+    assert.equal(localDnsProbe.internetSocketCount, 1);
+    assert.deepEqual(localDnsProbe.violations, []);
+    assert.equal(passed.runtimeTraceCount, 1);
+    assert.ok(passed.processSyscallCount > 0);
+    assert.ok(passed.runtimeProcessSyscallCount > 0);
+    assert.ok(passed.traceFiles.every((trace) => trace.bytes > 0));
+    assert.deepEqual(passed.executedArgv, [['true']]);
+
+    fs.writeFileSync(
+      `${prefix}.101`,
+      [
+        'socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0) = 3',
+        'socket(AF_NETLINK, SOCK_RAW|SOCK_CLOEXEC, NETLINK_ROUTE) = 4',
+        'execve("/bin/true", ["true"], 0x0) = 0',
+        'getsockname(0, {sa_family=AF_UNIX}, [128 => 2]) = 0',
+        'socket(AF_INET, SOCK_STREAM, IPPROTO_IP) = 3',
+        '',
+      ].join('\n'),
+    );
+    assert.deepEqual(auditNetworkTrace(prefix).families, ['AF_INET']);
+
+    fs.writeFileSync(
+      `${prefix}.101`,
+      [
+        'execve("/bin/true", ["true"], 0x0) = 0',
+        'socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0) = 3',
+        'connect(3, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)',
+        'socketpair(AF_UNIX, SOCK_STREAM, 0, [3, 4]) = 0',
+        '',
+      ].join('\n'),
+    );
+    const failedNssProbe = auditNetworkTrace(prefix);
+    assert.deepEqual(failedNssProbe.families, ['AF_UNIX']);
+    const retainedRoot = path.join(root, 'retained-nss-probe');
+    const retained = retainNetworkTraceFiles(prefix, retainedRoot);
+    validateNetworkConfinementEvidence(
+      {
+        ...failedNssProbe,
+        retainedTraces: retained,
+      },
+      'real npm-style failed NSS probe',
+    );
+
+    const privateRuntimeRoot = path.join(root, 'private-runtime');
+    fs.mkdirSync(privateRuntimeRoot);
+    fs.writeFileSync(
+      `${prefix}.101`,
+      [
+        'execve("/bin/true", ["true"], 0x0) = 0',
+        `bind(3, {sa_family=AF_UNIX, sun_path="${privateRuntimeRoot}/SingletonSocket"}, 110) = 0`,
+        'listen(3, 5) = 0',
+        '',
+      ].join('\n'),
+    );
+    const privateRuntimeSocket = auditNetworkTrace(prefix, {
+      writablePaths: [privateRuntimeRoot],
+      privateRuntimePaths: [privateRuntimeRoot],
+    });
+    assert.deepEqual(privateRuntimeSocket.families, ['AF_UNIX']);
+    assert.deepEqual(privateRuntimeSocket.violations, []);
+
+    fs.writeFileSync(
+      `${prefix}.101`,
+      'execve("/bin/true", ["true"], 0x0) = 0\nbind(3, {sa_family=AF_UNIX, sun_path="/host/socket"}, 110) = 0\n',
+    );
+    assert.throws(
+      () => auditNetworkTrace(prefix, {
+        writablePaths: [privateRuntimeRoot],
+        privateRuntimePaths: [privateRuntimeRoot],
+      }),
+      /runtime network audit found 1 violation/,
+    );
+
+    fs.writeFileSync(
+      `${prefix}.101`,
+      'execve("/bin/true", ["true"], 0x0) = 0\nconnect(3, {sa_family=AF_UNIX, sun_path="/host/socket"}, 110) = 0\n',
+    );
+    assert.throws(() => auditNetworkTrace(prefix), /runtime network audit found 1 violation/);
+
+    fs.writeFileSync(
+      `${prefix}.101`,
+      'execve("/usr/bin/npm", ["npm", "publish"], 0x0) = 0\nsocket(AF_INET, SOCK_STREAM, IPPROTO_IP) = 3\n',
+    );
+    assert.throws(() => auditNetworkTrace(prefix), /runtime process audit found 1 violation/);
+
+    fs.writeFileSync(
+      `${prefix}.101`,
+      'execve("/bin/true", ["true"], 0x0) = -1 ENOENT (No such file or directory)\nsocket(AF_INET, SOCK_STREAM, IPPROTO_IP) = 3\n',
+    );
+    assert.throws(() => auditNetworkTrace(prefix), /no runtime exec evidence/);
+
+    fs.writeFileSync(
+      `${prefix}.102`,
+      'execve("/usr/bin/bwrap", ["bwrap"], 0x0) = 0\n',
+    );
+    assert.throws(() => auditNetworkTrace(prefix), /exactly one bubblewrap process/);
+    fs.rmSync(`${prefix}.102`);
+
+    fs.writeFileSync(`${prefix}.101`, 'socket(AF_INET, SOCK_STREAM, IPPROTO_IP) = 3\n');
+    assert.throws(() => auditNetworkTrace(prefix), /no runtime exec evidence/);
+
+    fs.writeFileSync(
+      `${prefix}.101`,
+      'execve("/bin/true", ["true"], 0x0) = 0\nbind(3, {sa_family=AF_UNIX, sun_path="/host/socket"}, 110) = 0\n',
+    );
+    assert.throws(() => auditNetworkTrace(prefix), /runtime network audit found 1 violation/);
+
+    fs.writeFileSync(
+      `${prefix}.101`,
+      'execve("/bin/true", ["true"], 0x0) = 0\nconnect(3, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("203.0.113.7")}, 16) = 0\n',
+    );
+    assert.throws(() => auditNetworkTrace(prefix), /runtime network audit found 1 violation/);
+
+    fs.writeFileSync(
+      `${prefix}.101`,
+      'execve("/bin/true", ["true"], 0x0) = 0\nconnect(3, {sa_family=AF_INET6, sin6_port=htons(443), sin6_addr=inet_pton(AF_INET6, "2001:db8::7")}, 28) = 0\n',
+    );
+    assert.throws(() => auditNetworkTrace(prefix), /runtime network audit found 1 violation/);
+
+    fs.writeFileSync(`${prefix}.101`, '');
+    assert.throws(
+      () => auditNetworkTrace(prefix),
+      /no nonempty descendant process evidence/,
+    );
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('network trace paths stay inside controlled staging and are cleaned after confinement', () => {
+  const writable = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-network-writable-'));
+  const traceRoot = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-network-evidence-'));
+  const tracePrefix = createNetworkTracePrefix(traceRoot);
+  const traceDirectory = path.dirname(tracePrefix);
+  try {
+    assert.throws(
+      () => networkConfinementCommand('/bin/true', [], {
+        tracePrefix: path.join(writable, 'trace'),
+        writablePaths: [writable],
+      }),
+      /network trace must be outside writable confinement paths/,
+    );
+    const confinement = networkConfinementCommand('/bin/true', [], {
+      tracePrefix,
+      writablePaths: [writable],
+    });
+    assert.equal(confinement.tracePrefix, tracePrefix);
+    assert.ok(path.relative(writable, tracePrefix).startsWith('..'));
+    assert.equal(path.relative(traceRoot, tracePrefix).startsWith('..'), false);
+  } finally {
+    removeNetworkTraceFiles(tracePrefix);
+    fs.rmSync(writable, { force: true, recursive: true });
+    fs.rmSync(traceRoot, { force: true, recursive: true });
+  }
+  assert.equal(fs.existsSync(traceDirectory), false);
+});
+
+test('network trace audit derives monitored file reads from successful file syscalls', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-network-file-read-'));
+  const referencePath = path.join(root, 'installed/references/human-bcr@1.fa.gz');
+  try {
+    const prefix = path.join(root, 'trace');
+    fs.writeFileSync(
+      `${prefix}.100`,
+      'execve("/usr/bin/bwrap", ["bwrap"], 0x0) = 0\nclone(child_stack=NULL, flags=SIGCHLD) = 101\n',
+    );
+    fs.writeFileSync(
+      `${prefix}.101`,
+      [
+        'execve("/bin/true", ["true"], 0x0) = 0',
+        `openat(AT_FDCWD, ${JSON.stringify(referencePath)}, O_RDONLY|O_CLOEXEC) = 3`,
+        '',
+      ].join('\n'),
+    );
+    const audit = auditNetworkTrace(prefix, {
+      monitoredFileReads: [{ id: 'references/human-bcr@1.fa.gz', path: referencePath }],
+    });
+    assert.deepEqual(audit.monitoredFileReads, {
+      schema: 'cdr3po.monitored-file-reads/1',
+      total: 1,
+      files: [{ id: 'references/human-bcr@1.fa.gz', reads: 1 }],
+    });
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('network confinement runs the pinned Node executable with its environment libraries', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-network-node-'));
+  const work = path.join(root, 'work');
+  fs.mkdirSync(work);
+  const tracePrefix = createNetworkTracePrefix(root);
+  try {
+    const environmentRoot = path.resolve('.pixi/envs/default');
+    const nodePath = path.join(environmentRoot, 'bin/node');
+    const { confined, result } = runNetworkConfinement(nodePath, ['--version'], {
+      tracePrefix,
+      readablePaths: [environmentRoot],
+      writablePaths: [work],
+      cwd: work,
+      env: { LC_ALL: 'C', TZ: 'UTC' },
+      timeout: 30_000,
+    });
+    assert.equal(confined.command, '/proc/self/fd/3');
+    assert.equal(confined.bubblewrapExec, '/proc/self/fd/4');
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout.toString('utf8'), /^v\d+\.\d+\.\d+\s*$/u);
+    const audit = auditNetworkTrace(tracePrefix, { bubblewrapExec: confined.bubblewrapExec });
+    assert.ok(audit.executedArgv.some((argv) => argv[0] === nodePath));
+  } finally {
+    removeNetworkTraceFiles(tracePrefix);
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('descriptor-bound executable ignores pathname substitution before spawn', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-pinned-substitution-'));
+  const work = path.join(root, 'work');
+  const executablePath = path.join(root, 'tool');
+  const replacementPath = path.join(root, 'replacement');
+  const tracePrefix = createNetworkTracePrefix(root);
+  fs.mkdirSync(work);
+  fs.copyFileSync('/bin/true', executablePath);
+  fs.copyFileSync('/bin/false', replacementPath);
+  fs.chmodSync(executablePath, 0o700);
+  fs.chmodSync(replacementPath, 0o700);
+  const descriptor = fs.openSync(executablePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const pinnedPath = '/run/cdr3po-pinned/substitution/tool';
+    const { confined, result } = runNetworkConfinement(
+      pinnedPath,
+      [],
+      {
+        cwd: work,
+        env: { LC_ALL: 'C', TZ: 'UTC' },
+        maxBuffer: 1024 * 1024,
+        timeout: 30_000,
+        inheritedFileDescriptors: [descriptor],
+        tracePrefix,
+        writablePaths: [work],
+        inheritedFileBinds: [{ fd: 3, path: pinnedPath }],
+        beforeSpawn() {
+          fs.renameSync(executablePath, `${executablePath}.opened`);
+          fs.renameSync(replacementPath, executablePath);
+        },
+      },
+    );
+    assert.equal(result.status, 0, Buffer.from(result.stderr ?? []).toString('utf8'));
+    assert.ok(confined.args.includes(pinnedPath));
+  } finally {
+    fs.closeSync(descriptor);
+    removeNetworkTraceFiles(tracePrefix);
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('distribution pinned runtime rewrites requested symlink aliases without exposing source paths', () => {
+  const nodeAlias = path.resolve('.pixi/envs/default/bin/node');
+  const npmAlias = path.resolve('.pixi/envs/default/lib/node_modules/npm/bin/npm-cli.js');
+  const nodePath = fs.realpathSync.native(nodeAlias);
+  const npmPath = fs.realpathSync.native(npmAlias);
+  const nodeDescriptor = fs.openSync(nodePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  const npmDescriptor = fs.openSync(npmPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const runtime = preparePinnedRuntime(
+      [
+        {
+          descriptor: nodeDescriptor,
+          environmentRoot: path.dirname(path.dirname(nodePath)),
+          kind: 'node',
+          path: nodePath,
+          sourcePaths: [nodeAlias],
+        },
+        {
+          descriptor: npmDescriptor,
+          environmentRoot: path.dirname(path.dirname(path.dirname(path.dirname(npmPath)))),
+          kind: 'npm',
+          path: npmPath,
+          sourcePaths: [npmAlias],
+        },
+      ],
+      nodeAlias,
+      [npmAlias, '--version'],
+    );
+    assert.match(runtime.command, /^\/run\/cdr3po-pinned\/node-/u);
+    assert.match(runtime.args[0], /^\/run\/cdr3po-pinned\/npm-/u);
+    assert.equal(runtime.command.includes(nodeAlias), false);
+    assert.equal(runtime.args[0].includes(npmAlias), false);
+  } finally {
+    fs.closeSync(nodeDescriptor);
+    fs.closeSync(npmDescriptor);
+  }
+});
+
+test('distribution private runtime executes pinned Node, npm, Bun, and TypeScript without source aliases', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-private-runtime-probe-'));
+  const work = path.join(root, 'work');
+  fs.mkdirSync(work);
+  const environmentAlias = path.resolve('.pixi/envs/default');
+  const environmentRoot = fs.realpathSync.native(environmentAlias);
+  const tools = [
+    {
+      kind: 'node',
+      requestedPath: path.join(environmentAlias, 'bin/node'),
+      args: ['--version'],
+      version: /^v\d+/u,
+    },
+    {
+      kind: 'npm',
+      requestedPath: path.join(environmentAlias, 'lib/node_modules/npm/bin/npm-cli.js'),
+      commandPath: path.join(environmentAlias, 'bin/node'),
+      args: ['--version'],
+      version: /^\d+\.\d+\.\d+/u,
+    },
+    {
+      kind: 'bun',
+      requestedPath: path.join(environmentAlias, 'bin/bun'),
+      args: ['--version'],
+      version: /^\d+\.\d+\.\d+/u,
+    },
+    {
+      kind: 'typescript',
+      requestedPath: path.join(environmentAlias, 'lib/node_modules/typescript/bin/tsc'),
+      commandPath: path.join(environmentAlias, 'bin/node'),
+      args: ['--version'],
+      version: /^Version \d+\.\d+\.\d+/u,
+    },
+  ];
+  try {
+    for (const tool of tools) {
+      const commandAlias = tool.commandPath ?? tool.requestedPath;
+      const commandPath = fs.realpathSync.native(commandAlias);
+      const subjectPath = fs.realpathSync.native(tool.requestedPath);
+      const opened = [];
+      try {
+        const commandDescriptor = fs.openSync(commandPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+        opened.push(commandDescriptor);
+        const pinnedFiles = [{
+          descriptor: commandDescriptor,
+          environmentRoot,
+          kind: commandAlias.endsWith('/bun') ? 'bun' : 'node',
+          path: commandPath,
+          sourcePaths: [commandAlias],
+        }];
+        if (subjectPath !== commandPath) {
+          const subjectDescriptor = fs.openSync(subjectPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+          opened.push(subjectDescriptor);
+          pinnedFiles.push({
+            descriptor: subjectDescriptor,
+            environmentRoot,
+            kind: tool.kind,
+            path: subjectPath,
+            sourcePaths: [tool.requestedPath],
+          });
+        }
+        const originalArgs = subjectPath === commandPath
+          ? tool.args
+          : [tool.requestedPath, ...tool.args];
+        const runtime = preparePinnedRuntime(pinnedFiles, commandAlias, originalArgs);
+        const tracePrefix = createNetworkTracePrefix(root);
+        try {
+          const { confined, result } = runNetworkConfinement(runtime.command, runtime.args, {
+            cwd: work,
+            env: runtime.environment,
+            maxBuffer: 1024 * 1024,
+            timeout: 30_000,
+            inheritedFileDescriptors: runtime.descriptors,
+            tracePrefix,
+            writablePaths: [work],
+            inheritedFileBinds: runtime.binds,
+            pinnedRuntimeMounts: runtime.mounts,
+            environment: runtime.runtimeEnvironment,
+          });
+          assert.equal(result.status, 0, Buffer.from(result.stderr ?? []).toString('utf8'));
+          assert.match(Buffer.from(result.stdout ?? []).toString('utf8').trim(), tool.version);
+          assert.equal(confined.readablePaths.includes(environmentAlias), false);
+          assert.equal(confined.readablePaths.includes(environmentRoot), false);
+          const audit = auditNetworkTrace(tracePrefix, {
+            bubblewrapExec: confined.bubblewrapExec,
+            readablePaths: confined.readablePaths,
+            writablePaths: confined.writablePaths,
+          });
+          assert.ok(audit.executedArgv.some((argv) => argv[0].startsWith('/run/cdr3po-pinned/')));
+        } finally {
+          removeNetworkTraceFiles(tracePrefix);
+        }
+      } finally {
+        for (const descriptor of opened) fs.closeSync(descriptor);
+      }
+    }
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('network confinement runs package-manager-generated locked npm and Bun installs without exposing the repository', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-network-install-'));
+  const packageRoot = path.join(root, 'archive', 'package');
+  const candidatePath = path.join(root, 'candidate.tgz');
+  const environmentAlias = path.resolve('.pixi/envs/default');
+  const environmentRoot = fs.realpathSync.native(environmentAlias);
+  const executables = {
+    bun: path.join(environmentAlias, 'bin/bun'),
+    node: path.join(environmentAlias, 'bin/node'),
+    npmCli: path.join(environmentAlias, 'lib/node_modules/npm/bin/npm-cli.js'),
+  };
+  try {
+    fs.mkdirSync(packageRoot, { recursive: true });
+    const packageJson = {
+      engines: { bun: '>=1.4', node: '>=22' },
+      exports: { '.': './index.js' },
+      license: 'MIT',
+      name: '@obenno/cdr3po',
+      type: 'module',
+      version: '1.0.0',
+    };
+    fs.writeFileSync(path.join(packageRoot, 'package.json'), canonicalJson(packageJson));
+    fs.writeFileSync(path.join(packageRoot, 'index.js'), 'export const confinedInstallProbe = true;\n');
+    writeTarGzip(candidatePath, packageRoot, ['index.js', 'package.json']);
+    const candidateBytes = fs.readFileSync(candidatePath);
+    const binding = {
+      candidate: {
+        integrity: `sha512-${crypto.createHash('sha512').update(candidateBytes).digest('base64')}`,
+        package: packageJson.name,
+        path: candidatePath,
+        version: packageJson.version,
+      },
+      packageJson,
+    };
+
+    for (const runtime of ['npm', 'bun']) {
+      const work = path.join(root, runtime);
+      fs.mkdirSync(work);
+      fs.writeFileSync(
+        path.join(work, 'package.json'),
+        canonicalJson({
+          dependencies: { [packageJson.name]: `file:${candidatePath}` },
+          name: `cdr3po-${runtime}-confinement-probe`,
+          private: true,
+          version: '1.0.0',
+        }),
+      );
+      const lockBootstrapCommand = runtime === 'npm' ? executables.node : executables.bun;
+      const lockBootstrapArgs = runtime === 'npm'
+        ? [
+            executables.npmCli,
+            'install',
+            '--package-lock-only',
+            '--ignore-scripts',
+            '--no-audit',
+            '--no-fund',
+            '--offline',
+          ]
+        : ['install', '--lockfile-only', '--ignore-scripts', '--offline', '--save-text-lockfile'];
+      const lockBootstrap = spawnSync(lockBootstrapCommand, lockBootstrapArgs, {
+        cwd: work,
+        encoding: 'utf8',
+        env: { LC_ALL: 'C', TZ: 'UTC' },
+      });
+      assert.equal(lockBootstrap.status, 0, `${runtime} lock bootstrap: ${lockBootstrap.stderr}`);
+      const lockPath = path.join(work, runtime === 'npm' ? 'package-lock.json' : 'bun.lock');
+      const lock = runtime === 'npm'
+        ? JSON.parse(fs.readFileSync(lockPath, 'utf8'))
+        : parseBunConsumerLock(fs.readFileSync(lockPath));
+      if (runtime === 'npm') verifyNpmConsumerLock(lock, binding, work);
+      else verifyBunConsumerLock(lock, binding, work);
+      fs.rmSync(path.join(work, 'node_modules'), { force: true, recursive: true });
+      const tracePrefix = createNetworkTracePrefix(root);
+      try {
+        const command = runtime === 'npm' ? executables.node : executables.bun;
+        const args = runtime === 'npm'
+          ? [executables.npmCli, 'ci', '--ignore-scripts', '--no-audit', '--no-fund', '--offline']
+          : ['install', '--frozen-lockfile', '--ignore-scripts', '--offline'];
+        const commandPath = fs.realpathSync.native(command);
+        const commandDescriptor = fs.openSync(commandPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+        const opened = [commandDescriptor];
+        try {
+          const pinnedFiles = [{
+            descriptor: commandDescriptor,
+            environmentRoot,
+            kind: runtime === 'npm' ? 'node' : 'bun',
+            path: commandPath,
+            sourcePaths: [command],
+          }];
+          if (runtime === 'npm') {
+            const npmPath = fs.realpathSync.native(executables.npmCli);
+            const npmDescriptor = fs.openSync(npmPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+            opened.push(npmDescriptor);
+            pinnedFiles.push({
+              descriptor: npmDescriptor,
+              environmentRoot,
+              kind: 'npm',
+              path: npmPath,
+              sourcePaths: [executables.npmCli],
+            });
+          }
+          const privateRuntime = preparePinnedRuntime(pinnedFiles, command, args);
+          const { confined: confinement, result } = runNetworkConfinement(
+            privateRuntime.command,
+            privateRuntime.args,
+            {
+              cwd: work,
+              env: privateRuntime.environment,
+              maxBuffer: 16 * 1024 * 1024,
+              timeout: 30_000,
+              inheritedFileDescriptors: privateRuntime.descriptors,
+              tracePrefix,
+              readablePaths: [candidatePath],
+              writablePaths: [work],
+              inheritedFileBinds: privateRuntime.binds,
+              pinnedRuntimeMounts: privateRuntime.mounts,
+              environment: privateRuntime.runtimeEnvironment,
+            },
+          );
+          assert.equal(result.status, 0, `${runtime}: ${Buffer.from(result.stderr ?? []).toString('utf8')}`);
+          assert.equal(
+            fs.existsSync(path.join(work, 'node_modules/@obenno/cdr3po/package.json')),
+            true,
+            `${runtime} did not install the package`,
+          );
+          const audit = auditNetworkTrace(tracePrefix, {
+            bubblewrapExec: confinement.bubblewrapExec,
+            readablePaths: confinement.readablePaths,
+            writablePaths: confinement.writablePaths,
+          });
+          assert.equal(audit.status, 'passed');
+          assert.deepEqual(audit.filesystem.readablePaths, [candidatePath]);
+          assert.deepEqual(audit.filesystem.writablePaths, [work]);
+          assert.equal(
+            audit.filesystem.readablePaths.some((candidate) => candidate === environmentAlias),
+            false,
+          );
+          assert.equal(
+            audit.filesystem.readablePaths.some((candidate) => candidate === environmentRoot),
+            false,
+          );
+        } finally {
+          for (const descriptor of opened) fs.closeSync(descriptor);
+        }
+      } finally {
+        removeNetworkTraceFiles(tracePrefix);
+      }
+    }
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('network traces can be retained under controlled staging before raw cleanup', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-network-retain-'));
+  const tracePrefix = createNetworkTracePrefix(root);
+  const traceFile = `${tracePrefix}.101`;
+  try {
+    fs.writeFileSync(traceFile, 'execve("/bin/true", ["/bin/true"], 0x0) = 0\n');
+    const retained = retainNetworkTraceFiles(tracePrefix, path.join(root, 'retained'));
+    assert.equal(retained.files.length, 1);
+    assert.deepEqual(measurement(retained.files[0].path), {
+      bytes: retained.files[0].bytes,
+      sha256: retained.files[0].sha256,
+    });
+    removeNetworkTraceFiles(tracePrefix);
+    assert.equal(fs.existsSync(traceFile), false);
+    assert.equal(fs.existsSync(retained.files[0].path), true);
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('retained trace physical paths can be promoted to final evidence identities', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-network-promote-'));
+  const stagingRoot = path.join(root, '.evidence.staging');
+  const evidenceRoot = path.join(root, 'evidence');
+  const tracePrefix = createNetworkTracePrefix(stagingRoot);
+  const traceFile = `${tracePrefix}.101`;
+  try {
+    fs.writeFileSync(traceFile, 'execve("/bin/true", ["/bin/true"], 0x0) = 0\n');
+    const retained = retainNetworkTraceFiles(
+      tracePrefix,
+      path.join(stagingRoot, 'consumers/network-traces/runtime'),
+    );
+    assert.ok(retained.files[0].path.startsWith(`${stagingRoot}${path.sep}`));
+    assert.ok(retained.files[0].physicalPath.startsWith(`${stagingRoot}${path.sep}`));
+    fs.renameSync(stagingRoot, evidenceRoot);
+    const finalPath = path.join(
+      evidenceRoot,
+      path.relative(stagingRoot, retained.files[0].path),
+    );
+    assert.deepEqual(measurement(finalPath), {
+      bytes: retained.files[0].bytes,
+      sha256: retained.files[0].sha256,
+    });
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('retained trace identities can target final evidence paths before promotion', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-network-portable-'));
+  const stagingRoot = path.join(root, '.evidence.staging');
+  const evidenceRoot = path.join(root, 'evidence');
+  const tracePrefix = createNetworkTracePrefix(stagingRoot);
+  const traceFile = `${tracePrefix}.101`;
+  try {
+    fs.writeFileSync(traceFile, 'execve("/bin/true", ["/bin/true"], 0x0) = 0\n');
+    const physicalRoot = path.join(stagingRoot, 'consumers/network-traces/runtime');
+    const recordedRoot = path.join(evidenceRoot, 'consumers/network-traces/runtime');
+    const retained = retainNetworkTraceFiles(tracePrefix, physicalRoot, undefined, recordedRoot);
+    assert.equal(retained.root, recordedRoot);
+    assert.ok(retained.files[0].path.startsWith(`${evidenceRoot}${path.sep}`));
+    assert.equal(fs.existsSync(retained.files[0].path), false);
+    assert.equal(fs.existsSync(retained.files[0].physicalPath), true);
+    fs.renameSync(stagingRoot, evidenceRoot);
+    assert.deepEqual(measurement(retained.files[0].path), {
+      bytes: retained.files[0].bytes,
+      sha256: retained.files[0].sha256,
+    });
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('root import permission audit rejects reference reads outside the installed package', async () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-root-import-'));
+  try {
+    const installedRoot = path.join(root, 'node_modules/@obenno/cdr3po');
+    const referencePath = path.join(root, 'controlled-reference.fa');
+    fs.mkdirSync(path.join(installedRoot, 'npm/dist'), { recursive: true });
+    fs.writeFileSync(referencePath, '>controlled\nACGT\n');
+    fs.writeFileSync(
+      path.join(installedRoot, 'npm/dist/index.js'),
+      [
+        'import fs from "node:fs";',
+        `fs.readFileSync(${JSON.stringify(referencePath)});`,
+        'export const PACKAGE_NAME = "@obenno/cdr3po";',
+        'export const VERSION = "1.0.0";',
+        `export const PACKAGE_METADATA = Object.freeze({ publicationStatus: "${PUBLICATION_STATUS}" });`,
+        'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/1" })]);',
+        '',
+      ].join('\n'),
+    );
+    const binding = {
+      candidate: { package: '@obenno/cdr3po', version: '1.0.0' },
+      inventory: { paths: ['npm/dist/index.js', 'package.json'] },
+      policy: {
+        publicationStatus: PUBLICATION_STATUS,
+        queryPreparationPolicy: QUERY_PREPARATION_POLICY,
+        runtimeLimitPolicy: RUNTIME_LIMIT_POLICY,
+      },
+    };
+    const commands = [];
+    await assert.rejects(
+      verifyRootImportSideEffects(
+        installedRoot,
+        binding,
+        markedProcessStub(),
+        monotonicNow(),
+        commands,
+      ),
+      /root import side-effect audit exited 1/,
+    );
+    assert.equal(commands.length, 0);
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('root import permission audit rejects packaged reference reads', async () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-root-import-packaged-'));
+  try {
+    const installedRoot = path.join(root, 'node_modules/@obenno/cdr3po');
+    fs.mkdirSync(path.join(installedRoot, 'npm/dist'), { recursive: true });
+    fs.mkdirSync(path.join(installedRoot, 'references'), { recursive: true });
+    fs.writeFileSync(path.join(installedRoot, 'references/human-bcr@1.fa.gz'), 'controlled-reference');
+    fs.writeFileSync(path.join(installedRoot, 'package.json'), canonicalJson({ type: 'module' }));
+    fs.writeFileSync(
+      path.join(installedRoot, 'npm/dist/index.js'),
+      [
+        'import fs from "node:fs";',
+        'import { fileURLToPath } from "node:url";',
+        'fs.readFileSync(fileURLToPath(new URL("../../references/human-bcr@1.fa.gz", import.meta.url)));',
+        'export const PACKAGE_NAME = "@obenno/cdr3po";',
+        'export const VERSION = "1.0.0";',
+        `export const PACKAGE_METADATA = Object.freeze({ publicationStatus: "${PUBLICATION_STATUS}" });`,
+        'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/1" })]);',
+        '',
+      ].join('\n'),
+    );
+    const binding = {
+      candidate: { package: '@obenno/cdr3po', version: '1.0.0' },
+      inventory: {
+        paths: [
+          'npm/dist/index.js',
+          'package.json',
+          'references/human-bcr@1.fa.gz',
+        ],
+      },
+      policy: {
+        publicationStatus: PUBLICATION_STATUS,
+        queryPreparationPolicy: QUERY_PREPARATION_POLICY,
+        runtimeLimitPolicy: RUNTIME_LIMIT_POLICY,
+      },
+    };
+    await assert.rejects(
+      verifyRootImportSideEffects(
+        installedRoot,
+        binding,
+        markedProcessStub(),
+        monotonicNow(),
+        [],
+      ),
+      /root import side-effect audit exited 1/,
+    );
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('Bun root import audit uses Bun with auto-install disabled', async () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-root-import-bun-'));
+  try {
+    const installedRoot = path.join(root, 'node_modules/@obenno/cdr3po');
+    fs.mkdirSync(path.join(installedRoot, 'npm/dist'), { recursive: true });
+    fs.writeFileSync(path.join(installedRoot, 'package.json'), canonicalJson({ type: 'module' }));
+    fs.writeFileSync(
+      path.join(installedRoot, 'npm/dist/index.js'),
+      [
+        'export const PACKAGE_NAME = "@obenno/cdr3po";',
+        'export const VERSION = "1.0.0";',
+        `export const PACKAGE_METADATA = Object.freeze({ publicationStatus: "${PUBLICATION_STATUS}" });`,
+        'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/1" })]);',
+        '',
+      ].join('\n'),
+    );
+    const binding = {
+      candidate: { package: '@obenno/cdr3po', version: '1.0.0' },
+      inventory: { paths: ['npm/dist/index.js', 'package.json'] },
+      policy: {
+        publicationStatus: PUBLICATION_STATUS,
+        queryPreparationPolicy: QUERY_PREPARATION_POLICY,
+        runtimeLimitPolicy: RUNTIME_LIMIT_POLICY,
+      },
+    };
+    const commands = [];
+    const evidence = await verifyRootImportSideEffects(
+      installedRoot,
+      binding,
+      markedProcessStub(),
+      monotonicNow(),
+      commands,
+      root,
+      root,
+      'bun',
+    );
+    assert.equal(evidence.mode, 'bun-no-install-confinement-subprocess');
+    assert.equal(commands.length, 1);
+    assert.equal(commands[0].argv[0], path.resolve('.pixi/envs/default/bin/bun'));
+    assert.equal(commands[0].argv[1], '--no-install');
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('Bun root import audit rejects trace-observed packaged reference reads', async () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-root-import-bun-reference-'));
+  try {
+    const installedRoot = path.join(root, 'node_modules/@obenno/cdr3po');
+    fs.mkdirSync(path.join(installedRoot, 'npm/dist'), { recursive: true });
+    fs.mkdirSync(path.join(installedRoot, 'references'), { recursive: true });
+    fs.writeFileSync(path.join(installedRoot, 'package.json'), canonicalJson({ type: 'module' }));
+    fs.writeFileSync(path.join(installedRoot, 'references/human-bcr@1.fa.gz'), 'controlled-reference');
+    fs.writeFileSync(
+      path.join(installedRoot, 'npm/dist/index.js'),
+      [
+        'export const PACKAGE_NAME = "@obenno/cdr3po";',
+        'export const VERSION = "1.0.0";',
+        `export const PACKAGE_METADATA = Object.freeze({ publicationStatus: "${PUBLICATION_STATUS}" });`,
+        'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/1" })]);',
+        '',
+      ].join('\n'),
+    );
+    const binding = {
+      candidate: { package: '@obenno/cdr3po', version: '1.0.0' },
+      inventory: {
+        paths: ['npm/dist/index.js', 'package.json', 'references/human-bcr@1.fa.gz'],
+      },
+      policy: {
+        publicationStatus: PUBLICATION_STATUS,
+        queryPreparationPolicy: QUERY_PREPARATION_POLICY,
+        runtimeLimitPolicy: RUNTIME_LIMIT_POLICY,
+      },
+    };
+    const runProcess = markInjectedTestRunner((command, args, options) => ({
+      ...spawnProcess(command, args, options),
+      networkConfinement: {
+        schema: 'cdr3po.runtime-network-confinement/1',
+        status: 'passed',
+        mode: 'injected-test-process-runner',
+        filesystem: {
+          schema: 'cdr3po.filesystem-confinement/1',
+          readablePaths: [],
+          writablePaths: [],
+          privateRuntimePaths: [],
+        },
+        monitoredFileReads: {
+          schema: 'cdr3po.monitored-file-reads/1',
+          total: 1,
+          files: [{ id: 'references/human-bcr@1.fa.gz', reads: 1 }],
+        },
+        namespace: { externalInterfaces: false, loopbackOnly: true },
+        traceFiles: [],
+        descendantProcessTraceCount: 0,
+        nonemptyDescendantTraceCount: 0,
+        processSyscallCount: 0,
+        runtimeExecCount: 0,
+        runtimeTraceCount: 0,
+        runtimeProcessSyscallCount: 0,
+        syscallCount: 0,
+        internetSocketCount: 0,
+        families: [],
+        executedArgv: [],
+        violations: [],
+      },
+    }));
+    await assert.rejects(
+      verifyRootImportSideEffects(
+        installedRoot,
+        binding,
+        runProcess,
+        monotonicNow(),
+        [],
+        root,
+        root,
+        'bun',
+      ),
+      /root import read packaged reference files/,
+    );
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('distribution report, summary, evidence inventory, and freeze contracts reject policy drift', () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const binding = verifyFinalCandidateBinding(fixture);
+    const storageRoot = path.join(fixture.root, 'approved-storage');
+    fs.mkdirSync(storageRoot);
+    const storage = storageControlResult(path.join(fixture.root, 'storage-control.json'), storageRoot);
+    const cargoManifestPath = path.join(fixture.root, 'Cargo.toml');
+    fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.0.0"\n');
+    const metadataAndRightsAudit = auditMetadataAndRights(binding, cargoManifestPath);
+    const evidenceRoot = path.join(storageRoot, 'evidence');
+    fs.mkdirSync(evidenceRoot);
+    fs.writeFileSync(path.join(evidenceRoot, 'support.json'), canonicalJson({ status: 'passed' }));
+    const inventory = buildEvidenceInventory(evidenceRoot, { recordedRoot: evidenceRoot });
+    const storedCandidate = {
+      path: path.join(storageRoot, 'candidate', binding.candidate.sha256, binding.candidate.filename),
+      filename: binding.candidate.filename,
+      bytes: binding.candidate.bytes,
+      sha256: binding.candidate.sha256,
+      sha512: binding.candidate.sha512,
+      integrity: binding.candidate.integrity,
+    };
+    const freezeRecordPath = path.join(evidenceRoot, 'freeze-record.json');
+    const postFreezeAttestationPath = path.join(evidenceRoot, 'post-freeze-attestation.json');
+    fs.writeFileSync(freezeRecordPath, '{}\n');
+    fs.writeFileSync(postFreezeAttestationPath, '{}\n');
+    const report = buildDistributionReport({
+      binding,
+      bindingRecord: { path: path.join(storageRoot, 'candidate-binding.json'), bytes: 1, sha256: '1'.repeat(64) },
+      storageControl: storage,
+      storageFreeze: storageFreezePlan({
+        binding,
+        evidenceInventory: inventory,
+        storedCandidate,
+        freezeRecord: { path: freezeRecordPath, ...measurement(freezeRecordPath) },
+        postFreezeAttestation: {
+          path: postFreezeAttestationPath,
+          ...measurement(postFreezeAttestationPath),
+        },
+      }),
+      commands: [distributionCommandResultFixture(storageRoot)],
+      commandReadAudit: distributionCommandReadAuditFixture(),
+      consumers: {
+        npm: { status: 'passed' },
+        bun: { status: 'passed' },
+      },
+      browser: {
+        status: 'passed',
+        npmCacheSeed: browserNpmCacheSeedFixture(),
+        installInputs: {
+          before: {
+            packageJson: { bytes: 1, sha256: 'c'.repeat(64) },
+            packageLock: { bytes: 1, sha256: 'd'.repeat(64) },
+          },
+          after: {
+            packageJson: { bytes: 1, sha256: 'c'.repeat(64) },
+            packageLock: { bytes: 1, sha256: 'd'.repeat(64) },
+          },
+        },
+        liveInputs: {
+          fixture: { bytes: 1, sha256: '6'.repeat(64) },
+          queries: {
+            'human-igh.fa': { bytes: 1, sha256: '7'.repeat(64) },
+            'mouse-igh.fa': { bytes: 1, sha256: '8'.repeat(64) },
+          },
+          tooling: {
+            'browser_example_playwright.py': { bytes: 1, sha256: '9'.repeat(64) },
+            'browser_example_smoke.mjs': { bytes: 1, sha256: 'a'.repeat(64) },
+            'serve-browser-example.mjs': { bytes: 1, sha256: 'b'.repeat(64) },
+          },
+        },
+      },
+      inventory: { status: 'passed' },
+      leakAudit: { status: 'passed' },
+      metadataAndRightsAudit,
+      noUploadAudit: { status: 'passed' },
+      generatedEvidenceLeakAudit: { status: 'passed' },
+      toolchains: distributionToolchainFixture(),
+      checks: distributionPhaseChecks(binding),
+      startedAt: '2026-11-28T12:00:00.000Z',
+      checksCompletedAt: '2026-11-28T12:01:00.000Z',
+    });
+    validateDistributionReport(report);
+    assert.equal(report.status, 'DISTRIBUTION_CHECKS_PASSED_FREEZE_PENDING');
+    const successfulUnixCommunication = structuredClone(report);
+    successfulUnixCommunication.commands[0].networkConfinement.violations = [
+      { file: 'trace.1', rule: 'af-unix-forbidden' },
+    ];
+    assert.throws(
+      () => validateDistributionReport(successfulUnixCommunication),
+      /distribution invalidation commands binding drift/,
+    );
+    const missingGateSource = structuredClone(report);
+    missingGateSource.invalidation.nodes.gates.files = null;
+    assert.throws(
+      () => validateDistributionReport(missingGateSource),
+      /distribution invalidation gate-source identities are missing/,
+    );
+    const missingEndpoint = structuredClone(report);
+    delete missingEndpoint.invalidation.nodes.freeze;
+    assert.throws(
+      () => validateDistributionReport(missingEndpoint),
+      /distribution invalidation node is missing: freeze/,
+    );
+    const cyclic = structuredClone(report);
+    cyclic.invalidation.edges.push(['completedEvidence', 'sourceAndLineage']);
+    assert.throws(
+      () => validateDistributionReport(cyclic),
+      /distribution invalidation graph contains a cycle/,
+    );
+    const driftedBrowserLock = structuredClone(report);
+    driftedBrowserLock.browser.installInputs.after.packageLock.sha256 = 'e'.repeat(64);
+    assert.throws(
+      () => validateDistributionReport(driftedBrowserLock),
+      /distribution invalidation browser binding drift/,
+    );
+    const summary = distributionSummary(report);
+    validateDistributionSummary(report, summary);
+    assert.match(summary, /controlled candidate\/evidence freeze: \*\*passed\*\*/u);
+    assert.doesNotMatch(summary, /pending terminal evidence/u);
+    assert.throws(
+      () => validateDistributionSummary(report, summary.replace('External distribution remains prohibited.', '')),
+      /distribution summary is missing External distribution remains prohibited/,
+    );
+
+    fs.writeFileSync(path.join(evidenceRoot, 'report.json'), canonicalJson(report));
+    const recordedEvidenceRoot = path.join(storageRoot, 'final-evidence');
+    const freezeInventory = buildEvidenceInventory(evidenceRoot, {
+      recordedRoot: recordedEvidenceRoot,
+    });
+    validateEvidenceInventory(freezeInventory, recordedEvidenceRoot);
+    const freeze = buildFreezeRecord({
+      binding,
+      evidenceInventory: freezeInventory,
+      storageControl: storage,
+      storedCandidate: {
+        path: path.join(storageRoot, 'candidate', binding.candidate.sha256, binding.candidate.filename),
+        filename: binding.candidate.filename,
+        bytes: binding.candidate.bytes,
+        sha256: binding.candidate.sha256,
+        sha512: binding.candidate.sha512,
+        integrity: binding.candidate.integrity,
+      },
+      postFreeze: {
+        candidateSha256: binding.candidate.sha256,
+        evidenceInventoryAggregateSha256: freezeInventory.aggregateSha256,
+      },
+      finalBindingAttestation: {
+        phase: 'freeze-record-before',
+        status: 'passed',
+        candidateSha256: binding.candidate.sha256,
+      },
+      finalReportAttestation: {
+        phase: 'report-finalization-before',
+        status: 'passed',
+        candidateSha256: binding.candidate.sha256,
+      },
+      reattestations: {
+        path: path.join(recordedEvidenceRoot, 'candidate-reattestations.json'),
+        bytes: 1,
+        sha256: '3'.repeat(64),
+      },
+      preFreezeChecks: {
+        path: path.join(freezeInventory.root, 'pre-freeze-checks.json'),
+        bytes: 2,
+        sha256: '4'.repeat(64),
+      },
+      toolchains: distributionToolchainFixture(),
+      frozenAt: '2026-11-28T12:02:00.000Z',
+    });
+    validateFreezeRecord(freeze, binding);
+    assert.equal(freeze.distributionQualification.preFreezeChecks.sha256, '4'.repeat(64));
+    const postFreeze = buildPostFreezeAttestation({
+      binding,
+      freezeRecordIdentity: {
+        path: path.join(recordedEvidenceRoot, 'freeze-record.json'),
+        bytes: 1,
+        sha256: '6'.repeat(64),
+      },
+      evidenceInventory: freezeInventory,
+      storedCandidate: freeze.candidate.stored,
+      attestedAt: '2026-11-28T12:03:00.000Z',
+      bindingAttestation: {
+        phase: 'post-freeze-before-report',
+        status: 'passed',
+        candidateSha256: binding.candidate.sha256,
+      },
+      preFreezeChecks: freeze.distributionQualification.preFreezeChecks,
+    });
+    validatePostFreezeAttestation(postFreeze, binding);
+    assert.deepEqual(postFreeze.distributionQualification, freeze.distributionQualification);
+    const drifted = structuredClone(freeze);
+    drifted.authorization.publicationAuthorized = true;
+    assert.throws(() => validateFreezeRecord(drifted, binding));
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('final artifact manifest rejects missing, duplicated, and stale artifact identities', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-final-manifest-'));
+  try {
+    const paths = {
+      binding: 'candidate-binding.json',
+      evidenceInventory: 'evidence-inventory.json',
+      finalGeneratedEvidenceLeakAudit: 'audits/generated-evidence-leak-audit-final.json',
+      freezeRecord: 'freeze-record.json',
+      postFreezeAttestation: 'post-freeze-attestation.json',
+      reattestations: 'candidate-reattestations.json',
+      report: 'distribution-qualification-report.json',
+      summary: 'SUMMARY.md',
+    };
+    const artifacts = {};
+    for (const [name, relative] of Object.entries(paths)) {
+      const file = path.join(root, relative);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, `${name}\n`);
+      artifacts[name] = { path: file, ...measurement(file) };
+    }
+    const manifest = buildFinalArtifactManifest({
+      root,
+      artifacts,
+      candidateSha256: '8'.repeat(64),
+      createdAt: '2026-11-28T12:00:00.000Z',
+    });
+    validateFinalArtifactManifest(manifest, root);
+
+    const missing = structuredClone(manifest);
+    delete missing.artifacts.summary;
+    assert.throws(() => validateFinalArtifactManifest(missing, root), /final artifact manifest set drift/);
+
+    const duplicated = structuredClone(manifest);
+    duplicated.artifacts.summary.path = duplicated.artifacts.report.path;
+    assert.throws(() => validateFinalArtifactManifest(duplicated, root), /manifest path is duplicated/);
+
+    const extraTopLevel = structuredClone(manifest);
+    extraTopLevel.controlledPayload = 'forbidden';
+    assert.throws(() => validateFinalArtifactManifest(extraTopLevel, root), /final artifact manifest keys drift/);
+
+    const extraArtifactField = structuredClone(manifest);
+    extraArtifactField.artifacts.summary.controlledPayload = 'forbidden';
+    assert.throws(
+      () => validateFinalArtifactManifest(extraArtifactField, root),
+      /summary manifest identity keys drift/,
+    );
+
+    fs.appendFileSync(manifest.artifacts.report.path, 'drift\n');
+    assert.notDeepEqual(measurement(manifest.artifacts.report.path), {
+      bytes: manifest.artifacts.report.bytes,
+      sha256: manifest.artifacts.report.sha256,
+    });
+    assert.throws(
+      () => buildFinalArtifactManifest({
+        root,
+        artifacts: manifest.artifacts,
+        candidateSha256: manifest.candidateSha256,
+        createdAt: manifest.createdAt,
+      }),
+      /final artifact manifest identity drift: report/,
+    );
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('completed evidence identity binds the frozen terminal artifact set', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-completed-evidence-'));
+  try {
+    const paths = {
+      binding: 'candidate-binding.json',
+      evidenceInventory: 'evidence-inventory.json',
+      finalArtifactManifest: 'final-artifact-manifest.json',
+      finalGeneratedEvidenceLeakAudit: 'audits/generated-evidence-leak-audit-final.json',
+      finalManifestLeakAudit: 'audits/generated-evidence-leak-audit-manifest.json',
+      freezeRecord: 'freeze-record.json',
+      postFreezeAttestation: 'post-freeze-attestation.json',
+      reattestations: 'candidate-reattestations.json',
+      report: 'distribution-qualification-report.json',
+      summary: 'SUMMARY.md',
+    };
+    const artifacts = {};
+    for (const [name, relative] of Object.entries(paths)) {
+      const file = path.join(root, relative);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, `${name}\n`);
+      artifacts[name] = { path: file, ...measurement(file) };
+    }
+    const identity = buildCompletedEvidenceIdentity({
+      root,
+      candidateSha256: '9'.repeat(64),
+      createdAt: '2026-12-01T12:00:00.000Z',
+      artifacts,
+    });
+    validateCompletedEvidenceIdentity(identity, root);
+    assert.equal(identity.status, 'DISTRIBUTION_COMPLETION_CORE_READY_TERMINAL_ENVELOPE_PENDING');
+    fs.appendFileSync(artifacts.report.path, 'drift\n');
+    assert.throws(
+      () => validateCompletedEvidenceIdentity(identity, root),
+      /completed evidence artifact identity drift: report/,
+    );
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('terminal evidence envelope binds completion, freeze, leak audits, and checksum sidecars', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-terminal-evidence-'));
+  try {
+    const artifactPaths = [
+      'completed-evidence.json',
+      'evidence-inventory.json',
+      'final-artifact-manifest.json',
+      'freeze-record.json',
+      'post-freeze-attestation.json',
+      'audits/generated-evidence-leak-audit-completed-evidence.json',
+      'audits/generated-evidence-leak-audit-final.json',
+      'audits/generated-evidence-leak-audit-manifest.json',
+    ];
+    const sidecarTargets = [
+      'candidate-binding.json',
+      'candidate-reattestations.json',
+      'completed-evidence.json',
+      'distribution-qualification-report.json',
+      'evidence-inventory.json',
+      'final-artifact-manifest.json',
+      'freeze-record.json',
+      'post-freeze-attestation.json',
+      'SUMMARY.md',
+      'audits/generated-evidence-leak-audit-completed-evidence.json',
+      'audits/generated-evidence-leak-audit-final.json',
+      'audits/generated-evidence-leak-audit-manifest.json',
+    ];
+    for (const relative of new Set([...artifactPaths, ...sidecarTargets])) {
+      const file = path.join(root, relative);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, `${relative}\n`);
+    }
+    for (const relative of sidecarTargets) {
+      const file = path.join(root, relative);
+      fs.writeFileSync(`${file}.sha256`, `${measurement(file).sha256}  ${path.basename(file)}\n`);
+    }
+    const identity = (relative) => ({ path: path.join(root, relative), ...measurement(path.join(root, relative)) });
+    const sidecars = Object.fromEntries(sidecarTargets.map((relative) => [
+      relative.replaceAll('/', '__').replace(/[^A-Za-z0-9_.-]/gu, '_'),
+      identity(`${relative}.sha256`),
+    ]));
+    const envelope = buildTerminalEvidenceEnvelope({
+      root,
+      candidateSha256: 'a'.repeat(64),
+      createdAt: '2026-12-01T12:00:00.000Z',
+      completionCore: identity('completed-evidence.json'),
+      freeze: {
+        evidenceInventory: identity('evidence-inventory.json'),
+        finalArtifactManifest: identity('final-artifact-manifest.json'),
+        freezeRecord: identity('freeze-record.json'),
+        postFreezeAttestation: identity('post-freeze-attestation.json'),
+      },
+      terminalLeakAudits: {
+        completedEvidence: identity('audits/generated-evidence-leak-audit-completed-evidence.json'),
+        finalArtifacts: identity('audits/generated-evidence-leak-audit-final.json'),
+        finalManifest: identity('audits/generated-evidence-leak-audit-manifest.json'),
+      },
+      checksumSidecars: sidecars,
+    });
+    validateTerminalEvidenceEnvelope(envelope, root);
+    assert.equal(envelope.status, 'DISTRIBUTION_QUALIFIED_CONTROLLED_PUBLICATION_BLOCKED');
+
+    const freezeChecksum = path.join(root, 'freeze-record.json.sha256');
+    const checksumAlias = path.join(root, 'same-checksum-bytes');
+    fs.renameSync(freezeChecksum, checksumAlias);
+    fs.symlinkSync(checksumAlias, freezeChecksum);
+    assert.throws(() => validateTerminalEvidenceEnvelope(envelope, root), /ELOOP/u);
+    fs.unlinkSync(freezeChecksum);
+    fs.renameSync(checksumAlias, freezeChecksum);
+
+    fs.appendFileSync(freezeChecksum, 'drift\n');
+    assert.throws(
+      () => validateTerminalEvidenceEnvelope(envelope, root),
+      /terminal checksum sidecar freeze-record\.json identity drift/,
+    );
+    const drifted = buildTerminalEvidenceEnvelope({
+      root,
+      candidateSha256: 'a'.repeat(64),
+      createdAt: '2026-12-01T12:00:00.000Z',
+      completionCore: identity('completed-evidence.json'),
+      freeze: {
+        evidenceInventory: identity('evidence-inventory.json'),
+        finalArtifactManifest: identity('final-artifact-manifest.json'),
+        freezeRecord: identity('freeze-record.json'),
+        postFreezeAttestation: identity('post-freeze-attestation.json'),
+      },
+      terminalLeakAudits: {
+        completedEvidence: identity('audits/generated-evidence-leak-audit-completed-evidence.json'),
+        finalArtifacts: identity('audits/generated-evidence-leak-audit-final.json'),
+        finalManifest: identity('audits/generated-evidence-leak-audit-manifest.json'),
+      },
+      checksumSidecars: {
+        ...sidecars,
+        'freeze-record.json': identity('freeze-record.json.sha256'),
+      },
+      verifyArtifacts: false,
+    });
+    assert.throws(
+      () => validateTerminalEvidenceEnvelope(drifted, root),
+      /terminal checksum sidecar content drift: freeze-record\.json\.sha256/,
+    );
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('distribution options require explicit immutable inputs and reject unsupported arguments', () => {
+  const root = path.join(CONTROLLED_ROOT, 'distribution-options');
+  const values = {
+    candidate: path.join(root, 'candidate.tgz'),
+    candidate_receipt: path.join(root, 'candidate-receipt.json'),
+    stage_receipt: path.join(root, 'stage-receipt.json'),
+    actual_pack_json: path.join(root, 'actual-pack.json'),
+    qualification_contract: path.join(root, 'qualification-contract.json'),
+    preparation_receipt: path.join(root, 'preparation-receipt.json'),
+    qualification_report: path.join(root, 'qualification-report.json'),
+    qualification_summary: path.join(root, 'SUMMARY.md'),
+    evidence_root: path.join(root, 'evidence'),
+    storage_control: path.join(root, 'storage-control.json'),
+    query_root: path.join(root, 'queries'),
+    controlled_digest_index: path.join(root, 'controlled-digests.json'),
+  };
+  const argv = Object.entries(values).flatMap(([key, value]) => [`--${key.replaceAll('_', '-')}`, value]);
+  assert.deepEqual(distributionQualificationOptions(argv), values);
+  assert.throws(
+    () => distributionQualificationOptions([...argv, '--unexpected', 'value']),
+    /unsupported distribution option/,
+  );
+});
+
+test('distribution execution uses absolute pinned entry points and dedicated browser tools', () => {
+  const contract = distributionExecutionContract('/data/tmp/opencode/dq-evidence');
+
+  assert.ok(path.isAbsolute(contract.executables.node));
+  assert.ok(path.isAbsolute(contract.executables.npmCli));
+  assert.ok(path.isAbsolute(contract.executables.tscCli));
+  assert.ok(path.isAbsolute(contract.executables.bun));
+  assert.ok(path.isAbsolute(contract.browser.node));
+  assert.ok(path.isAbsolute(contract.browser.npmCli));
+  assert.ok(path.isAbsolute(contract.browser.python));
+  assert.equal(contract.environment.PATH, undefined);
+  assert.equal(contract.environment.CONDA_PREFIX, undefined);
+  assert.equal(contract.commands.npmInstall[0], contract.executables.node);
+  assert.equal(contract.commands.npmInstall[1], contract.executables.npmCli);
+  assert.equal(contract.commands.typeCheck[0], contract.executables.node);
+  assert.equal(contract.commands.typeCheck[1], contract.executables.tscCli);
+  assert.equal(contract.commands.browserInstall[0], contract.browser.node);
+  assert.equal(contract.commands.browserInstall[1], contract.browser.npmCli);
+  assert.equal(contract.commands.browserBuild[0], contract.browser.node);
+  assert.match(contract.commands.browserBuild[1], /node_modules\/vite\/bin\/vite\.js$/u);
+});
+
+test('Bun consumer execution disables runtime auto-install', async () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const run = createDistributionRunFixture(fixture, 'bun-no-auto-install');
+    let observed = false;
+    await assert.rejects(
+      runDistributionQualification(run.options, {
+        commandNow: monotonicNow(),
+        makeImmutableTree() {
+          throw new Error('stop after Bun command verification');
+        },
+        now: monotonicNow(),
+        runBrowser: markedBrowserStub(),
+        runProcess: markInjectedTestRunner((command, args, options) => {
+          if (options.label === 'bun installed consumer checks') {
+            observed = true;
+            assert.equal(command, path.resolve('.pixi/envs/default/bin/bun'));
+            assert.equal(args[0], '--no-install');
+          }
+          return injectedProcessStub(command, args, options);
+        }),
+      }),
+      /stop after Bun command verification/,
+    );
+    assert.equal(observed, true);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('distribution rejects unmarked injected runners', async () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const run = createDistributionRunFixture(fixture, 'unmarked-runner');
+    function unmarkedProcessStub(command, args, options) {
+      return injectedProcessStub(command, args, options);
+    }
+    await assert.rejects(
+      runDistributionQualification(run.options, { runProcess: unmarkedProcessStub }),
+      /injected process runner must be explicitly marked for tests/,
+    );
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('browser contract rejects a Chrome version without an explicit executable path', () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    updateFixtureChromeIdentity(fixture, 'Google Chrome 156.0.8078.47');
+    assert.throws(
+      () => verifyFinalCandidateBinding(fixture),
+      /candidate Chrome identity must include an absolute executable path/,
+    );
+    updateFixtureChromeIdentity(
+      fixture,
+      'Google Chrome 156.0.8078.47 /opt/google/chrome/chrome',
+    );
+    const binding = verifyFinalCandidateBinding(fixture);
+    const contract = browserCandidateContract(binding);
+    assert.equal(contract.toolchain.chromePath, '/opt/google/chrome/chrome');
+    assert.equal(contract.toolchain.chromeVersion, 'Google Chrome 156.0.8078.47');
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+function updateFixtureChromeIdentity(fixture, identity) {
+  const receipt = JSON.parse(fs.readFileSync(fixture.candidateReceiptPath, 'utf8'));
+  receipt.toolchain.chrome = identity;
+  writeCanonicalJson(fixture.candidateReceiptPath, receipt);
+  const report = JSON.parse(fs.readFileSync(fixture.qualificationReportPath, 'utf8'));
+  report.tooling.chrome = identity;
+  writeCanonicalJson(fixture.qualificationReportPath, report);
+  refreshBindingInputIdentities(fixture);
+}
+
+function refreshBindingInputIdentities(fixture) {
+  const contract = JSON.parse(fs.readFileSync(fixture.qualificationContractPath, 'utf8'));
+  contract.candidate.actual_pack = measurement(fixture.actualPackJsonPath);
+  contract.candidate.receipt = measurement(fixture.candidateReceiptPath);
+  contract.candidate.stage_receipt = measurement(fixture.stageReceiptPath);
+  writeCanonicalJson(fixture.qualificationContractPath, contract);
+  const preparation = JSON.parse(fs.readFileSync(fixture.preparationReceiptPath, 'utf8'));
+  preparation.candidate.actual_pack = {
+    path: fixture.actualPackJsonPath,
+    ...measurement(fixture.actualPackJsonPath),
+  };
+  preparation.candidate.receipt = {
+    path: fixture.candidateReceiptPath,
+    ...measurement(fixture.candidateReceiptPath),
+  };
+  preparation.candidate.stage_receipt = {
+    path: fixture.stageReceiptPath,
+    ...measurement(fixture.stageReceiptPath),
+  };
+  preparation.candidate.pack_claim = contract.candidate.pack_claim;
+  preparation.contract = {
+    path: fixture.qualificationContractPath,
+    ...measurement(fixture.qualificationContractPath),
+  };
+  writeCanonicalJson(fixture.preparationReceiptPath, preparation);
+  const report = JSON.parse(fs.readFileSync(fixture.qualificationReportPath, 'utf8'));
+  report.candidate.actual_pack = measurement(fixture.actualPackJsonPath);
+  report.candidate.receipt = measurement(fixture.candidateReceiptPath);
+  report.candidate.stage_receipt = measurement(fixture.stageReceiptPath);
+  report.contract = measurement(fixture.qualificationContractPath);
+  report.preparation_receipt = measurement(fixture.preparationReceiptPath);
+  writeCanonicalJson(fixture.qualificationReportPath, report);
+  writeFixtureQualificationSummary(fixture, report);
+}
+
+function writeFixtureQualificationSummary(fixture, report) {
+  fs.writeFileSync(
+    fixture.qualificationSummaryPath,
+    [
+      '# cdr3po exact-candidate qualification',
+      report.candidate.artifact.sha256,
+      measurement(fixture.qualificationReportPath).sha256,
+      measurement(fixture.qualificationContractPath).sha256,
+      measurement(fixture.preparationReceiptPath).sha256,
+      report.build_receipt.sha256,
+      report.source.commit,
+      report.source.tree,
+      report.lineage.accepted_sources.runtime_limits.commit,
+      report.lineage.accepted_sources.runtime_limits.tree,
+      report.lineage.accepted_sources.iupac_query_preparation.commit,
+      report.lineage.accepted_sources.iupac_query_preparation.tree,
+      report.lineage.handoff.policy,
+      PUBLICATION_STATUS,
+      'Publication authorized: **no**.',
+      'Redistribution authorized: **no**.',
+      '',
+    ].join('\n'),
+  );
+}
+
+test('distribution orchestration preflights query directories and publishes nothing on failure', async () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const { options, evidenceRoot, storageRoot } = createDistributionRunFixture(fixture, 'preflight');
+    await assert.rejects(runDistributionQualification({ ...options, query_root: path.join(storageRoot, 'missing') }, {
+      now: monotonicNow(),
+      runProcess: markInjectedTestRunner(() => assert.fail('query preflight must run before commands')),
+    }), /missing\/human-igh\.fa/);
+    await assert.rejects(
+      runDistributionQualification(options, {
+        now: () => new Date('2026-11-28T12:00:00Z'),
+        runProcess: markInjectedTestRunner(function failingProcessStub() {
+          return { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+        }),
+      }),
+      /npm lock bootstrap exited 1/,
+    );
+    assert.equal(fs.existsSync(evidenceRoot), false);
+    assert.equal(
+      fs.readdirSync(storageRoot).some((entry) => entry.startsWith(`.${path.basename(evidenceRoot)}.staging-`)),
+      false,
+    );
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('installed consumer failure emits only its phase, never package exception text', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-smoke-diagnostic-'));
+  try {
+    const harness = path.join(root, 'smoke-installed-consumer.mjs');
+    fs.copyFileSync(path.resolve('scripts/smoke-installed-consumer.mjs'), harness);
+    const installed = path.join(root, 'node_modules/@obenno/cdr3po');
+    fs.mkdirSync(installed, { recursive: true });
+    fs.writeFileSync(path.join(installed, 'package.json'), '{"type":"module","exports":"./index.js"}');
+    fs.writeFileSync(path.join(installed, 'index.js'), 'throw new Error("fixture-private-payload");\n');
+    const result = spawnSync(process.execPath, [harness, 'npm', root, root], {
+      cwd: root, encoding: 'utf8', timeout: 5000,
+    });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr, 'installed consumer checks failed: package-import\n');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('distribution rollback removes a candidate copied before a later freeze failure', async () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const run = createDistributionRunFixture(fixture, 'freeze-rollback');
+    const copiedCandidatePath = path.join(run.storageRoot, 'candidate', measurement(fixture.candidatePath).sha256,
+      path.basename(fixture.candidatePath));
+    await assert.rejects(
+      runDistributionQualification(run.options, {
+        commandNow: monotonicNow(),
+        now: monotonicNow(),
+        runBrowser: markedBrowserStub(),
+        runProcess: markedProcessStub(),
+        promoteEvidence() {
+          assert.equal(fs.statSync(path.dirname(copiedCandidatePath)).mode & 0o7777, 0o555);
+          assert.equal(fs.statSync(copiedCandidatePath).mode & 0o7777, 0o444);
+          throw new Error('injected evidence promotion failure');
+        },
+      }),
+      /injected evidence promotion failure/,
+    );
+    assert.equal(fs.existsSync(run.evidenceRoot), false);
+    assert.equal(fs.existsSync(copiedCandidatePath), false);
+    assert.equal(fs.existsSync(path.join(run.storageRoot, 'candidate')), false);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('stored-candidate rollback removes the owned directory without following a substituted symlink', async () => {
+  const fixture = createFinalCandidateFixture();
+  let run;
+  let displacedCandidateRoot;
+  try {
+    run = createDistributionRunFixture(fixture, 'candidate-rollback-symlink-swap');
+    const outside = path.join(fixture.root, 'outside-candidate-rollback');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'sentinel'), 'outside\n');
+    await assert.rejects(
+      runDistributionQualification(run.options, {
+        commandNow: monotonicNow(),
+        now: monotonicNow(),
+        runBrowser: markedBrowserStub(),
+        runProcess: markedProcessStub(),
+        promoteEvidence() {
+          const candidateRoot = path.join(run.storageRoot, 'candidate', measurement(fixture.candidatePath).sha256);
+          displacedCandidateRoot = `${candidateRoot}.original`;
+          fs.chmodSync(candidateRoot, 0o700);
+          fs.renameSync(candidateRoot, displacedCandidateRoot);
+          fs.symlinkSync(outside, candidateRoot, 'dir');
+          throw new Error('injected candidate rollback swap');
+        },
+      }),
+      /injected candidate rollback swap/,
+    );
+    assert.equal(fs.readFileSync(path.join(outside, 'sentinel'), 'utf8'), 'outside\n');
+    assert.equal(fs.existsSync(displacedCandidateRoot), false);
+    assert.equal(fs.lstatSync(path.join(run.storageRoot, 'candidate', measurement(fixture.candidatePath).sha256)).isSymbolicLink(), true);
+  } finally {
+    if (run) {
+      const candidateRoot = path.join(run.storageRoot, 'candidate', measurement(fixture.candidatePath).sha256);
+      if (fs.existsSync(candidateRoot) && fs.lstatSync(candidateRoot).isSymbolicLink()) fs.unlinkSync(candidateRoot);
+    }
+    if (displacedCandidateRoot && fs.existsSync(displacedCandidateRoot)) {
+      makeTestTreeWritable(displacedCandidateRoot);
+      fs.rmSync(displacedCandidateRoot, { force: true, recursive: true });
+    }
+    makeTestTreeWritable(fixture.root);
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('distribution rollback rejects an evidence directory swapped for a symlink', async () => {
+  const fixture = createFinalCandidateFixture();
+  let run;
+  let displacedEvidence;
+  try {
+    run = createDistributionRunFixture(fixture, 'evidence-rollback-symlink-swap');
+    const outside = path.join(fixture.root, 'outside-evidence-rollback');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'sentinel'), 'outside\n');
+    await assert.rejects(
+      runDistributionQualification(run.options, {
+        commandNow: monotonicNow(),
+        now: monotonicNow(),
+        runBrowser: markedBrowserStub(),
+        runProcess: markedProcessStub(),
+        makeImmutableTree(stagingRoot) {
+          displacedEvidence = `${stagingRoot}.original`;
+          fs.renameSync(stagingRoot, displacedEvidence);
+          fs.symlinkSync(outside, stagingRoot, 'dir');
+          throw new Error('injected evidence-directory swap');
+        },
+      }),
+      /injected evidence-directory swap/,
+    );
+    assert.equal(fs.readFileSync(path.join(outside, 'sentinel'), 'utf8'), 'outside\n');
+    assert.equal(fs.existsSync(displacedEvidence), false);
+    assert.equal(fs.existsSync(run.evidenceRoot), false);
+  } finally {
+    if (run && fs.existsSync(run.evidenceRoot) && fs.lstatSync(run.evidenceRoot).isSymbolicLink()) {
+      fs.unlinkSync(run.evidenceRoot);
+    }
+    if (displacedEvidence && fs.existsSync(displacedEvidence)) {
+      makeTestTreeWritable(displacedEvidence);
+      fs.rmSync(displacedEvidence, { force: true, recursive: true });
+    }
+    makeTestTreeWritable(fixture.root);
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('distribution freeze rejects a stored candidate that is not immutable', async () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const run = createDistributionRunFixture(fixture, 'candidate-mode');
+    const copiedCandidatePath = path.join(run.storageRoot, 'candidate', measurement(fixture.candidatePath).sha256,
+      path.basename(fixture.candidatePath));
+    await assert.rejects(
+      runDistributionQualification(run.options, {
+        commandNow: monotonicNow(),
+        makeImmutableTree() {
+          fs.chmodSync(copiedCandidatePath, 0o600);
+        },
+        now: monotonicNow(),
+        runBrowser: markedBrowserStub(),
+        runProcess: markedProcessStub(),
+      }),
+      /stored candidate immutable mode drift/,
+    );
+    assert.equal(fs.existsSync(run.evidenceRoot), false);
+    assert.equal(fs.existsSync(copiedCandidatePath), false);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('distribution post-promotion verification uses final evidence paths', async () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const run = createDistributionRunFixture(fixture, 'promotion-paths');
+    let observed;
+    await assert.rejects(
+      runDistributionQualification(run.options, {
+        commandNow: monotonicNow(),
+        now: monotonicNow(),
+        runBrowser: markedBrowserStub(),
+        runProcess: markedProcessStub(),
+        verifyPublishedEvidence(value) {
+          observed = value;
+          assert.equal(fs.statSync(run.evidenceRoot).mode & 0o777, 0o555);
+          assert.equal(
+            fs.statSync(path.join(run.evidenceRoot, 'terminal-evidence-envelope.json')).mode & 0o777,
+            0o444,
+          );
+          assert.ok(value.reportIdentity.path.startsWith(`${run.evidenceRoot}${path.sep}`));
+          assert.ok(value.summaryIdentity.path.startsWith(`${run.evidenceRoot}${path.sep}`));
+          assert.equal(value.evidenceInventory.root, run.evidenceRoot);
+          const serializedInventory = JSON.parse(
+            fs.readFileSync(path.join(run.evidenceRoot, 'evidence-inventory.json'), 'utf8'),
+          );
+          const serializedFreeze = JSON.parse(
+            fs.readFileSync(path.join(run.evidenceRoot, 'freeze-record.json'), 'utf8'),
+          );
+          const serializedPostFreeze = JSON.parse(
+            fs.readFileSync(path.join(run.evidenceRoot, 'post-freeze-attestation.json'), 'utf8'),
+          );
+          const serializedReport = JSON.parse(
+            fs.readFileSync(path.join(run.evidenceRoot, 'distribution-qualification-report.json'), 'utf8'),
+          );
+          const serializedBinding = JSON.parse(
+            fs.readFileSync(path.join(run.evidenceRoot, 'candidate-binding.json'), 'utf8'),
+          );
+          const stagingRoot = path.join(
+            path.dirname(run.evidenceRoot),
+            `.${path.basename(run.evidenceRoot)}.staging-${process.pid}`,
+          );
+          assert.deepEqual(serializedBinding, value.publishedBinding);
+          for (const file of listRelativeFiles(run.evidenceRoot)) {
+            const absolute = path.join(run.evidenceRoot, file);
+            const bytes = fs.readFileSync(absolute);
+            if (bytes.includes(0)) continue;
+            assert.equal(
+              bytes.toString('utf8').includes(stagingRoot),
+              false,
+              `published evidence retained staging path: ${file}`,
+            );
+          }
+          for (const filename of [
+            'candidate-binding.json',
+            'distribution-qualification-report.json',
+            'SUMMARY.md',
+            'evidence-inventory.json',
+            'freeze-record.json',
+            'post-freeze-attestation.json',
+            'completed-evidence.json',
+            'terminal-evidence-envelope.json',
+          ]) {
+            const file = path.join(run.evidenceRoot, filename);
+            assert.equal(
+              fs.readFileSync(`${file}.sha256`, 'utf8'),
+              `${measurement(file).sha256}  ${filename}\n`,
+            );
+          }
+          assert.equal(serializedInventory.root, run.evidenceRoot);
+          assert.equal(serializedFreeze.evidenceInventory.root, run.evidenceRoot);
+          assert.equal(
+            serializedPostFreeze.freezeRecord.path,
+            path.join(run.evidenceRoot, 'freeze-record.json'),
+          );
+          const serializedCompletedEvidence = JSON.parse(
+            fs.readFileSync(path.join(run.evidenceRoot, 'completed-evidence.json'), 'utf8'),
+          );
+          assert.equal(serializedCompletedEvidence.schema, 'cdr3po.distribution-completed-evidence/1');
+          assert.equal(
+            serializedCompletedEvidence.artifacts.report.sha256,
+            measurement(path.join(run.evidenceRoot, 'distribution-qualification-report.json')).sha256,
+          );
+          const serializedTerminalEvidence = JSON.parse(
+            fs.readFileSync(path.join(run.evidenceRoot, 'terminal-evidence-envelope.json'), 'utf8'),
+          );
+          assert.equal(
+            serializedTerminalEvidence.schema,
+            'cdr3po.distribution-terminal-evidence-envelope/1',
+          );
+          assert.equal(
+            serializedTerminalEvidence.completionCore.sha256,
+            measurement(path.join(run.evidenceRoot, 'completed-evidence.json')).sha256,
+          );
+          assert.equal(
+            serializedTerminalEvidence.checksumSidecars['freeze-record.json'].sha256,
+            measurement(path.join(run.evidenceRoot, 'freeze-record.json.sha256')).sha256,
+          );
+          assert.equal(
+            serializedFreeze.reattestations.path,
+            path.join(run.evidenceRoot, 'candidate-reattestations.json'),
+          );
+          assert.equal(
+            serializedReport.storageFreeze.recordPath,
+            path.join(run.evidenceRoot, 'freeze-record.json'),
+          );
+          assert.equal(
+            serializedReport.storageFreeze.postFreezeAttestationPath,
+            path.join(run.evidenceRoot, 'post-freeze-attestation.json'),
+          );
+          assert.ok(
+            serializedReport.commands.every(
+              (command) => !['/usr/bin/bwrap', '/usr/bin/strace'].includes(command.argv[0]),
+            ),
+            'confinement executable identity must not recursively execute confinement tools',
+          );
+          assert.equal(fs.existsSync(value.reportIdentity.path), true);
+          assert.equal(fs.existsSync(value.summaryIdentity.path), true);
+          assert.equal(fs.statSync(value.storedCandidate.path).mode & 0o777, 0o444);
+          throw new Error('stop after published-path verification');
+        },
+      }),
+      /stop after published-path verification/,
+    );
+    assert.ok(observed);
+    assert.equal(fs.existsSync(run.evidenceRoot), false);
+    assert.equal(fs.existsSync(path.join(run.storageRoot, 'candidate')), false);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('distribution post-promotion verification rejects a stale final-manifest hash', async () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const run = createDistributionRunFixture(fixture, 'stale-final-manifest');
+    await assert.rejects(
+      runDistributionQualification(run.options, {
+        commandNow: monotonicNow(),
+        now: monotonicNow(),
+        runBrowser: markedBrowserStub(),
+        runProcess: markedProcessStub(),
+        promoteEvidence(stagingRoot, evidenceRoot) {
+          fs.renameSync(stagingRoot, evidenceRoot);
+          const manifestPath = path.join(evidenceRoot, 'final-artifact-manifest.json');
+          const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+          manifest.artifacts.report.sha256 = '0'.repeat(64);
+          fs.chmodSync(manifestPath, 0o600);
+          fs.chmodSync(`${manifestPath}.sha256`, 0o600);
+          fs.writeFileSync(manifestPath, canonicalJson(manifest));
+          fs.writeFileSync(
+            `${manifestPath}.sha256`,
+            `${measurement(manifestPath).sha256}  final-artifact-manifest.json\n`,
+          );
+          fs.chmodSync(manifestPath, 0o444);
+          fs.chmodSync(`${manifestPath}.sha256`, 0o444);
+        },
+      }),
+      /published final artifact manifest identity drift/,
+    );
+    assert.equal(fs.existsSync(run.evidenceRoot), false);
+    assert.equal(fs.existsSync(path.join(run.storageRoot, 'candidate')), false);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('distribution publication rejects approved storage root replacement', async () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const run = createDistributionRunFixture(fixture, 'storage-root-replacement');
+    const displacedRoot = `${run.storageRoot}.displaced`;
+    await assert.rejects(
+      runDistributionQualification(run.options, {
+        commandNow: monotonicNow(),
+        now: monotonicNow(),
+        runBrowser: markedBrowserStub(),
+        runProcess: markedProcessStub(),
+        promoteEvidence() {
+          fs.renameSync(run.storageRoot, displacedRoot);
+          fs.mkdirSync(run.storageRoot, { mode: 0o700 });
+          throw new Error('approved storage root pathname now resolves to different storage');
+        },
+      }),
+      /approved storage root pathname now resolves to different storage/,
+    );
+    assert.equal(fs.existsSync(run.evidenceRoot), false);
+    assert.equal(fs.existsSync(path.join(displacedRoot, path.basename(run.evidenceRoot))), false);
+  } finally {
+    for (const candidate of [fixture.root, `${fixture.root}.displaced`]) {
+      removeFinalCandidateFixture(candidate);
+    }
+  }
+});
+
+test('distribution final leak scan includes report, freeze, re-attestation, and checksum artifacts', async () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const run = createDistributionRunFixture(fixture, 'final-leak-scan');
+    const scans = [];
+    const result = await runDistributionQualification(run.options, {
+      auditGeneratedEvidence(options) {
+        scans.push({
+          root: options.root,
+          excludedPaths: [...(options.excludedPaths ?? [])],
+          excludedFiles: [...(options.excludedFiles ?? [])],
+          files: listRelativeFiles(options.root, options),
+        });
+        return auditGeneratedEvidence(options);
+      },
+      commandNow: monotonicNow(),
+      now: monotonicNow(),
+      runBrowser: markedBrowserStub(),
+      runProcess: markedProcessStub(),
+    });
+    assert.equal(scans.length, 5);
+    const finalScan = scans[1];
+    assert.deepEqual(finalScan.excludedPaths, []);
+    assert.deepEqual(finalScan.excludedFiles, [
+      path.join(finalScan.root, 'audits/generated-evidence-leak-audit.json'),
+      path.join(finalScan.root, 'audits/generated-evidence-leak-audit-final.json'),
+    ]);
+    for (const required of [
+      'SUMMARY.md',
+      'SUMMARY.md.sha256',
+      'candidate-reattestations.json',
+      'distribution-qualification-report.json',
+      'distribution-qualification-report.json.sha256',
+      'evidence-inventory.json',
+      'evidence-inventory.json.sha256',
+      'freeze-record.json',
+      'freeze-record.json.sha256',
+      'post-freeze-attestation.json',
+      'post-freeze-attestation.json.sha256',
+      'candidate-reattestations.json.sha256',
+    ]) {
+      assert.ok(finalScan.files.includes(required), `final leak scan omitted ${required}`);
+    }
+    const manifestScan = scans[2];
+    assert.ok(manifestScan.files.includes('final-artifact-manifest.json'));
+    assert.ok(manifestScan.files.includes('final-artifact-manifest.json.sha256'));
+    const completedScan = scans[3];
+    assert.ok(completedScan.files.includes('completed-evidence.json'));
+    assert.ok(completedScan.files.includes('completed-evidence.json.sha256'));
+    assert.equal(completedScan.files.includes('terminal-evidence-envelope.json'), false);
+    const completeTreeScan = scans[4];
+    assert.deepEqual(completeTreeScan.excludedPaths, []);
+    assert.deepEqual(completeTreeScan.excludedFiles, []);
+    assert.ok(completeTreeScan.files.includes('terminal-evidence-envelope.json'));
+    assert.ok(completeTreeScan.files.includes('terminal-evidence-envelope.json.sha256'));
+    const retained = JSON.parse(fs.readFileSync(result.fullTreeLeakAudit.path, 'utf8'));
+    assert.equal(retained.schema, 'cdr3po.distribution-full-tree-leak-audit/1');
+    assert.equal(retained.status, 'passed');
+    assert.equal(retained.terminalEnvelope.sha256, measurement(path.join(run.evidenceRoot, 'terminal-evidence-envelope.json')).sha256);
+    assert.equal(retained.terminalEnvelopeChecksum.sha256, measurement(path.join(run.evidenceRoot, 'terminal-evidence-envelope.json.sha256')).sha256);
+    assert.equal(retained.evidenceInventory.sha256, buildEvidenceInventory(run.evidenceRoot).aggregateSha256);
+    assert.equal(result.fullTreeLeakAudit.path.startsWith(`${run.evidenceRoot}${path.sep}`), false);
+    assert.equal(fs.statSync(result.fullTreeLeakAudit.path).mode & 0o7777, 0o444);
+    assert.equal(fs.readFileSync(`${result.fullTreeLeakAudit.path}.sha256`, 'utf8'),
+      `${result.fullTreeLeakAudit.sha256}  full-tree-leak-audit.json\n`);
+    assert.equal(result.terminalEvidenceAuthority.status, 'DISTRIBUTION_QUALIFIED_CONTROLLED_PUBLICATION_BLOCKED');
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('distribution revalidates storage authorization and controlled digest index before freeze', async () => {
+  const storageFixture = createFinalCandidateFixture();
+  try {
+    const run = createDistributionRunFixture(storageFixture, 'storage-authorization-drift');
+    let mutated = false;
+    await assert.rejects(
+      runDistributionQualification(run.options, {
+        auditGeneratedEvidence(options) {
+          if (!mutated) {
+            const control = JSON.parse(fs.readFileSync(run.options.storage_control, 'utf8'));
+            control.access.reviewExpiresAt = '2026-11-28T00:00:01Z';
+            writeCanonicalJson(run.options.storage_control, control);
+            mutated = true;
+          }
+          return auditGeneratedEvidence(options);
+        },
+        commandNow: monotonicNow(),
+        now: monotonicNow(),
+        runBrowser: markedBrowserStub(),
+        runProcess: markedProcessStub(),
+      }),
+      /storage approval is expired|storage authorization drift/,
+    );
+    assert.equal(mutated, true);
+    assert.equal(fs.existsSync(run.evidenceRoot), false);
+  } finally {
+    removeFinalCandidateFixture(storageFixture.root);
+  }
+
+  const digestFixture = createFinalCandidateFixture();
+  try {
+    const run = createDistributionRunFixture(digestFixture, 'controlled-digest-drift');
+    let scans = 0;
+    await assert.rejects(
+      runDistributionQualification(run.options, {
+        auditGeneratedEvidence(options) {
+          scans += 1;
+          if (scans === 1) {
+            writeCanonicalJson(run.options.controlled_digest_index, {
+              entries: [{
+                approvedPackagePaths: [],
+                category: 'fixture-drift',
+                chunkSha256: [],
+                evidenceId: 'fixture-drift',
+                sha256: 'f'.repeat(64),
+              }],
+              schema: 'cdr3po.controlled-digest-index/1',
+            });
+          }
+          return auditGeneratedEvidence(options);
+        },
+        commandNow: monotonicNow(),
+        now: monotonicNow(),
+        runBrowser: markedBrowserStub(),
+        runProcess: markedProcessStub(),
+      }),
+      /controlled digest index drift after generated-evidence audit/,
+    );
+    assert.equal(fs.existsSync(run.evidenceRoot), false);
+  } finally {
+    removeFinalCandidateFixture(digestFixture.root);
+  }
+});
+
+test('distribution rejects an empty approved index and a candidate outside approved storage', async () => {
+  const fixture = createFinalCandidateFixture();
+  const outside = createFinalCandidateFixture();
+  try {
+    const run = createDistributionRunFixture(fixture, 'storage-inputs');
+    const dependencies = {
+      now: monotonicNow(),
+      runProcess: markInjectedTestRunner(() => assert.fail('preflight must run before commands')),
+    };
+    await assert.rejects(
+      runDistributionQualification({ ...run.options, candidate: outside.candidatePath }, dependencies),
+      /candidate must be below approved storage root/,
+    );
+    writeCanonicalJson(run.options.controlled_digest_index, {
+      schema: 'cdr3po.controlled-digest-index/1', entries: [],
+    });
+    writeCanonicalJson(run.options.storage_control, {
+      ...storageControl(run.storageRoot),
+      controlledDigestIndex: measurement(run.options.controlled_digest_index),
+    });
+    await assert.rejects(runDistributionQualification(run.options, dependencies), /digest index lacks required category coverage/);
+    assert.equal(fs.existsSync(run.evidenceRoot), false);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+    removeFinalCandidateFixture(outside.root);
+  }
+});
+
+test('controlled digest audit fails closed when the opened index is renamed during the snapshot', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-controlled-digest-snapshot-'));
+  const candidateRoot = path.join(root, 'candidate');
+  const indexPath = path.join(root, 'controlled-digests.json');
+  fs.mkdirSync(candidateRoot);
+  fs.writeFileSync(path.join(candidateRoot, 'package.json'), '{}\n');
+  writeCanonicalJson(indexPath, {
+    entries: [],
+    schema: 'cdr3po.controlled-digest-index/1',
+  });
+  const replacement = canonicalJson({
+    entries: [{
+      approvedPackagePaths: [],
+      category: 'replacement',
+      chunkSha256: [],
+      evidenceId: 'replacement',
+      sha256: 'f'.repeat(64),
+    }],
+    schema: 'cdr3po.controlled-digest-index/1',
+  });
+  const originalReadSync = fs.readSync;
+  let substituted = false;
+  fs.readSync = function substituteDigestIndex(fd, ...rest) {
+    if (!substituted && fs.readlinkSync(`/proc/self/fd/${fd}`) === indexPath) {
+      fs.renameSync(indexPath, `${indexPath}.opened`);
+      fs.writeFileSync(indexPath, replacement);
+      substituted = true;
+    }
+    return originalReadSync.call(this, fd, ...rest);
+  };
+  try {
+    assert.throws(() => auditGeneratedEvidence({
+      root: candidateRoot,
+      controlledDigestIndexPath: indexPath,
+    }), /controlled digest index changed during read/);
+    assert.equal(substituted, true);
+    assert.notEqual(measurement(`${indexPath}.opened`).sha256, measurement(indexPath).sha256);
+  } finally {
+    fs.readSync = originalReadSync;
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+function listRelativeFiles(rootInput, { excludedPaths = [], excludedFiles = [] } = {}) {
+  const root = path.resolve(rootInput);
+  const excludedDirectories = new Set(excludedPaths.map((entry) => path.resolve(entry)));
+  const excludedFileSet = new Set(excludedFiles.map((entry) => path.resolve(entry)));
+  const files = [];
+  function visit(directory) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const absolute = path.join(directory, entry.name);
+      if (excludedDirectories.has(absolute)) continue;
+      if (entry.isDirectory()) visit(absolute);
+      else if (entry.isFile() && !excludedFileSet.has(absolute)) {
+        files.push(path.relative(root, absolute).split(path.sep).join('/'));
+      }
+    }
+  }
+  visit(root);
+  return files.sort();
+}
+
+function createDistributionRunFixture(fixture, name) {
+  const storageRoot = fixture.root;
+  const evidenceRoot = path.join(storageRoot, `evidence-${name}`);
+  const queryRoot = path.join(fixture.root, `queries-${name}`);
+  const controlledDigestIndex = path.join(fixture.root, `controlled-digests-${name}.json`);
+  const storageControlPath = path.join(fixture.root, `storage-control-${name}.json`);
+  for (const file of [fixture.candidatePath, fixture.candidateReceiptPath, fixture.stageReceiptPath,
+    fixture.actualPackJsonPath, fixture.qualificationContractPath, fixture.preparationReceiptPath,
+    fixture.qualificationReportPath, fixture.qualificationSummaryPath]) fs.chmodSync(file, 0o444);
+  fs.mkdirSync(queryRoot);
+  fs.writeFileSync(path.join(queryRoot, 'human-igh.fa'), '>human\nATGC\n');
+  fs.writeFileSync(path.join(queryRoot, 'mouse-igh.fa'), '>mouse\nATGC\n');
+  writeCanonicalJson(controlledDigestIndex, {
+    entries: ['references', 'corpus', 'oracle-inputs', 'oracle-outputs', 'upstream-downloads', 'rights-captures']
+      .map((category) => ({
+        approvedPackagePaths: [], category, evidenceId: `fixture-${category}`,
+        sha256: sha256TextForFixture(`file-${category}`),
+        chunkSha256: [{ bytes: 64, sha256: sha256TextForFixture(`chunk-${category}`) }],
+      })),
+    schema: 'cdr3po.controlled-digest-index/1',
+  });
+  writeCanonicalJson(storageControlPath, {
+    ...storageControl(storageRoot),
+    controlledDigestIndex: measurement(controlledDigestIndex),
+  });
+  return {
+    storageRoot,
+    evidenceRoot,
+    options: {
+      candidate: fixture.candidatePath,
+      candidate_receipt: fixture.candidateReceiptPath,
+      stage_receipt: fixture.stageReceiptPath,
+      actual_pack_json: fixture.actualPackJsonPath,
+      qualification_contract: fixture.qualificationContractPath,
+      preparation_receipt: fixture.preparationReceiptPath,
+      qualification_report: fixture.qualificationReportPath,
+      qualification_summary: fixture.qualificationSummaryPath,
+      evidence_root: evidenceRoot,
+      storage_control: storageControlPath,
+      query_root: queryRoot,
+      controlled_digest_index: controlledDigestIndex,
+    },
+  };
+}
+
+function sha256TextForFixture(text) {
+  return crypto.createHash('sha256').update(text).digest('hex');
+}
+
+function successfulProcessStub(command, args, options) {
+  const argv = [command, ...args];
+  if (options.label === 'npm lock bootstrap' || options.label === 'bun lock bootstrap') {
+    writeFixtureConsumerLock(options.cwd, options.label.startsWith('npm') ? 'npm' : 'bun');
+  }
+  if (options.label === 'npm locked install' || options.label === 'bun locked install') {
+    installFixturePackage(options.cwd);
+  }
+  if (options.label.endsWith('installed consumer checks')) {
+    return {
+      status: 0,
+      stdout: Buffer.from(`${JSON.stringify(installedConsumerBehavior(
+        options.label.startsWith('npm') ? 'npm' : 'bun',
+        args.at(-1),
+      ))}\n`),
+      stderr: Buffer.alloc(0),
+    };
+  }
+  if (options.label.includes('installed export import audit')) {
+    return {
+      status: 0,
+      stdout: Buffer.from(`${JSON.stringify({
+        runtimeExports: installedExportRuntimeNames(args.at(-1)),
+        sideEffects: { instantiations: 0, fetches: 0, workers: 0 },
+      })}\n`),
+      stderr: Buffer.alloc(0),
+    };
+  }
+  if (argv.at(-1) === '--version') {
+    return { status: 0, stdout: Buffer.from('fixture-toolchain-version\n'), stderr: Buffer.alloc(0) };
+  }
+  return { status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+}
+
+function writeFixtureConsumerLock(projectRoot, runtime) {
+  const packageJson = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
+  const specifier = packageJson.dependencies['@obenno/cdr3po'];
+  const candidatePath = specifier.slice('file:'.length);
+  const candidate = inspectCandidateTarball(fs.readFileSync(candidatePath));
+  const candidatePackage = JSON.parse(candidate.contents.get('package.json').toString('utf8'));
+  const integrity = `sha512-${crypto.createHash('sha512').update(fs.readFileSync(candidatePath)).digest('base64')}`;
+  if (runtime === 'npm') {
+    fs.writeFileSync(
+      path.join(projectRoot, 'package-lock.json'),
+      canonicalJson({
+        lockfileVersion: 3,
+        name: packageJson.name,
+        packages: {
+          '': {
+            dependencies: packageJson.dependencies,
+            name: packageJson.name,
+            version: packageJson.version,
+          },
+          'node_modules/@obenno/cdr3po': {
+            engines: candidatePackage.engines,
+            integrity,
+            license: candidatePackage.license,
+            resolved: `file:${relativeSpecifier(projectRoot, candidatePath)}`,
+            version: candidatePackage.version,
+          },
+        },
+        requires: true,
+        version: packageJson.version,
+      }),
+    );
+    return;
+  }
+  fs.writeFileSync(
+    path.join(projectRoot, 'bun.lock'),
+    [
+      '{',
+      '  "lockfileVersion": 2,',
+      '  "configVersion": 1,',
+      '  "workspaces": {',
+      '    "": {',
+      `      "name": ${JSON.stringify(packageJson.name)},`,
+      '      "dependencies": {',
+      `        "@obenno/cdr3po": ${JSON.stringify(specifier)},`,
+      '      },',
+      '    },',
+      '  },',
+      '  "packages": {',
+      `    "@obenno/cdr3po": [${JSON.stringify(`@obenno/cdr3po@${candidatePath}`)}, {}, ${JSON.stringify(integrity)}],`,
+      '  },',
+      '}',
+      '',
+    ].join('\n'),
+  );
+}
+
+function installedExportRuntimeNames(runtimeUrl) {
+  const pathname = new URL(runtimeUrl).pathname;
+  if (pathname.endsWith('/direct.js')) return ['createDirectAnnotator'];
+  if (pathname.endsWith('/worker.js')) return ['createWorkerAnnotator'];
+  return [
+    'CDR3PO_ERROR_CODES',
+    'COMPARED_FIELDS',
+    'COMPATIBILITY_PROFILES',
+    'Cdr3poError',
+    'PACKAGE_METADATA',
+    'PACKAGE_NAME',
+    'PUBLICATION_STATUS',
+    'REFERENCE_PACKS',
+    'RESEARCH_ONLY',
+    'RUNTIME_LIMITS',
+    'USE_LIMITATION',
+    'VERSION',
+    'isCdr3poError',
+  ];
+}
+
+function injectedProcessStub(command, args, options) {
+  if (options.label === 'root import side-effect audit') {
+    return spawnProcess(command, args, options);
+  }
+  return successfulProcessStub(command, args, options);
+}
+
+function markedProcessStub() {
+  return markInjectedTestRunner(injectedProcessStub);
+}
+
+function spawnProcess(command, args, options) {
+  const result = spawnSync(command, args, {
+    cwd: options.cwd,
+    env: options.env,
+    encoding: null,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (result.error) throw result.error;
+  return {
+    status: result.status ?? 1,
+    stdout: Buffer.from(result.stdout ?? []),
+    stderr: Buffer.from(result.stderr ?? []),
+  };
+}
+
+function markedBrowserStub() {
+  return markInjectedTestRunner(successfulBrowserStub);
+}
+
+async function successfulBrowserStub({
+  candidatePath,
+  receiptPath,
+  contractPath,
+  inventoryPath,
+  workspace,
+  queryRoot,
+  fixturePath,
+  toolingPaths,
+}) {
+  const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
+  const inventory = JSON.parse(fs.readFileSync(inventoryPath, 'utf8'));
+  const projectRoot = path.join(workspace, 'project');
+  const playwrightRoot = path.join(workspace, 'browser-evidence', 'playwright');
+  fs.mkdirSync(playwrightRoot, { recursive: true, mode: 0o700 });
+  const report = {
+    console: [],
+    failedRequests: [],
+    pageErrors: [],
+    report: {
+      status: 'passed',
+      cleanup: {
+        complete: true,
+        unsettled: 0,
+        resources: {
+          activeDirect: 0,
+          activeWorkers: 0,
+          pendingWorkerRequests: 0,
+        },
+        nativeWorkers: { active: 0, created: 1, terminated: 1 },
+      },
+      errors: {
+        workerProtocol: { code: 'WORKER_PROTOCOL_ERROR' },
+      },
+      workerProtocol: {
+        pendingShared: true,
+        futureShared: true,
+      },
+    },
+    requests: [{ resourceType: 'document', url: 'http://127.0.0.1:4173/' }],
+    responses: [{ contentType: 'text/html; charset=utf-8', status: 200, url: 'http://127.0.0.1:4173/' }],
+    status: 'passed',
+    toolchain: browserToolchainFixture(),
+  };
+  const buildReport = { schema: 'cdr3po.browser-build-verification/1', status: 'passed' };
+  const buildReportPath = path.join(workspace, 'browser-build-report.json');
+  const installedInventoryPath = path.join(workspace, 'installed-inventory.json');
+  const reportPath = path.join(playwrightRoot, 'report.json');
+  const screenshotPath = path.join(playwrightRoot, 'browser-example.png');
+  fs.mkdirSync(projectRoot, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(reportPath, canonicalJson(report));
+  fs.writeFileSync(screenshotPath, Buffer.from('fixture-browser-screenshot'));
+  fs.writeFileSync(buildReportPath, canonicalJson(buildReport));
+  fs.writeFileSync(installedInventoryPath, canonicalJson(inventory));
+  fs.writeFileSync(path.join(workspace, 'npm-install.log'), 'fixture install\n');
+  fs.writeFileSync(path.join(workspace, 'vite-build.log'), 'fixture build\n');
+  fs.writeFileSync(path.join(workspace, 'browser-smoke.log'), 'fixture smoke\n');
+  const validationPath = path.join(workspace, 'browser-validation-evidence.json');
+  const browserNode = distributionExecutionContract(path.join(workspace, 'evidence')).browser.node;
+  const browserNpmCli = distributionExecutionContract(path.join(workspace, 'evidence')).browser.npmCli;
+  const viteCli = path.join(projectRoot, 'node_modules/vite/bin/vite.js');
+  const browserProcessEnvironment = {
+    LC_ALL: 'C',
+    TZ: 'UTC',
+  };
+  const browserInstallEnvironment = {
+    ...browserProcessEnvironment,
+    npm_config_audit: 'false',
+    npm_config_cache: path.join(projectRoot, '.npm-cache'),
+    npm_config_fund: 'false',
+    npm_config_ignore_scripts: 'true',
+    npm_config_logs_dir: path.join(projectRoot, '.npm-logs'),
+    npm_config_update_notifier: 'false',
+  };
+  const commandResult = Object.freeze({
+    completedAt: '2026-11-28T12:00:01.000Z',
+    exitStatus: 0,
+    startedAt: '2026-11-28T12:00:00.000Z',
+    stderr: Object.freeze({ bytes: 0, sha256: sha256Bytes(Buffer.alloc(0)) }),
+    stdout: Object.freeze({ bytes: 0, sha256: sha256Bytes(Buffer.alloc(0)) }),
+    networkConfinement: Object.freeze({
+      schema: 'cdr3po.runtime-network-confinement/1',
+      status: 'passed',
+      mode: 'injected-test-process-runner',
+      filesystem: {
+        schema: 'cdr3po.filesystem-confinement/1',
+        readablePaths: [],
+        writablePaths: [],
+        privateRuntimePaths: [],
+      },
+      namespace: Object.freeze({ externalInterfaces: false, loopbackOnly: true }),
+      traceFiles: Object.freeze([]),
+      descendantProcessTraceCount: 0,
+      nonemptyDescendantTraceCount: 0,
+      processSyscallCount: 0,
+      runtimeExecCount: 0,
+      runtimeTraceCount: 0,
+      runtimeProcessSyscallCount: 0,
+      syscallCount: 0,
+      internetSocketCount: 0,
+      families: Object.freeze([]),
+      executedArgv: Object.freeze([]),
+      violations: Object.freeze([]),
+    }),
+  });
+  const toolingRoot = path.join(workspace, 'tooling');
+  assert.deepEqual(Object.keys(toolingPaths).sort(), ['playwright', 'server', 'smoke']);
+  const smoke = [
+    browserNode,
+    path.join(toolingRoot, 'browser_example_smoke.mjs'),
+    path.join(projectRoot, 'dist'),
+    path.join(workspace, 'browser-evidence'),
+  ];
+  const evidence = {
+    browserEvidence: { report: reportPath, screenshot: screenshotPath },
+    buildReport,
+    buildReportPath,
+    candidate: {
+      path: candidatePath,
+      receiptPath,
+      receiptSha256: measurement(receiptPath).sha256,
+      sha256After: sha256Bytes(fs.readFileSync(candidatePath)),
+      sha256Before: sha256Bytes(fs.readFileSync(candidatePath)),
+    },
+    commands: {
+      build: {
+        argv: [browserNode, viteCli, 'build'],
+        cwd: projectRoot,
+        environment: browserProcessEnvironment,
+        result: commandResult,
+      },
+      install: {
+        argv: [browserNode, browserNpmCli, 'ci', '--ignore-scripts', '--no-audit', '--no-fund', '--offline'],
+        cwd: projectRoot,
+        environment: browserInstallEnvironment,
+        result: commandResult,
+      },
+      smoke: {
+        argv: smoke,
+        bindAddress: '127.0.0.1',
+        cwd: toolingRoot,
+        environment: {
+          ...browserProcessEnvironment,
+          BROWSER_NODE_PATH: browserNode,
+          BROWSER_NPM_CLI_PATH: browserNpmCli,
+          BROWSER_PYTHON_PATH: distributionExecutionContract(path.join(workspace, 'evidence')).browser.python,
+          CHROME_PATH: contract.toolchain.chromePath,
+          PLAYWRIGHT_PACKAGE_ROOT: path.resolve(
+            '.pixi/envs/browser-example-validate/lib/python3.14/site-packages/playwright',
+          ),
+          PYTHONDONTWRITEBYTECODE: '1',
+          TMPDIR: '/data/tmp/opencode/cdr3po-browser',
+        },
+        result: commandResult,
+      },
+    },
+    installedInventoryPath,
+    installInputs: {
+      before: {
+        packageJson: { path: path.join(projectRoot, 'package.json'), bytes: 1, sha256: '6'.repeat(64) },
+        packageLock: { path: path.join(projectRoot, 'package-lock.json'), bytes: 1, sha256: '7'.repeat(64) },
+      },
+      after: {
+        packageJson: { path: path.join(projectRoot, 'package.json'), bytes: 1, sha256: '6'.repeat(64) },
+        packageLock: { path: path.join(projectRoot, 'package-lock.json'), bytes: 1, sha256: '7'.repeat(64) },
+      },
+    },
+    npmCacheSeed: browserNpmCacheSeedFixture(),
+    liveInputs: {
+      fixture: {
+        path: path.resolve(fixturePath),
+        ...measurement(path.resolve(fixturePath)),
+      },
+      queries: Object.fromEntries(
+        ['human-igh.fa', 'mouse-igh.fa'].map((filename) => [
+          filename,
+          {
+            path: path.join(queryRoot, filename),
+            ...measurement(path.join(queryRoot, filename)),
+          },
+        ]),
+      ),
+      tooling: Object.fromEntries(
+        Object.entries(toolingPaths).map(([name, source]) => [
+          path.basename(source),
+          {
+            path: source,
+            ...measurement(source),
+          },
+        ]),
+      ),
+    },
+    projectRoot,
+    schema: 'cdr3po.browser-validation-evidence/1',
+    status: 'passed',
+    injectedTestRunner: true,
+    toolchain: {
+      ...browserToolchainFixture(),
+      networkConfinement: distributionToolchainFixture().networkConfinement,
+    },
+    workspace,
+  };
+  fs.writeFileSync(validationPath, canonicalJson(evidence));
+  return evidence;
+}
+
+function installFixturePackage(projectRoot) {
+  const packageJson = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
+  const specifier = packageJson.dependencies['@obenno/cdr3po'];
+  assert.ok(specifier.startsWith('file:'));
+  const candidatePath = specifier.slice('file:'.length);
+  const inventory = inspectCandidateTarball(fs.readFileSync(candidatePath));
+  const installedRoot = path.join(projectRoot, 'node_modules/@obenno/cdr3po');
+  for (const relative of inventory.paths) {
+    const destination = path.join(installedRoot, relative);
+    fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(destination, inventory.contents.get(relative));
+  }
+}
+
+function installedConsumerBehavior(runtime, inputRoot) {
+  const fixtureMeasurement = measurement(path.join(inputRoot, 'fixture.fa'));
+  const workerHostMeasurement = measurement(path.join(inputRoot, 'worker-node-host.mjs'));
+  return {
+    cleanup: {
+      complete: true,
+      unsettled: 0,
+      resources: {
+        activeDirect: 0,
+        activeWorkers: 0,
+        createdDirect: 1,
+        createdWorkers: 1,
+        terminatedDirect: 1,
+        terminatedWorkers: 1,
+        workerThreads: { active: 0, created: 1, terminated: 1 },
+      },
+    },
+    direct: {
+      disposal: 'idempotent-terminal',
+      failures: {
+        integrity: { code: 'REFERENCE_INTEGRITY_MISMATCH' },
+        queryRequired: { code: 'QUERY_REQUIRED' },
+      },
+      repeatedDeterministic: true,
+      resultSha256: '1'.repeat(64),
+    },
+    inputBindings: {
+      fixture: fixtureMeasurement,
+      queries: {
+        'human-igh.fa': measurement(path.join(inputRoot, 'queries/human-igh.fa')),
+        'mouse-igh.fa': measurement(path.join(inputRoot, 'queries/mouse-igh.fa')),
+      },
+      workerHost: runtime === 'npm' ? workerHostMeasurement : null,
+    },
+    exactProfiles: [],
+    installedPackageRestoration: { restored: true, workerRuntimeSha256: '4'.repeat(64) },
+    queryPreparation: { ambiguityPreserved: true, policy: QUERY_PREPARATION_POLICY, unsupportedScalarsMappedToN: true },
+    runtime,
+    runtimeLimits: { policy: RUNTIME_LIMIT_POLICY, queryBytes: 1024, queryTransportBytes: 4096 },
+    runtimeImmutability: {
+      status: 'passed',
+      checked: [
+        'CDR3PO_ERROR_CODES',
+        'COMPARED_FIELDS',
+        'COMPATIBILITY_PROFILES',
+        'PACKAGE_METADATA',
+        'REFERENCE_PACKS',
+        'RUNTIME_LIMITS',
+      ],
+    },
+    schema: 'cdr3po.installed-consumer-behavior/1',
+    status: 'passed',
+    worker: {
+      capacity: 2,
+      capacityError: { code: 'WORKER_CAPACITY_EXCEEDED' },
+      defaultCapacity: 64,
+      directParity: true,
+      fifo: true,
+      protocolFailure: {
+        triggering: { code: 'WORKER_PROTOCOL_ERROR' },
+        pendingShared: true,
+        futureShared: true,
+      },
+      referenceFailure: { code: 'REFERENCE_INTEGRITY_MISMATCH' },
+      queryFailure: { code: 'QUERY_REQUIRED' },
+      resourceLimitError: { code: 'RESOURCE_LIMIT_EXCEEDED' },
+    },
+    workerImplementation: runtime === 'bun' ? 'native-bun-worker' : 'node-worker-thread-browser-host',
+  };
+}
+
+function distributionCommandReadAuditFixture() {
+  return {
+    schema: 'cdr3po.distribution-command-read-audit/1',
+    status: 'passed',
+    candidateReadable: true,
+    candidateWritable: false,
+    commands: [],
+    repositoryRoots: [],
+    sensitiveSourceExposures: [],
+    unexpectedRepositoryPaths: [],
+    unexpectedWritablePaths: [],
+  };
+}
+
+function monotonicNow() {
+  let milliseconds = Date.parse('2026-11-28T12:00:00.000Z');
+  return () => {
+    const value = new Date(milliseconds);
+    milliseconds += 1000;
+    return value;
+  };
+}
+
+function createFinalCandidateFixture({ relocatedPixi = false } = {}) {
+  finalCandidateFixtureOrdinal += 1;
+  const fixtureIdentity = finalCandidateFixtureOrdinal.toString(16).padStart(40, '0');
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-distribution-binding-'));
+  const packageRoot = path.join(root, 'package');
+  const candidatePath = path.join(root, 'obenno-cdr3po-1.0.0.tgz');
+  const candidateReceiptPath = path.join(root, 'candidate-receipt.json');
+  const stageReceiptPath = path.join(root, 'stage-receipt.json');
+  const actualPackJsonPath = path.join(root, 'actual-pack.json');
+  const qualificationContractPath = path.join(root, 'qualification-contract.json');
+  const preparationReceiptPath = path.join(root, 'preparation-receipt.json');
+  const qualificationReportPath = path.join(root, 'qualification-report.json');
+  const qualificationSummaryPath = path.join(root, 'SUMMARY.md');
+  const adapterMutationEvidencePath = path.join(root, 'adapter-mutation-matrix.json');
+  const source = {
+    repository: 'obenno/cdr3po',
+    commit: fixtureIdentity,
+    tree: crypto.createHash('sha1').update(`tree:${fixtureIdentity}`).digest('hex'),
+    workingTreeClean: true,
+    untrackedFiles: 0,
+  };
+  const files = {
+    'LICENSE': 'fixture license\n',
+    'LICENSES.md': 'Research-only and not validated for clinical diagnosis or treatment. Modified TRUST4 software. Requested IMGT and IMGT/GENE-DB citations, modification notice, and no-endorsement wording.\n',
+    'NOTICE': 'Research use only. Not validated for clinical diagnosis or treatment. No sponsorship, affiliation, or endorsement. TRUST4 software modification. Requested IMGT and IMGT/GENE-DB citations. GRCh38/GENCODE/INSDC/NCBI provenance.\n',
+    'README.md': 'Research-only fixture package. Not validated for clinical diagnosis or treatment.\n',
+    'npm/dist/build-info.json': canonicalJson({
+      packageVersion: '1.0.0',
+      schema: 'cdr3po.package-build/1',
+    }),
+    'npm/dist/cdr3po.wasm': Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]),
+    'npm/dist/index.d.ts': [
+      'export declare const CDR3PO_ERROR_CODES: readonly string[];',
+      'export declare const Cdr3poError: new (...args: unknown[]) => Error;',
+      'export declare function isCdr3poError(value: unknown): boolean;',
+      'export declare const COMPARED_FIELDS: readonly string[];',
+      'export declare const PACKAGE_NAME: "@obenno/cdr3po";',
+      'export declare const VERSION: "1.0.0";',
+      'export declare const PACKAGE_METADATA: Readonly<{ publicationStatus: string }>;',
+      'export declare const COMPATIBILITY_PROFILES: readonly Readonly<{ queryPreparationPolicy: string; runtimeLimitPolicy: string }>[];',
+      'export declare const PUBLICATION_STATUS: string;',
+      'export declare const REFERENCE_PACKS: readonly unknown[];',
+      'export declare const RESEARCH_ONLY: true;',
+      'export declare const RUNTIME_LIMITS: Readonly<Record<string, number>>;',
+      'export declare const USE_LIMITATION: string;',
+      '',
+    ].join('\n'),
+    'npm/dist/index.js': [
+      'export const CDR3PO_ERROR_CODES = Object.freeze([]);',
+      'export class Cdr3poError extends Error {}',
+      'export function isCdr3poError(value) { return value instanceof Cdr3poError; }',
+      'export const COMPARED_FIELDS = Object.freeze([]);',
+      'export const PACKAGE_NAME = "@obenno/cdr3po";',
+      'export const VERSION = "1.0.0";',
+      `export const PACKAGE_METADATA = Object.freeze({ publicationStatus: "${PUBLICATION_STATUS}" });`,
+      'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/1" })]);',
+      `export const PUBLICATION_STATUS = "${PUBLICATION_STATUS}";`,
+      'export const REFERENCE_PACKS = Object.freeze([]);',
+      'export const RESEARCH_ONLY = true;',
+      'export const RUNTIME_LIMITS = Object.freeze({});',
+      'export const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment";',
+      '',
+    ].join('\n'),
+    'npm/dist/metadata.js': `export const VERSION = "1.0.0";\nexport const PUBLICATION_STATUS = "${PUBLICATION_STATUS}";\nexport const QUERY_PREPARATION_POLICY = "iupac-query-preparation/1";\nexport const RUNTIME_LIMIT_POLICY = "runtime-limits/1";\n`,
+    'npm/dist/direct.d.ts': 'export declare function createDirectAnnotator(): Promise<unknown>;\n',
+    'npm/dist/direct.js': 'export async function createDirectAnnotator() {}\n',
+    'npm/dist/worker.d.ts': 'export declare function createWorkerAnnotator(): Promise<unknown>;\n',
+    'npm/dist/worker.js': 'export async function createWorkerAnnotator() {}\n',
+    'package.json': canonicalJson({
+      name: '@obenno/cdr3po',
+      version: '1.0.0',
+      type: 'module',
+      license: 'SEE LICENSE IN LICENSES.md',
+      cdr3po: {
+        researchOnly: true,
+        useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
+        publicationStatus: PUBLICATION_STATUS,
+      },
+      exports: {
+        '.': { import: './npm/dist/index.js', types: './npm/dist/index.d.ts' },
+        './direct': { import: './npm/dist/direct.js', types: './npm/dist/direct.d.ts' },
+        './worker': { import: './npm/dist/worker.js', types: './npm/dist/worker.d.ts' },
+      },
+      engines: { bun: '>=1.4', node: '>=22' },
+    }),
+    'references/manifest.json': canonicalJson(referenceManifest()),
+  };
+
+  for (const [relative, value] of Object.entries(files)) {
+    const destination = path.join(packageRoot, relative);
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.writeFileSync(destination, value);
+  }
+  writeTarGzip(candidatePath, packageRoot, Object.keys(files));
+  const candidateBytes = fs.readFileSync(candidatePath);
+  const artifact = artifactIdentity(candidateBytes);
+  const stageFiles = Object.keys(files).sort().map((relative) => ({
+    path: relative,
+    ...measurement(path.join(packageRoot, relative)),
+  }));
+  writeCanonicalJson(stageReceiptPath, {
+    files: stageFiles,
+    package: {
+      license: 'SEE LICENSE IN LICENSES.md',
+      name: '@obenno/cdr3po',
+      publicationStatus: PUBLICATION_STATUS,
+      researchOnly: true,
+      useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
+      version: '1.0.0',
+    },
+    paths: stageFiles.map((entry) => entry.path),
+    schema: 'cdr3po.controlled-package-stage/1',
+    source,
+    stagingPaths: [],
+  });
+  const stageReceipt = JSON.parse(fs.readFileSync(stageReceiptPath, 'utf8'));
+  const inventoryContract = { path: path.join(root, 'inventory.json'), bytes: 1, sha256: '1'.repeat(64) };
+  const { commit, tree } = source;
+  const approval = {
+    source: { commit, tree },
+    contract: inventoryContract,
+    archive: { path: path.join(root, 'pack-archive'), fileCount: 1, treeListing: { bytes: 1, sha256: '2'.repeat(64) } },
+    buildReceipt: { path: path.join(root, 'pack-build/build-receipt.json'), bytes: 1, sha256: '3'.repeat(64) },
+    wasm: { path: path.join(root, 'pack-build/wasm/cdr3po.wasm'), ...measurement(path.join(packageRoot, 'npm/dist/cdr3po.wasm')) },
+  };
+  const toolchainExact = {
+    input: { path: path.join(root, 'toolchain.json'), bytes: 1, sha256: '4'.repeat(64) },
+    node: { bytes: 1, path: '/fixture/node', sha256: '5'.repeat(64) },
+    npmCli: { bytes: 1, path: '/fixture/npm-cli.js', sha256: '6'.repeat(64) },
+  };
+  const stageIdentity = {
+    contractSha256: inventoryContract.sha256,
+    package: stageReceipt.package,
+    schema: 'cdr3po.candidate-pack-stage-identity/2',
+    source: { commit, tree },
+    stage: {
+      files: stageReceipt.files,
+      paths: stageReceipt.paths,
+      stagingPaths: stageReceipt.stagingPaths,
+    },
+  };
+  const stageIdentitySha256 = crypto.createHash('sha256').update(canonicalJson(stageIdentity)).digest('hex');
+  const fixtureClaimRoot = path.join(root, '.cdr3po-candidate-pack-claims');
+  const canonicalPackClaimRoot = path.join(fixtureClaimRoot, stageIdentitySha256);
+  const canonicalPackClaimMarkerPath = path.join(canonicalPackClaimRoot, 'claim.json');
+  fs.mkdirSync(canonicalPackClaimRoot, { recursive: true, mode: 0o700 });
+  writeCanonicalJson(canonicalPackClaimMarkerPath, {
+    inputs: {
+      approval,
+      contract: inventoryContract,
+      node: toolchainExact.node,
+      npmCli: toolchainExact.npmCli,
+      stageReceipt: { path: stageReceiptPath, ...measurement(stageReceiptPath) },
+      toolchain: toolchainExact.input,
+    },
+    policy: {
+      maximumSuccessfulRealPackInvocations: 1,
+      presenceBlocksFutureInvocations: true,
+      removableOnlyBeforePackProcessInvocation: true,
+    },
+    schema: 'cdr3po.candidate-pack-claim/1',
+    stage: { ...stageIdentity, bytes: Buffer.byteLength(canonicalJson(stageIdentity)), sha256: stageIdentitySha256 },
+  });
+  const packClaim = {
+    marker: { path: canonicalPackClaimMarkerPath, ...measurement(canonicalPackClaimMarkerPath) },
+    path: canonicalPackClaimRoot,
+    schema: 'cdr3po.candidate-pack-claim/1',
+    stage_identity: stageIdentitySha256,
+    verified: true,
+  };
+  fs.chmodSync(canonicalPackClaimMarkerPath, 0o444);
+  fs.chmodSync(canonicalPackClaimRoot, 0o555);
+  const unpackedSize = stageFiles.reduce((total, entry) => total + entry.bytes, 0);
+  writeCanonicalJson(actualPackJsonPath, [
+    {
+      bundled: [],
+      entryCount: stageFiles.length,
+      filename: path.basename(candidatePath),
+      files: stageFiles.map((entry) => ({ mode: 0o644, path: entry.path, size: entry.bytes })),
+      id: '@obenno/cdr3po@1.0.0',
+      integrity: artifact.integrity,
+      name: '@obenno/cdr3po',
+      shasum: artifact.sha1,
+      size: artifact.bytes,
+      unpackedSize,
+      version: '1.0.0',
+    },
+  ]);
+  writeCanonicalJson(candidateReceiptPath, {
+    approval,
+    artifact: {
+      entryCount: stageFiles.length,
+      filename: path.basename(candidatePath),
+      package: '@obenno/cdr3po',
+      path: candidatePath,
+      size: artifact.bytes,
+      successfulRealPackInvocations: 1,
+      unpackedSize,
+      version: '1.0.0',
+      integrity: artifact.integrity,
+      sha1: artifact.sha1,
+      sha256: artifact.sha256,
+      sha512: artifact.sha512,
+    },
+    pack: {
+      actualPackJson: actualPackJsonPath,
+      actualPackJsonSha256: measurement(actualPackJsonPath).sha256,
+      claim: {
+        directoryMode: '0555',
+        markerBytes: packClaim.marker.bytes,
+        markerMode: '0444',
+        markerPath: canonicalPackClaimMarkerPath,
+        markerSha256: packClaim.marker.sha256,
+        path: canonicalPackClaimRoot,
+        schema: packClaim.schema,
+        stageIdentity: stageIdentitySha256,
+      },
+      rawStdout: measurement(actualPackJsonPath),
+      rawStderr: { bytes: 0, sha256: sha256TextForFixture('') },
+      successfulRealPackInvocations: 1,
+    },
+    policy: {
+      publicationStatus: PUBLICATION_STATUS,
+      researchOnly: true,
+      useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
+    },
+    schema: 'cdr3po.candidate-receipt/1',
+    source,
+    staging: {
+      contract: inventoryContract.path,
+      contractSha256: inventoryContract.sha256,
+      receipt: stageReceiptPath,
+      receiptSha256: measurement(stageReceiptPath).sha256,
+    },
+    status: 'CANDIDATE_SEALED_LOCAL_BYTES_PUBLICATION_BLOCKED',
+    toolchain: {
+      bun: 'fixture-bun',
+      cargo: 'fixture-cargo',
+      chrome: 'Google Chrome 156.0.8078.47 /opt/google/chrome/chrome',
+      node: 'fixture-node',
+      npm: 'fixture-npm',
+      pixi: 'fixture-pixi',
+      rustc: 'fixture-rustc',
+      wasmTools: 'fixture-wasm-tools',
+    },
+    toolchainExact,
+  });
+  fs.chmodSync(candidateReceiptPath, 0o444);
+  fs.chmodSync(actualPackJsonPath, 0o444);
+  const sourceReconciliation = {
+    candidate_source: { commit: source.commit, tree: source.tree },
+    candidate_source_ancestor: true,
+    integration_base: { commit: 'd'.repeat(40), tree: 'e'.repeat(40) },
+    integration_changes: ['M\tqualification/candidate/qualify.mjs'],
+    metadata_checks: [
+      {
+        candidate: '1'.repeat(64),
+        integration: '1'.repeat(64),
+        passed: true,
+        path: 'Cargo.toml',
+        scope: 'all non-browser-exclusion content',
+      },
+    ],
+    package_source_checks: [
+      {
+        candidate: { bytes: 1, sha256: '2'.repeat(64) },
+        integration: { bytes: 1, sha256: '2'.repeat(64) },
+        passed: true,
+        path: 'package.json',
+      },
+    ],
+    packaging_metadata_only: [],
+    passed: true,
+    qualification_relevant_drift: [],
+    repository_root: root,
+    unexpected_integration_changes: [],
+  };
+  const lineage = {
+    accepted_sources: {
+      iupac_query_preparation: {
+        commit: '6963c87ea6d12ada526a9c52dc5b552b20c74da2',
+        issue: 19,
+        policy: QUERY_PREPARATION_POLICY,
+        tree: '8'.repeat(40),
+      },
+      runtime_limits: {
+        commit: 'f1632b3f5bf1300eda542ac26c0df1179e6a7d73',
+        issue: 16,
+        policy: RUNTIME_LIMIT_POLICY,
+        tree: '9'.repeat(40),
+      },
+    },
+    final_candidate: {
+      commit: source.commit,
+      issue: 13,
+      qualification_integration_base: sourceReconciliation.integration_base,
+      tree: source.tree,
+    },
+    handoff: {
+      candidate_bytes: 'exact-sealed-candidate-no-rebuild',
+      from_issue: 13,
+      policy: 'issue-13-exact-candidate-to-issue-14-distribution/1',
+      preparation_receipt: 'exact-required-measured-input',
+      publication_status: PUBLICATION_STATUS,
+      qualification_contract: 'exact-required-measured-input',
+      source_policy: 'reconciled-final-candidate-ancestor-with-zero-qualified-drift',
+      to_issue: 14,
+    },
+    mode: 'production',
+    schema: 'cdr3po.final-candidate-lineage/1',
+    source_binding: {
+      candidate_source: sourceReconciliation.candidate_source,
+      candidate_source_ancestor: true,
+      integration_base: sourceReconciliation.integration_base,
+      metadata_checks_passed: 1,
+      package_source_checks_passed: 1,
+      qualification_relevant_drift: 0,
+      unexpected_integration_changes: 0,
+    },
+  };
+  const preparationScript = path.join(root, 'prepare.mjs');
+  const qualificationBuilder = path.join(root, 'build-native.mjs');
+  const gitExecutable = path.join(root, 'git');
+  const nativeCli = path.join(root, 'build/bin/cdr3po');
+  const rustHarness = path.join(root, 'build/bin/rust-library-runner');
+  const rustRlib = path.join(root, 'build/lib/libcdr3po.rlib');
+  const rebuiltWasm = path.join(root, 'build/wasm/cdr3po.wasm');
+  const packedWasm = path.join(packageRoot, 'npm/dist/cdr3po.wasm');
+  const buildReceiptPath = path.join(root, 'build/build-receipt.json');
+  fs.writeFileSync(preparationScript, 'fixture preparation script\n');
+  fs.writeFileSync(qualificationBuilder, 'fixture qualification builder\n');
+  fs.writeFileSync(gitExecutable, 'fixture git executable\n');
+  const gitIdentity = {
+    path: gitExecutable,
+    ...measurement(gitExecutable),
+    version: 'git version 2.47.3',
+  };
+  for (const [file, value] of [
+    [nativeCli, 'fixture native CLI\n'],
+    [rustHarness, 'fixture Rust library runner\n'],
+    [rustRlib, 'fixture Rust library artifact\n'],
+    [rebuiltWasm, fs.readFileSync(packedWasm)],
+  ]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, value);
+  }
+  const archivedSource = path.join(root, 'source');
+  const harnessSource = 'qualification/candidate/rust-library-runner.rs';
+  const buildInputs = {
+    cargo_lock: 'Cargo.lock',
+    cargo_manifest: 'Cargo.toml',
+    harness_source: harnessSource,
+    pixi_lock: 'pixi.lock',
+    pixi_manifest: 'pixi.toml',
+  };
+  for (const relative of Object.values(buildInputs)) {
+    const file = path.join(archivedSource, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `synthetic ${relative}\n`);
+  }
+  const buildVersions = { cargo: '1.98.1', rustc: '1.98.1', pixi: '0.77.1', node: '24.22.3', npm: '11.19.1' };
+  const toolingRoot = path.join(root, 'tooling');
+  const pixiRoot = path.join(root, relocatedPixi ? 'relocated-pixi' : 'tooling/.pixi');
+  fs.mkdirSync(pixiRoot, { recursive: true });
+  if (relocatedPixi) {
+    fs.mkdirSync(toolingRoot);
+    fs.symlinkSync(pixiRoot, path.join(toolingRoot, '.pixi'), 'dir');
+  }
+  const environment = path.join(pixiRoot, 'envs/default');
+  const cargo = path.join(environment, 'bin/cargo');
+  const rustc = path.join(environment, 'bin/rustc');
+  const pixi = path.join(root, 'tools/pixi');
+  const stagingRoot = path.join(path.dirname(root), `.${path.basename(root)}.staging-build1`);
+  const originalSource = path.join(stagingRoot, 'source');
+  const pixiRun = [pixi, 'run', '--manifest-path', `${toolingRoot}/pixi.toml`, '--frozen', '--offline', '--no-install', '--no-progress', '--executable'];
+  const cargoBuild = [cargo, 'build', '--manifest-path', `${originalSource}/Cargo.toml`, '--target-dir', `${originalSource}/target`];
+  const release = ['--release', '--locked', '--offline'];
+  const syntheticExecutable = (file) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `synthetic ${path.basename(file)}\n`, { mode: 0o700 });
+    return { path: file, ...measurement(file) };
+  };
+  for (const file of ['pixi.toml', 'pixi.lock']) {
+    fs.copyFileSync(path.join(archivedSource, file), path.join(toolingRoot, file));
+  }
+  const emptyDiagnostic = { bytes: 0, lines: 0, sha256: crypto.createHash('sha256').update('').digest('hex') };
+  writeCanonicalJson(buildReceiptPath, {
+    artifacts: {
+      native_cli: measurement(nativeCli),
+      rust_library_harness: measurement(rustHarness),
+      rust_library_rlib: measurement(rustRlib),
+      wasm: measurement(rebuiltWasm),
+    },
+    commands: [
+      [...pixiRun, ...cargoBuild, ...release],
+      [...pixiRun, ...cargoBuild, '--lib', '--target', 'wasm32-unknown-unknown', ...release],
+      [...pixiRun, rustc, '--edition=2021', `${originalSource}/${harnessSource}`, '-O', '-L',
+        `dependency=${originalSource}/target/release/deps`, '--extern', `cdr3po=${originalSource}/target/release/libcdr3po.rlib`,
+        '-o', `${stagingRoot}/build/bin/rust-library-runner`],
+    ].map((argv) => ({ argv, cwd: originalSource })),
+    diagnostics: {
+      native_release_build: emptyDiagnostic,
+      rust_library_harness_build: emptyDiagnostic,
+      wasm_release_build: emptyDiagnostic,
+    },
+    executables: {
+      cargo: syntheticExecutable(cargo),
+      node: syntheticExecutable(path.join(environment, 'bin/node')),
+      npm_cli: syntheticExecutable(path.join(environment, 'lib/node_modules/npm/bin/npm-cli.js')),
+      rustc: syntheticExecutable(rustc),
+    },
+    inputs: {
+      ...Object.fromEntries(Object.entries(buildInputs).map(([key, file]) => [key, measurement(path.join(archivedSource, file))])),
+      tooling_pixi_lock: measurement(path.join(archivedSource, 'pixi.lock')),
+      tooling_pixi_manifest: measurement(path.join(archivedSource, 'pixi.toml')),
+    },
+    pixi_executable: syntheticExecutable(pixi),
+    process_environment: { LC_ALL: 'C', TZ: 'UTC' },
+    schema: 'cdr3po.candidate-native-build/1',
+    source: { commit: source.commit, tree: source.tree },
+    toolchain: buildVersions,
+  });
+  const installedWasm = { path: packedWasm, role: 'installed:npm/dist/cdr3po.wasm', ...measurement(packedWasm) };
+  const qualificationContract = {
+    adapter_mutation_matrix: {
+      cases: 155,
+      schema: 'cdr3po.adapter-mutation-matrix-contract/1',
+      surfaces: ['direct-annotator', 'worker-annotator'],
+    },
+    build_receipt: { path: buildReceiptPath, ...measurement(buildReceiptPath) },
+    candidate: {
+      actual_pack: measurement(actualPackJsonPath),
+      actual_pack_path: actualPackJsonPath,
+      pack_claim: packClaim,
+      receipt: measurement(candidateReceiptPath),
+      receipt_path: candidateReceiptPath,
+      sha256: artifact.sha256,
+      size: artifact.bytes,
+      stage_receipt: measurement(stageReceiptPath),
+      stage_receipt_path: stageReceiptPath,
+      tarball_path: candidatePath,
+    },
+    lineage,
+    policy: {
+      publication_status: PUBLICATION_STATUS,
+      research_only: true,
+      use_limitation: 'not-validated-for-clinical-diagnosis-or-treatment',
+    },
+    runtime: {
+      cdr3po_version: '1.0.0',
+      query_preparation_policy: QUERY_PREPARATION_POLICY,
+      runtime_limit_policy: RUNTIME_LIMIT_POLICY,
+    },
+    schema: 'cdr3po.candidate-qualification-contract/2',
+    source: {
+      commit: source.commit,
+      repository: source.repository,
+      tree: source.tree,
+      untracked_files: 0,
+      working_tree_clean: true,
+    },
+    source_reconciliation: sourceReconciliation,
+    surfaces: {
+      'direct-annotator': {
+        inputs: [installedWasm, { path: rebuiltWasm, role: 'rebuilt-wasm', ...measurement(rebuiltWasm) }],
+      },
+      'native-cli': {
+        inputs: [{ path: nativeCli, role: 'native-cli', ...measurement(nativeCli) }],
+      },
+      'rust-library': {
+        inputs: [
+          { path: rustHarness, role: 'rust-library-runner', ...measurement(rustHarness) },
+          { path: rustRlib, role: 'rust-library-rlib', ...measurement(rustRlib) },
+        ],
+      },
+      'worker-annotator': { inputs: [installedWasm] },
+    },
+    toolchain: {
+      ...buildVersions,
+      node: `v${buildVersions.node}`,
+      git: gitIdentity,
+      preparation_script: measurement(preparationScript),
+      qualification_builder: measurement(qualificationBuilder),
+    },
+    suites: {
+      'acgt-regression': { corpus: { records: 300 } },
+      'ambiguity-conformance': { corpus: { records: 264 } },
+    },
+  };
+  writeCanonicalJson(qualificationContractPath, qualificationContract);
+  writeCanonicalJson(preparationReceiptPath, {
+    build: {
+      native: { path: nativeCli, ...measurement(nativeCli) },
+      rlib: { path: rustRlib, ...measurement(rustRlib) },
+      rust_harness: { path: rustHarness, ...measurement(rustHarness) },
+      wasm: { path: rebuiltWasm, ...measurement(rebuiltWasm) },
+    },
+    build_receipt: qualificationContract.build_receipt,
+      candidate: {
+        actual_pack: { path: actualPackJsonPath, ...measurement(actualPackJsonPath) },
+        artifact: { path: candidatePath, bytes: artifact.bytes, sha256: artifact.sha256 },
+        pack_claim: packClaim,
+      receipt: { path: candidateReceiptPath, ...measurement(candidateReceiptPath) },
+      stage_receipt: { path: stageReceiptPath, ...measurement(stageReceiptPath) },
+    },
+    contract: { path: qualificationContractPath, ...measurement(qualificationContractPath) },
+    fixture: false,
+    lineage,
+    package: {
+      files: stageFiles.length,
+      manifest: {
+        path: path.join(packageRoot, 'references/manifest.json'),
+        ...measurement(path.join(packageRoot, 'references/manifest.json')),
+      },
+      name: '@obenno/cdr3po',
+      version: '1.0.0',
+      wasm: {
+        path: path.join(packageRoot, 'npm/dist/cdr3po.wasm'),
+        ...measurement(path.join(packageRoot, 'npm/dist/cdr3po.wasm')),
+      },
+    },
+    policy: qualificationContract.policy,
+    schema: 'cdr3po.candidate-qualification-preparation/2',
+    source: qualificationContract.source,
+    source_reconciliation: sourceReconciliation,
+    status: 'EXACT_CANDIDATE_PREPARATION_READY',
+    tooling: {
+      builder: qualificationContract.toolchain.qualification_builder,
+      git: qualificationContract.toolchain.git,
+      prepare: qualificationContract.toolchain.preparation_script,
+    },
+  });
+  writeCanonicalJson(adapterMutationEvidencePath, {
+    cases: 155,
+    passed: true,
+    schema: 'cdr3po.adapter-mutation-matrix/1',
+    survivors: 0,
+    total_executions: 310,
+  });
+  const report = {
+    authorization: {
+      publication_authorized: false,
+      publication_status: PUBLICATION_STATUS,
+      redistribution_authorized: false,
+    },
+    build_receipt: qualificationContract.build_receipt,
+    candidate: {
+      actual_pack: measurement(actualPackJsonPath),
+      artifact: {
+        bytes: artifact.bytes,
+        entry_count: stageFiles.length,
+        integrity: artifact.integrity,
+        package: '@obenno/cdr3po',
+        sha1: artifact.sha1,
+        sha256: artifact.sha256,
+        sha512: artifact.sha512,
+        unpacked_size: unpackedSize,
+        version: '1.0.0',
+      },
+      receipt: measurement(candidateReceiptPath),
+      stage_receipt: measurement(stageReceiptPath),
+    },
+    contract: measurement(qualificationContractPath),
+    cross_target_conformance: { passed: true },
+    fixture: false,
+    lineage,
+    preparation_receipt: measurement(preparationReceiptPath),
+    runtime: {
+      cdr3po_version: '1.0.0',
+      query_preparation_policy: QUERY_PREPARATION_POLICY,
+      runtime_limit_policy: RUNTIME_LIMIT_POLICY,
+    },
+    schema: 'cdr3po.candidate-qualification-evidence/1',
+    contract_validation: {
+      all_records_checked: true,
+      malformed_records: 0,
+      passed: true,
+    },
+    determinism: { all_surfaces_byte_identical: true, runs_per_surface: 2 },
+    distribution_qualification: {
+      established: false,
+      reason: 'CLEAN_CONSUMER_ENVIRONMENT_VALIDATION_REQUIRED',
+    },
+    limitations: {
+      clinical_use_validated: false,
+      publication_authorized: false,
+      research_only: true,
+    },
+    sealed_candidate_execution: {
+      adapter_mutation_matrix: {
+        cases: 155,
+        evidence: measurement(adapterMutationEvidencePath),
+        survivors: 0,
+        total_executions: 310,
+      },
+      passed: true,
+    },
+    source: {
+      commit: source.commit,
+      repository: source.repository,
+      tree: source.tree,
+      untracked_files: 0,
+      working_tree_clean: true,
+    },
+    status: 'QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED',
+    suites: {
+      'acgt-regression': qualificationSuite(300, 6),
+      'ambiguity-conformance': qualificationSuite(264, 0),
+    },
+    totals: {
+      field_comparisons: 90240,
+      mismatches: 0,
+      rows: 300,
+      runs_per_surface: 2,
+      strata: 6,
+      suite_rows: 564,
+      surfaces: 4,
+      unknown_warnings: 0,
+    },
+    trust4_oracle_parity: {
+      all_rows_all_fields_match: true,
+      compared_fields: FROZEN_AIRR_FIELDS,
+      passed: true,
+    },
+    tooling: {
+      bun: 'fixture-bun',
+      cargo: 'fixture-cargo',
+      chrome: 'Google Chrome 156.0.8078.47 /opt/google/chrome/chrome',
+      node: 'fixture-node',
+      npm: 'fixture-npm',
+      pixi: 'fixture-pixi',
+      rustc: 'fixture-rustc',
+      wasmTools: 'fixture-wasm-tools',
+    },
+  };
+  writeCanonicalJson(qualificationReportPath, report);
+  fs.writeFileSync(
+    qualificationSummaryPath,
+    [
+      '# cdr3po exact-candidate qualification',
+      artifact.sha256,
+      measurement(qualificationReportPath).sha256,
+      measurement(qualificationContractPath).sha256,
+      measurement(preparationReceiptPath).sha256,
+      report.build_receipt.sha256,
+      source.commit,
+      source.tree,
+      lineage.accepted_sources.runtime_limits.commit,
+      lineage.accepted_sources.runtime_limits.tree,
+      lineage.accepted_sources.iupac_query_preparation.commit,
+      lineage.accepted_sources.iupac_query_preparation.tree,
+      lineage.handoff.policy,
+      PUBLICATION_STATUS,
+      'Publication authorized: **no**.',
+      'Redistribution authorized: **no**.',
+      '',
+    ].join('\n'),
+  );
+  return {
+    root,
+    fixtureClaimRoot,
+    packageRoot,
+    packageFiles: files,
+    candidatePath,
+    candidateReceiptPath,
+    stageReceiptPath,
+    actualPackJsonPath,
+    buildReceiptPath,
+    qualificationContractPath,
+    preparationReceiptPath,
+    qualificationReportPath,
+    qualificationSummaryPath,
+    adapterMutationEvidencePath,
+  };
+}
+
+function qualificationSuite(rows, strata) {
+  const lifecycle = {
+    completed: true,
+    disposed: true,
+    failures: [],
+    initialized: true,
+    unsettled: 0,
+  };
+  return {
+    cross_target_conformance: { passed: true },
+    determinism: { all_surfaces_byte_identical: true, runs_per_surface: 2 },
+    surfaces: Object.fromEntries(
+      ['rust-library', 'native-cli', 'direct-annotator', 'worker-annotator'].map((name) => [
+        name,
+        {
+          lifecycle,
+          records: rows,
+          runs: [1, 2].map((run) => ({
+            run,
+            record_aggregate: { bytes: run, sha256: String(run).repeat(64) },
+            run_output: { bytes: run, sha256: String(run + 2).repeat(64) },
+          })),
+        },
+      ]),
+    ),
+    totals: {
+      field_comparisons: rows * 4 * 2 * FROZEN_AIRR_FIELDS.length,
+      mismatches: 0,
+      rows,
+      runs_per_surface: 2,
+      strata,
+      surfaces: 4,
+      unknown_warnings: 0,
+    },
+    trust4_oracle_parity: {
+      all_rows_all_fields_match: true,
+      compared_fields: FROZEN_AIRR_FIELDS,
+      passed: true,
+    },
+  };
+}
+
+function storageControl(root) {
+  return {
+    access: {
+      authorizedGroups: [],
+      authorizedUsers: ['release-custodian@example.invalid'],
+      providerAdministrators: ['none'],
+      reviewExpiresAt: '2027-11-28T00:00:00Z',
+      reviewedAt: '2026-11-28T00:00:00Z',
+      subprocessors: ['none'],
+    },
+    approvals: [
+      {
+        at: '2026-11-28T01:00:00Z',
+        decision: 'APPROVED',
+        evidenceId: 'storage-approval-1',
+        identity: 'storage-owner@example.invalid',
+        role: 'storage-owner',
+      },
+      {
+        at: '2026-11-28T01:01:00Z',
+        decision: 'APPROVED_FOR_CONTROLLED_INTERNAL_STAGING_ONLY',
+        evidenceId: 'release-approval-1',
+        identity: 'release-governance@example.invalid',
+        role: 'release-governance',
+      },
+    ],
+    backup: {
+      destinations: ['approved-backup-1'],
+      enabled: true,
+      encryptionControl: 'backup-key-control-1',
+      lastRestoreTestAt: '2026-11-01T00:00:00Z',
+      restoreTestId: 'restore-test-1',
+      retention: '365 days',
+    },
+    cleanup: {
+      approvers: ['release-governance@example.invalid'],
+      evidenceDeletionRequiresApproval: true,
+      workspaceProcedureId: 'workspace-cleanup-1',
+    },
+    encryption: {
+      atRest: 'aes-256-control-1',
+      inTransit: 'local-only-not-applicable-control-1',
+      keyCustodians: ['key-custodian@example.invalid'],
+    },
+    logging: {
+      accessLogging: true,
+      logDestinationId: 'approved-log-1',
+      mutationLogging: true,
+      retention: '365 days',
+      reviewOwner: 'audit-owner@example.invalid',
+    },
+    ownership: {
+      dataCustodian: 'data-custodian@example.invalid',
+      organization: 'Example Organization',
+      systemOwner: 'system-owner@example.invalid',
+    },
+    retention: {
+      deletionProcedureId: 'deletion-procedure-1',
+      legalHold: false,
+      period: '365 days',
+      policyId: 'retention-policy-1',
+    },
+    root,
+    schema: 'cdr3po.controlled-storage-authorization/1',
+    status: 'APPROVED',
+    storageId: 'controlled-storage-1',
+  };
+}
+
+function distributionPhaseChecks(binding) {
+  const componentRights = Object.fromEntries(
+    binding.manifest.packs
+      .flatMap((pack) =>
+        pack.componentRights.map((entry) => [`${pack.id}:${entry.component}`, entry.status]),
+      )
+      .sort(([left], [right]) => left.localeCompare(right)),
+  );
+  return [
+    'preflight',
+    'inventory-before',
+    'inventory-after',
+    'npm-install-after',
+    'npm-after',
+    'bun-install-after',
+    'bun-after',
+    'browser-before',
+    'browser-install-build-run-after',
+    'browser-after',
+    'audits-before',
+    'audits-after',
+    'report-before',
+    'freeze-before',
+    'freeze-record-before',
+    'post-freeze-before-report',
+    'report-finalization-before',
+  ].map((phase) => ({
+    phase,
+    status: 'passed',
+    candidateSha256: binding.candidate.sha256,
+    candidateSha512: binding.candidate.sha512,
+    candidateManifestSha256: binding.inventory.files['references/manifest.json'].sha256,
+    componentRights,
+    npmIntegrity: binding.candidate.integrity,
+    policy: {
+      publicationStatus: binding.policy.publicationStatus,
+      queryPreparationPolicy: binding.policy.queryPreparationPolicy,
+      rightsEvidenceIdsEmpty: true,
+      runtimeLimitPolicy: binding.policy.runtimeLimitPolicy,
+    },
+  }));
+}
+
+function distributionCommandResultFixture(storageRoot = CONTROLLED_ROOT) {
+  const empty = { bytes: 0, sha256: sha256Bytes(Buffer.alloc(0)) };
+  return {
+    argv: ['/fixture/node', '--version'],
+    completedAt: '2026-11-28T12:00:01.000Z',
+    cwd: path.join(storageRoot, 'commands'),
+    environment: { LC_ALL: 'C', TZ: 'UTC' },
+    exitStatus: 0,
+    label: 'fixture command',
+    schema: 'cdr3po.distribution-command-result/1',
+    startedAt: '2026-11-28T12:00:00.000Z',
+    stderr: empty,
+    stdout: empty,
+    networkConfinement: {
+      schema: 'cdr3po.runtime-network-confinement/1',
+      status: 'passed',
+      mode: 'injected-test-process-runner',
+      filesystem: {
+        schema: 'cdr3po.filesystem-confinement/1',
+        readablePaths: [],
+        writablePaths: [],
+        privateRuntimePaths: [],
+      },
+      namespace: { externalInterfaces: false, loopbackOnly: true },
+      traceFiles: [],
+      descendantProcessTraceCount: 0,
+      nonemptyDescendantTraceCount: 0,
+      processSyscallCount: 0,
+      runtimeExecCount: 0,
+      runtimeTraceCount: 0,
+      runtimeProcessSyscallCount: 0,
+      syscallCount: 0,
+      internetSocketCount: 0,
+      families: [],
+      executedArgv: [],
+      violations: [],
+    },
+  };
+}
+
+function browserNpmCacheSeedFixture() {
+  return {
+    schema: 'cdr3po.browser-npm-cache-seed/1',
+    source: 'lock-derived-host-cache-copy',
+    entryCount: 1,
+    fileCount: 2,
+    bytes: 30,
+    sha256: '5'.repeat(64),
+    entries: [{
+      packagePath: 'node_modules/vite',
+      resolved: 'https://registry.npmjs.org/vite/-/vite-8.3.5.tgz',
+      integrity: `sha512-${Buffer.alloc(64).toString('base64')}`,
+      index: { path: '_cacache/index-v5/aa/bb/index', bytes: 10, sha256: '3'.repeat(64) },
+      content: { path: '_cacache/content-v2/sha512/aa/bb/content', bytes: 20, sha256: '4'.repeat(64) },
+    }],
+  };
+}
+
+function distributionToolchainFixture() {
+  return {
+    node: { version: 'fixture-node' },
+    nodeDistribution: executableIdentityFixture('/fixture/node'),
+    npmDistribution: executableIdentityFixture('/fixture/npm-cli.js'),
+    bunDistribution: executableIdentityFixture('/fixture/bun'),
+    typescriptDistribution: executableIdentityFixture('/fixture/tsc'),
+    browser: browserToolchainFixture(),
+    gateSources: {
+      'pixi.lock': { bytes: 1, sha256: '8'.repeat(64) },
+      'qualification/distribution/qualify.mjs': { bytes: 1, sha256: '7'.repeat(64) },
+    },
+    networkConfinement: {
+      bubblewrap: {
+        bytes: 80424,
+        path: '/usr/bin/bwrap',
+        sha256: '523da3e7399044be5163aee6f57a77a6bef7454376e28f0a0627920bae1b76b6',
+        version: 'bubblewrap 0.11.1',
+      },
+      strace: {
+        bytes: 2370264,
+        path: '/usr/bin/strace',
+        sha256: 'f47342683309e807bca57d6d89b82f94a9b39aa614e9c28c2b67cefbc35eee58',
+        version: 'strace -- version 6.19',
+      },
+    },
+  };
+}
+
+function browserToolchainFixture() {
+  return {
+    node: executableIdentityFixture('/fixture/browser-node'),
+    npmCli: executableIdentityFixture('/fixture/browser-npm-cli.js'),
+    python: executableIdentityFixture('/fixture/browser-python'),
+    playwright: executableIdentityFixture('/fixture/playwright'),
+    chrome: executableIdentityFixture('/opt/google/chrome/chrome'),
+  };
+}
+
+function executableIdentityFixture(file) {
+  return {
+    path: file,
+    bytes: 1,
+    sha256: '9'.repeat(64),
+    version: 'fixture-toolchain-version',
+  };
+}
+
+function storageControlResult(file, root) {
+  const control = storageControl(root);
+  writeCanonicalJson(file, control);
+  return {
+    schema: control.schema,
+    status: control.status,
+    path: file,
+    ...measurement(file),
+    storageId: control.storageId,
+    root,
+    rootIdentity: {
+      device: fs.statSync(root).dev.toString(),
+      inode: fs.statSync(root).ino.toString(),
+    },
+    authorizedUsers: control.access.authorizedUsers,
+    authorizedUsersDigest: crypto
+      .createHash('sha256')
+      .update(control.access.authorizedUsers.join('\n'))
+      .digest('hex'),
+    approvalIds: control.approvals.map((approval) => approval.evidenceId),
+    control,
+  };
+}
+
+function referenceManifest() {
+  return {
+    notices: ['LICENSE', 'LICENSES.md', 'NOTICE', 'README.md'],
+    package: { name: '@obenno/cdr3po', version: '1.0.0' },
+    packageVersion: '1.0.0',
+    packs: [
+      {
+        componentRights: [
+          { component: 'human-coordinate-derived-c', status: 'PENDING_COMPONENT_RIGHTS_CLOSURE' },
+          { component: 'imgt-derived-vdj', status: 'PENDING_WRITTEN_REDISTRIBUTION_CLARIFICATION' },
+        ],
+        id: 'human-bcr@1',
+        researchOnly: true,
+        rightsDecision: PUBLICATION_STATUS,
+        rightsEvidenceIds: [],
+      },
+      {
+        componentRights: [
+          { component: 'imgt-derived-vdj', status: 'PENDING_WRITTEN_REDISTRIBUTION_CLARIFICATION' },
+          { component: 'mouse-c', status: 'PENDING_COMPONENT_RIGHTS_CLOSURE' },
+        ],
+        id: 'mouse-bcr@1',
+        researchOnly: true,
+        rightsDecision: PUBLICATION_STATUS,
+        rightsEvidenceIds: [],
+      },
+    ],
+    publication: { researchOnly: true, status: PUBLICATION_STATUS },
+    schema: 'cdr3po.reference-manifest/1',
+  };
+}
+
+function writeTarGzip(destination, packageRoot, relativePaths, overrides = {}) {
+  const entries = [];
+  for (const relative of [...relativePaths].sort()) {
+    const value = Object.hasOwn(overrides, relative)
+      ? overrides[relative]
+      : fs.readFileSync(path.join(packageRoot, relative));
+    const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value);
+    entries.push(tarHeader(`package/${relative}`, bytes.length), bytes, Buffer.alloc(padding(bytes.length)));
+  }
+  const tar = Buffer.concat([...entries.flat(), Buffer.alloc(1024)]);
+  fs.writeFileSync(destination, zlib.gzipSync(tar, { level: 9, mtime: 0 }));
+}
+
+function tarHeader(name, size) {
+  const header = Buffer.alloc(512);
+  writeTarString(header, 0, 100, name);
+  writeTarOctal(header, 100, 8, 0o644);
+  writeTarOctal(header, 108, 8, 0);
+  writeTarOctal(header, 116, 8, 0);
+  writeTarOctal(header, 124, 12, size);
+  writeTarOctal(header, 136, 12, 0);
+  header.fill(0x20, 148, 156);
+  header[156] = '0'.charCodeAt(0);
+  writeTarString(header, 257, 6, 'ustar');
+  writeTarString(header, 263, 2, '00');
+  const checksum = header.reduce((total, byte) => total + byte, 0);
+  writeTarOctal(header, 148, 8, checksum);
+  return header;
+}
+
+function writeTarString(buffer, offset, length, value) {
+  const bytes = Buffer.from(value);
+  assert.ok(bytes.length <= length, `tar value too long: ${value}`);
+  bytes.copy(buffer, offset);
+}
+
+function writeTarOctal(buffer, offset, length, value) {
+  const text = value.toString(8).padStart(length - 1, '0');
+  buffer.write(text, offset, length - 1, 'ascii');
+  buffer[offset + length - 1] = 0;
+}
+
+function padding(size) {
+  return (512 - (size % 512)) % 512;
+}
+
+function artifactIdentity(bytes) {
+  return {
+    bytes: bytes.length,
+    integrity: `sha512-${crypto.createHash('sha512').update(bytes).digest('base64')}`,
+    sha1: crypto.createHash('sha1').update(bytes).digest('hex'),
+    sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+    sha512: crypto.createHash('sha512').update(bytes).digest('hex'),
+  };
+}
+
+function sha256Bytes(bytes) {
+  return crypto.createHash('sha256').update(bytes).digest('hex');
+}
+
+function measurement(file) {
+  const bytes = fs.readFileSync(file);
+  return { bytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+}
+
+function relativeSpecifier(projectRoot, candidatePath) {
+  const relative = path.relative(projectRoot, path.resolve(candidatePath)).split(path.sep).join('/');
+  return relative.startsWith('.') ? relative : `./${relative}`;
+}
+
+function canonicalJson(value) {
+  return `${JSON.stringify(canonical(value), null, 2)}\n`;
+}
+
+function writeCanonicalJson(file, value) {
+  if (fs.existsSync(file) && (fs.statSync(file).mode & 0o222) === 0) {
+    fs.chmodSync(file, 0o600);
+    try { fs.writeFileSync(file, canonicalJson(value)); } finally { fs.chmodSync(file, 0o444); }
+    return;
+  }
+  fs.writeFileSync(file, canonicalJson(value));
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object' && !Buffer.isBuffer(value)) {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
+  }
+  return value;
+}

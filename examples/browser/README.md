@@ -4,10 +4,10 @@ This is the tracked source template for the cdr3po localhost browser validation.
 It does not contain the package tarball, WebAssembly, exact Reference Packs,
 controlled queries, `node_modules`, or built output.
 
-The sealed candidate's own packed README predates this ticket and remains
-unchanged to preserve its qualified byte inventory. This file and
-`../../docs/browser-example.md` supersede that README's older statement that the
-browser example was still pending.
+The tracked browser candidate contract and installed inventory are historical
+`0.2.0` ticket #19 evidence. A final `1.0.0` run supplies replacement contract
+and inventory files explicitly; it must never treat the historical tracked files
+as final-candidate evidence.
 
 Run it through the repository-controlled setup so the project is created under
 `/data/tmp/opencode`, installs the exact sealed local `.tgz`, and copies browser
@@ -17,8 +17,11 @@ assets only from that installed package:
 pixi run browser-example-validate \
   /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.0.0.tgz \
   /data/tmp/opencode/CONTROLLED/candidate-receipt.json \
+  /data/tmp/opencode/CONTROLLED/browser-candidate-contract.json \
+  /data/tmp/opencode/CONTROLLED/browser-installed-inventory.json \
   /data/tmp/opencode/CONTROLLED/browser-workspace \
-  /data/tmp/opencode/CONTROLLED/query-root
+  /data/tmp/opencode/CONTROLLED/query-root \
+  /data/tmp/opencode/CONTROLLED/trust4-port-toy.fa
 ```
 
 The controlled run:

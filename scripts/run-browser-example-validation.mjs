@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import { constants as fsConstants, readdirSync } from 'node:fs';
+import { cp, mkdir, open, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 
 import { verifyBrowserBuild } from './browser-build-contract.mjs';
 import {
@@ -18,24 +19,69 @@ import {
   setupBrowserExample,
   verifyInstalledPackageInventory,
 } from './setup-browser-example.mjs';
+import {
+  auditNetworkTrace,
+  confinementExecutableIdentities,
+  createNetworkTracePrefix,
+  openNetworkConfinement,
+  PINNED_RUNTIME_ROOT,
+  removeNetworkTraceFiles,
+} from '../qualification/distribution/network-confinement.mjs';
 
-const execFileAsync = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const defaultContract = resolve(root, 'qualification/browser/candidate.json');
-const defaultQueryRoot = '/data/tmp/opencode/cdr3po-candidate-natural-v1-762';
+const browserEnvironmentRoot = resolve(root, '.pixi/envs/browser-example-validate');
+const browserEnvironmentBin = resolve(browserEnvironmentRoot, 'bin');
+const browserExecutables = Object.freeze({
+  node: resolve(browserEnvironmentBin, 'node'),
+  npmCli: resolve(browserEnvironmentRoot, 'lib/node_modules/npm/bin/npm-cli.js'),
+  python: resolve(browserEnvironmentBin, 'python'),
+});
+const playwrightPackageRoot = resolve(
+  browserEnvironmentRoot,
+  'lib/python3.14/site-packages/playwright',
+);
+const processEnvironment = Object.freeze({ LC_ALL: 'C', TZ: 'UTC' });
+const npmProcessEnvironment = Object.freeze({
+  npm_config_audit: 'false',
+  npm_config_fund: 'false',
+  npm_config_ignore_scripts: 'true',
+  npm_config_update_notifier: 'false',
+});
+const browserTempRoot = '/data/tmp/opencode/cdr3po-browser';
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
 export function browserValidationOptions(options = {}) {
-  if (options.candidatePath !== undefined || options.receiptPath !== undefined || options.workspace !== undefined) {
+  const supplied = [
+    options.candidatePath,
+    options.receiptPath,
+    options.contractPath,
+    options.inventoryPath,
+    options.workspace,
+    options.queryRoot,
+  ].some((value) => value !== undefined);
+  if (supplied) {
     assert.ok(options.candidatePath, 'candidate path is required');
     assert.ok(options.receiptPath, 'candidate receipt path is required');
+    assert.ok(options.contractPath, 'candidate contract path is required');
+    assert.ok(options.inventoryPath, 'installed inventory path is required');
     assert.ok(options.workspace, 'browser validation workspace is required');
+    assert.ok(options.queryRoot, 'controlled query root is required');
   }
   return Object.freeze({
     candidatePath: options.candidatePath,
     receiptPath: options.receiptPath,
-    contractPath: options.contractPath ?? defaultContract,
+    contractPath: options.contractPath,
+    inventoryPath: options.inventoryPath,
     workspace: options.workspace,
-    queryRoot: options.queryRoot ?? defaultQueryRoot,
+    queryRoot: options.queryRoot,
+    fixturePath: options.fixturePath ?? (supplied ? resolve(root, 'tests/fixtures/trust4_port_toy.fa') : undefined),
+    toolingPaths: options.toolingPaths ?? (supplied
+      ? Object.freeze({
+          smoke: resolve(root, 'tests/browser_example_smoke.mjs'),
+          server: resolve(root, 'scripts/serve-browser-example.mjs'),
+          playwright: resolve(root, 'tests/browser_example_playwright.py'),
+        })
+      : undefined),
   });
 }
 
@@ -61,31 +107,77 @@ export function verifyInstalledCandidateBinding(inventory, binding) {
 }
 
 export async function runBrowserValidation(options = {}) {
-  const { candidatePath, receiptPath, contractPath, workspace, queryRoot } =
+  const {
+    candidatePath,
+    receiptPath,
+    contractPath,
+    inventoryPath,
+    workspace,
+    queryRoot,
+    fixturePath,
+    toolingPaths,
+  } =
     browserValidationOptions(options);
   assert.ok(candidatePath, 'candidate path is required');
   assert.ok(receiptPath, 'candidate receipt path is required');
+  assert.ok(contractPath, 'candidate contract path is required');
+  assert.ok(inventoryPath, 'installed inventory path is required');
   assert.ok(workspace, 'browser validation workspace is required');
+  assert.ok(queryRoot, 'controlled query root is required');
+  assert.ok(fixturePath, 'browser fixture path is required');
+  assert.ok(toolingPaths, 'browser tooling paths are required');
+  assert.deepEqual(Object.keys(toolingPaths).sort(), ['playwright', 'server', 'smoke']);
   const workspaceRoot = resolve(workspace);
   const evidenceRoot = resolve(workspaceRoot, 'browser-evidence');
+  const smokeTraceRoot = resolve(
+    dirname(workspaceRoot),
+    `.${basename(workspaceRoot)}-smoke-network-audit`,
+  );
   const contract = JSON.parse(await readFile(contractPath, 'utf8'));
+  let browserToolchain;
   let projectRoot;
   let before;
+  let executablePaths;
+  let chromeExecutable;
   try {
     await requireControlledReadPath(queryRoot, 'controlled query root');
     await requireControlledMutationPath(workspaceRoot, 'browser validation workspace');
-    for (const protectedPath of [candidatePath, receiptPath, contractPath, queryRoot, root]) {
+    await requireControlledMutationPath(smokeTraceRoot, 'browser smoke trace workspace');
+    await assertDisjointPaths(
+      workspaceRoot,
+      smokeTraceRoot,
+      'browser workspace must not overlap the smoke trace workspace',
+    );
+    await requireControlledReadPath(fixturePath, 'browser fixture');
+    for (const protectedPath of [
+      candidatePath,
+      receiptPath,
+      contractPath,
+      inventoryPath,
+      queryRoot,
+      fixturePath,
+      ...Object.values(toolingPaths),
+      root,
+    ]) {
       await assertDisjointPaths(
         workspaceRoot,
         protectedPath,
         'browser validation workspace must not overlap a protected input',
       );
     }
+    executablePaths = await verifiedBrowserExecutables();
+    assert.ok(contract.toolchain, 'browser candidate toolchain is required');
+    chromeExecutable = await openPinnedFile(
+      contract.toolchain.chromePath,
+      'pinned browser Chrome executable',
+      { kind: 'chrome' },
+    );
     before = await verifyCandidateBinding({ candidatePath, receiptPath, contract });
     ({ projectRoot } = await setupBrowserExample({
       candidatePath,
       receiptPath,
       contractPath,
+      inventoryPath,
       workspace: workspaceRoot,
     }));
 
@@ -94,20 +186,59 @@ export async function runBrowserValidation(options = {}) {
       candidatePath,
       candidateIntegrity: before.receipt.artifact.integrity,
     });
+    const browserPackagePath = resolve(projectRoot, 'package.json');
+    const browserLockPath = resolve(projectRoot, 'package-lock.json');
+    const installInputsBefore = await measuredBrowserInstallInputs(
+      browserPackagePath,
+      browserLockPath,
+    );
     const installLog = resolve(workspaceRoot, 'npm-install.log');
-    const install = await run('npm', [
+    const npmCacheRoot = resolve(projectRoot, '.npm-cache');
+    const npmLogRoot = resolve(projectRoot, '.npm-logs');
+    await mkdir(npmCacheRoot, { recursive: true, mode: 0o700 });
+    await mkdir(npmLogRoot, { recursive: true, mode: 0o700 });
+    const npmCacheSeed = await seedBrowserNpmCache({
+      lockPath: browserLockPath,
+      cacheRoot: npmCacheRoot,
+    });
+    const installEnvironment = {
+      ...processEnvironment,
+      ...npmProcessEnvironment,
+      npm_config_cache: npmCacheRoot,
+      npm_config_logs_dir: npmLogRoot,
+    };
+    const installCommand = [
+      executablePaths.node.path,
+      executablePaths.npmCli.path,
       'ci',
       '--ignore-scripts',
       '--no-audit',
       '--no-fund',
-    ], { cwd: projectRoot });
+      '--offline',
+    ];
+    const install = await run(installCommand[0], installCommand.slice(1), {
+      cwd: projectRoot,
+      env: installEnvironment,
+      traceRoot: workspaceRoot,
+      retainTraceRoot: resolve(workspaceRoot, 'retained-network-traces/install'),
+      recordedRetainTraceRoot: resolve(evidenceRoot, 'network-traces/install'),
+      readablePaths: [candidatePath],
+      pinnedFiles: [executablePaths.node, executablePaths.npmCli],
+    });
     await writeFile(installLog, `${install.stdout}${install.stderr}`, { mode: 0o600 });
+    const installInputsAfter = await measuredBrowserInstallInputs(
+      browserPackagePath,
+      browserLockPath,
+    );
+    assert.deepEqual(
+      installInputsAfter,
+      installInputsBefore,
+      'browser npm ci mutated package.json or package-lock.json',
+    );
     await verifyCandidateBinding({ candidatePath, receiptPath, contract });
 
     const installedRoot = resolve(projectRoot, 'node_modules/@obenno/cdr3po');
-    const expectedInventory = JSON.parse(
-      await readFile(resolve(root, 'qualification/browser/installed-inventory.json'), 'utf8'),
-    );
+    const expectedInventory = JSON.parse(await readFile(inventoryPath, 'utf8'));
     verifyInstalledCandidateBinding(expectedInventory, before);
     await verifyInstalledPackageInventory(
       installedRoot,
@@ -123,13 +254,66 @@ export async function runBrowserValidation(options = {}) {
     await copyQueries(queryRoot, resolve(projectRoot, 'public/queries'));
     await mkdir(resolve(projectRoot, 'public/fixtures'), { recursive: true, mode: 0o700 });
     await cp(
-      resolve(root, 'tests/fixtures/trust4_port_toy.fa'),
+      resolve(fixturePath),
       resolve(projectRoot, 'public/fixtures/trust4_port_toy.fa'),
       { errorOnExist: true, force: false },
     );
+    const toolingRoot = resolve(workspaceRoot, 'tooling');
+    await mkdir(toolingRoot, { recursive: true, mode: 0o700 });
+    for (const [source, filename] of [
+      [toolingPaths.smoke, 'browser_example_smoke.mjs'],
+      [toolingPaths.server, 'serve-browser-example.mjs'],
+      [toolingPaths.playwright, 'browser_example_playwright.py'],
+    ]) {
+      await requireControlledReadPath(source, `browser tooling ${filename}`);
+      await cp(source, resolve(toolingRoot, filename), { errorOnExist: true, force: false });
+    }
+    const liveInputs = Object.freeze({
+      fixture: Object.freeze({
+        path: resolve(fixturePath),
+        bytes: (await stat(resolve(fixturePath))).size,
+        sha256: await sha256File(resolve(fixturePath)),
+      }),
+      queries: Object.freeze(Object.fromEntries(await Promise.all(
+        ['human-igh.fa', 'mouse-igh.fa'].map(async (filename) => {
+            const source = resolve(queryRoot, filename);
+            return [filename, Object.freeze({
+            path: source,
+            bytes: (await stat(source)).size,
+            sha256: await sha256File(source),
+          })];
+        }),
+      ))),
+      tooling: Object.freeze(Object.fromEntries(await Promise.all(
+        ['browser_example_smoke.mjs', 'serve-browser-example.mjs', 'browser_example_playwright.py']
+          .map(async (filename) => {
+            const source = resolve(toolingRoot, filename);
+            return [filename, Object.freeze({
+              path: source,
+              bytes: (await stat(source)).size,
+              sha256: await sha256File(source),
+            })];
+          }),
+      ))),
+    });
     await verifyCandidateBinding({ candidatePath, receiptPath, contract });
 
-    const build = await run('npm', ['run', 'build'], { cwd: projectRoot });
+    const viteCli = resolve(projectRoot, 'node_modules/vite/bin/vite.js');
+    const pinnedViteCli = await openPinnedFile(viteCli, 'browser Vite CLI', { kind: 'script' });
+    const buildCommand = [executablePaths.node.path, pinnedViteCli.path, 'build'];
+    let build;
+    try {
+      build = await run(buildCommand[0], buildCommand.slice(1), {
+        cwd: projectRoot,
+        traceRoot: workspaceRoot,
+        retainTraceRoot: resolve(workspaceRoot, 'retained-network-traces/build'),
+        recordedRetainTraceRoot: resolve(evidenceRoot, 'network-traces/build'),
+        writablePinnedPaths: [pinnedViteCli.path],
+        pinnedFiles: [executablePaths.node, pinnedViteCli],
+      });
+    } finally {
+      await pinnedViteCli.close();
+    }
     await writeFile(
       resolve(workspaceRoot, 'vite-build.log'),
       `${build.stdout}${build.stderr}`,
@@ -139,33 +323,79 @@ export async function runBrowserValidation(options = {}) {
       distRoot: resolve(projectRoot, 'dist'),
       installedRoot,
     });
+    const buildReportPath = resolve(workspaceRoot, 'browser-build-report.json');
+    await writeFile(buildReportPath, `${JSON.stringify(buildReport, null, 2)}\n`, { mode: 0o600 });
     await verifyCandidateBinding({ candidatePath, receiptPath, contract });
 
-    const smoke = await run('node', [
-      resolve(root, 'tests/browser_example_smoke.mjs'),
+    const smokeCommand = [
+      executablePaths.node.path,
+      resolve(toolingRoot, 'browser_example_smoke.mjs'),
       resolve(projectRoot, 'dist'),
       evidenceRoot,
-    ], {
-      cwd: root,
-      env: { ...process.env, CHROME_PATH: '/opt/google/chrome/chrome' },
+    ];
+    const smokeEnvironment = {
+      BROWSER_NODE_PATH: executablePaths.node.path,
+      BROWSER_NPM_CLI_PATH: executablePaths.npmCli.path,
+      BROWSER_PYTHON_PATH: executablePaths.python.path,
+      BROWSER_TOOLCHAIN_IDENTITY_JSON: JSON.stringify({
+        chrome: chromeExecutable.identity.path,
+        node: executablePaths.node.identity.path,
+        npmCli: executablePaths.npmCli.identity.path,
+        playwright: await realpath(playwrightPackageRoot),
+        python: executablePaths.python.identity.path,
+      }),
+      PLAYWRIGHT_PACKAGE_ROOT: playwrightPackageRoot,
+      CHROME_PATH: chromeExecutable.path,
+      PYTHONDONTWRITEBYTECODE: '1',
+      TMPDIR: browserTempRoot,
+      ...processEnvironment,
+    };
+    const smoke = await run(smokeCommand[0], smokeCommand.slice(1), {
+      cwd: toolingRoot,
+      env: smokeEnvironment,
+      traceRoot: smokeTraceRoot,
+      retainTraceRoot: resolve(workspaceRoot, 'retained-network-traces/smoke'),
+      recordedRetainTraceRoot: resolve(evidenceRoot, 'network-traces/smoke'),
+      writablePaths: [workspaceRoot],
+      privateRuntimePaths: [browserTempRoot],
+      pinnedFiles: [
+        executablePaths.node,
+        executablePaths.npmCli,
+        executablePaths.python,
+        chromeExecutable,
+      ],
     });
     await writeFile(resolve(workspaceRoot, 'browser-smoke.log'), `${smoke.stdout}${smoke.stderr}`, {
       mode: 0o600,
     });
     const after = await verifyCandidateBinding({ candidatePath, receiptPath, contract });
     const browserReport = JSON.parse(await readFile(resolve(evidenceRoot, 'playwright/report.json'), 'utf8'));
+    browserToolchain = await collectBrowserToolchainIdentities(
+      executablePaths,
+      chromeExecutable,
+      browserReport.toolchain,
+    );
     assert.equal(browserReport.status, 'passed', 'browser evidence did not pass');
     assert.equal(browserReport.report?.status, 'passed', 'browser application report did not pass');
-    assert.equal(browserReport.toolchain?.playwright, '1.58.0', 'browser evidence Playwright version drift');
     assert.equal(
-      browserReport.toolchain?.chromePath,
-      '/opt/google/chrome/chrome',
+      browserReport.toolchain?.playwright?.version,
+      contract.toolchain.playwright,
+      'browser evidence Playwright version drift',
+    );
+    assert.equal(
+      browserReport.toolchain?.chrome?.path,
+      contract.toolchain.chromePath,
       'browser evidence Chrome path drift',
     );
     assert.equal(
-      browserReport.toolchain?.chromeVersion,
-      'Google Chrome 156.0.8078.47',
+      browserReport.toolchain?.chrome?.version,
+      contract.toolchain.chromeVersion,
       'browser evidence Chrome version drift',
+    );
+    assert.deepEqual(
+      browserReport.toolchain,
+      browserToolchain,
+      'browser evidence exact toolchain identity drift',
     );
     assert.deepEqual(browserReport.failedRequests, [], 'browser evidence contains failed requests');
     assert.deepEqual(browserReport.pageErrors, [], 'browser evidence contains page errors');
@@ -174,7 +404,59 @@ export async function runBrowserValidation(options = {}) {
       [],
       'browser evidence contains console errors or warnings',
     );
+    assert.equal(browserReport.report?.cleanup?.complete, true, 'browser cleanup did not complete');
+    assert.equal(browserReport.report?.cleanup?.unsettled, 0, 'browser left unsettled resources');
+    assert.equal(
+      browserReport.report?.errors?.workerProtocol?.code,
+      'WORKER_PROTOCOL_ERROR',
+      'browser Worker protocol evidence drift',
+    );
+    assert.deepEqual(
+      browserReport.report?.errors?.scopeOrganism,
+      {
+        schema: 'cdr3po.error/1',
+        code: 'PROFILE_SCOPE_MISMATCH',
+        operation: 'annotation.annotate',
+        message: 'query organism is outside the selected compatibility profile',
+        details: {
+          profile: 'human-bcr',
+          expectedOrganism: 'human',
+          actualOrganism: 'mouse',
+          locus: 'IGH',
+        },
+      },
+      'browser organism-scope evidence drift',
+    );
+    assert.deepEqual(
+      browserReport.report?.errors?.scopeLocus,
+      {
+        schema: 'cdr3po.error/1',
+        code: 'PROFILE_SCOPE_MISMATCH',
+        operation: 'annotation.annotate',
+        message: 'query receptor locus is outside the selected compatibility profile',
+        details: {
+          profile: 'human-bcr',
+          organism: 'human',
+          locus: 'TRA',
+        },
+      },
+      'browser locus-scope evidence drift',
+    );
+    assert.equal(
+      browserReport.report?.workerProtocol?.pendingShared,
+      true,
+      'browser Worker pending terminal rejection drift',
+    );
+    assert.equal(
+      browserReport.report?.workerProtocol?.futureShared,
+      true,
+      'browser Worker future terminal rejection drift',
+    );
 
+    const evidenceToolchain = Object.freeze({
+      ...browserToolchain,
+      networkConfinement: confinementExecutableIdentities(),
+    });
     const evidence = Object.freeze({
       schema: 'cdr3po.browser-validation-evidence/1',
       status: 'passed',
@@ -188,12 +470,26 @@ export async function runBrowserValidation(options = {}) {
       workspace: workspaceRoot,
       projectRoot,
       buildReport,
+      buildReportPath,
+      installedInventoryPath: resolve(workspaceRoot, 'installed-inventory.json'),
+      installInputs: {
+        before: installInputsBefore,
+        after: installInputsAfter,
+      },
+      npmCacheSeed,
+      liveInputs,
       browserEvidence: {
         report: resolve(evidenceRoot, 'playwright/report.json'),
         reportSha256: await sha256File(resolve(evidenceRoot, 'playwright/report.json')),
         screenshot: resolve(evidenceRoot, 'playwright/browser-example.png'),
         screenshotSha256: await sha256File(resolve(evidenceRoot, 'playwright/browser-example.png')),
       },
+      commands: {
+        install: commandEvidence(installCommand, projectRoot, install),
+        build: commandEvidence(buildCommand, projectRoot, build),
+        smoke: commandEvidence(smokeCommand, toolingRoot, smoke, '127.0.0.1'),
+      },
+      toolchain: evidenceToolchain,
     });
     await writeFile(resolve(workspaceRoot, 'browser-validation-evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`, {
       mode: 0o600,
@@ -228,9 +524,139 @@ export async function runBrowserValidation(options = {}) {
       await Promise.all([
         rm(resolve(projectRoot, 'node_modules'), { recursive: true, force: true }),
         rm(resolve(projectRoot, 'public'), { recursive: true, force: true }),
+        rm(resolve(projectRoot, '.npm-cache'), { recursive: true, force: true }),
+        rm(resolve(projectRoot, '.npm-logs'), { recursive: true, force: true }),
       ]);
     }
+    if (executablePaths !== undefined) {
+      await Promise.all(Object.values(executablePaths).map((executable) => executable.close()));
+    }
+    if (chromeExecutable !== undefined) await chromeExecutable.close();
+    await rm(smokeTraceRoot, { recursive: true, force: true });
   }
+}
+
+async function measuredBrowserInstallInputs(packagePath, lockPath) {
+  return Object.freeze({
+    packageJson: Object.freeze({
+      path: resolve(packagePath),
+      bytes: (await stat(packagePath)).size,
+      sha256: await sha256File(packagePath),
+    }),
+    packageLock: Object.freeze({
+      path: resolve(lockPath),
+      bytes: (await stat(lockPath)).size,
+      sha256: await sha256File(lockPath),
+    }),
+  });
+}
+
+async function verifiedBrowserExecutables() {
+  const opened = {};
+  try {
+    for (const [name, executable] of Object.entries(browserExecutables)) {
+      opened[name] = await openPinnedFile(
+        executable,
+        `pinned browser ${name} executable`,
+        {
+          environmentRoot: browserEnvironmentRoot,
+          kind: name === 'npmCli' ? 'npm' : name,
+        },
+      );
+    }
+    return Object.freeze(opened);
+  } catch (error) {
+    await Promise.all(Object.values(opened).map((file) => file.close()));
+    throw error;
+  }
+}
+
+async function collectBrowserToolchainIdentities(executables, chrome, reportedToolchain) {
+  return Object.freeze({
+    node: executableIdentity(executables.node, reportedToolchain?.node?.version),
+    npmCli: executableIdentity(executables.npmCli, reportedToolchain?.npmCli?.version),
+    python: executableIdentity(executables.python, reportedToolchain?.python?.version),
+    playwright: await directoryIdentity(
+      playwrightPackageRoot,
+      reportedToolchain?.playwright?.version,
+    ),
+    chrome: executableIdentity(chrome, reportedToolchain?.chrome?.version),
+  });
+}
+
+function executableIdentity(subject, version) {
+  assert.ok(typeof version === 'string' && version.length > 0, 'browser executable version is missing');
+  return Object.freeze({
+    path: subject.identity.path,
+    bytes: subject.identity.bytes,
+    sha256: subject.identity.sha256,
+    version,
+  });
+}
+
+async function openPinnedFile(subjectPath, label, { environmentRoot, kind = 'script' } = {}) {
+  const canonicalPath = await realpath(subjectPath);
+  const canonicalEnvironmentRoot = environmentRoot === undefined
+    ? undefined
+    : await realpath(environmentRoot);
+  const handle = await open(canonicalPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  try {
+    const metadata = await handle.stat();
+    assert.ok(metadata.isFile(), `${label} is missing`);
+    const bytes = await handle.readFile();
+    return Object.freeze({
+      identity: Object.freeze({
+        path: canonicalPath,
+        bytes: bytes.length,
+        sha256: sha256Bytes(bytes),
+      }),
+      path: canonicalPath,
+      environmentRoot: canonicalEnvironmentRoot,
+      kind,
+      handle,
+      async close() {
+        await handle.close();
+      },
+    });
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
+async function directoryIdentity(subjectPath, version) {
+  const canonicalPath = await realpath(subjectPath);
+  const files = [];
+  async function visit(directory) {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const absolute = resolve(directory, entry.name);
+      assert.ok(!entry.isSymbolicLink(), `browser package identity contains a symlink: ${absolute}`);
+      if (entry.isDirectory()) await visit(absolute);
+      else if (entry.isFile()) {
+        const bytes = await readFile(absolute);
+        files.push({
+          path: relative(canonicalPath, absolute).split(sep).join('/'),
+          bytes: bytes.length,
+          sha256: sha256Bytes(bytes),
+        });
+      } else {
+        assert.fail(`browser package identity contains an unsupported entry: ${absolute}`);
+      }
+    }
+  }
+  await visit(canonicalPath);
+  files.sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)));
+  const aggregate = Buffer.from(
+    files.map((entry) => `${entry.path}\0${entry.bytes}\0${entry.sha256}\n`).join(''),
+  );
+  assert.ok(typeof version === 'string' && version.length > 0, 'browser package version is missing');
+  return Object.freeze({
+    path: canonicalPath,
+    bytes: files.reduce((total, entry) => total + entry.bytes, 0),
+    files: files.length,
+    sha256: sha256Bytes(aggregate),
+    version,
+  });
 }
 
 export async function prepareBrowserProjectLock({
@@ -266,6 +692,179 @@ export async function prepareBrowserProjectLock({
   return Object.freeze({ candidateSpecifier, candidateIntegrity });
 }
 
+export async function seedBrowserNpmCache({
+  lockPath,
+  cacheRoot,
+  sourceCacheRoot = resolve(process.env.HOME ?? '', '.npm/_cacache'),
+}) {
+  const lock = JSON.parse(await readFile(resolve(lockPath), 'utf8'));
+  assert.equal(lock?.lockfileVersion, 3, 'browser package lock must use lockfileVersion 3');
+  const dependencies = Object.entries(lock.packages ?? {})
+    .filter(([packagePath, entry]) =>
+      packagePath !== '' &&
+      typeof entry?.resolved === 'string' &&
+      entry.resolved.startsWith('https://registry.npmjs.org/') &&
+      packageAppliesToCurrentPlatform(entry)
+    )
+    .map(([packagePath, entry]) => Object.freeze({
+      packagePath,
+      resolved: entry.resolved,
+      integrity: entry.integrity,
+    }))
+    .sort((left, right) => Buffer.compare(Buffer.from(left.packagePath), Buffer.from(right.packagePath)));
+  assert.ok(dependencies.length > 0, 'browser lock has no cacheable dependencies for this platform');
+
+  const hostCache = resolve(sourceCacheRoot);
+  assert.notEqual(hostCache, resolve('.npm/_cacache'), 'host npm cache root is unavailable');
+  const hostCacheMetadata = await stat(hostCache);
+  assert.ok(hostCacheMetadata.isDirectory(), 'host npm cache is missing');
+  const outputCache = resolve(cacheRoot, '_cacache');
+  const entries = [];
+  for (const dependency of dependencies) {
+    assert.match(
+      dependency.integrity ?? '',
+      /^sha512-[A-Za-z0-9+/]+={0,2}$/u,
+      `browser lock integrity is invalid: ${dependency.packagePath}`,
+    );
+    const key = `make-fetch-happen:request-cache:${dependency.resolved}`;
+    const sourceIndex = cacheIndexPath(hostCache, key);
+    const indexEntry = await cachedIndexEntry(sourceIndex, key, dependency);
+    const contentRelativePath = cacheContentRelativePath(dependency.integrity);
+    const sourceContent = resolve(hostCache, contentRelativePath);
+    const content = await readFile(sourceContent);
+    assert.equal(
+      content.length,
+      indexEntry.entry.size,
+      `browser cache content size drift: ${dependency.packagePath}`,
+    );
+    assert.equal(
+      `sha512-${sha512Bytes(content)}`,
+      dependency.integrity,
+      `browser cache content integrity drift: ${dependency.packagePath}`,
+    );
+    const outputContent = resolve(outputCache, contentRelativePath);
+    const indexRelativePath = relative(hostCache, sourceIndex);
+    const outputIndex = resolve(outputCache, indexRelativePath);
+    await copyCacheFile(sourceContent, outputContent);
+    await writeCacheFile(outputIndex, indexEntry.bytes);
+    const contentIdentity = await cacheFileIdentity(cacheRoot, outputContent);
+    const indexIdentity = await cacheFileIdentity(cacheRoot, outputIndex);
+    entries.push(Object.freeze({
+      packagePath: dependency.packagePath,
+      resolved: dependency.resolved,
+      integrity: dependency.integrity,
+      content: contentIdentity,
+      index: indexIdentity,
+    }));
+  }
+  const aggregate = Buffer.from(
+    entries.map((entry) =>
+      [
+        entry.packagePath,
+        entry.resolved,
+        entry.integrity,
+        entry.index.path,
+        entry.index.bytes,
+        entry.index.sha256,
+        entry.content.path,
+        entry.content.bytes,
+        entry.content.sha256,
+      ].join('\0') + '\n'
+    ).join(''),
+  );
+  return Object.freeze({
+    schema: 'cdr3po.browser-npm-cache-seed/1',
+    source: 'lock-derived-host-cache-copy',
+    entries: Object.freeze(entries),
+    entryCount: entries.length,
+    fileCount: entries.length * 2,
+    bytes: entries.reduce(
+      (total, entry) => total + entry.index.bytes + entry.content.bytes,
+      0,
+    ),
+    sha256: sha256Bytes(aggregate),
+  });
+}
+
+function packageAppliesToCurrentPlatform(entry) {
+  return platformAllows(entry.os, process.platform) &&
+    platformAllows(entry.cpu, process.arch) &&
+    libcAllows(entry.libc);
+}
+
+function platformAllows(values, current) {
+  if (!Array.isArray(values)) return true;
+  const denied = values.includes(`!${current}`);
+  const allowed = values.filter((value) => !value.startsWith('!'));
+  return !denied && (allowed.length === 0 || allowed.includes(current));
+}
+
+function libcAllows(values) {
+  if (!Array.isArray(values)) return true;
+  return process.platform === 'linux' && platformAllows(values, 'glibc');
+}
+
+function cacheIndexPath(cacheRoot, key) {
+  const digest = crypto.createHash('sha256').update(key).digest('hex');
+  return resolve(cacheRoot, `index-v5/${digest.slice(0, 2)}/${digest.slice(2, 4)}/${digest.slice(4)}`);
+}
+
+async function cachedIndexEntry(indexPath, key, dependency) {
+  const contents = await readFile(indexPath, 'utf8');
+  const entries = contents.split('\n').filter(Boolean).map((line) => {
+    const separator = line.indexOf('\t');
+    assert.ok(separator > 0, `browser cache index is malformed: ${dependency.packagePath}`);
+    const checksum = line.slice(0, separator);
+    const serialized = line.slice(separator + 1);
+    assert.equal(
+      crypto.createHash('sha1').update(serialized).digest('hex'),
+      checksum,
+      `browser cache index checksum drift: ${dependency.packagePath}`,
+    );
+    return Object.freeze({
+      bytes: Buffer.from(`\n${checksum}\t${serialized}`),
+      entry: JSON.parse(serialized),
+    });
+  });
+  const entry = entries.findLast((candidate) => candidate.entry.key === key);
+  assert.ok(entry, `browser cache entry is missing: ${dependency.packagePath}`);
+  assert.equal(
+    entry.entry.integrity,
+    dependency.integrity,
+    `browser cache integrity drift: ${dependency.packagePath}`,
+  );
+  assert.ok(
+    Number.isSafeInteger(entry.entry.size) && entry.entry.size > 0,
+    `browser cache size drift: ${dependency.packagePath}`,
+  );
+  return entry;
+}
+
+function cacheContentRelativePath(integrity) {
+  const digest = Buffer.from(integrity.slice('sha512-'.length), 'base64').toString('hex');
+  assert.equal(digest.length, 128, 'browser cache integrity digest length drift');
+  return `content-v2/sha512/${digest.slice(0, 2)}/${digest.slice(2, 4)}/${digest.slice(4)}`;
+}
+
+async function copyCacheFile(source, destination) {
+  await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+  await cp(source, destination, { errorOnExist: true, force: false });
+}
+
+async function writeCacheFile(destination, bytes) {
+  await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+  await writeFile(destination, bytes, { flag: 'wx', mode: 0o600 });
+}
+
+async function cacheFileIdentity(cacheRoot, file) {
+  const bytes = await readFile(file);
+  return Object.freeze({
+    path: relative(resolve(cacheRoot), resolve(file)).split(sep).join('/'),
+    bytes: bytes.length,
+    sha256: sha256Bytes(bytes),
+  });
+}
+
 async function copyQueries(queryRoot, outputRoot) {
   const expected = Object.freeze({
     'human-igh.fa': '2bee3e236d1a01f66b55b644a94c5da4ef37b4699896d34b17ae18973ddf56d1',
@@ -279,28 +878,324 @@ async function copyQueries(queryRoot, outputRoot) {
   }
 }
 
-async function run(command, arguments_, { cwd, env = process.env }) {
-  return execFileAsync(command, arguments_, {
+async function run(
+  command,
+  arguments_,
+  {
     cwd,
-    env: {
-      ...env,
-      npm_config_audit: 'false',
-      npm_config_fund: 'false',
-      npm_config_ignore_scripts: 'true',
-      npm_config_update_notifier: 'false',
-    },
-    encoding: 'utf8',
-    maxBuffer: 16 * 1024 * 1024,
+    env = processEnvironment,
+    traceRoot = cwd,
+    retainTraceRoot = traceRoot,
+    recordedRetainTraceRoot = retainTraceRoot,
+    writablePaths = [cwd],
+    readablePaths = [],
+    privateRuntimePaths = [],
+    pinnedFiles = [],
+    writablePinnedPaths = [],
+  },
+) {
+  const startedAt = new Date().toISOString();
+  const effectiveEnvironment = Object.freeze({ ...env });
+  const pinnedRuntime = browserPinnedRuntime(pinnedFiles, writablePinnedPaths);
+  const pinnedByPath = pinnedRuntime.pinnedByPath;
+  assert.ok(
+    pinnedByPath.has(resolve(command)),
+    `browser command executable is not descriptor-pinned: ${command}`,
+  );
+  const executionEnvironment = Object.freeze(Object.fromEntries(
+    Object.entries({ ...effectiveEnvironment, ...pinnedRuntime.runtimeEnvironment }).map(([name, value]) => [
+      name,
+      typeof value === 'string' && isAbsolute(value) && pinnedByPath.has(resolve(value))
+        ? pinnedByPath.get(resolve(value)).path
+        : value,
+    ]),
+  ));
+  const executionCommand = pinnedByPath.get(resolve(command)).path;
+  const executionArguments = arguments_.map((value) =>
+    typeof value === 'string' && isAbsolute(value) && pinnedByPath.has(resolve(value))
+      ? pinnedByPath.get(resolve(value)).path
+      : value
+  );
+  const tracePrefix = createNetworkTracePrefix(traceRoot);
+  let launch;
+  try {
+    launch = openNetworkConfinement(executionCommand, executionArguments, {
+      tracePrefix,
+      readablePaths: [
+        cwd,
+        ...arguments_.filter(
+          (value) =>
+            typeof value === 'string' &&
+            value.startsWith('/') &&
+            !pinnedByPath.has(resolve(value)),
+        ),
+        ...readablePaths,
+      ],
+      writablePaths,
+      inheritedFileBinds: pinnedRuntime.binds,
+      inheritedFileDescriptors: pinnedRuntime.descriptors,
+      pinnedRuntimeMounts: pinnedRuntime.mounts,
+      environment: pinnedRuntime.runtimeEnvironment,
+    });
+    const { confined: confinement } = launch;
+    const result = await spawnBuffered(confinement.command, confinement.args, {
+      cwd,
+      env: executionEnvironment,
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 180_000,
+      inheritedFileDescriptors: launch.descriptors,
+    });
+    const stdoutBytes = Buffer.from(result.stdout ?? []);
+    const stderrBytes = Buffer.from(result.stderr ?? []);
+    return Object.freeze({
+      ...result,
+      stdout: decodeUtf8(stdoutBytes, `${command} stdout`),
+      stderr: decodeUtf8(stderrBytes, `${command} stderr`),
+      stdoutBytes,
+      stderrBytes,
+      startedAt,
+      completedAt: new Date().toISOString(),
+      environment: effectiveEnvironment,
+      networkConfinement: auditNetworkTrace(
+        confinement.tracePrefix,
+        {
+          ...networkTraceRetentionPaths(retainTraceRoot, recordedRetainTraceRoot, command),
+          readablePaths: confinement.readablePaths,
+          writablePaths: confinement.writablePaths,
+          bubblewrapExec: confinement.bubblewrapExec,
+          privateRuntimePaths,
+        },
+      ),
+    });
+  } finally {
+    try { launch?.close(); } finally { removeNetworkTraceFiles(tracePrefix); }
+  }
+}
+
+function browserPinnedRuntime(pinnedFiles, writablePinnedPaths) {
+  const pinnedByPath = new Map();
+  const descriptors = [];
+  const binds = [];
+  const mounts = new Map();
+  const libraryRoots = new Set();
+  const runtimeEnvironment = {};
+  let nodeFile;
+  let pythonNodeAliasPath;
+  for (const [index, file] of pinnedFiles.entries()) {
+    const originalPath = resolve(file.path);
+    assert.equal(pinnedByPath.has(originalPath), false, `browser pinned file is duplicated: ${originalPath}`);
+    const usesWritablePath = writablePinnedPaths.some((candidate) => resolve(candidate) === originalPath);
+    assert.ok(usesWritablePath || file.kind !== 'script', `browser pinned script must use its writable workspace path: ${originalPath}`);
+    const layout = usesWritablePath
+      ? Object.freeze({
+          path: originalPath,
+          mounts: Object.freeze([]),
+          libraryRoots: Object.freeze([]),
+          environment: Object.freeze({}),
+          nodeAliasPath: undefined,
+        })
+      : browserPinnedRuntimeLayout(file, index);
+    const bind = Object.freeze({ fd: 3 + descriptors.length, path: layout.path });
+    descriptors.push(file.handle.fd);
+    pinnedByPath.set(originalPath, bind);
+    binds.push(bind);
+    for (const mount of layout.mounts) mounts.set(mount.destination, mount);
+    for (const root of layout.libraryRoots) libraryRoots.add(root);
+    Object.assign(runtimeEnvironment, layout.environment);
+    if (file.kind === 'node') nodeFile = file;
+    if (layout.nodeAliasPath !== undefined) pythonNodeAliasPath = layout.nodeAliasPath;
+  }
+  if (pythonNodeAliasPath !== undefined) {
+    assert.ok(nodeFile, 'browser Python runtime requires the descriptor-pinned Node executable');
+    binds.push(Object.freeze({ fd: 3 + descriptors.length, path: pythonNodeAliasPath }));
+    descriptors.push(nodeFile.handle.fd);
+  }
+  if (libraryRoots.size > 0) runtimeEnvironment.LD_LIBRARY_PATH = [...libraryRoots].join(':');
+  return Object.freeze({
+    pinnedByPath,
+    descriptors: Object.freeze(descriptors),
+    binds: Object.freeze(binds),
+    mounts: Object.freeze([...mounts.values()]),
+    runtimeEnvironment: Object.freeze(runtimeEnvironment),
   });
 }
 
+function browserPinnedRuntimeLayout(file, index) {
+  const id = `${index}-${sha256Bytes(Buffer.from(file.path)).slice(0, 12)}`;
+  if (file.kind === 'node' || file.kind === 'python') {
+    const root = resolve(PINNED_RUNTIME_ROOT, `${file.kind}-${id}`);
+    return Object.freeze({
+      path: resolve(root, 'bin', basename(file.path)),
+      mounts: Object.freeze([
+        Object.freeze({ source: resolve(file.environmentRoot, 'lib'), destination: resolve(root, 'lib') }),
+      ]),
+      libraryRoots: Object.freeze([resolve(root, 'lib')]),
+      environment: file.kind === 'python'
+        ? Object.freeze({
+            PLAYWRIGHT_PACKAGE_ROOT: resolve(root, 'lib/python3.14/site-packages/playwright'),
+          })
+        : Object.freeze({}),
+      nodeAliasPath: file.kind === 'python' ? resolve(root, 'bin/node') : undefined,
+    });
+  }
+  if (file.kind === 'npm') {
+    const sourceRoot = dirname(dirname(file.path));
+    const root = resolve(PINNED_RUNTIME_ROOT, `npm-${id}`);
+    return Object.freeze({
+      path: resolve(root, 'bin', basename(file.path)),
+      mounts: Object.freeze([
+        Object.freeze({ source: resolve(sourceRoot, 'lib'), destination: resolve(root, 'lib') }),
+        Object.freeze({ source: resolve(sourceRoot, 'node_modules'), destination: resolve(root, 'node_modules') }),
+        Object.freeze({ source: resolve(sourceRoot, 'package.json'), destination: resolve(root, 'package.json') }),
+      ]),
+      libraryRoots: Object.freeze([]),
+      environment: Object.freeze({}),
+      nodeAliasPath: undefined,
+    });
+  }
+  if (file.kind === 'chrome') {
+    const root = resolve(PINNED_RUNTIME_ROOT, `chrome-${id}`);
+    return Object.freeze({
+      path: resolve(root, 'chrome'),
+      mounts: browserChromeSupportMounts(file.path, root),
+      libraryRoots: Object.freeze([]),
+      environment: Object.freeze({}),
+      nodeAliasPath: undefined,
+    });
+  }
+  assert.fail(`unsupported browser pinned runtime kind: ${file.kind}`);
+}
+
+function browserChromeSupportMounts(chromePath, root) {
+  const sourceRoot = dirname(chromePath);
+  return Object.freeze(
+    readdirSync(sourceRoot, { withFileTypes: true })
+      .filter((entry) => entry.name !== basename(chromePath))
+      .map((entry) => Object.freeze({
+        source: resolve(sourceRoot, entry.name),
+        destination: resolve(root, entry.name),
+      })),
+  );
+}
+
+async function spawnBuffered(command, args, {
+  cwd,
+  env,
+  maxBuffer,
+  timeout,
+  inheritedFileDescriptors,
+}) {
+  return new Promise((resolveResult, rejectResult) => {
+    const child = spawn(command, args, {
+      cwd,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe', ...inheritedFileDescriptors],
+    });
+    const stdout = [];
+    const stderr = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let settled = false;
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      finish(new Error(`${command} timed out`));
+    }, timeout);
+    function finish(error, result) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) rejectResult(error);
+      else resolveResult(result);
+    }
+    function collect(chunks, streamName, chunk) {
+      const bytes = Buffer.from(chunk);
+      if (streamName === 'stdout') stdoutBytes += bytes.length;
+      else stderrBytes += bytes.length;
+      if (stdoutBytes > maxBuffer || stderrBytes > maxBuffer) {
+        child.kill('SIGKILL');
+        finish(new Error(`${command} output exceeded the configured byte limit`));
+        return;
+      }
+      chunks.push(bytes);
+    }
+    child.stdout.on('data', (chunk) => collect(stdout, 'stdout', chunk));
+    child.stderr.on('data', (chunk) => collect(stderr, 'stderr', chunk));
+    child.once('error', () => finish(new Error(`${command} could not be started`)));
+    child.once('close', (code, signal) => {
+      if (signal !== null) {
+        finish(new Error(`${command} was terminated by ${signal}`));
+        return;
+      }
+      if (code !== 0) {
+        finish(new Error(`${command} exited ${code}`));
+        return;
+      }
+      finish(undefined, {
+        stdout: Buffer.concat(stdout),
+        stderr: Buffer.concat(stderr),
+      });
+    });
+  });
+}
+
+function commandEvidence(argv, cwd, result, bindAddress) {
+  const stdout = result.stdoutBytes ?? Buffer.from(result.stdout ?? '');
+  const stderr = result.stderrBytes ?? Buffer.from(result.stderr ?? '');
+  return Object.freeze({
+    argv: Object.freeze([...argv]),
+    cwd: resolve(cwd),
+    environment: result.environment,
+    ...(bindAddress === undefined ? {} : { bindAddress }),
+    result: Object.freeze({
+      completedAt: result.completedAt,
+      exitStatus: 0,
+      startedAt: result.startedAt,
+      stderr: Object.freeze({ bytes: stderr.length, sha256: sha256Bytes(stderr) }),
+      stdout: Object.freeze({ bytes: stdout.length, sha256: sha256Bytes(stdout) }),
+      networkConfinement: result.networkConfinement,
+    }),
+  });
+}
+
+function decodeUtf8(bytes, label) {
+  try {
+    return utf8Decoder.decode(bytes);
+  } catch {
+    throw new Error(`${label} contains invalid UTF-8`);
+  }
+}
+
+function commandLabel(command) {
+  return command.split('/').at(-1).toLowerCase().replace(/[^a-z0-9]+/gu, '-') || 'command';
+}
+
+function networkTraceRetentionPaths(retainTraceRoot, recordedRetainTraceRoot, command) {
+  const traceId = `${commandLabel(command)}-${crypto.randomUUID()}`;
+  return {
+    retainRoot: resolve(retainTraceRoot, traceId),
+    recordedRetainRoot: resolve(recordedRetainTraceRoot, traceId),
+  };
+}
+
+function sha256Bytes(bytes) {
+  return crypto.createHash('sha256').update(bytes).digest('hex');
+}
+
+function sha512Bytes(bytes) {
+  return crypto.createHash('sha512').update(bytes).digest('base64');
+}
+
 async function main() {
-  const [candidatePath, receiptPath, workspace, queryRoot] = process.argv.slice(2);
+  const [candidatePath, receiptPath, contractPath, inventoryPath, workspace, queryRoot, fixturePath] =
+    process.argv.slice(2);
   await runBrowserValidation({
     ...(candidatePath === undefined ? {} : { candidatePath }),
     ...(receiptPath === undefined ? {} : { receiptPath }),
+    ...(contractPath === undefined ? {} : { contractPath }),
+    ...(inventoryPath === undefined ? {} : { inventoryPath }),
     ...(workspace === undefined ? {} : { workspace }),
     ...(queryRoot === undefined ? {} : { queryRoot }),
+    ...(fixturePath === undefined ? {} : { fixturePath }),
   });
 }
 

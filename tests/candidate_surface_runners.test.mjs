@@ -6,6 +6,9 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 
+import { annotationEnvelopeFor } from "./support/annotation_record_mutants.mjs";
+import { runConfinedQualification } from "../qualification/candidate/confined-execution.mjs";
+
 const ROOT = path.resolve(import.meta.dirname, "..");
 const NATIVE_CLI_RUNNER = path.join(
   ROOT,
@@ -51,6 +54,16 @@ function sortKeys(value) {
     );
   }
   return value;
+}
+
+function fixtureStageSource(workspace) {
+  return {
+    commit: "1".repeat(40),
+    repository: workspace,
+    tree: "2".repeat(40),
+    untrackedFiles: 0,
+    workingTreeClean: true,
+  };
 }
 
 test("native CLI qualification runner executes every row through the public process seam", () => {
@@ -161,6 +174,62 @@ process.stdout.write(JSON.stringify(record) + "\\n");
       "TGCA",
     ],
   ]);
+});
+
+test("native CLI qualification does not follow a symbolic-link executable", (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-native-executable-"));
+  t.after(() => fs.rmSync(workspace, { force: true, recursive: true }));
+  const corpus = path.join(workspace, "corpus.json");
+  const alias = path.join(workspace, "cli-alias");
+  const executable = path.join(workspace, "cli");
+  const marker = path.join(workspace, "invoked");
+  fs.writeFileSync(corpus, JSON.stringify({ rows: [{ id: "row", locus: "IGH", organism: "human", sequence: "ACGT" }] }));
+  fs.writeFileSync(executable, `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(marker)}, 'invoked');\n`, { mode: 0o700 });
+  fs.symlinkSync(executable, alias);
+
+  const result = spawnSync(process.execPath, [
+    NATIVE_CLI_RUNNER, "--binary", alias, "--corpus-manifest", corpus,
+    "--human-pack", corpus, "--manifest", corpus, "--mouse-pack", corpus,
+  ], { encoding: "utf8" });
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ELOOP/u);
+  assert.equal(fs.existsSync(marker), false);
+});
+
+test("production surface launch traces private executables without recording query arguments", (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-confined-surface-"));
+  t.after(() => fs.rmSync(workspace, { force: true, recursive: true }));
+  const node = fs.realpathSync(process.execPath);
+  const script = path.join(workspace, "synthetic-runner.mjs");
+  const program = fs.realpathSync("/usr/bin/true");
+  const sentinel = "synthetic-controlled-query-sentinel";
+  const tracePrefix = path.join(workspace, "trace");
+  fs.writeFileSync(script, `import { spawnSync } from 'node:child_process';
+const result = spawnSync(process.argv[2], [process.argv[3]]);
+if (result.status !== 0) process.exit(1);
+process.stdout.write(JSON.stringify({ runner: process.execPath, invoked: process.argv[2] }));`);
+
+  const result = runConfinedQualification({
+    node: { path: node, ...measurement(node) },
+    native: { path: program, ...measurement(program), executions: 1 },
+    args: [script, program, sentinel],
+    inputs: [{ path: script, ...measurement(script) }],
+    tracePrefix,
+    label: "synthetic surface",
+    timeout: 30_000,
+    maxBuffer: 1024 * 1024,
+  });
+
+  assert.deepEqual(JSON.parse(result.stdout), {
+    runner: "/run/cdr3po-pinned/qualification/bin/node",
+    invoked: "/run/cdr3po-pinned/qualification/bin/native",
+  });
+  assert.equal(result.audit.runtimeExecCount, 2);
+  assert.deepEqual(result.audit.violations, []);
+  const traces = fs.readdirSync(workspace).filter((name) => name.startsWith("trace."));
+  assert.ok(traces.length >= 2);
+  for (const file of traces) assert.ok(!fs.readFileSync(path.join(workspace, file)).includes(sentinel));
 });
 
 test("Rust library qualification runner sends the complete corpus through one retained process", () => {
@@ -385,6 +454,8 @@ export async function ${surface === "direct-annotator" ? "createDirectAnnotator"
       },
       paths: files.map(({ path: relativePath }) => relativePath),
       schema: "cdr3po.controlled-package-stage/1",
+      source: fixtureStageSource(workspace),
+      stagingPaths: [],
     });
 
     const result = spawnSync(
@@ -466,6 +537,8 @@ export async function ${surface === "direct-annotator" ? "createDirectAnnotator"
       },
       paths: files.map(({ path: relativePath }) => relativePath),
       schema: "cdr3po.controlled-package-stage/1",
+      source: fixtureStageSource(workspace),
+      stagingPaths: [],
     });
 
     const result = spawnSync(
@@ -485,6 +558,308 @@ export async function ${surface === "direct-annotator" ? "createDirectAnnotator"
     );
 
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /remained usable after disposal/);
+    assert.equal(result.stderr, "package qualification runner failed\n");
+  });
+
+  test(`${surface} qualification runner redacts sequence-bearing package exceptions`, () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), `cdr3po-${surface}-redaction-`));
+    const corpus = path.join(workspace, "manifest.json");
+    const packageRoot = path.join(workspace, "package");
+    const dist = path.join(packageRoot, "npm", "dist");
+    const references = path.join(packageRoot, "references");
+    const stageReceipt = path.join(workspace, "stage-receipt.json");
+    const sentinel = "ACGTRYSWKMBDHVNACGTRYSWKMBDHVN-controlled-sentinel";
+    fs.mkdirSync(dist, { recursive: true });
+    fs.mkdirSync(references, { recursive: true });
+    fs.writeFileSync(
+      corpus,
+      JSON.stringify({ rows: [{ id: "human-row", locus: "IGH", organism: "human", sequence: sentinel }] }),
+    );
+    fs.writeFileSync(path.join(references, "human-bcr@1.fa.gz"), "human\n");
+    fs.writeFileSync(path.join(references, "manifest.json"), "{}\n");
+    const modulePath = path.join(
+      dist,
+      surface === "direct-annotator" ? "direct.js" : "worker.js",
+    );
+    fs.writeFileSync(
+      modulePath,
+      `export async function ${surface === "direct-annotator" ? "createDirectAnnotator" : "createWorkerAnnotator"}() {
+  return {
+    ${surface === "direct-annotator" ? "" : "async "}annotate(request) {
+      throw new Error("controlled request: " + request.sequence);
+    },
+    dispose() {}
+  };
+}\n`,
+    );
+    const files = [
+      `npm/dist/${path.basename(modulePath)}`,
+      "references/human-bcr@1.fa.gz",
+      "references/manifest.json",
+    ].map((relativePath) => ({ path: relativePath, ...measurement(path.join(packageRoot, relativePath)) }));
+    writeCanonicalJson(stageReceipt, {
+      files,
+      package: {
+        name: "@obenno/cdr3po",
+        publicationStatus: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+        researchOnly: true,
+        version: "1.0.0",
+      },
+      paths: files.map(({ path: relativePath }) => relativePath),
+      schema: "cdr3po.controlled-package-stage/1",
+      source: fixtureStageSource(workspace),
+      stagingPaths: [],
+    });
+
+    const result = spawnSync(
+      process.execPath,
+      [
+        PACKAGE_RUNNER,
+        "--corpus-manifest", corpus,
+        "--package-root", packageRoot,
+        "--stage-receipt", stageReceipt,
+        "--surface", surface,
+      ],
+      { encoding: "utf8" },
+    );
+
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr, "package qualification runner failed\n");
+    assert.equal(result.stderr.includes(sentinel), false);
   });
 }
+
+test("package qualification distinguishes the packed inventory from staging-only helpers", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-staging-helper-runner-"));
+  const corpus = path.join(workspace, "manifest.json");
+  const packageRoot = path.join(workspace, "package");
+  const dist = path.join(packageRoot, "npm", "dist");
+  const references = path.join(packageRoot, "references");
+  const scripts = path.join(packageRoot, "scripts");
+  const stageReceipt = path.join(workspace, "stage-receipt.json");
+  fs.mkdirSync(dist, { recursive: true });
+  fs.mkdirSync(references, { recursive: true });
+  fs.mkdirSync(scripts, { recursive: true });
+  fs.writeFileSync(
+    corpus,
+    JSON.stringify({ rows: [{ id: "human-row", locus: "IGH", organism: "human", sequence: "ACGT" }] }),
+  );
+  fs.writeFileSync(path.join(references, "human-bcr@1.fa.gz"), "human\n");
+  fs.writeFileSync(path.join(references, "manifest.json"), "{}\n");
+  fs.writeFileSync(
+    path.join(dist, "direct.js"),
+    `export async function createDirectAnnotator(options) {
+  let disposed = false;
+  return {
+    annotate(request) {
+      if (disposed) throw Object.assign(new Error("disposed"), { code: "ANNOTATOR_DISPOSED" });
+      return {
+        provenance: { profile: options.reference.profile, scope: request.scope },
+        result: { airr: { sequence: request.sequence }, warnings: [] },
+        schema: "cdr3po.annotation/2"
+      };
+    },
+    dispose() { disposed = true; }
+  };
+}\n`,
+  );
+  const stagingHelper = path.join(scripts, "check-package-inventory.mjs");
+  fs.writeFileSync(stagingHelper, "export const staged = true;\n");
+  const packedPaths = [
+    "npm/dist/direct.js",
+    "references/human-bcr@1.fa.gz",
+    "references/manifest.json",
+  ];
+  const stagingPaths = ["scripts/check-package-inventory.mjs"];
+  const files = [...packedPaths, ...stagingPaths].map((relativePath) => ({
+    path: relativePath,
+    ...measurement(path.join(packageRoot, relativePath)),
+  }));
+  writeCanonicalJson(stageReceipt, {
+    files,
+    package: {
+      name: "@obenno/cdr3po",
+      publicationStatus: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+      researchOnly: true,
+      version: "1.0.0",
+    },
+    paths: packedPaths,
+    schema: "cdr3po.controlled-package-stage/1",
+    source: fixtureStageSource(workspace),
+    stagingPaths,
+  });
+  const command = () =>
+    spawnSync(
+      process.execPath,
+      [
+        PACKAGE_RUNNER,
+        "--corpus-manifest",
+        corpus,
+        "--package-root",
+        packageRoot,
+        "--stage-receipt",
+        stageReceipt,
+        "--surface",
+        "direct-annotator",
+      ],
+      { encoding: "utf8" },
+    );
+
+  try {
+    const stagedInput = command();
+    assert.equal(stagedInput.status, 1, "a stage is not a sealed tarball extraction");
+    assert.equal(stagedInput.stderr, "package qualification runner failed\n");
+
+    fs.unlinkSync(stagingHelper);
+    fs.rmdirSync(scripts);
+    const accepted = command();
+    assert.equal(accepted.status, 0, accepted.stderr);
+
+    fs.writeFileSync(path.join(packageRoot, "undeclared.txt"), "unexpected\n");
+    const undeclaredFile = command();
+    assert.equal(undeclaredFile.status, 1);
+    assert.equal(undeclaredFile.stderr, "package qualification runner failed\n");
+  } finally {
+    fs.rmSync(workspace, { force: true, recursive: true });
+  }
+});
+
+function workerMutationFixture(t, { rejectInWorker = false } = {}) {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-worker-mutation-runner-"));
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  const packageRoot = path.join(workspace, "package");
+  const dist = path.join(packageRoot, "npm", "dist");
+  const corpus = path.join(workspace, "corpus.json");
+  const stageReceipt = path.join(workspace, "stage-receipt.json");
+  const mutationReference = path.join(ROOT, "tests", "fixtures", "trust4_port_toy.fa");
+  fs.mkdirSync(dist, { recursive: true });
+  fs.writeFileSync(corpus, JSON.stringify({
+    rows: [{ id: "synthetic", locus: "IGH", organism: "human", sequence: "ATGC" }],
+  }));
+
+  const original = annotationEnvelopeFor({});
+  original.record.result.vCall.id = "synthetic-worker-origin";
+  const protocolFailure = {
+    code: "WORKER_PROTOCOL_ERROR",
+    operation: "worker.protocol",
+    details: { path: "record.schema", category: "value" },
+  };
+  const modules = {
+    "worker-runtime.js": `
+import assert from "node:assert/strict";
+import { isMainThread } from "node:worker_threads";
+assert.equal(isMainThread, false);
+await WebAssembly.instantiate(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
+addEventListener("message", ({ data }) => {
+  const schema = "cdr3po.worker/1";
+  if (data.type === "initialize") {
+    postMessage({ schema, type: "initialized", validation: "synthetic-worker-ready" });
+  } else {
+    assert.equal(data.type, "annotate");
+    postMessage({ schema, id: data.id, ${rejectInWorker
+      ? `type: "error", error: ${JSON.stringify(protocolFailure)}`
+      : `type: "result", ...${JSON.stringify(original)}`} });
+  }
+});`,
+    "worker.js": `
+import assert from "node:assert/strict";
+const schema = "cdr3po.worker/1";
+export async function createWorkerAnnotator() {
+  // A caller-side WASM instance must not be instrumented as a retained runtime.
+  await WebAssembly.instantiate(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
+  const worker = new Worker(new URL("./worker-runtime.js", import.meta.url), { type: "module" });
+  const exchange = (message) => new Promise((resolve) => {
+    function receive({ data }) {
+      worker.removeEventListener("message", receive);
+      resolve(data);
+    }
+    worker.addEventListener("message", receive);
+    worker.postMessage({ schema, ...message });
+  });
+  assert.deepEqual(await exchange({ type: "initialize" }), {
+    schema, type: "initialized", validation: "synthetic-worker-ready",
+  });
+  let terminal;
+  let disposed = false;
+  function reject(details) {
+    terminal = Object.assign(new Error("worker returned an invalid Annotation Record"), details);
+    worker.terminate();
+    throw terminal;
+  }
+  return {
+    async annotate(request) {
+      if (disposed) throw Object.assign(new Error("disposed"), { code: "ANNOTATOR_DISPOSED" });
+      if (terminal) throw terminal;
+      const result = await exchange({ type: "annotate", id: 1, request });
+      assert.equal(result.schema, schema);
+      assert.equal(result.id, 1);
+      if (result.type === "error") reject(result.error);
+      assert.equal(result.type, "result");
+      const { record, binding } = ${JSON.stringify(original)};
+      assert.deepEqual(result.binding, binding);
+      assert.deepEqual({ ...result.record, schema: record.schema }, record);
+      if (result.record.schema === "cdr3po.annotation/1") {
+        reject(${JSON.stringify(protocolFailure)});
+      }
+      return result.record;
+    },
+    dispose() { disposed = true; worker.terminate(); },
+  };
+}`,
+  };
+  const files = Object.entries(modules).map(([name, source]) => {
+    const relativePath = `npm/dist/${name}`;
+    const file = path.join(packageRoot, relativePath);
+    fs.writeFileSync(file, source);
+    return { path: relativePath, ...measurement(file) };
+  });
+  writeCanonicalJson(stageReceipt, {
+    files,
+    paths: files.map((file) => file.path),
+    schema: "cdr3po.controlled-package-stage/1",
+    source: fixtureStageSource(workspace),
+    stagingPaths: [],
+  });
+  return (mutationCase) => spawnSync(process.execPath, [
+    PACKAGE_RUNNER,
+    "--corpus-manifest", corpus,
+    "--package-root", packageRoot,
+    "--stage-receipt", stageReceipt,
+    "--surface", "worker-annotator",
+    ...(mutationCase === undefined ? [] : [
+      "--mutation-case", mutationCase,
+      "--mutation-reference", mutationReference,
+    ]),
+  ], { encoding: "utf8", timeout: 5000 });
+}
+
+test("sealed Worker mutation runs on a genuine result at the caller seam", (t) => {
+  const run = workerMutationFixture(t);
+  const baseline = run();
+  assert.equal(baseline.status, 0, baseline.stderr);
+  assert.equal(baseline.stderr, "");
+  assert.equal(JSON.parse(baseline.stdout).records[0].record.schema, "cdr3po.annotation/2");
+
+  const mutated = run("record wrong schema");
+  assert.equal(mutated.status, 0, mutated.stderr);
+  assert.equal(mutated.stderr, "");
+  assert.deepEqual(JSON.parse(mutated.stdout), {
+    case: "record wrong schema",
+    future_code: "WORKER_PROTOCOL_ERROR",
+    injection_count: 1,
+    injection_seam: "worker-caller-result",
+    rejected: true,
+    rejection_code: "WORKER_PROTOCOL_ERROR",
+    schema: "cdr3po.adapter-mutation-execution/1",
+    surface: "worker-annotator",
+    survived: false,
+  });
+});
+
+test("sealed Worker mutation cannot count a matching rejection from inside the Worker", (t) => {
+  const run = workerMutationFixture(t, { rejectInWorker: true });
+  const result = run("record wrong schema");
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "package qualification runner failed\n");
+});

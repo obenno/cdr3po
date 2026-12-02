@@ -1,7 +1,7 @@
 import type {
+  QualificationProvenance,
   Organism,
   ProfileId,
-  QualificationProvenance,
   ReceptorLocus,
   ReferencePackId
 } from "./contracts.js";

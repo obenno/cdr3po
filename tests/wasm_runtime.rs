@@ -39,9 +39,44 @@ fn create_verified(reference: &[u8], manifest: &[u8], profile: u32) -> serde_jso
     })
 }
 
+#[cfg(feature = "repository-test-profile")]
+const REPOSITORY_TEST_PROFILE_WIRE_VALUE: u32 = 3;
+
+#[cfg(feature = "repository-test-profile")]
+const REPOSITORY_TEST_MANIFEST_ENTRY: &str = r#"{
+  "id": "repository-test-bcr@1",
+  "profile": "repository-test-bcr",
+  "species": {"name":"Synthetic repository fixture","taxon":0},
+  "qualifiedLoci": ["IGH","IGK","IGL"],
+  "asset": "tests/fixtures/trust4_port_toy.fa.gz",
+  "compression": {"format":"gzip","deterministic":true},
+  "compressed": {"bytes":100,"sha256":"9db119d92b54221e8dddc5726645946debe82bb832ed349e04c5d9fcd663ad69"},
+  "raw": {"bytes":127,"records":3,"sha256":"ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},
+  "fastaPolicy": "repository-test-bcr-fasta/1",
+  "upstream": {"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},
+  "rightsDecision": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+  "rightsEvidenceIds": [],
+  "componentRights": [{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],
+  "licenseEntries": ["cdr3po-software-mit"],
+  "qualificationCorpus": "qualification-natural-v1",
+  "researchOnly": true
+}"#;
+
 fn annotate(handle: u32, query: &[u8]) -> serde_json::Value {
     take_json(unsafe {
         cdr3po::wasm::cdr3po_runtime_annotate_json(handle, query.as_ptr(), query.len(), 0, 0)
+    })
+}
+
+fn annotate_with_scope(handle: u32, query: &[u8], organism: u32, locus: u32) -> serde_json::Value {
+    take_json(unsafe {
+        cdr3po::wasm::cdr3po_runtime_annotate_bound_json(
+            handle,
+            query.as_ptr(),
+            query.len(),
+            organism,
+            locus,
+        )
     })
 }
 
@@ -175,6 +210,56 @@ fn retained_runtime_bound_transport_carries_request_and_reference_identity() {
     let retained_binding = take_json(cdr3po::wasm::cdr3po_runtime_take_result_binding_json());
     assert_eq!(retained_binding, result["binding"]);
     assert!(cdr3po::wasm::cdr3po_runtime_take_result_binding_json().is_null());
+    let query_binding = take_json(cdr3po::wasm::cdr3po_runtime_take_query_binding_json());
+    assert_eq!(query_binding, prepared_query_binding(b"ATGC"));
+    assert!(cdr3po::wasm::cdr3po_runtime_take_query_binding_json().is_null());
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
+}
+
+#[cfg(feature = "repository-test-profile")]
+#[test]
+fn retained_runtime_error_transport_uses_camel_case_profile_scope_details() {
+    let compressed = include_bytes!("fixtures/trust4_port_toy.fa.gz");
+    let created = create_verified(
+        compressed,
+        REPOSITORY_TEST_MANIFEST_ENTRY.as_bytes(),
+        REPOSITORY_TEST_PROFILE_WIRE_VALUE,
+    );
+    let handle = created["handle"].as_u64().expect("runtime handle") as u32;
+
+    let empty = b" \t\n";
+    let organism_error = annotate_with_scope(handle, empty, 2, 1);
+    assert_eq!(organism_error["code"], "PROFILE_SCOPE_MISMATCH");
+    let worker_preparation_error = take_json(unsafe {
+        cdr3po::wasm::cdr3po_prepare_scoped_query_binding_json(
+            empty.as_ptr(),
+            empty.len(),
+            REPOSITORY_TEST_PROFILE_WIRE_VALUE,
+            2,
+            1,
+        )
+    });
+    assert_eq!(worker_preparation_error, organism_error);
+    assert_eq!(
+        organism_error["details"],
+        serde_json::json!({
+            "profile": "repository-test-bcr",
+            "expectedOrganism": "human",
+            "actualOrganism": "mouse",
+            "locus": "IGH",
+        })
+    );
+
+    let locus_error = annotate_with_scope(handle, b"ATGC", 1, 4);
+    assert_eq!(locus_error["code"], "PROFILE_SCOPE_MISMATCH");
+    assert_eq!(
+        locus_error["details"],
+        serde_json::json!({
+            "profile": "repository-test-bcr",
+            "organism": "human",
+            "locus": "TRA",
+        })
+    );
     assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
 }
 

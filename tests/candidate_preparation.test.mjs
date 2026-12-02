@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 
@@ -125,7 +126,7 @@ function run(command, args, cwd) {
   return result.stdout.trim();
 }
 
-function createFixture(workspace, { candidateExtraPath = null } = {}) {
+function createFixture(workspace, { candidateExtraPath = null, differentWasm = false } = {}) {
   const source = path.join(workspace, "source-repository");
   fs.mkdirSync(source);
   run("git", ["init", "-q"], source);
@@ -226,10 +227,41 @@ function createFixture(workspace, { candidateExtraPath = null } = {}) {
     },
     paths,
     schema: "cdr3po.controlled-package-stage/1",
+    source: {
+      commit,
+      repository: source,
+      tree,
+      untrackedFiles: 0,
+      workingTreeClean: true,
+    },
+    stagingPaths: [],
   });
   const candidate = path.join(workspace, "candidate.tgz");
   run("tar", ["-czf", candidate, "-C", path.join(workspace, "archive"), "package"], workspace);
   const candidateBytes = fs.readFileSync(candidate);
+  const actualPackJson = path.join(workspace, "actual-pack.json");
+  writeJson(actualPackJson, [
+    {
+      bundled: [],
+      entryCount: paths.length,
+      filename: path.basename(candidate),
+      files: paths.map((relative) => ({
+        mode: 0o644,
+        path: relative,
+        size: fs.statSync(path.join(packageArchive, relative)).size,
+      })),
+      id: "@obenno/cdr3po@0.1.0",
+      integrity: `sha512-${crypto.createHash("sha512").update(candidateBytes).digest("base64")}`,
+      name: "@obenno/cdr3po",
+      shasum: crypto.createHash("sha1").update(candidateBytes).digest("hex"),
+      size: candidateBytes.length,
+      unpackedSize: paths.reduce(
+        (total, relative) => total + fs.statSync(path.join(packageArchive, relative)).size,
+        0,
+      ),
+      version: "0.1.0",
+    },
+  ]);
   const receipt = path.join(workspace, "candidate-receipt.json");
   writeJson(receipt, {
     artifact: {
@@ -241,14 +273,31 @@ function createFixture(workspace, { candidateExtraPath = null } = {}) {
       sha256: sha256(candidateBytes),
       sha512: crypto.createHash("sha512").update(candidateBytes).digest("hex"),
       size: candidateBytes.length,
+      successfulRealPackInvocations: 1,
+      unpackedSize: paths.reduce(
+        (total, relative) => total + fs.statSync(path.join(packageArchive, relative)).size,
+        0,
+      ),
       version: "0.1.0",
+    },
+    pack: {
+      actualPackJson,
+      actualPackJsonSha256: measurement(actualPackJson).sha256,
+      successfulRealPackInvocations: 1,
     },
     policy: {
       publicationStatus: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
       researchOnly: true,
       useLimitation: "not-validated-for-clinical-diagnosis-or-treatment",
     },
-    source: { commit, repository: "fixture/cdr3po", tree },
+    schema: "cdr3po.candidate-receipt/1",
+    source: {
+      commit,
+      repository: source,
+      tree,
+      untrackedFiles: 0,
+      workingTreeClean: true,
+    },
     staging: { receipt: stageReceipt, receiptSha256: measurement(stageReceipt).sha256 },
     toolchain: {
       bun: "fixture-bun",
@@ -542,6 +591,7 @@ function createFixture(workspace, { candidateExtraPath = null } = {}) {
   fs.writeFileSync(
     builder,
     `#!${process.execPath}
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 if (process.env.NODE_OPTIONS !== undefined || process.env.SHOULD_NOT_LEAK !== undefined) process.exit(91);
@@ -552,13 +602,30 @@ for (let index = 2; index < process.argv.length; index += 2) values.set(process.
 const output = path.resolve(values.get("--output-root"));
 fs.mkdirSync(path.join(output, "bin"), { recursive: true });
 fs.mkdirSync(path.join(output, "lib"), { recursive: true });
+fs.mkdirSync(path.join(output, "wasm"), { recursive: true });
 fs.writeFileSync(path.join(output, "bin", "cdr3po"), "fixture native binary\\n", { mode: 0o755 });
 fs.writeFileSync(path.join(output, "bin", "rust-library-runner"), "fixture Rust harness\\n", { mode: 0o755 });
 fs.writeFileSync(path.join(output, "lib", "libcdr3po.rlib"), "fixture rlib\\n");
+fs.writeFileSync(path.join(output, "wasm", "cdr3po.wasm"), ${JSON.stringify(differentWasm ? "different-wasm\n" : "fixture-wasm\n")});
+const artifacts = Object.fromEntries(Object.entries({
+  native_cli: "bin/cdr3po",
+  rust_library_harness: "bin/rust-library-runner",
+  rust_library_rlib: "lib/libcdr3po.rlib",
+  wasm: "wasm/cdr3po.wasm",
+}).map(([role, relative]) => {
+  const bytes = fs.readFileSync(path.join(output, relative));
+  return [role, { bytes: bytes.length, sha256: crypto.createHash("sha256").update(bytes).digest("hex") }];
+}));
+fs.writeFileSync(path.join(output, "build-receipt.json"), JSON.stringify({
+  artifacts,
+  schema: "cdr3po.candidate-native-build/1",
+  source: { commit: values.get("--source-commit"), tree: values.get("--source-tree") },
+}));
 `,
     { mode: 0o755 },
   );
   return {
+    actualPackJson,
     aggregate,
     ambiguityAggregate,
     ambiguityIdentity,
@@ -597,6 +664,8 @@ function dualSuitePrepareArgs(fixture, output) {
     fixture.candidate,
     "--candidate-receipt",
     fixture.receipt,
+    "--actual-pack-json",
+    fixture.actualPackJson,
     "--stage-receipt",
     fixture.stageReceipt,
     "--ambiguity-corpus-manifest",
@@ -634,6 +703,14 @@ test("prepares independently identified ambiguity-conformance and ACGT-regressio
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-dual-suite-"));
   const fixture = createFixture(workspace);
   const output = path.join(workspace, "prepared");
+  const packStdout = fs.readFileSync(fixture.actualPackJson);
+  fs.writeFileSync(fixture.actualPackJson, Buffer.concat([
+    Buffer.from('prepack chatter\n[{"prepack":true}]\n'),
+    packStdout,
+  ]));
+  const sealedReceipt = JSON.parse(fs.readFileSync(fixture.receipt, "utf8"));
+  sealedReceipt.pack.actualPackJsonSha256 = measurement(fixture.actualPackJson).sha256;
+  writeJson(fixture.receipt, sealedReceipt);
 
   const result = spawnSync(process.execPath, dualSuitePrepareArgs(fixture, output), {
     cwd: ROOT,
@@ -646,8 +723,63 @@ test("prepares independently identified ambiguity-conformance and ACGT-regressio
   });
 
   assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.statSync(output).mode & 0o777, 0o555);
+  assert.equal(fs.statSync(path.join(output, "source")).mode & 0o777, 0o555);
+  assert.equal(fs.statSync(path.join(output, "qualification-contract.json")).mode & 0o777, 0o444);
+  assert.equal(fs.statSync(path.join(output, "build", "bin", "cdr3po")).mode & 0o777, 0o555);
   const contract = JSON.parse(fs.readFileSync(path.join(output, "qualification-contract.json"), "utf8"));
+  const preparationReceipt = JSON.parse(
+    fs.readFileSync(path.join(output, "preparation-receipt.json"), "utf8"),
+  );
   assert.equal(contract.schema, "cdr3po.candidate-qualification-contract/2");
+  assert.equal(preparationReceipt.schema, "cdr3po.candidate-qualification-preparation/2");
+  assert.deepEqual(contract.candidate.actual_pack, measurement(fixture.actualPackJson));
+  const buildReceiptPath = path.join(output, "build", "build-receipt.json");
+  const buildReceipt = JSON.parse(fs.readFileSync(buildReceiptPath, "utf8"));
+  assert.deepEqual(preparationReceipt.build_receipt, { path: buildReceiptPath, ...measurement(buildReceiptPath) });
+  assert.deepEqual(contract.build_receipt, preparationReceipt.build_receipt);
+  assert.deepEqual(buildReceipt.source, { commit: fixture.commit, tree: fixture.tree });
+  assert.deepEqual(buildReceipt.artifacts.wasm, measurement(path.join(output, "package", "npm", "dist", "cdr3po.wasm")));
+  assert.deepEqual(contract.surfaces["direct-annotator"].inputs.find(({ role }) => role === "rebuilt-wasm"), {
+    ...preparationReceipt.build.wasm,
+    role: "rebuilt-wasm",
+  });
+  assert.deepEqual(preparationReceipt.lineage, contract.lineage);
+  assert.deepEqual(
+    preparationReceipt.contract,
+    { path: path.join(output, "qualification-contract.json"), ...measurement(path.join(output, "qualification-contract.json")) },
+  );
+  assert.equal(contract.lineage.mode, "fixture");
+  assert.equal(contract.lineage.accepted_sources.runtime_limits.issue, 16);
+  assert.equal(contract.lineage.accepted_sources.runtime_limits.policy, "runtime-limits/1");
+  assert.equal(
+    contract.lineage.accepted_sources.runtime_limits.fixture_identity,
+    "fixture-accepted-runtime-limits-source",
+  );
+  assert.equal(contract.lineage.accepted_sources.iupac_query_preparation.issue, 19);
+  assert.equal(
+    contract.lineage.accepted_sources.iupac_query_preparation.policy,
+    "iupac-query-preparation/1",
+  );
+  assert.equal(
+    contract.lineage.accepted_sources.iupac_query_preparation.fixture_identity,
+    "fixture-accepted-iupac-source",
+  );
+  assert.deepEqual(contract.lineage.final_candidate, {
+    commit: fixture.commit,
+    issue: 13,
+    qualification_integration_base: {
+      commit: fixture.integrationBase,
+      tree: fixture.integrationTree,
+    },
+    tree: fixture.tree,
+  });
+  assert.equal(
+    contract.lineage.handoff.policy,
+    "issue-13-exact-candidate-to-issue-14-distribution/1",
+  );
+  assert.equal(contract.lineage.handoff.preparation_receipt, "exact-required-measured-input");
+  assert.equal(contract.lineage.handoff.qualification_contract, "exact-required-measured-input");
   assert.deepEqual(Object.keys(contract.suites).sort(), ["acgt-regression", "ambiguity-conformance"]);
   assert.equal(contract.suites["ambiguity-conformance"].kind, "ambiguity-conformance");
   assert.equal(contract.suites["ambiguity-conformance"].corpus.id, "ambiguity-fixture-v1");
@@ -691,6 +823,150 @@ test("prepares independently identified ambiguity-conformance and ACGT-regressio
     contract.toolchain.subprocess_helper,
     measurement(path.join(ROOT, "qualification", "candidate", "subprocess.mjs")),
   );
+  assert.equal(path.isAbsolute(contract.toolchain.git.path), true);
+  assert.deepEqual(
+    { bytes: contract.toolchain.git.bytes, sha256: contract.toolchain.git.sha256 },
+    measurement(contract.toolchain.git.path),
+  );
+  assert.match(contract.toolchain.git.version, /^git version /u);
+  assert.deepEqual(preparationReceipt.tooling.git, contract.toolchain.git);
+});
+
+test("preparation caps candidate decompression before archive parsing", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-decompression-limit-"));
+  const fixture = createFixture(workspace);
+  const output = path.join(workspace, "prepared");
+  fs.writeFileSync(
+    fixture.candidate,
+    zlib.gzipSync(Buffer.alloc(64 * 1024 * 1024 + 1), { level: 9, mtime: 0 }),
+  );
+  const candidateBytes = fs.readFileSync(fixture.candidate);
+  const actualPack = JSON.parse(fs.readFileSync(fixture.actualPackJson, "utf8"));
+  actualPack[0].integrity = `sha512-${crypto.createHash("sha512").update(candidateBytes).digest("base64")}`;
+  actualPack[0].shasum = crypto.createHash("sha1").update(candidateBytes).digest("hex");
+  actualPack[0].size = candidateBytes.length;
+  writeJson(fixture.actualPackJson, actualPack);
+  const receipt = JSON.parse(fs.readFileSync(fixture.receipt, "utf8"));
+  Object.assign(receipt.artifact, {
+    integrity: actualPack[0].integrity,
+    sha1: actualPack[0].shasum,
+    sha256: sha256(candidateBytes),
+    sha512: crypto.createHash("sha512").update(candidateBytes).digest("hex"),
+    size: candidateBytes.length,
+  });
+  receipt.pack.actualPackJsonSha256 = measurement(fixture.actualPackJson).sha256;
+  writeJson(fixture.receipt, receipt);
+
+  const result = spawnSync(process.execPath, dualSuitePrepareArgs(fixture, output), {
+    cwd: ROOT,
+    encoding: "utf8",
+    env: process.env,
+  });
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /sealed candidate could not be decoded/);
+  assert.equal(fs.existsSync(output), false);
+});
+
+test("preparation rejects a packed WASM not rebuilt from the candidate source", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-wasm-source-binding-"));
+  try {
+    const fixture = createFixture(workspace, { differentWasm: true });
+    const output = path.join(workspace, "prepared");
+
+    const result = spawnSync(
+      process.execPath,
+      dualSuitePrepareArgs(fixture, output),
+      {
+        cwd: ROOT,
+        encoding: "utf8",
+        env: process.env,
+      },
+    );
+
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /packed WASM does not match the exact candidate-source WASM build/);
+    assert.equal(fs.existsSync(output), false);
+  } finally {
+    fs.rmSync(workspace, { force: true, recursive: true });
+  }
+});
+
+test("preparation ignores an alternate Git injected through PATH", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-git-path-"));
+  const fixture = createFixture(workspace);
+  const output = path.join(workspace, "prepared");
+  const bin = path.join(workspace, "bin");
+  const marker = path.join(workspace, "alternate-git-ran");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, "git"),
+    `#!/bin/sh\ntouch ${JSON.stringify(marker)}\nexit 97\n`,
+    { mode: 0o755 },
+  );
+
+  const result = spawnSync(process.execPath, dualSuitePrepareArgs(fixture, output), {
+    cwd: ROOT,
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(marker), false);
+});
+
+test("preparation rejects source, stage, and sole-pack provenance drift", () => {
+  const cases = [
+    {
+      message: /candidate receipt must attest exactly one successful real npm pack invocation/,
+      mutate({ receipt }) {
+        receipt.artifact.successfulRealPackInvocations = 2;
+        receipt.pack.successfulRealPackInvocations = 2;
+      },
+    },
+    {
+      message: /raw actual npm pack identity drift/,
+      mutate({ actualPack }) {
+        actualPack[0].shasum = "0".repeat(40);
+      },
+    },
+    {
+      message: /candidate source cleanliness or stage provenance drift/,
+      mutate({ stageReceipt }) {
+        stageReceipt.source.tree = "0".repeat(40);
+      },
+    },
+    {
+      message: /candidate source cleanliness or stage provenance drift/,
+      mutate({ receipt }) {
+        receipt.source.workingTreeClean = false;
+      },
+    },
+  ];
+
+  for (const [index, scenario] of cases.entries()) {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), `cdr3po-candidate-provenance-${index}-`));
+    const fixture = createFixture(workspace);
+    const receipt = JSON.parse(fs.readFileSync(fixture.receipt, "utf8"));
+    const stageReceipt = JSON.parse(fs.readFileSync(fixture.stageReceipt, "utf8"));
+    const actualPack = JSON.parse(fs.readFileSync(fixture.actualPackJson, "utf8"));
+    scenario.mutate({ actualPack, receipt, stageReceipt });
+    writeJson(fixture.actualPackJson, actualPack);
+    writeJson(fixture.stageReceipt, stageReceipt);
+    receipt.pack.actualPackJsonSha256 = measurement(fixture.actualPackJson).sha256;
+    receipt.staging.receiptSha256 = measurement(fixture.stageReceipt).sha256;
+    writeJson(fixture.receipt, receipt);
+    const output = path.join(workspace, "prepared");
+
+    const result = spawnSync(process.execPath, dualSuitePrepareArgs(fixture, output), {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, scenario.message);
+    assert.equal(fs.existsSync(output), false);
+  }
 });
 
 test("preparation rejects ambiguity evidence whose reverse-result search reports a reverse result", () => {
@@ -712,7 +988,7 @@ test("preparation rejects ambiguity evidence whose reverse-result search reports
   assert.equal(fs.existsSync(output), false);
 });
 
-test("production preparation rejects synthetic ambiguity oracle evidence", () => {
+test("production preparation refuses unsealed inputs before accepting synthetic oracle evidence", () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-production-evidence-"));
   const output = fs.mkdtempSync("/data/tmp/opencode/cdr3po-candidate-production-output-");
   fs.rmdirSync(output);
@@ -728,7 +1004,10 @@ test("production preparation rejects synthetic ambiguity oracle evidence", () =>
     const result = spawnSync(process.execPath, args, { cwd: ROOT, encoding: "utf8" });
 
     assert.equal(result.status, 1, result.stdout);
-    assert.match(result.stderr, /synthetic ambiguity oracle evidence requires explicit fixture preparation/);
+    assert.match(
+      result.stderr,
+      /candidate receipt mode drift/,
+    );
     assert.equal(fs.existsSync(output), false);
   } finally {
     fs.rmSync(workspace, { force: true, recursive: true });
@@ -785,6 +1064,8 @@ test("preparation rejects legacy single-suite qualification arguments", () => {
       fixture.candidate,
       "--candidate-receipt",
       fixture.receipt,
+      "--actual-pack-json",
+      fixture.actualPackJson,
       "--stage-receipt",
       fixture.stageReceipt,
       "--corpus-manifest",
@@ -842,6 +1123,8 @@ test("preparation rejects qualification-relevant integration source drift", () =
       fixture.candidate,
       "--candidate-receipt",
       fixture.receipt,
+      "--actual-pack-json",
+      fixture.actualPackJson,
       "--stage-receipt",
       fixture.stageReceipt,
       ...dualSuitePrepareArgs(fixture, output).slice(dualSuitePrepareArgs(fixture, output).indexOf("--ambiguity-corpus-manifest")),

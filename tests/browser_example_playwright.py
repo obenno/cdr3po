@@ -1,4 +1,5 @@
 import json
+import hashlib
 import importlib.metadata
 import os
 import subprocess
@@ -7,10 +8,49 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-EXPECTED_PLAYWRIGHT_VERSION = "1.58.0"
-EXPECTED_CHROME_PATH = "/opt/google/chrome/chrome"
-EXPECTED_CHROME_VERSION = "Google Chrome 156.0.8078.47"
 
+def command_version(argv: list[str]) -> str:
+    result = subprocess.run(argv, check=True, capture_output=True, text=True)
+    return result.stdout.strip() or result.stderr.strip()
+
+
+def file_identity(path: str, version: str, identity_path: str) -> dict[str, object]:
+    execution_path = Path(os.path.abspath(path))
+    payload = execution_path.read_bytes()
+    return {
+        "path": identity_path,
+        "bytes": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "version": version,
+    }
+
+
+def directory_identity(
+    path: str, version: str, identity_path: str
+) -> dict[str, object]:
+    canonical = Path(os.path.abspath(path))
+    files: list[tuple[str, int, str]] = []
+    for candidate in sorted(canonical.rglob("*")):
+        assert not candidate.is_symlink(), f"Playwright package contains symlink: {candidate}"
+        if candidate.is_file():
+            payload = candidate.read_bytes()
+            files.append(
+                (
+                    candidate.relative_to(canonical).as_posix(),
+                    len(payload),
+                    hashlib.sha256(payload).hexdigest(),
+                )
+            )
+    aggregate = "".join(
+        f"{relative}\0{size}\0{digest}\n" for relative, size, digest in files
+    ).encode()
+    return {
+        "path": identity_path,
+        "bytes": sum(size for _, size, _ in files),
+        "files": len(files),
+        "sha256": hashlib.sha256(aggregate).hexdigest(),
+        "version": version,
+    }
 
 def main() -> None:
     if len(sys.argv) != 3:
@@ -25,19 +65,27 @@ def main() -> None:
     responses: list[dict[str, object]] = []
     page_errors: list[str] = []
     playwright_version = importlib.metadata.version("playwright")
-    assert playwright_version == EXPECTED_PLAYWRIGHT_VERSION, (
-        f"expected Playwright {EXPECTED_PLAYWRIGHT_VERSION}, got {playwright_version}"
+    node_path = os.environ.get("BROWSER_NODE_PATH")
+    npm_cli_path = os.environ.get("BROWSER_NPM_CLI_PATH")
+    python_path = os.environ.get("BROWSER_PYTHON_PATH")
+    playwright_package_root = os.environ.get("PLAYWRIGHT_PACKAGE_ROOT")
+    toolchain_identity = json.loads(os.environ["BROWSER_TOOLCHAIN_IDENTITY_JSON"])
+    assert node_path and Path(node_path).is_absolute(), "BROWSER_NODE_PATH must be absolute"
+    assert npm_cli_path and Path(npm_cli_path).is_absolute(), "BROWSER_NPM_CLI_PATH must be absolute"
+    assert python_path and Path(python_path).is_absolute(), "BROWSER_PYTHON_PATH must be absolute"
+    assert playwright_package_root and Path(playwright_package_root).is_absolute(), (
+        "PLAYWRIGHT_PACKAGE_ROOT must be absolute"
     )
-    chrome_path = os.environ.get("CHROME_PATH", EXPECTED_CHROME_PATH)
-    chrome_version = subprocess.run(
-        [chrome_path, "--version"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    assert chrome_version == EXPECTED_CHROME_VERSION, (
-        f"expected {EXPECTED_CHROME_VERSION}, got {chrome_version}"
-    )
+    chrome_path = os.environ.get("CHROME_PATH")
+    assert chrome_path and Path(chrome_path).is_absolute(), "CHROME_PATH must be absolute"
+    assert isinstance(toolchain_identity, dict)
+    assert set(toolchain_identity) == {"chrome", "node", "npmCli", "playwright", "python"}
+    assert all(Path(value).is_absolute() for value in toolchain_identity.values())
+    chrome_version = command_version([chrome_path, "--version"])
+    assert chrome_version.startswith("Google Chrome "), chrome_version
+    node_version = command_version([node_path, "--version"])
+    npm_version = command_version([node_path, npm_cli_path, "--version"])
+    python_version = command_version([python_path, "--version"])
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
@@ -118,14 +166,51 @@ def main() -> None:
                 "ASSET_LOAD_FAILED",
                 "REFERENCE_INTEGRITY_MISMATCH",
                 "PROFILE_SCOPE_MISMATCH",
+                "RESOURCE_LIMIT_EXCEEDED",
                 "WORKER_START_FAILED",
                 "WORKER_CAPACITY_EXCEEDED",
+                "WORKER_PROTOCOL_ERROR",
                 "ANNOTATOR_DISPOSED",
             }
             actual_error_codes = {entry["code"] for entry in report["errors"].values()}
             assert expected_error_codes.issubset(actual_error_codes)
             assert report["profiles"]["human-bcr"]["qualification"]["reason"] == "PROFILE_NOT_QUALIFIED"
             assert report["profiles"]["mouse-bcr"]["qualification"]["reason"] == "PROFILE_NOT_QUALIFIED"
+            assert report["errors"]["queryBytes"]["details"]["resource"] == "query_bytes"
+            assert report["errors"]["queryTransportBytes"]["details"]["resource"] == "query_transport_bytes"
+            assert report["errors"]["workerQueryBytes"]["details"]["resource"] == "query_bytes"
+            assert report["errors"]["workerQueryTransportBytes"]["details"]["resource"] == "query_transport_bytes"
+            assert report["errors"]["scopeOrganism"] == {
+                "schema": "cdr3po.error/1",
+                "code": "PROFILE_SCOPE_MISMATCH",
+                "operation": "annotation.annotate",
+                "message": "query organism is outside the selected compatibility profile",
+                "details": {
+                    "profile": "human-bcr",
+                    "expectedOrganism": "human",
+                    "actualOrganism": "mouse",
+                    "locus": "IGH",
+                },
+            }
+            assert report["errors"]["scopeLocus"] == {
+                "schema": "cdr3po.error/1",
+                "code": "PROFILE_SCOPE_MISMATCH",
+                "operation": "annotation.annotate",
+                "message": "query receptor locus is outside the selected compatibility profile",
+                "details": {
+                    "profile": "human-bcr",
+                    "organism": "human",
+                    "locus": "TRA",
+                },
+            }
+            assert report["workerProtocol"]["pendingShared"] is True
+            assert report["workerProtocol"]["futureShared"] is True
+            assert report["cleanup"]["complete"] is True
+            assert report["cleanup"]["unsettled"] == 0
+            assert report["cleanup"]["resources"]["activeDirect"] == 0
+            assert report["cleanup"]["resources"]["activeWorkers"] == 0
+            assert report["cleanup"]["resources"]["pendingWorkerRequests"] == 0
+            assert report["cleanup"]["nativeWorkers"]["active"] == 0
 
             local_origin = page.evaluate("location.origin")
             assert all(response["url"].startswith(local_origin) for response in responses)
@@ -189,9 +274,29 @@ def main() -> None:
                         "failedRequests": failed_requests,
                         "responses": responses,
                         "toolchain": {
-                            "playwright": playwright_version,
-                            "chromePath": chrome_path,
-                            "chromeVersion": chrome_version,
+                            "node": file_identity(
+                                node_path, node_version, toolchain_identity["node"]
+                            ),
+                            "npmCli": file_identity(
+                                npm_cli_path,
+                                npm_version,
+                                toolchain_identity["npmCli"],
+                            ),
+                            "python": file_identity(
+                                python_path,
+                                python_version,
+                                toolchain_identity["python"],
+                            ),
+                            "playwright": directory_identity(
+                                playwright_package_root,
+                                playwright_version,
+                                toolchain_identity["playwright"],
+                            ),
+                            "chrome": file_identity(
+                                chrome_path,
+                                chrome_version,
+                                toolchain_identity["chrome"],
+                            ),
                         },
                     },
                     indent=2,

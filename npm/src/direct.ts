@@ -1,10 +1,8 @@
 import type {
   AnnotationRecord,
   AnnotationRequest,
-  Organism,
   ProfileId,
-  QueryScopeEvidence,
-  ReceptorLocus
+  QueryScopeEvidence
 } from "./contracts.js";
 import {
   defaultLocateAsset,
@@ -37,15 +35,15 @@ import {
 import { enforceRawQueryTransportLimit } from "./query-transport.js";
 import {
   decodeAnnotationRecord,
+  decodePreparedQueryBinding,
   decodeResultBinding,
   decodeRuntimeValidationContract,
-  preparedQueryBindingFromResultBinding,
   sameResultBinding,
   type AnnotationReferenceBinding,
   type PreparedQueryBinding,
   type RuntimeValidationContract
 } from "./record-validation.js";
-import { annotationRequestSequence, normalizeAnnotationRequest } from "./request.js";
+import { annotationRequestSequence, encodeScope, normalizeAnnotationRequest } from "./request.js";
 
 export type { AssetId, AssetLocation, LocateAsset } from "./assets.js";
 export type ReferenceEncoding = "fasta" | "gzip";
@@ -122,6 +120,7 @@ interface RuntimeExports extends WebAssembly.Exports {
     locus: number
   ) => number;
   readonly cdr3po_runtime_take_result_binding_json: () => number;
+  readonly cdr3po_runtime_take_query_binding_json: () => number;
   readonly cdr3po_runtime_dispose: (handle: number) => number;
   readonly cdr3po_runtime_dispose_all: () => number;
 }
@@ -230,7 +229,6 @@ export async function createDirectAnnotator(
         }
         const envelope = bound as Record<string, unknown>;
         const returnedBinding = decodeResultBinding(envelope.binding);
-        const preparedQueryBinding = preparedQueryBindingFromResultBinding(returnedBinding);
         const bindingPointer = exports.cdr3po_runtime_take_result_binding_json();
         if (bindingPointer === 0) {
           throw new Cdr3poError({
@@ -247,6 +245,7 @@ export async function createDirectAnnotator(
           exports.cdr3po_free_string(bindingPointer);
         }
         requireSameResultBinding(returnedBinding, binding);
+        const preparedQueryBinding = takePreparedQueryBinding(exports);
         const record = decodeAnnotationRecord(envelope.record, {
           binding,
           preparedQueryBinding,
@@ -457,6 +456,7 @@ function requireRuntimeExports(value: WebAssembly.Exports): RuntimeExports {
     "cdr3po_runtime_annotate_json",
     "cdr3po_runtime_annotate_bound_json",
     "cdr3po_runtime_take_result_binding_json",
+    "cdr3po_runtime_take_query_binding_json",
     "cdr3po_runtime_dispose",
     "cdr3po_runtime_dispose_all"
   ] as const;
@@ -467,6 +467,16 @@ function requireRuntimeExports(value: WebAssembly.Exports): RuntimeExports {
     }
   }
   return value as RuntimeExports;
+}
+
+function takePreparedQueryBinding(exports: RuntimeExports): PreparedQueryBinding {
+  const pointer = exports.cdr3po_runtime_take_query_binding_json();
+  if (pointer === 0) throw canonicalContractViolation({ path: "preparedQueryBinding", category: "missing" });
+  try {
+    return decodePreparedQueryBinding(parseOutput(readCString(exports.memory, pointer), annotationFailure));
+  } finally {
+    exports.cdr3po_free_string(pointer);
+  }
 }
 
 function customReferenceBinding(
@@ -764,45 +774,6 @@ function canonicalContractViolation(details: Readonly<Record<string, unknown>>):
     operation: "annotation.annotate",
     message: "annotation runtime returned an invalid Annotation Record",
     details: safeContractViolationDetails(details)
-  });
-}
-
-function encodeScope(scope: QueryScopeEvidence): { readonly organism: number; readonly locus: number } {
-  if (scope.kind === "unspecified") return { organism: 0, locus: 0 };
-  return {
-    organism: organismCode(scope.organism),
-    locus: locusCode(scope.locus)
-  };
-}
-
-function organismCode(organism: Organism): number {
-  if (organism === "human") return 1;
-  if (organism === "mouse") return 2;
-  throw new Cdr3poError({
-    code: "QUERY_INVALID",
-    operation: "annotation.annotate",
-    message: "query scope organism is unsupported",
-    details: Object.freeze({ field: "scope.organism", value: organism })
-  });
-}
-
-function locusCode(locus: ReceptorLocus): number {
-  const codes: Readonly<Record<ReceptorLocus, number>> = {
-    IGH: 1,
-    IGK: 2,
-    IGL: 3,
-    TRA: 4,
-    TRB: 5,
-    TRD: 6,
-    TRG: 7
-  };
-  const code = codes[locus];
-  if (code !== undefined) return code;
-  throw new Cdr3poError({
-    code: "QUERY_INVALID",
-    operation: "annotation.annotate",
-    message: "query scope locus is unsupported",
-    details: Object.freeze({ field: "scope.locus", value: locus })
   });
 }
 

@@ -113,7 +113,7 @@ test('JavaScript adapters leave prepared query policy to the Rust runtime', asyn
     );
   }
   assert.match(worker, /prepareQueryBinding/);
-  assert.match(validator, /cdr3po_prepare_query_binding_json/);
+  assert.match(validator, /cdr3po_prepare_scoped_query_binding_json/);
   assert.match(transport, /queryTransportBytes/);
   assert.match(transport, /query_transport_bytes/);
   assert.doesNotMatch(transport, /queryBytes|query_bytes|isEcmascriptWhitespace/);

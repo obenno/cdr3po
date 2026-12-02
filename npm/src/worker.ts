@@ -285,7 +285,7 @@ export async function createWorkerAnnotator(
       }
       let preparedQueryBinding: PreparedQueryBinding;
       try {
-        preparedQueryBinding = validator.prepareQueryBinding(normalized.sequence);
+        preparedQueryBinding = validator.prepareQueryBinding(normalized);
       } catch (error) {
         if (error instanceof Cdr3poError) {
           if (error.code === "RESULT_CONTRACT_VIOLATION") {
@@ -689,7 +689,10 @@ function validationProtocolError(cause: unknown): Cdr3poError {
 }
 
 function isWorkerStartupError(error: Cdr3poError): boolean {
-  return error.code === "WORKER_START_FAILED" || isRuntimeRequestError(error);
+  return error.code === "WORKER_START_FAILED" ||
+    error.code === "ASSET_LOAD_FAILED" ||
+    error.code === "INITIALIZATION_FAILED" ||
+    isRuntimeRequestError(error);
 }
 
 function isWorkerRequestError(error: Cdr3poError): boolean {

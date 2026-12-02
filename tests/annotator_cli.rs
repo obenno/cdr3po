@@ -1139,6 +1139,10 @@ fn cli_profile_path_emits_typed_scope_errors_before_annotation() {
     assert_eq!(error["schema"], "cdr3po.error/1");
     assert_eq!(error["code"], "PROFILE_SCOPE_MISMATCH");
     assert_eq!(error["operation"], "annotation.annotate");
+    assert_eq!(error["details"]["profile"], "repository-test-bcr");
+    assert_eq!(error["details"]["expectedOrganism"], "human");
+    assert_eq!(error["details"]["actualOrganism"], "mouse");
+    assert_eq!(error["details"]["locus"], "IGH");
 }
 
 #[test]

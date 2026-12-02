@@ -1086,6 +1086,62 @@ test('worker preserves Rust profile-scope locus details', async () => {
   );
 });
 
+test('worker preserves Rust profile-scope organism details', async () => {
+  await withBrowserWorker(
+    class extends ScriptedWorker {
+      onPost(message) {
+        if (message.type === 'initialize') {
+          this.emitMessage(initializedResponse());
+        } else if (message.type === 'annotate') {
+          this.emitMessage({
+            schema: 'cdr3po.worker/1',
+            type: 'error',
+            id: message.id,
+            error: {
+              schema: 'cdr3po.error/1',
+              code: 'PROFILE_SCOPE_MISMATCH',
+              operation: 'annotation.annotate',
+              message: 'query organism is outside the selected compatibility profile',
+              details: {
+                profile: 'human-bcr',
+                expectedOrganism: 'human',
+                actualOrganism: 'mouse',
+                locus: 'IGH',
+              },
+            },
+          });
+        }
+      }
+    },
+    async () => {
+      const { createWorkerAnnotator } = await import(workerEntry);
+      const annotator = await createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      });
+      try {
+        await assert.rejects(
+          annotator.annotate('ATGC'),
+          (error) => assert.deepEqual(error?.toJSON(), {
+            schema: 'cdr3po.error/1',
+            code: 'PROFILE_SCOPE_MISMATCH',
+            operation: 'annotation.annotate',
+            message: 'query organism is outside the selected compatibility profile',
+            details: {
+              profile: 'human-bcr',
+              expectedOrganism: 'human',
+              actualOrganism: 'mouse',
+              locus: 'IGH',
+            },
+          }) === undefined,
+        );
+      } finally {
+        annotator.dispose();
+      }
+    },
+  );
+});
+
 test('worker resolves every asset once before startup and never reruns policy inside the worker', async () => {
   await withBrowserWorker(NodeBrowserWorker, async () => {
     const { createWorkerAnnotator } = await import(workerEntry);
@@ -1202,6 +1258,37 @@ test('worker startup, protocol, and unexpected termination failures are terminal
   );
 });
 
+test('unexpected Worker runtime exceptions reject triggering, pending, and future work terminally', async () => {
+  class ThrowingNodeBrowserWorker extends NodeBrowserWorker {
+    constructor(moduleUrl) {
+      super(moduleUrl, { workerException: 'result-post' });
+    }
+  }
+
+  await withBrowserWorker(ThrowingNodeBrowserWorker, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const annotator = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    const triggering = annotator.annotate('ATGC');
+    const pending = annotator.annotate('ATGC');
+    const triggeringError = await rejectionOf(triggering);
+    const pendingError = await rejectionOf(pending);
+
+    assert.deepEqual(triggeringError.toJSON(), {
+      schema: 'cdr3po.error/1',
+      code: 'WORKER_TERMINATED',
+      operation: 'worker.lifecycle',
+      message: 'worker annotator terminated unexpectedly',
+      details: {},
+    });
+    assert.strictEqual(pendingError, triggeringError);
+    await assert.rejects(annotator.annotate('ATGC'), (error) => error === triggeringError);
+    annotator.dispose();
+  });
+});
+
 test('worker startup deadline includes asynchronous asset resolution before construction', async () => {
   await withBrowserWorker(NodeBrowserWorker, async () => {
     const { createWorkerAnnotator } = await import(workerEntry);
@@ -1237,7 +1324,7 @@ test('Worker treats a malformed host prepared-query attestation as one terminal 
       const { createWorkerAnnotator } = await import(workerEntry);
       const originalInstantiate = WebAssembly.instantiate;
       const fakeRuntime = fakeRuntimeExportsForWorker({});
-      fakeRuntime.exports.cdr3po_prepare_query_binding_json = () => fakeRuntime.writeJson({
+      fakeRuntime.exports.cdr3po_prepare_scoped_query_binding_json = () => fakeRuntime.writeJson({
         schema: 'cdr3po.prepared-query-binding/1',
         queryLength: 4,
         querySha256: 'bad',
@@ -1283,7 +1370,7 @@ test('Worker retires a trapped host validator without reusing its WASM instance'
       const originalInstantiate = WebAssembly.instantiate;
       const fakeRuntime = fakeRuntimeExportsForWorker({});
       let prepareCalls = 0;
-      fakeRuntime.exports.cdr3po_prepare_query_binding_json = () => {
+      fakeRuntime.exports.cdr3po_prepare_scoped_query_binding_json = () => {
         prepareCalls += 1;
         throw new WebAssembly.RuntimeError('injected host-validator trap');
       };
@@ -1374,8 +1461,8 @@ test('host validator cleanup still deallocates input after result-string cleanup
       let deallocCalls = 0;
       let deallocationsAtAnnotationStart = 0;
       let annotationStarted = false;
-      const originalPrepare = fakeRuntime.exports.cdr3po_prepare_query_binding_json;
-      fakeRuntime.exports.cdr3po_prepare_query_binding_json = (...args) => {
+      const originalPrepare = fakeRuntime.exports.cdr3po_prepare_scoped_query_binding_json;
+      fakeRuntime.exports.cdr3po_prepare_scoped_query_binding_json = (...args) => {
         deallocationsAtAnnotationStart = deallocCalls;
         annotationStarted = true;
         return originalPrepare(...args);
@@ -1919,7 +2006,85 @@ test('Worker canonicalizes untrusted contract violation diagnostics terminally',
   );
 });
 
-test('Worker rejects hostile startup error diagnostics without exposing them', async () => {
+test('Worker reconstructs typed request errors with canonical host-owned messages', async () => {
+  await withBrowserWorker(
+    class extends ScriptedWorker {
+      onPost(message) {
+        if (message.type === 'initialize') {
+          this.emitMessage(initializedResponse(runtimeValidationFor({})));
+        } else if (message.type === 'annotate') {
+          this.emitMessage({
+            schema: 'cdr3po.worker/1',
+            type: 'error',
+            id: message.id,
+            error: {
+              schema: 'cdr3po.error/1',
+              code: 'QUERY_INVALID',
+              operation: 'annotation.annotate',
+              message: 'A T G C A T G C A T G C',
+              details: { field: 'scope.kind', value: 'other' },
+            },
+          });
+        }
+      }
+    },
+    async () => {
+      const { createWorkerAnnotator } = await import(workerEntry);
+      const annotator = await createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      });
+      const error = await rejectionOf(annotator.annotate('ATGC'));
+      assert.deepEqual(error.toJSON(), {
+        schema: 'cdr3po.error/1',
+        code: 'QUERY_INVALID',
+        operation: 'annotation.annotate',
+        message: 'query scope value is unsupported',
+        details: { field: 'scope.kind', value: 'other' },
+      });
+      assert.equal((await annotator.annotate('ATGC').catch((next) => next)).code, 'QUERY_INVALID');
+      annotator.dispose();
+    },
+  );
+});
+
+test('Worker reconstructs typed startup errors with canonical host-owned messages', async () => {
+  await withBrowserWorker(
+    class extends ScriptedWorker {
+      onPost(message) {
+        if (message.type !== 'initialize') return;
+        this.emitMessage({
+          schema: 'cdr3po.worker/1',
+          type: 'error',
+          id: null,
+          error: {
+            schema: 'cdr3po.error/1',
+            code: 'INITIALIZATION_FAILED',
+            operation: 'runtime.initialize',
+            message: 'A-T-G-C-A-T-G-C-A-T-G-C',
+            details: { field: 'reference.bytes' },
+          },
+        });
+      }
+    },
+    async () => {
+      const { createWorkerAnnotator } = await import(workerEntry);
+      const error = await rejectionOf(createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      }));
+      assert.deepEqual(error.toJSON(), {
+        schema: 'cdr3po.error/1',
+        code: 'INITIALIZATION_FAILED',
+        operation: 'runtime.initialize',
+        message: 'annotation runtime initialization was rejected',
+        details: { field: 'reference.bytes' },
+      });
+    },
+  );
+});
+
+test('Worker canonicalizes hostile startup error diagnostics without exposing them', async () => {
   await withBrowserWorker(
     class extends ScriptedWorker {
       onPost(message) {
@@ -1944,8 +2109,9 @@ test('Worker rejects hostile startup error diagnostics without exposing them', a
         reference: { kind: 'custom', bytes: fixture },
         locateAsset: () => wasmUrl,
       }));
-      assert.equal(error?.code, 'WORKER_PROTOCOL_ERROR');
-      assert.equal(error?.operation, 'worker.protocol');
+      assert.equal(error?.code, 'WORKER_START_FAILED');
+      assert.equal(error?.operation, 'worker.start');
+      assert.equal(error?.message, 'worker annotator could not be initialized');
       assert.doesNotMatch(error?.message ?? '', /controlled-sequence-content/);
       assert.doesNotMatch(JSON.stringify(error?.details), /controlled-sequence-content/);
     },
@@ -1994,7 +2160,7 @@ test('Worker rejects hostile request error diagnostics without exposing them', a
   );
 });
 
-test('Worker rejects hostile terminal error diagnostics without exposing them', async () => {
+test('Worker canonicalizes hostile terminal error diagnostics without exposing them', async () => {
   await withBrowserWorker(
     class extends ScriptedWorker {
       onPost(message) {
@@ -2022,8 +2188,9 @@ test('Worker rejects hostile terminal error diagnostics without exposing them', 
         locateAsset: () => wasmUrl,
       });
       const error = await rejectionOf(annotator.annotate('ATGC'));
-      assert.equal(error?.code, 'WORKER_PROTOCOL_ERROR');
-      assert.equal(error?.operation, 'worker.protocol');
+      assert.equal(error?.code, 'WORKER_TERMINATED');
+      assert.equal(error?.operation, 'worker.lifecycle');
+      assert.equal(error?.message, 'worker annotator terminated unexpectedly');
       assert.doesNotMatch(error?.message ?? '', /controlled-sequence-content|stack/);
       await assert.rejects(annotator.annotate('ATGC'), (future) => future === error);
       annotator.dispose();
@@ -2692,7 +2859,7 @@ function fakeRuntimeExportsForWorker(mutant = {}, initializationValidation) {
       }),
       cdr3po_runtime_validation_custom_json: () => writeJson(validation),
       cdr3po_runtime_validation_verified_json: () => writeJson(validation),
-      cdr3po_prepare_query_binding_json: (pointer, length) => {
+      cdr3po_prepare_scoped_query_binding_json: (pointer, length) => {
         const raw = new TextDecoder().decode(new Uint8Array(memory.buffer, pointer, length));
         const prepared = prepareFixtureQuery(raw);
         if (prepared.length > runtimeLimits.limits.queryBytes) {
@@ -2744,6 +2911,7 @@ function fakeRuntimeExportsForWorker(mutant = {}, initializationValidation) {
         details: {},
       }),
       cdr3po_runtime_take_result_binding_json: () => 0,
+      cdr3po_runtime_take_query_binding_json: () => 0,
       cdr3po_runtime_dispose: () => 1,
       cdr3po_runtime_dispose_all: () => 1,
     },

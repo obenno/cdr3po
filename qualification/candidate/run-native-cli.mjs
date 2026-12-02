@@ -50,7 +50,7 @@ function parseArgs(argv) {
 function loadRows(file) {
   let manifest;
   try {
-    manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+    manifest = JSON.parse(decodeUtf8(fs.readFileSync(file), "corpus manifest"));
   } catch (error) {
     fail(`corpus manifest could not be read: ${error.message}`);
   }

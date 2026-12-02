@@ -104,10 +104,30 @@ export async function copyInstalledPackageForBrowser({
     { mode: 0o600 },
   );
 
+  const protocolMutantRoot = resolve(failuresRoot, 'protocol/npm/dist');
+  await cp(resolve(installedRoot, 'npm/dist'), protocolMutantRoot, {
+    recursive: true,
+    errorOnExist: true,
+    force: false,
+  });
+  const workerRuntimePath = resolve(protocolMutantRoot, 'worker-runtime.js');
+  const workerRuntime = await readFile(workerRuntimePath, 'utf8');
+  const protocolMutant = workerRuntime.replace(
+    'post({ schema: WORKER_PROTOCOL_SCHEMA, type: "result", id: message.id, record, binding });',
+    'post({ schema: WORKER_PROTOCOL_SCHEMA, type: "result", id: message.id, record: null, binding });',
+  );
+  assert.notEqual(
+    protocolMutant,
+    workerRuntime,
+    'installed Worker protocol mutation seam drift',
+  );
+  await writeFile(workerRuntimePath, protocolMutant, { mode: 0o600 });
+
   return Object.freeze({
     vendorRoot,
     relocatedRoot,
     mutantSourceSha256: await sha256File(mutantSource),
+    protocolMutantWorkerRuntime: workerRuntimePath,
   });
 }
 
@@ -115,6 +135,7 @@ export async function setupBrowserExample({
   candidatePath,
   receiptPath,
   contractPath,
+  inventoryPath,
   workspace,
   exampleRoot = defaultExampleRoot,
 }) {
@@ -123,7 +144,7 @@ export async function setupBrowserExample({
   const stagingRoot = resolve(dirname(workspaceRoot), `.${basename(workspaceRoot)}.staging-${process.pid}`);
   await requireControlledMutationPath(workspaceRoot, 'browser workspace');
   await requireControlledMutationPath(stagingRoot, 'browser staging workspace');
-  for (const protectedPath of [candidatePath, receiptPath, contractPath, exampleRoot]) {
+  for (const protectedPath of [candidatePath, receiptPath, contractPath, inventoryPath, exampleRoot]) {
     await assertDisjointPaths(workspaceRoot, protectedPath, 'browser workspace must not overlap an input');
     await assertDisjointPaths(
       stagingRoot,
@@ -183,12 +204,18 @@ async function listFiles(root) {
 }
 
 async function main() {
-  const [candidatePath, receiptPath, contractPath, workspace] = process.argv.slice(2);
+  const [candidatePath, receiptPath, contractPath, inventoryPath, workspace] = process.argv.slice(2);
   assert.ok(
-    candidatePath && receiptPath && contractPath && workspace,
-    'usage: setup-browser-example CANDIDATE RECEIPT CONTRACT WORKSPACE',
+    candidatePath && receiptPath && contractPath && inventoryPath && workspace,
+    'usage: setup-browser-example CANDIDATE RECEIPT CONTRACT INVENTORY WORKSPACE',
   );
-  const result = await setupBrowserExample({ candidatePath, receiptPath, contractPath, workspace });
+  const result = await setupBrowserExample({
+    candidatePath,
+    receiptPath,
+    contractPath,
+    inventoryPath,
+    workspace,
+  });
   console.log(result.projectRoot);
 }
 

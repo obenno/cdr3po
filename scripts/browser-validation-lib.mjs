@@ -14,6 +14,16 @@ export async function sha256File(path) {
 
 export async function verifyCandidateBinding({ candidatePath, receiptPath, contract }) {
   assert.equal(contract?.schema, 'cdr3po.browser-candidate-contract/1', 'invalid browser contract');
+  if (contract.toolchain !== undefined) {
+    assert.deepEqual(
+      Object.keys(contract.toolchain).sort(),
+      ['chromePath', 'chromeVersion', 'playwright'].sort(),
+      'browser toolchain contract keys drift',
+    );
+    assert.ok(isAbsolute(contract.toolchain.chromePath), 'browser Chrome path must be absolute');
+    assert.match(contract.toolchain.chromeVersion, /^Google Chrome \d/u, 'browser Chrome version is invalid');
+    assert.match(contract.toolchain.playwright, /^\d+\.\d+\.\d+$/u, 'browser Playwright version is invalid');
+  }
   assert.notEqual(
     contract.status,
     'SUPERSEDED_HISTORICAL_CANDIDATE_DO_NOT_USE_FOR_TICKET_19',

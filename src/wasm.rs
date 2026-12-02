@@ -18,7 +18,19 @@ use crate::{
 
 thread_local! {
     static RUNTIMES: RefCell<RuntimeRegistry> = RefCell::new(RuntimeRegistry::default());
-    static LAST_RESULT_BINDING: RefCell<Option<String>> = const { RefCell::new(None) };
+    static LAST_BINDINGS: RefCell<AnnotationBindings> = const {
+        RefCell::new(AnnotationBindings { result: None, query: None })
+    };
+}
+
+#[derive(Default)]
+struct AnnotationBindings {
+    result: Option<String>,
+    query: Option<String>,
+}
+
+fn clear_annotation_bindings() {
+    LAST_BINDINGS.with(|bindings| *bindings.borrow_mut() = AnnotationBindings::default());
 }
 
 struct RuntimeRegistry {
@@ -181,6 +193,7 @@ pub unsafe extern "C" fn cdr3po_annotate_json(
 /// [`cdr3po_runtime_validation_custom_json`],
 /// [`cdr3po_runtime_validation_verified_json`],
 /// [`cdr3po_prepare_query_binding_json`],
+/// [`cdr3po_prepare_scoped_query_binding_json`],
 /// [`cdr3po_custom_reference_binding_json`],
 /// [`cdr3po_validate_annotation_record_json`],
 /// [`cdr3po_runtime_annotate_json`], [`cdr3po_runtime_annotate_bound_json`],
@@ -396,20 +409,44 @@ pub unsafe extern "C" fn cdr3po_prepare_query_binding_json(
     query: *const u8,
     query_length: usize,
 ) -> *mut c_char {
+    cdr3po_prepare_scoped_query_binding_json(query, query_length, 0, 0, 0)
+}
+
+#[no_mangle]
+#[doc(hidden)]
+/// Returns an independent validation-only attestation after checking the
+/// selected profile's scope, without creating an annotation runtime.
+/// Profile zero means a custom reference; other wire values are built-in profiles.
+///
+/// # Safety
+///
+/// `query` must point to `query_length` readable bytes. Free the returned string once.
+pub unsafe extern "C" fn cdr3po_prepare_scoped_query_binding_json(
+    query: *const u8,
+    query_length: usize,
+    profile: u32,
+    organism: u32,
+    locus: u32,
+) -> *mut c_char {
     let result = (|| {
         enforce_query_transport_limit(query_length)?;
         let query = read_utf8_bytes(query, query_length, "query", Cdr3poError::query_invalid)?;
+        let scope = parse_scope(organism, locus)?;
+        let profile = if profile == 0 {
+            ProfileSelection::Custom
+        } else {
+            ProfileSelection::BuiltIn(parse_profile(profile)?)
+        };
         let binding = prepare_query_binding(
             crate::QueryPreparationPolicyId::IupacQueryPreparationV1,
             RuntimeLimitPolicyId::RuntimeLimitsV1,
-            query,
+            profile,
+            AnnotationRequest {
+                sequence: query,
+                scope,
+            },
         )?;
-        checked::try_serialize_pretty(
-            &binding,
-            256,
-            "wasm_output_bytes",
-            Cdr3poOperation::Annotation,
-        )
+        binding.to_json()
     })();
     owned_json(result)
 }
@@ -518,7 +555,7 @@ pub unsafe extern "C" fn cdr3po_runtime_annotate_json(
     organism: u32,
     locus: u32,
 ) -> *mut c_char {
-    LAST_RESULT_BINDING.with(|binding| binding.borrow_mut().take());
+    clear_annotation_bindings();
     let result = (|| {
         enforce_query_transport_limit(query_length)?;
         let query = read_utf8_bytes(query, query_length, "query", Cdr3poError::query_invalid)?;
@@ -559,7 +596,7 @@ pub unsafe extern "C" fn cdr3po_runtime_annotate_bound_json(
     organism: u32,
     locus: u32,
 ) -> *mut c_char {
-    LAST_RESULT_BINDING.with(|binding| binding.borrow_mut().take());
+    clear_annotation_bindings();
     let result = (|| {
         enforce_query_transport_limit(query_length)?;
         let query = read_utf8_bytes(query, query_length, "query", Cdr3poError::query_invalid)?;
@@ -573,18 +610,21 @@ pub unsafe extern "C" fn cdr3po_runtime_annotate_bound_json(
                 sequence: query,
                 scope,
             })?;
-            let binding = bound.binding_json()?;
+            let bindings = AnnotationBindings {
+                result: Some(bound.binding_json()?),
+                query: Some(bound.binding.query.to_json()?),
+            };
             let output = bound.to_json()?;
             let pointer = into_raw_c_string(output);
             if pointer.is_null() {
                 return Err(Cdr3poError::runtime_terminated());
             }
-            Ok((pointer, binding))
+            Ok((pointer, bindings))
         })
     })();
     match result {
-        Ok((pointer, binding)) => {
-            LAST_RESULT_BINDING.with(|slot| *slot.borrow_mut() = Some(binding));
+        Ok((pointer, bindings)) => {
+            LAST_BINDINGS.with(|slot| *slot.borrow_mut() = bindings);
             pointer
         }
         Err(error) => owned_json(Err(error)),
@@ -599,9 +639,25 @@ pub unsafe extern "C" fn cdr3po_runtime_annotate_bound_json(
 /// The returned string must be freed exactly once. A null pointer means no
 /// binding is pending.
 pub extern "C" fn cdr3po_runtime_take_result_binding_json() -> *mut c_char {
-    LAST_RESULT_BINDING.with(|binding| {
-        binding
+    LAST_BINDINGS.with(|bindings| {
+        bindings
             .borrow_mut()
+            .result
+            .take()
+            .map(into_raw_c_string)
+            .unwrap_or(std::ptr::null_mut())
+    })
+}
+
+#[no_mangle]
+#[doc(hidden)]
+/// Takes the attestation for the same prepared query used by the immediately
+/// preceding successful bound annotation call. Free the returned string once.
+pub extern "C" fn cdr3po_runtime_take_query_binding_json() -> *mut c_char {
+    LAST_BINDINGS.with(|bindings| {
+        bindings
+            .borrow_mut()
+            .query
             .take()
             .map(into_raw_c_string)
             .unwrap_or(std::ptr::null_mut())
@@ -612,14 +668,14 @@ pub extern "C" fn cdr3po_runtime_take_result_binding_json() -> *mut c_char {
 /// Drops a retained runtime. Returns `1` when a live handle was dropped and `0`
 /// when the handle was already absent.
 pub extern "C" fn cdr3po_runtime_dispose(handle: u32) -> u32 {
-    LAST_RESULT_BINDING.with(|binding| binding.borrow_mut().take());
+    clear_annotation_bindings();
     u32::from(RUNTIMES.with(|runtimes| runtimes.borrow_mut().dispose(handle)))
 }
 
 #[no_mangle]
 #[doc(hidden)]
 pub extern "C" fn cdr3po_runtime_dispose_all() -> u32 {
-    LAST_RESULT_BINDING.with(|binding| binding.borrow_mut().take());
+    clear_annotation_bindings();
     RUNTIMES.with(|runtimes| runtimes.borrow_mut().dispose_all())
 }
 
@@ -799,6 +855,8 @@ fn parse_profile(value: u32) -> Result<ProfileId, Cdr3poError> {
     match value {
         1 => Ok(ProfileId::HumanBcr),
         2 => Ok(ProfileId::MouseBcr),
+        #[cfg(feature = "repository-test-profile")]
+        3 => Ok(ProfileId::RepositoryTestBcr),
         _ => Err(Cdr3poError::profile_wire_unsupported(value)),
     }
 }

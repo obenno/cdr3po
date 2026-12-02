@@ -1,11 +1,25 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  copyFile,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { gzipSync } from 'node:zlib';
 
 const execFileAsync = promisify(execFile);
 const root = resolve(import.meta.dirname, '..');
@@ -16,6 +30,12 @@ const smokePackedConsumer = resolve(root, 'scripts/smoke-packed-consumer.mjs');
 const buildPackage = resolve(root, 'scripts/build-package.mjs');
 const workerBrowserSmoke = resolve(root, 'tests/worker_browser_smoke.mjs');
 const FIXED_CHILD_PID = 424_242;
+const PACK_POLICY = Object.freeze({
+  publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+  researchOnly: true,
+  useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
+});
+const GIT_EXECUTABLE = '/usr/bin/git';
 
 test('package inventory checker accepts only its exact approved file and digest contract', async () => {
   const workspace = await mkdtemp('/data/tmp/opencode/cdr3po-package-inventory-');
@@ -89,8 +109,11 @@ test('controlled package staging copies only approved files and rejects sidecar 
     const contractPath = resolve(workspace, 'inventory.json');
     const output = resolve(workspace, 'package-root');
     const receipt = resolve(workspace, 'stage-receipt.json');
-    await mkdir(resolve(assetsRoot, 'references'), { recursive: true });
     await mkdir(sourceRoot, { recursive: true });
+    await execFileAsync(GIT_EXECUTABLE, ['init', '-q'], { cwd: sourceRoot });
+    await execFileAsync(GIT_EXECUTABLE, ['config', 'user.email', 'staging@example.invalid'], { cwd: sourceRoot });
+    await execFileAsync(GIT_EXECUTABLE, ['config', 'user.name', 'Staging Fixture'], { cwd: sourceRoot });
+    await mkdir(resolve(assetsRoot, 'references'), { recursive: true });
     const payload = Buffer.from('approved software payload\n');
     const stagingHelper = Buffer.from('approved staging helper\n');
     const sidecar = Buffer.from('approved controlled sidecar\n');
@@ -133,6 +156,17 @@ test('controlled package staging copies only approved files and rejects sidecar 
         },
       }, null, 2)}\n`,
     );
+    await execFileAsync(GIT_EXECUTABLE, ['add', '.'], { cwd: sourceRoot });
+    await execFileAsync(GIT_EXECUTABLE, ['commit', '-qm', 'fixture source'], { cwd: sourceRoot });
+    const { stdout: sourceCommitOutput } = await execFileAsync(GIT_EXECUTABLE, ['rev-parse', 'HEAD'], {
+      cwd: sourceRoot,
+    });
+    const { stdout: sourceTreeOutput } = await execFileAsync(GIT_EXECUTABLE, ['rev-parse', 'HEAD^{tree}'], {
+      cwd: sourceRoot,
+    });
+    const { stdout: gitVersionOutput } = await execFileAsync(GIT_EXECUTABLE, ['--version']);
+    const sourceCommit = sourceCommitOutput.trim();
+    const sourceTree = sourceTreeOutput.trim();
 
     await execFileAsync(
       process.execPath,
@@ -150,21 +184,61 @@ test('controlled package staging copies only approved files and rejects sidecar 
     assert.deepEqual(await readFile(resolve(output, 'references/test.fa.gz')), sidecar);
     assert.deepEqual(await readFile(resolve(output, 'staging-helper.txt')), stagingHelper);
     const stageReceipt = JSON.parse(await readFile(receipt, 'utf8'));
+    assert.equal((await lstat(receipt)).mode & 0o777, 0o444);
     assert.equal(stageReceipt.schema, 'cdr3po.controlled-package-stage/1');
     assert.deepEqual(stageReceipt.paths, ['package.json', 'payload.txt', 'references/test.fa.gz']);
     assert.deepEqual(stageReceipt.stagingPaths, ['staging-helper.txt']);
+    assert.deepEqual(stageReceipt.source, {
+      commit: sourceCommit,
+      git: {
+        bytes: (await stat('/usr/bin/git')).size,
+        environment: { LC_ALL: 'C', TZ: 'UTC' },
+        path: await realpath('/usr/bin/git'),
+        sha256: sha256(await readFile('/usr/bin/git')),
+        version: gitVersionOutput.trim(),
+      },
+      repository: sourceRoot,
+      tree: sourceTree,
+      untrackedFiles: 0,
+      workingTreeClean: true,
+    });
 
-    const { stdout } = await execFileAsync(
-      'npm',
-      ['pack', '--dry-run', '--json', '--ignore-scripts'],
-      { cwd: output },
+    const shadowRoot = resolve(workspace, 'shadow-bin');
+    const shadowLog = resolve(workspace, 'shadow-git-invoked');
+    await mkdir(shadowRoot);
+    await writeFile(
+      resolve(shadowRoot, 'git'),
+      `#!/bin/sh\ntouch ${JSON.stringify(shadowLog)}\nexit 99\n`,
+      { mode: 0o755 },
     );
+    const shadowOutput = resolve(workspace, 'shadow-output');
+    const shadowReceipt = resolve(workspace, 'shadow-receipt.json');
+    await execFileAsync(
+      process.execPath,
+      [
+        stageControlledPackage,
+        '--source-root', sourceRoot,
+        '--assets-root', assetsRoot,
+        '--contract', contractPath,
+        '--output', shadowOutput,
+        '--receipt', shadowReceipt,
+      ],
+      { cwd: root, env: { ...process.env, PATH: `${shadowRoot}:${process.env.PATH ?? ''}` } },
+    );
+    assert.equal(await stat(shadowLog).then(() => true, () => false), false);
+    assert.equal(JSON.parse(await readFile(shadowReceipt, 'utf8')).source.git.path, await realpath('/usr/bin/git'));
+
     assert.deepEqual(
-      JSON.parse(stdout)[0].files.map(({ path }) => path).sort(),
-      ['package.json', 'payload.txt', 'references/test.fa.gz'],
+      (await readdir(output, { recursive: true, withFileTypes: true }))
+        .filter((entry) => entry.isFile()).map(({ name, parentPath }) => resolve(parentPath, name).slice(output.length + 1)).sort(),
+      ['package.json', 'payload.txt', 'references/test.fa.gz', 'staging-helper.txt'],
     );
 
     await writeFile(resolve(sourceRoot, 'payload.txt'), 'mutated approved software payload\n');
+    await execFileAsync(GIT_EXECUTABLE, ['add', 'payload.txt'], { cwd: sourceRoot });
+    await execFileAsync(GIT_EXECUTABLE, ['commit', '-qm', 'mutate approved software payload'], {
+      cwd: sourceRoot,
+    });
     await assert.rejects(
       execFileAsync(
         process.execPath,
@@ -184,6 +258,31 @@ test('controlled package staging copies only approved files and rejects sidecar 
       },
     );
     await writeFile(resolve(sourceRoot, 'payload.txt'), payload);
+    await execFileAsync(GIT_EXECUTABLE, ['add', 'payload.txt'], { cwd: sourceRoot });
+    await execFileAsync(GIT_EXECUTABLE, ['commit', '-qm', 'restore approved software payload'], {
+      cwd: sourceRoot,
+    });
+
+    await writeFile(resolve(sourceRoot, 'untracked.txt'), 'uncommitted source\n');
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [
+          stageControlledPackage,
+          '--source-root', sourceRoot,
+          '--assets-root', assetsRoot,
+          '--contract', contractPath,
+          '--output', resolve(workspace, 'dirty-output'),
+          '--receipt', resolve(workspace, 'dirty-receipt.json'),
+        ],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /source root must be a clean committed Git worktree/);
+        return true;
+      },
+    );
+    await rm(resolve(sourceRoot, 'untracked.txt'));
 
     await writeFile(resolve(assetsRoot, 'references/test.fa.gz'), 'drifted sidecar\n');
     await assert.rejects(
@@ -205,7 +304,678 @@ test('controlled package staging copies only approved files and rejects sidecar 
       },
     );
   } finally {
+    for (const stage of ['package-root', 'shadow-output']) await makeStageWritable(resolve(workspace, stage));
     await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('controlled candidate pack seals one immutable tarball and exact emitted one-record evidence', async () => {
+  const fixture = await createCandidatePackFixture('success', {
+    prepackStdout: 'prepack chatter\n[{"prepack":true}]',
+  });
+  try {
+    await runCandidatePack(fixture);
+
+    assert.deepEqual(await readdir(fixture.candidateDirectory), [fixture.filename]);
+    const candidate = resolve(fixture.candidateDirectory, fixture.filename);
+    assert.equal((await stat(candidate)).mode & 0o777, 0o444);
+    assert.equal((await stat(fixture.candidateDirectory)).mode & 0o777, 0o555);
+    assert.equal((await stat(fixture.actualPackPath)).mode & 0o777, 0o444);
+    assert.equal((await stat(fixture.candidateReceiptPath)).mode & 0o777, 0o444);
+    const actualPackBytes = await readFile(fixture.actualPackPath);
+    const actualPackText = actualPackBytes.toString('utf8');
+    const actualPack = JSON.parse(actualPackText.slice(actualPackText.lastIndexOf('\n[') + 1));
+    assert.equal(actualPack.length, 1);
+    assert.equal(actualPack[0].filename, fixture.filename);
+    assert.equal(actualPack[0].integrity, npmIntegrity(fixture.tarballBytes));
+    assert.equal(actualPack[0].shasum, createHash('sha1').update(fixture.tarballBytes).digest('hex'));
+    assert.equal(actualPack[0].size, fixture.tarballBytes.length);
+    assert.match(actualPackText, /^prepack chatter\n/);
+
+    const receipt = JSON.parse(await readFile(fixture.candidateReceiptPath, 'utf8'));
+    assert.equal(receipt.schema, 'cdr3po.candidate-receipt/1');
+    assert.equal(receipt.status, 'CANDIDATE_SEALED_LOCAL_BYTES_PUBLICATION_BLOCKED');
+    assert.equal(receipt.artifact.path, candidate);
+    assert.equal(receipt.artifact.successfulRealPackInvocations, 1);
+    assert.equal(receipt.pack.successfulRealPackInvocations, 1);
+    assert.equal(receipt.pack.actualPackJson, fixture.actualPackPath);
+    assert.equal(receipt.pack.actualPackJsonSha256, sha256(actualPackBytes));
+    assert.equal(receipt.pack.claim.path, fixture.claimPath);
+    assert.equal(receipt.pack.claim.markerPath, fixture.claimMarkerPath);
+    assert.equal(receipt.pack.claim.schema, 'cdr3po.candidate-pack-claim/1');
+    const claimBytes = await readFile(fixture.claimMarkerPath);
+    assert.equal(receipt.pack.claim.markerBytes, claimBytes.length);
+    assert.equal(receipt.pack.claim.markerSha256, sha256(claimBytes));
+    assert.equal(receipt.pack.claim.stageIdentity, fixture.stageIdentitySha256);
+    assert.equal((await stat(fixture.claimPath)).mode & 0o777, 0o555);
+    assert.equal((await stat(fixture.claimMarkerPath)).mode & 0o777, 0o444);
+    assert.deepEqual(receipt.policy, PACK_POLICY);
+    assert.deepEqual(receipt.source, fixture.stageReceipt.source);
+    for (const name of ['bun', 'cargo', 'chrome', 'node', 'npm', 'pixi', 'rustc', 'wasmTools']) {
+      assert.equal(typeof receipt.toolchain[name], 'string');
+      assert.ok(receipt.toolchain[name].length > 0);
+    }
+    assert.equal(receipt.toolchain.node, process.version);
+    assert.equal(receipt.toolchain.npm, '99.2.0-fixture');
+    assert.equal(receipt.toolchainExact.node.path, await realpath(process.execPath));
+    assert.equal(receipt.toolchainExact.node.sha256, sha256(await readFile(process.execPath)));
+    assert.equal(receipt.toolchainExact.npmCli.path, await realpath(fixture.fakeNpmCli));
+    assert.equal(receipt.toolchainExact.npmCli.sha256, sha256(await readFile(fixture.fakeNpmCli)));
+    assert.equal(receipt.toolchainExact.input.path, fixture.toolchainPath);
+    assert.equal(receipt.toolchainExact.input.sha256, sha256(await readFile(fixture.toolchainPath)));
+    assert.deepEqual(receipt.pack.rawStdout, {
+      bytes: actualPackBytes.length,
+      sha256: sha256(actualPackBytes),
+    });
+    assert.equal(receipt.pack.environment.LC_ALL, 'C');
+    assert.equal(receipt.pack.environment.TZ, 'UTC');
+    assert.equal(receipt.pack.environment.PATH, `${dirname(process.execPath)}:/usr/bin:/bin`);
+    assert.match(receipt.pack.environment.HOME, /\.candidate\.pack-\d+\/home$/);
+    assert.match(receipt.pack.environment.npm_config_cache, /\.candidate\.pack-\d+\/npm-cache$/);
+
+    const invocation = JSON.parse(await readFile(fixture.invocationLog, 'utf8'));
+    assert.deepEqual(invocation.argv, [
+      'pack',
+      '--json',
+      '--ignore-scripts',
+      '--pack-destination',
+      invocation.packDestination,
+      fixture.stageRoot,
+    ]);
+    assert.equal(invocation.node, process.execPath);
+    assert.equal(invocation.cli, '/proc/self/fd/4');
+    assert.equal(invocation.npmCliIdentity, receipt.toolchainExact.npmCli.sha256);
+    assert.equal(invocation.cwd, fixture.stageRoot);
+    assert.deepEqual(invocation.environment, { LC_ALL: 'C', TZ: 'UTC' });
+    assert.equal(invocation.packDestination.startsWith(fixture.candidateDirectory), false);
+
+    await assert.rejects(runCandidatePack(fixture), (error) => {
+      assert.match(error.stderr, /stage receipt is already spent/);
+      return true;
+    });
+    assert.deepEqual(await readFile(candidate), fixture.tarballBytes);
+    assert.deepEqual(JSON.parse(await readFile(fixture.invocationCountPath, 'utf8')), {
+      invocations: 1,
+      successfulPacks: 1,
+    });
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack permanently rejects successful npm pack stderr', async () => {
+  const fixture = await createCandidatePackFixture('successful-stderr', {
+    packStderr: 'npm warn unknown candidate warning\n',
+  });
+  try {
+    await assert.rejects(runCandidatePack(fixture), (error) => {
+      assert.match(error.stderr, /successful npm pack emitted stderr/);
+      return true;
+    });
+    await assertCandidateOutputsAbsent(fixture);
+    assert.deepEqual(JSON.parse(await readFile(fixture.invocationCountPath, 'utf8')), {
+      invocations: 1,
+      successfulPacks: 1,
+    });
+    await assert.rejects(runCandidatePack(fixture), (error) => {
+      assert.match(error.stderr, /stage receipt is already spent/);
+      return true;
+    });
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack preflight validates inputs and plans a scripts-disabled command without a claim', async () => {
+  const fixture = await createCandidatePackFixture('preflight-no-pack');
+  try {
+    const { stdout } = await runCandidatePack(fixture, fixture.stageReceipt.source, ['--preflight']);
+    const result = JSON.parse(stdout.slice(0, stdout.lastIndexOf('\n}') + 2));
+    assert.equal(result.status, 'CANDIDATE_PACK_PREFLIGHT_PASSED_NO_PACK');
+    assert.equal(result.claim.stageIdentity, fixture.stageIdentitySha256);
+    assert.ok(result.pack.argv.includes('--ignore-scripts'));
+    assert.equal(result.approval.buildReceipt.sha256, fixture.buildReceiptSha256);
+    assert.equal(await fileExists(fixture.invocationLog), false);
+    assert.equal(await fileExists(fixture.claimPath), false);
+    await assertCandidateOutputsAbsent(fixture);
+    await runCandidatePack(fixture);
+    assert.equal(JSON.parse(await readFile(fixture.invocationCountPath, 'utf8')).invocations, 1);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack preflight rejects a writable stage receipt without taking a claim', async () => {
+  const fixture = await createCandidatePackFixture('unsealed-stage-receipt');
+  try {
+    await chmod(fixture.stageReceiptPath, 0o644);
+    await assert.rejects(runCandidatePack(fixture, fixture.stageReceipt.source, ['--preflight']), (error) => {
+      assert.match(error.stderr, /stage receipt must be sealed/);
+      return true;
+    });
+    assert.equal(await fileExists(dirname(fixture.claimPath)), false);
+    assert.equal(await fileExists(fixture.invocationLog), false);
+    await assertCandidateOutputsAbsent(fixture);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack preflight rejects an output created during its version probes', async () => {
+  const fixture = await createCandidatePackFixture('preflight-late-output', { mode: 'late-output-in-probe' });
+  try {
+    await assert.rejects(runCandidatePack(fixture, fixture.stageReceipt.source, ['--preflight']), (error) => {
+      assert.match(error.stderr, /candidate receipt must not already exist/);
+      return true;
+    });
+    assert.equal(await readFile(fixture.candidateReceiptPath, 'utf8'), 'independent receipt\n');
+    assert.equal(await fileExists(fixture.candidateDirectory), false);
+    assert.equal(await fileExists(fixture.actualPackPath), false);
+    assert.equal(await fileExists(fixture.invocationLog), false);
+    assert.equal(await fileExists(dirname(fixture.claimPath)), false);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack rejects an extra empty directory in the sealed stage before taking a claim', async () => {
+  const fixture = await createCandidatePackFixture('extra-stage-directory');
+  try {
+    await chmod(fixture.stageRoot, 0o755);
+    await mkdir(resolve(fixture.stageRoot, 'unreviewed-empty-directory'), { mode: 0o555 });
+    await chmod(fixture.stageRoot, 0o555);
+    await assert.rejects(runCandidatePack(fixture, fixture.stageReceipt.source, ['--preflight']), (error) => {
+      assert.match(error.stderr, /controlled package stage inventory drift/);
+      return true;
+    });
+    assert.equal(await fileExists(dirname(fixture.claimPath)), false);
+    assert.equal(await fileExists(fixture.invocationLog), false);
+    await assertCandidateOutputsAbsent(fixture);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack rejects extra receipt file fields that could change the claim key', async () => {
+  const fixture = await createCandidatePackFixture('noncanonical-stage-file');
+  try {
+    const alternateReceipt = resolve(fixture.workspace, 'alternate-stage-receipt.json');
+    const files = fixture.stageReceipt.files.map((file) => ({ ...file, comment: 'same file bytes' }));
+    await writeFile(alternateReceipt, JSON.stringify({ ...fixture.stageReceipt, files }), { mode: 0o444 });
+    fixture.stageReceiptPath = alternateReceipt;
+    await assert.rejects(runCandidatePack(fixture), (error) => {
+      assert.match(error.stderr, /stage receipt file measurement fields/);
+      return true;
+    });
+    assert.equal(await fileExists(dirname(fixture.claimPath)), false);
+    assert.equal(await fileExists(fixture.invocationLog), false);
+    await assertCandidateOutputsAbsent(fixture);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack preflight rejects writable staged bytes before spending the claim', async () => {
+  const fixture = await createCandidatePackFixture('unsealed-stage');
+  try {
+    await chmod(resolve(fixture.stageRoot, 'payload.txt'), 0o644);
+    await assert.rejects(runCandidatePack(fixture, fixture.stageReceipt.source, ['--preflight']), (error) => {
+      assert.match(error.stderr, /controlled package stage inventory drift: unsealed file/);
+      return true;
+    });
+    assert.equal(await fileExists(fixture.claimPath), false);
+    assert.equal(await fileExists(fixture.invocationLog), false);
+    await assertCandidateOutputsAbsent(fixture);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack preflight measures and launches version probes in the production confinement', async (t) => {
+  const pixiEnvironment = resolve(root, '.pixi/envs/default');
+  if (!await fileExists(resolve(pixiEnvironment, 'bin/node'))) {
+    t.skip('requires the pinned Pixi toolchain');
+    return;
+  }
+  const fixture = await createCandidatePackFixture('production-preflight', { productionPreflight: pixiEnvironment });
+  try {
+    const { stdout } = await runCandidatePack(fixture, fixture.stageReceipt.source, ['--preflight']);
+    const report = JSON.parse(stdout);
+    assert.equal(report.status, 'CANDIDATE_PACK_PREFLIGHT_PASSED_NO_PACK');
+    assert.equal(report.pack.argv[0], '/run/cdr3po-pinned/pack/bin/node');
+    assert.equal(report.pack.argv[1], '/run/cdr3po-pinned/pack/lib/node_modules/npm/bin/npm-cli.js');
+    assert.equal(report.pack.argv.at(-1), '/run/cdr3po-pinned/pack/stage');
+    assert.ok(report.pack.argv.includes('--ignore-scripts'));
+    assert.ok(report.pack.confinement.argv.includes('--unshare-pid'));
+    for (const path of report.pack.confinement.writablePaths) {
+      const index = report.pack.confinement.argv.indexOf(path);
+      assert.equal(report.pack.confinement.argv[index - 2], '--bind-fd');
+    }
+    assert.equal(report.toolchainExact.node.path, fixture.nodeExecutable);
+    assert.equal(report.toolchainExact.npmCli.path, fixture.npmExecutable);
+    assert.equal(report.approval.archive.path, fixture.archivedRoot);
+    assert.equal(report.approval.wasm.sha256, fixture.contract.sha256['npm/dist/cdr3po.wasm']);
+    assert.equal(await fileExists(report.claim.path), false);
+    assert.equal(await fileExists(fixture.invocationLog), false);
+    await assertCandidateOutputsAbsent(fixture);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack requires the independently reviewed commit and tree before a claim', async () => {
+  const fixture = await createCandidatePackFixture('reviewed-source');
+  try {
+    const approval = {
+      commit: fixture.stageReceipt.source.commit,
+      tree: fixture.stageReceipt.source.tree,
+    };
+    for (const field of ['commit', 'tree']) {
+      await assert.rejects(runCandidatePack(fixture, { ...approval, [field]: 'f'.repeat(40) }), (error) => {
+        assert.match(error.stderr, /stage source does not match the independently reviewed commit\/tree/);
+        return true;
+      });
+      assert.equal(await fileExists(fixture.invocationLog), false);
+      assert.equal(await fileExists(fixture.claimPath), false);
+    }
+    await runCandidatePack(fixture, approval);
+    assert.equal(JSON.parse(await readFile(fixture.invocationCountPath, 'utf8')).invocations, 1);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack rejects inventory bytes that differ from the reviewed Git blob before a claim', async () => {
+  const fixture = await createCandidatePackFixture('committed-inventory');
+  try {
+    const exactContract = await readFile(fixture.contractPath);
+    // A JSON-equivalent contract from outside Git must not mint a different claim.
+    await writeFile(fixture.contractPath, Buffer.concat([exactContract, Buffer.from('\n')]));
+    await assert.rejects(runCandidatePack(fixture), (error) => {
+      assert.match(error.stderr, /inventory contract does not match the reviewed commit/);
+      return true;
+    });
+    assert.equal(await fileExists(fixture.invocationLog), false);
+    await writeFile(fixture.contractPath, exactContract);
+    await runCandidatePack(fixture);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack rejects a reviewed archived build with different WASM before a claim', async () => {
+  const fixture = await createCandidatePackFixture('wrong-archived-wasm', { wrongBuildWasm: true });
+  try {
+    await assert.rejects(runCandidatePack(fixture), (error) => {
+      assert.match(error.stderr, /stage WASM does not match the reviewed archived-source build/);
+      return true;
+    });
+    assert.equal(await fileExists(fixture.invocationLog), false);
+    assert.equal(await fileExists(fixture.claimPath), false);
+    await assertCandidateOutputsAbsent(fixture);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack rejects a changed archived source before taking a claim', async () => {
+  const fixture = await createCandidatePackFixture('dirty-source-archive');
+  try {
+    await writeFile(resolve(fixture.archivedRoot, 'payload.txt'), 'changed archived payload\n');
+    await assert.rejects(runCandidatePack(fixture, fixture.stageReceipt.source, ['--preflight']), (error) => {
+      assert.match(error.stderr, /archived source bytes differ from the reviewed tree/);
+      return true;
+    });
+    assert.equal(await fileExists(fixture.invocationLog), false);
+    assert.equal(await fileExists(fixture.claimPath), false);
+    await assertCandidateOutputsAbsent(fixture);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack rolls back every output on pack, parse, identity, inventory, and write failures', async () => {
+  const cases = [
+    ['pack-failure', { mode: 'fail-after-partial' }, /npm pack failed/],
+    ['multiple-tarballs', { mode: 'multiple-tarballs' }, /exactly one tarball/],
+    ['symlink-tarball', { mode: 'symlink-tarball' }, /regular file/],
+    ['malformed-json', { mode: 'malformed-json' }, /exactly one terminal JSON array/],
+    ['trailing-json', { mode: 'trailing-json' }, /exactly one terminal JSON array/],
+    ['multiple-records', { mode: 'multiple-records' }, /exactly one package record/],
+    ['filename-mismatch', { mode: 'filename-mismatch' }, /filename mismatch/],
+    ['integrity-mismatch', { mode: 'integrity-mismatch' }, /integrity mismatch/],
+    ['tarball-content-mismatch', { mode: 'tarball-content-mismatch' }, /tarball file (size|SHA-256) mismatch/],
+    ['inventory-mismatch', { mode: 'inventory-mismatch' }, /inventory mismatch|entry count mismatch/],
+    ['duplicate-inventory', { mode: 'duplicate-inventory' }, /paths must be unique/],
+    ['package-id-mismatch', { mode: 'package-id-mismatch' }, /package id mismatch/],
+    ['stage-mutation', { mode: 'mutate-stage' }, /stage changed during npm pack/],
+    ['toolchain-mutation', { mode: 'mutate-toolchain' }, /toolchain identity input changed during npm pack/],
+    ['archived-wasm-mutation', { mode: 'mutate-archived-wasm' }, /archived build receipt WASM identity drift/],
+    ['receipt-write-failure', { receiptParentFile: true }, /EEXIST|ENOTDIR|not a directory/],
+  ];
+  for (const [label, options, expected] of cases) {
+    const fixture = await createCandidatePackFixture(label, options);
+    try {
+      await assert.rejects(runCandidatePack(fixture), (error) => {
+        assert.match(error.stderr, expected);
+        return true;
+      }, label);
+      await assertCandidateOutputsAbsent(fixture);
+      assert.equal(
+        JSON.parse(await readFile(fixture.invocationCountPath, 'utf8')).successfulPacks ?? 0,
+        options.mode === 'fail-after-partial' ? 0 : 1,
+      );
+      assert.equal((await stat(fixture.claimPath)).mode & 0o777, 0o555);
+      assert.equal((await stat(fixture.claimMarkerPath)).mode & 0o777, 0o444);
+      await assert.rejects(runCandidatePack(fixture), (error) => {
+        assert.match(error.stderr, /stage receipt is already spent/);
+        return true;
+      });
+      assert.equal(
+        JSON.parse(await readFile(fixture.invocationCountPath, 'utf8')).successfulPacks,
+        options.mode === 'fail-after-partial' ? 0 : 1,
+      );
+      assert.equal(
+        JSON.parse(await readFile(fixture.invocationCountPath, 'utf8')).invocations,
+        1,
+        'every started real pack invocation must permanently consume the stage claim',
+      );
+    } finally {
+      await cleanupCandidatePackFixture(fixture);
+    }
+  }
+});
+
+test('controlled candidate pack keeps post-success parse, identity, and write failures permanently spent', async () => {
+  const cases = [
+    ['post-success-parse', { mode: 'malformed-json' }, /terminal JSON array/],
+    ['post-success-identity', { mode: 'integrity-mismatch' }, /integrity mismatch/],
+    ['post-success-write', { receiptParentFile: true }, /EEXIST|ENOTDIR|not a directory/],
+  ];
+  for (const [label, options, expected] of cases) {
+    const fixture = await createCandidatePackFixture(label, options);
+    try {
+      await assert.rejects(runCandidatePack(fixture), (error) => {
+        assert.match(error.stderr, expected);
+        return true;
+      }, label);
+      await assertCandidateOutputsAbsent(fixture);
+      assert.deepEqual(JSON.parse(await readFile(fixture.invocationCountPath, 'utf8')), {
+        invocations: 1,
+        successfulPacks: 1,
+      });
+      assert.equal((await stat(fixture.claimPath)).mode & 0o777, 0o555);
+      assert.equal((await stat(fixture.claimMarkerPath)).mode & 0o777, 0o444);
+
+      await assert.rejects(runCandidatePack(fixture), (error) => {
+        assert.match(error.stderr, /stage receipt is already spent/);
+        return true;
+      });
+      await assertCandidateOutputsAbsent(fixture);
+      assert.deepEqual(JSON.parse(await readFile(fixture.invocationCountPath, 'utf8')), {
+        invocations: 1,
+        successfulPacks: 1,
+      });
+    } finally {
+      await cleanupCandidatePackFixture(fixture);
+    }
+  }
+});
+
+test('controlled candidate pack remains spent after successful outputs are removed', async () => {
+  const fixture = await createCandidatePackFixture('spent-after-output-removal');
+  try {
+    await runCandidatePack(fixture);
+    await chmod(fixture.candidateDirectory, 0o700);
+    await rm(fixture.candidateDirectory, { recursive: true });
+    await rm(fixture.actualPackPath);
+    await rm(fixture.candidateReceiptPath);
+
+    await assert.rejects(runCandidatePack(fixture), (error) => {
+      assert.match(error.stderr, /stage receipt is already spent/);
+      return true;
+    });
+    await assertCandidateOutputsAbsent(fixture);
+    assert.deepEqual(JSON.parse(await readFile(fixture.invocationCountPath, 'utf8')), {
+      invocations: 1,
+      successfulPacks: 1,
+    });
+    assert.equal((await stat(fixture.claimPath)).mode & 0o777, 0o555);
+    assert.equal((await stat(fixture.claimMarkerPath)).mode & 0o777, 0o444);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack claim follows immutable stage identity across receipt aliases', async () => {
+  const fixture = await createCandidatePackFixture('receipt-alias');
+  try {
+    await runCandidatePack(fixture);
+    const alias = resolve(fixture.workspace, 'copied-stage-receipt.json');
+    await writeFile(alias, await readFile(fixture.stageReceiptPath), { flag: 'wx', mode: 0o600 });
+    await chmod(alias, 0o444);
+    fixture.stageReceiptPath = alias;
+    await chmod(fixture.candidateDirectory, 0o700);
+    await rm(fixture.candidateDirectory, { recursive: true });
+    await rm(fixture.actualPackPath);
+    await rm(fixture.candidateReceiptPath);
+
+    await assert.rejects(runCandidatePack(fixture), (error) => {
+      assert.match(error.stderr, /stage receipt is already spent/);
+      return true;
+    });
+    assert.deepEqual(JSON.parse(await readFile(fixture.invocationCountPath, 'utf8')), {
+      invocations: 1,
+      successfulPacks: 1,
+    });
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack cannot spend the same stage from a relocated checkout', async () => {
+  const fixture = await createCandidatePackFixture('relocated-checkout');
+  try {
+    await runCandidatePack(fixture);
+    const relocated = resolve(fixture.workspace, 'relocated-source');
+    await execFileAsync(GIT_EXECUTABLE, ['clone', '-q', '--local', fixture.sourceRoot, relocated]);
+    const stageRoot = resolve(fixture.workspace, 'relocated-stage');
+    const stageReceiptPath = resolve(fixture.workspace, 'relocated-stage-receipt.json');
+    await execFileAsync(process.execPath, [
+      stageControlledPackage, '--source-root', relocated, '--assets-root', resolve(fixture.workspace, 'assets'),
+      '--contract', fixture.contractPath, '--output', stageRoot, '--receipt', stageReceiptPath,
+    ], { cwd: root });
+    const stageReceipt = JSON.parse(await readFile(stageReceiptPath, 'utf8'));
+    const retry = {
+      ...fixture, stageRoot, stageReceiptPath, stageReceipt,
+      candidateDirectory: resolve(fixture.workspace, 'relocated-candidate'),
+      actualPackPath: resolve(fixture.workspace, 'relocated-stdout.json'),
+      candidateReceiptPath: resolve(fixture.workspace, 'relocated-candidate-receipt.json'),
+    };
+    assert.equal(stageReceipt.source.repository, relocated);
+    await assert.rejects(runCandidatePack(retry), (error) => {
+      assert.match(error.stderr, /stage receipt is already spent/);
+      return true;
+    });
+    await assertCandidateOutputsAbsent(retry);
+    assert.deepEqual(await readdir(dirname(fixture.claimPath)), [fixture.stageIdentitySha256]);
+    assert.equal(JSON.parse(await readFile(fixture.invocationCountPath, 'utf8')).invocations, 1);
+  } finally {
+    await makeStageWritable(resolve(fixture.workspace, 'relocated-stage'));
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack fixture mode rejects a forged test environment on a direct CLI run', async () => {
+  const fixture = await createCandidatePackFixture('forged-test-context');
+  try {
+    const args = candidatePackArguments(fixture);
+    await assert.rejects(execFileAsync(process.execPath, [stageControlledPackage, ...args], {
+      cwd: root,
+      env: { NODE_TEST_CONTEXT: 'child-v8', CDR3PO_TEST_PACK_ARGS: JSON.stringify(args) },
+    }), (error) => {
+      assert.match(error.stderr, /fixtures require a Node test runner/);
+      return true;
+    });
+    assert.equal(await fileExists(fixture.invocationLog), false);
+    assert.equal(await fileExists(dirname(fixture.claimPath)), false);
+    await assertCandidateOutputsAbsent(fixture);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack crash after pack output leaves the precreated claim blocking retries', async () => {
+  const fixture = await createCandidatePackFixture('crash-after-pack', { mode: 'kill-parent-after-success' });
+  try {
+    await assert.rejects(runCandidatePack(fixture));
+    assert.equal(await fileExists(fixture.candidateDirectory), false);
+    assert.equal(await fileExists(fixture.actualPackPath), false);
+    assert.equal(await fileExists(fixture.candidateReceiptPath), false);
+    assert.equal((await stat(fixture.claimPath)).mode & 0o777, 0o555);
+    assert.equal((await stat(fixture.claimMarkerPath)).mode & 0o777, 0o444);
+    assert.deepEqual(JSON.parse(await readFile(fixture.invocationCountPath, 'utf8')), {
+      invocations: 1,
+      successfulPacks: 1,
+    });
+
+    await assert.rejects(runCandidatePack(fixture), (error) => {
+      assert.match(error.stderr, /stage receipt is already spent/);
+      return true;
+    });
+    assert.deepEqual(JSON.parse(await readFile(fixture.invocationCountPath, 'utf8')), {
+      invocations: 1,
+      successfulPacks: 1,
+    });
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack rejects preexisting, symlinked, and overlapping outputs before pack', async () => {
+  const cases = ['candidate', 'actual-pack', 'receipt', 'symlink', 'overlap'];
+  for (const kind of cases) {
+    const fixture = await createCandidatePackFixture(`preflight-${kind}`);
+    try {
+      let expected;
+      if (kind === 'candidate') {
+        await mkdir(fixture.candidateDirectory);
+        expected = /candidate directory must not already exist/;
+      } else if (kind === 'actual-pack') {
+        await writeFile(fixture.actualPackPath, 'existing actual pack\n');
+        expected = /actual pack JSON must not already exist/;
+      } else if (kind === 'receipt') {
+        await writeFile(fixture.candidateReceiptPath, 'existing receipt\n');
+        expected = /candidate receipt must not already exist/;
+      } else if (kind === 'symlink') {
+        const target = resolve(fixture.workspace, 'candidate-target');
+        await symlink(target, fixture.candidateDirectory, 'dir');
+        expected = /candidate directory must not contain symbolic links/;
+      } else {
+        fixture.actualPackPath = resolve(fixture.candidateDirectory, 'actual-pack.json');
+        expected = /candidate directory must not overlap actual pack JSON|actual pack JSON must not overlap candidate directory/;
+      }
+      await assert.rejects(runCandidatePack(fixture), (error) => {
+        assert.match(error.stderr, expected);
+        return true;
+      }, kind);
+      assert.equal(await fileExists(fixture.invocationLog), false);
+    } finally {
+      await cleanupCandidatePackFixture(fixture);
+    }
+  }
+});
+
+test('controlled candidate pack keeps unrelated outputs out of the claim ledger', async () => {
+  const fixture = await createCandidatePackFixture('output-in-ledger');
+  try {
+    fixture.actualPackPath = resolve(dirname(fixture.claimPath), 'unrelated-output.json');
+    await assert.rejects(runCandidatePack(fixture), (error) => {
+      assert.match(error.stderr, /actual pack JSON must not overlap the candidate pack claim ledger/);
+      return true;
+    });
+    assert.equal(await fileExists(dirname(fixture.claimPath)), false);
+    assert.equal(await fileExists(fixture.invocationLog), false);
+    await assertCandidateOutputsAbsent(fixture);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack rejects a substituted output parent after npm starts', async () => {
+  const fixture = await createCandidatePackFixture('pack-parent-swap', {
+    mode: 'substitute-receipt-parent',
+    separateEvidenceParent: true,
+  });
+  try {
+    await assert.rejects(runCandidatePack(fixture), (error) => {
+      assert.match(error.stderr, /output parent identity changed/);
+      return true;
+    });
+    assert.equal(await readFile(resolve(dirname(fixture.candidateReceiptPath), 'sentinel'), 'utf8'), 'replacement\n');
+    await assertCandidateOutputsAbsent(fixture);
+    assert.equal(await fileExists(fixture.claimMarkerPath), true);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack rolls back its outputs without replacing a late receipt', async () => {
+  const fixture = await createCandidatePackFixture('late-receipt', { mode: 'late-receipt' });
+  try {
+    await assert.rejects(runCandidatePack(fixture), (error) => {
+      assert.match(error.stderr, /exclusive .*promotion failed/);
+      return true;
+    });
+    assert.equal(await readFile(fixture.candidateReceiptPath, 'utf8'), 'independent receipt\n');
+    assert.equal(await fileExists(fixture.candidateDirectory), false);
+    assert.equal(await fileExists(fixture.actualPackPath), false);
+    assert.equal(await fileExists(fixture.claimMarkerPath), true);
+    assert.equal(JSON.parse(await readFile(fixture.invocationCountPath, 'utf8')).invocations, 1);
+    assert.deepEqual((await readdir(fixture.workspace)).filter((entry) => entry.startsWith('.candidate')), []);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('controlled candidate pack rejects toolchain drift before pack', async () => {
+  for (const kind of ['node-version', 'node-bytes', 'npm-bytes', 'missing-legacy-field']) {
+    const fixture = await createCandidatePackFixture(`toolchain-${kind}`);
+    try {
+      const toolchain = JSON.parse(await readFile(fixture.toolchainPath, 'utf8'));
+      if (kind === 'node-version') toolchain.toolchain.node = 'v0.0.0-drift';
+      else if (kind === 'node-bytes') toolchain.exact.node.sha256 = '0'.repeat(64);
+      else if (kind === 'npm-bytes') toolchain.exact.npmCli.sha256 = '0'.repeat(64);
+      else delete toolchain.toolchain.wasmTools;
+      await writeFile(fixture.toolchainPath, `${JSON.stringify(toolchain, null, 2)}\n`);
+      await assert.rejects(runCandidatePack(fixture), (error) => {
+        assert.match(error.stderr, /pinned (Node|npm)( version| CLI identity| identity)? mismatch|toolchain identity is missing/);
+        return true;
+      }, kind);
+      assert.equal(await fileExists(fixture.invocationLog), false);
+      await assertCandidateOutputsAbsent(fixture);
+    } finally {
+      await cleanupCandidatePackFixture(fixture);
+    }
+  }
+});
+
+test('controlled candidate pack permits only one concurrent real pack invocation', async () => {
+  const fixture = await createCandidatePackFixture('concurrent', { delayMilliseconds: 300 });
+  let first;
+  try {
+    first = runCandidatePack(fixture);
+    await waitForFile(fixture.invocationLog);
+    await assert.rejects(runCandidatePack(fixture), (error) => {
+      assert.match(error.stderr, /candidate pack invocation is already in progress/);
+      return true;
+    });
+    await first;
+    assert.equal(JSON.parse(await readFile(fixture.invocationCountPath, 'utf8')).successfulPacks, 1);
+    assert.deepEqual(await readdir(fixture.candidateDirectory), [fixture.filename]);
+  } finally {
+    await first?.catch(() => {});
+    await cleanupCandidatePackFixture(fixture);
   }
 });
 
@@ -536,7 +1306,7 @@ test('controlled package staging refuses symlink escapes from either source root
         { cwd: root },
       ),
       (error) => {
-        assert.match(error.stderr, /escapes source root/);
+        assert.match(error.stderr, /escapes source root|must not contain symbolic links/);
         return true;
       },
     );
@@ -1708,6 +2478,475 @@ test('package build rejects symlinked dist paths before cleanup or TypeScript', 
   }
 });
 
+async function createCandidatePackFixture(label, options = {}) {
+  const workspace = await mkdtemp(`/data/tmp/opencode/cdr3po-candidate-pack-${label}-`);
+  const sourceRoot = resolve(workspace, 'source');
+  const assetsRoot = resolve(workspace, 'assets');
+  const stageRoot = resolve(workspace, 'stage');
+  const stageReceiptPath = resolve(workspace, 'stage-receipt.json');
+  const contractPath = resolve(workspace, 'inventory.json');
+  const candidateDirectory = resolve(workspace, 'candidate');
+  const actualPackPath = resolve(workspace, 'actual-pack.json');
+  const candidateReceiptPath = options.receiptParentFile || options.separateEvidenceParent
+    ? resolve(workspace, 'receipt-parent', 'candidate-receipt.json')
+    : resolve(workspace, 'candidate-receipt.json');
+  const fakeNpmCli = resolve(workspace, 'fake-npm-cli.mjs');
+  const buildRoot = resolve(workspace, 'build');
+  const buildReceiptPath = resolve(buildRoot, 'build-receipt.json');
+  const archivedRoot = resolve(workspace, 'archived-source');
+  const productionPreflight = options.productionPreflight;
+  const nodeExecutable = productionPreflight
+    ? await realpath(resolve(productionPreflight, 'bin/node'))
+    : process.execPath;
+  const npmExecutable = productionPreflight
+    ? await realpath(resolve(productionPreflight, 'lib/node_modules/npm/bin/npm-cli.js'))
+    : fakeNpmCli;
+  const toolchainPath = resolve(workspace, 'toolchain.json');
+  const invocationLog = resolve(workspace, 'fake-npm-invocation.json');
+  const invocationCountPath = resolve(workspace, 'fake-npm-count.json');
+  const packageJson = Buffer.from(`${JSON.stringify({
+    name: '@obenno/candidate-fixture',
+    version: '1.0.0',
+    license: 'SEE LICENSE IN LICENSES.md',
+    cdr3po: PACK_POLICY,
+    files: ['payload.txt', 'npm/dist/cdr3po.wasm'],
+  }, null, 2)}\n`);
+  const payload = Buffer.from('approved candidate payload\n');
+  const wasm = Buffer.from('0061736d01000000', 'hex');
+  const files = [
+    { path: 'npm/dist/cdr3po.wasm', bytes: wasm },
+    { path: 'package.json', bytes: packageJson },
+    { path: 'payload.txt', bytes: payload },
+  ];
+  const filename = 'obenno-candidate-fixture-1.0.0.tgz';
+  const tarballBytes = createPackageTarball(files);
+  const contract = {
+    controlledPaths: [],
+    package: {
+      license: 'SEE LICENSE IN LICENSES.md',
+      name: '@obenno/candidate-fixture',
+      ...PACK_POLICY,
+      version: '1.0.0',
+    },
+    paths: files.map(({ path }) => path),
+    requireAllDigests: true,
+    schema: 'cdr3po.package-inventory/1',
+    sha256: Object.fromEntries(files.map(({ path, bytes }) => [path, sha256(bytes)])),
+    stagingPaths: [],
+  };
+
+  await mkdir(sourceRoot);
+  await mkdir(assetsRoot);
+  if (options.separateEvidenceParent) await mkdir(dirname(candidateReceiptPath));
+  for (const { path, bytes } of files) {
+    await mkdir(dirname(resolve(sourceRoot, path)), { recursive: true });
+    await writeFile(resolve(sourceRoot, path), bytes);
+  }
+  const committedInventory = resolve(sourceRoot, 'qualification/reference-packs/package-inventory.json');
+  await mkdir(dirname(committedInventory), { recursive: true });
+  const contractBytes = `${JSON.stringify(contract, null, 2)}\n`;
+  await writeFile(committedInventory, contractBytes);
+  const buildInputs = {
+    cargo_lock: 'Cargo.lock',
+    cargo_manifest: 'Cargo.toml',
+    harness_source: 'qualification/candidate/rust-library-runner.rs',
+    pixi_lock: 'pixi.lock',
+    pixi_manifest: 'pixi.toml',
+  };
+  if (productionPreflight) {
+    for (const path of Object.values(buildInputs)) {
+      await mkdir(dirname(resolve(sourceRoot, path)), { recursive: true });
+      await writeFile(resolve(sourceRoot, path), `synthetic ${path}\n`);
+    }
+  }
+  await execFileAsync('/usr/bin/git', ['init', '-q'], { cwd: sourceRoot });
+  await execFileAsync('/usr/bin/git', ['config', 'user.email', 'candidate@example.invalid'], { cwd: sourceRoot });
+  await execFileAsync('/usr/bin/git', ['config', 'user.name', 'Candidate Fixture'], { cwd: sourceRoot });
+  await execFileAsync('/usr/bin/git', ['add', '.'], { cwd: sourceRoot });
+  await execFileAsync('/usr/bin/git', ['commit', '-qm', 'fixture source'], { cwd: sourceRoot });
+  await writeFile(contractPath, contractBytes);
+  await execFileAsync(
+    process.execPath,
+    [
+      stageControlledPackage,
+      '--source-root', sourceRoot,
+      '--assets-root', assetsRoot,
+      '--contract', contractPath,
+      '--output', stageRoot,
+      '--receipt', stageReceiptPath,
+    ],
+    { cwd: root },
+  );
+  const stageReceipt = JSON.parse(await readFile(stageReceiptPath, 'utf8'));
+  await mkdir(archivedRoot);
+  const archive = resolve(workspace, 'source.tar');
+  await execFileAsync(GIT_EXECUTABLE, ['archive', '--format=tar', '--output', archive, stageReceipt.source.commit], { cwd: sourceRoot });
+  await execFileAsync('/usr/bin/tar', ['-xf', archive, '-C', archivedRoot]);
+  await rm(archive);
+  const buildWasm = options.wrongBuildWasm ? Buffer.from('different synthetic build') : wasm;
+  await mkdir(resolve(buildRoot, 'wasm'), { recursive: true });
+  await writeFile(resolve(buildRoot, 'wasm/cdr3po.wasm'), buildWasm);
+  const toolchain = {
+    bun: 'fixture-bun',
+    cargo: 'fixture-cargo',
+    chrome: 'Google Chrome 156.0.8078.47 /opt/google/chrome/chrome',
+    node: process.version,
+    npm: '99.2.0-fixture',
+    pixi: 'fixture-pixi',
+    rustc: 'fixture-rustc',
+    wasmTools: 'fixture-wasm-tools',
+  };
+  const build = {
+    schema: 'cdr3po.candidate-native-build/1',
+    source: { commit: stageReceipt.source.commit, tree: stageReceipt.source.tree },
+    artifacts: { wasm: { bytes: buildWasm.length, sha256: sha256(buildWasm) } },
+    commands: [{ cwd: archivedRoot }],
+  };
+  if (productionPreflight) {
+    const environmentRoot = resolve(productionPreflight, '../../..');
+    const tooling = resolve(workspace, 'build-tooling');
+    await mkdir(resolve(tooling, '.pixi'), { recursive: true });
+    await symlink(resolve(environmentRoot, '.pixi/envs'), resolve(tooling, '.pixi/envs'), 'dir');
+    await copyFile(resolve(archivedRoot, 'pixi.toml'), resolve(tooling, 'pixi.toml'));
+    await copyFile(resolve(archivedRoot, 'pixi.lock'), resolve(tooling, 'pixi.lock'));
+    const node = (await execFileAsync(nodeExecutable, ['--version'])).stdout.trim();
+    const npm = JSON.parse(await readFile(resolve(dirname(npmExecutable), '../package.json'), 'utf8')).version;
+    Object.assign(toolchain, { cargo: 'cargo 1.2.3', node, npm, pixi: 'pixi 1.2.3', rustc: 'rustc 1.2.3' });
+    const pixi = await fixtureExecutableIdentity('/usr/bin/true');
+    const executables = {
+      cargo: await fixtureExecutableIdentity(resolve(productionPreflight, 'bin/cargo')),
+      node: await fixtureExecutableIdentity(nodeExecutable),
+      npm_cli: await fixtureExecutableIdentity(npmExecutable),
+      rustc: await fixtureExecutableIdentity(resolve(productionPreflight, 'bin/rustc')),
+    };
+    const pixiRun = [pixi.path, 'run', '--manifest-path', resolve(tooling, 'pixi.toml'), '--frozen', '--offline', '--no-install', '--no-progress', '--executable'];
+    const cargo = [...pixiRun, executables.cargo.path, 'build', '--manifest-path', resolve(archivedRoot, 'Cargo.toml'), '--target-dir', resolve(archivedRoot, 'target')];
+    const rlib = resolve(archivedRoot, 'target/release/libcdr3po.rlib');
+    build.commands = [
+      [...cargo, '--release', '--locked', '--offline'],
+      [...cargo, '--lib', '--target', 'wasm32-unknown-unknown', '--release', '--locked', '--offline'],
+      [...pixiRun, executables.rustc.path, '--edition=2021', resolve(archivedRoot, buildInputs.harness_source), '-O', '-L',
+        `dependency=${resolve(archivedRoot, 'target/release/deps')}`, '--extern', `cdr3po=${rlib}`, '-o', resolve(buildRoot, 'bin/rust-library-runner')],
+    ].map((argv) => ({ argv, cwd: archivedRoot }));
+    build.inputs = {};
+    for (const [key, path] of Object.entries(buildInputs)) {
+      const bytes = await readFile(resolve(archivedRoot, path));
+      build.inputs[key] = { bytes: bytes.length, sha256: sha256(bytes) };
+    }
+    build.inputs.tooling_pixi_lock = build.inputs.pixi_lock;
+    build.inputs.tooling_pixi_manifest = build.inputs.pixi_manifest;
+    build.executables = executables;
+    build.pixi_executable = pixi;
+    build.process_environment = { LC_ALL: 'C', TZ: 'UTC' };
+    build.toolchain = { cargo: '1.2.3', node: node.slice(1), npm, pixi: '1.2.3', rustc: '1.2.3' };
+    build.diagnostics = Object.fromEntries(['native_release_build', 'rust_library_harness_build', 'wasm_release_build'].map((key) =>
+      [key, { bytes: 0, lines: 0, sha256: sha256(Buffer.alloc(0)) }]));
+    for (const [key, path] of Object.entries({ native_cli: 'bin/cdr3po', rust_library_rlib: 'lib/libcdr3po.rlib', rust_library_harness: 'bin/rust-library-runner' })) {
+      const bytes = Buffer.from(`synthetic ${key}\n`);
+      await mkdir(dirname(resolve(buildRoot, path)), { recursive: true });
+      await writeFile(resolve(buildRoot, path), bytes);
+      build.artifacts[key] = { bytes: bytes.length, sha256: sha256(bytes) };
+    }
+  }
+  const buildReceiptBytes = `${JSON.stringify(build, null, 2)}\n`;
+  await writeFile(buildReceiptPath, buildReceiptBytes);
+  const stageIdentity = {
+    package: contract.package,
+    schema: 'cdr3po.candidate-pack-stage-identity/2',
+    source: { commit: stageReceipt.source.commit, tree: stageReceipt.source.tree },
+    contractSha256: sha256(await readFile(contractPath)),
+    stage: {
+      files: stageReceipt.files,
+      paths: stageReceipt.paths,
+      stagingPaths: stageReceipt.stagingPaths,
+    },
+  };
+  const stageIdentitySha256 = sha256(Buffer.from(`${canonicalJson(stageIdentity)}\n`));
+  const claimRoot = resolve(workspace, '.fixture-pack-claims');
+  const claimPath = resolve(claimRoot, stageIdentitySha256);
+  const claimMarkerPath = resolve(claimPath, 'claim.json');
+  await writeFile(invocationCountPath, '{"invocations":0,"successfulPacks":0}\n');
+  await writeFile(
+    fakeNpmCli,
+    `import { createHash } from 'node:crypto';
+import { chmod, mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+
+const argv = process.argv.slice(2);
+if (argv.length === 1 && argv[0] === '--version') {
+  if (${JSON.stringify(options.mode)} === 'late-output-in-probe') {
+    await writeFile(${JSON.stringify(candidateReceiptPath)}, 'independent receipt\\n', { flag: 'wx' });
+  }
+  console.log('99.2.0-fixture');
+  process.exit(0);
+}
+if (argv[0] !== 'pack' || argv[1] !== '--json' || (argv[2] === '--ignore-scripts' ? argv.length !== 6 : argv.length !== 5)) {
+  console.error('unexpected fake npm invocation');
+  process.exit(96);
+}
+const packDestination = resolve(argv.at(-2));
+const stageRoot = resolve(argv.at(-1));
+await writeFile(${JSON.stringify(invocationLog)}, JSON.stringify({
+  argv,
+  cli: process.argv[1],
+  cwd: process.cwd(),
+  environment: { LC_ALL: process.env.LC_ALL, TZ: process.env.TZ },
+  node: process.execPath,
+  npmCliIdentity: createHash('sha256').update(await readFile(process.argv[1])).digest('hex'),
+  packDestination,
+}) + '\\n');
+await mkdir(packDestination, { recursive: true });
+const count = JSON.parse(await readFile(${JSON.stringify(invocationCountPath)}, 'utf8'));
+count.invocations += 1;
+await writeFile(${JSON.stringify(invocationCountPath)}, JSON.stringify(count) + '\\n');
+if (${Number(options.delayMilliseconds ?? 0)} > 0) {
+  await new Promise((resolveDelay) => setTimeout(resolveDelay, ${Number(options.delayMilliseconds ?? 0)}));
+}
+if (${JSON.stringify(options.mode ?? 'success')} === 'fail-after-partial') {
+  await writeFile(resolve(packDestination, 'partial.tgz'), 'partial candidate');
+  process.exit(23);
+}
+count.successfulPacks += 1;
+await writeFile(${JSON.stringify(invocationCountPath)}, JSON.stringify(count) + '\\n');
+const tarball = Buffer.from(${JSON.stringify(tarballBytes.toString('base64'))}, 'base64');
+const outputTarball = ${JSON.stringify(options.mode ?? 'success')} === 'tarball-content-mismatch'
+  ? Buffer.from(${JSON.stringify(createPackageTarball([
+      { path: 'npm/dist/cdr3po.wasm', bytes: wasm },
+      { path: 'package.json', bytes: packageJson },
+      { path: 'payload.txt', bytes: Buffer.from('forged candidate payload\n') },
+    ]).toString('base64'))}, 'base64')
+  : tarball;
+const actualFilename = ${JSON.stringify(filename)};
+if (${JSON.stringify(options.mode ?? 'success')} === 'symlink-tarball') {
+  const externalTarball = resolve(dirname(packDestination), 'external-candidate.tgz');
+  await writeFile(externalTarball, outputTarball);
+  await symlink(externalTarball, resolve(packDestination, actualFilename));
+} else {
+  await writeFile(resolve(packDestination, actualFilename), outputTarball);
+}
+if (${JSON.stringify(options.mode ?? 'success')} === 'multiple-tarballs') {
+  await writeFile(resolve(packDestination, 'extra.tgz'), outputTarball);
+}
+const stageFiles = ${JSON.stringify(stageReceipt.files.filter(({ path }) => contract.paths.includes(path)))};
+const mode = ${JSON.stringify(options.mode ?? 'success')};
+const record = {
+  bundled: [],
+  entryCount: stageFiles.length,
+  filename: mode === 'filename-mismatch' ? 'wrong-name.tgz' : actualFilename,
+  files: stageFiles.map(({ path, bytes }) => ({ mode: 420, path, size: bytes })),
+  id: mode === 'package-id-mismatch' ? '@obenno/other@1.0.0' : '@obenno/candidate-fixture@1.0.0',
+  integrity: mode === 'integrity-mismatch'
+    ? 'sha512-' + Buffer.alloc(64).toString('base64')
+    : 'sha512-' + createHash('sha512').update(outputTarball).digest('base64'),
+  name: '@obenno/candidate-fixture',
+  shasum: createHash('sha1').update(outputTarball).digest('hex'),
+  size: outputTarball.length,
+  unpackedSize: stageFiles.reduce((total, file) => total + file.bytes, 0),
+  version: '1.0.0',
+};
+if (mode === 'inventory-mismatch') {
+  record.files = record.files.slice(0, -1);
+  record.entryCount = record.files.length;
+  record.unpackedSize = record.files.reduce((total, file) => total + file.size, 0);
+}
+if (mode === 'duplicate-inventory') {
+  record.files[1] = { ...record.files[0] };
+}
+if (mode === 'mutate-stage') {
+  const payload = resolve(stageRoot, 'payload.txt');
+  await chmod(payload, 0o644);
+  await writeFile(payload, 'mutated during pack\\n');
+}
+if (mode === 'mutate-toolchain') {
+  await writeFile(${JSON.stringify(toolchainPath)}, '{"mutated":true}\\n');
+}
+if (mode === 'mutate-archived-wasm') {
+  await writeFile(${JSON.stringify(resolve(buildRoot, 'wasm/cdr3po.wasm'))}, 'changed archived WASM\\n');
+}
+if (mode === 'substitute-receipt-parent') {
+  const parent = dirname(${JSON.stringify(candidateReceiptPath)});
+  await rename(parent, parent + '-original');
+  await mkdir(parent);
+  await writeFile(resolve(parent, 'sentinel'), 'replacement\\n');
+}
+if (mode === 'late-receipt') {
+  await writeFile(${JSON.stringify(candidateReceiptPath)}, 'independent receipt\\n', { flag: 'wx' });
+}
+if (${options.receiptParentFile === true}) {
+  await writeFile(${JSON.stringify(resolve(workspace, 'receipt-parent'))}, 'blocking file\\n');
+}
+${options.prepackStdout ? `console.log(${JSON.stringify(options.prepackStdout)});` : ''}
+${options.packStderr ? `process.stderr.write(${JSON.stringify(options.packStderr)});` : ''}
+if (mode === 'malformed-json') console.log('{not json');
+else if (mode === 'trailing-json') console.log(JSON.stringify([record]) + '\\n{}');
+else if (mode === 'multiple-records') console.log(JSON.stringify([record, record], null, 2));
+else console.log(JSON.stringify([record], null, 2));
+if (mode === 'kill-parent-after-success') process.kill(process.ppid, 'SIGKILL');
+`,
+  );
+  await writeFile(
+    toolchainPath,
+    `${JSON.stringify({
+      exact: {
+        node: await fixtureExecutableIdentity(nodeExecutable),
+        npmCli: await fixtureExecutableIdentity(npmExecutable),
+      },
+      schema: 'cdr3po.candidate-toolchain/1',
+      toolchain,
+    }, null, 2)}\n`,
+  );
+
+  return {
+    actualPackPath,
+    archivedRoot,
+    buildReceiptPath,
+    buildReceiptSha256: sha256(Buffer.from(buildReceiptBytes)),
+    candidateDirectory,
+    candidateReceiptPath,
+    claimMarkerPath,
+    claimPath,
+    contract,
+    contractPath,
+    fakeNpmCli,
+    filename,
+    invocationCountPath,
+    invocationLog,
+    nodeExecutable,
+    npmExecutable,
+    productionPreflight,
+    sourceRoot,
+    stageReceipt,
+    stageIdentitySha256,
+    stageReceiptPath,
+    stageRoot,
+    tarballBytes,
+    toolchainPath,
+    workspace,
+  };
+}
+
+function candidatePackArguments(fixture, reviewed = fixture.stageReceipt.source, extraArgs = []) {
+  return [
+    'pack-candidate', ...(fixture.productionPreflight ? [] : ['--fixture']),
+    '--stage-root', fixture.stageRoot,
+    '--stage-receipt', fixture.stageReceiptPath,
+    '--contract', fixture.contractPath,
+    '--candidate-directory', fixture.candidateDirectory,
+    '--actual-pack-json', fixture.actualPackPath,
+    '--candidate-receipt', fixture.candidateReceiptPath,
+    '--node', fixture.nodeExecutable,
+    '--npm-cli', fixture.npmExecutable,
+    '--toolchain', fixture.toolchainPath,
+    '--reviewed-commit', reviewed.commit,
+    '--reviewed-tree', reviewed.tree,
+    '--build-receipt', fixture.buildReceiptPath,
+    '--build-receipt-sha256', fixture.buildReceiptSha256,
+    ...extraArgs,
+  ];
+}
+
+function runCandidatePack(fixture, reviewed, extraArgs = []) {
+  const args = candidatePackArguments(fixture, reviewed, extraArgs);
+  if (fixture.productionPreflight) {
+    assert.ok(extraArgs.includes('--preflight'), 'production-shaped tests may only run preflight');
+    return execFileAsync(process.execPath, [stageControlledPackage, ...args], { cwd: root });
+  }
+  return execFileAsync(
+    process.execPath,
+    ['--test', '--test-isolation=none', stageControlledPackage],
+    { cwd: root, env: { LC_ALL: 'C', TZ: 'UTC', CDR3PO_TEST_PACK_ARGS: JSON.stringify(args) } },
+  );
+}
+
+async function assertCandidateOutputsAbsent(fixture) {
+  assert.equal(await fileExists(fixture.candidateDirectory), false);
+  assert.equal(await fileExists(fixture.actualPackPath), false);
+  assert.equal(await fileExists(fixture.candidateReceiptPath), false);
+  const leftovers = (await readdir(fixture.workspace)).filter((entry) => entry.includes('.candidate.pack-'));
+  assert.deepEqual(leftovers, []);
+}
+
+async function cleanupCandidatePackFixture(fixture) {
+  if (await fileExists(fixture.candidateDirectory)) await chmod(fixture.candidateDirectory, 0o700).catch(() => {});
+  await makeStageWritable(dirname(fixture.claimPath));
+  await makeStageWritable(fixture.stageRoot);
+  await rm(fixture.workspace, { recursive: true, force: true });
+}
+
+async function makeStageWritable(path) {
+  if (!await fileExists(path)) return;
+  await chmod(path, 0o700);
+  for (const entry of await readdir(path, { withFileTypes: true })) {
+    if (entry.isDirectory()) await makeStageWritable(resolve(path, entry.name));
+  }
+}
+
+async function fileExists(path) {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+async function waitForFile(path) {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (await fileExists(path)) return;
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 5));
+  }
+  assert.fail(`timed out waiting for ${path}`);
+}
+
+function npmIntegrity(bytes) {
+  return `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
+}
+
+function createPackageTarball(files) {
+  const blocks = [];
+  for (const file of files) {
+    const archivePath = `package/${file.path}`;
+    const header = Buffer.alloc(512);
+    writeTarString(header, 0, 100, archivePath);
+    writeTarOctal(header, 100, 8, 0o644);
+    writeTarOctal(header, 108, 8, 0);
+    writeTarOctal(header, 116, 8, 0);
+    writeTarOctal(header, 124, 12, file.bytes.length);
+    writeTarOctal(header, 136, 12, 0);
+    header.fill(0x20, 148, 156);
+    header[156] = 0x30;
+    writeTarString(header, 257, 6, 'ustar');
+    writeTarString(header, 263, 2, '00');
+    writeTarOctal(header, 148, 8, header.reduce((sum, byte) => sum + byte, 0));
+    blocks.push(header, file.bytes);
+    const padding = (512 - (file.bytes.length % 512)) % 512;
+    if (padding > 0) blocks.push(Buffer.alloc(padding));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks), { mtime: 0 });
+}
+
+function writeTarString(buffer, start, length, value) {
+  const bytes = Buffer.from(value);
+  assert.ok(bytes.length <= length, `tar field is too long: ${value}`);
+  bytes.copy(buffer, start);
+}
+
+function writeTarOctal(buffer, start, length, value) {
+  const encoded = value.toString(8).padStart(length - 1, '0');
+  writeTarString(buffer, start, length, `${encoded}\0`);
+}
+
+async function fixtureExecutableIdentity(executable) {
+  const bytes = await readFile(executable);
+  return {
+    bytes: bytes.length,
+    path: await realpath(executable),
+    sha256: sha256(bytes),
+  };
+}
+
 async function createInventoryFixture(label) {
   const workspace = await mkdtemp(`/data/tmp/opencode/cdr3po-package-inventory-${label}-`);
   const packageRoot = resolve(workspace, 'package');
@@ -1751,4 +2990,16 @@ async function createInventoryFixture(label) {
 
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
+}
+
+function canonicalJson(value) {
+  return JSON.stringify(sortCanonicalKeys(value), null, 2);
+}
+
+function sortCanonicalKeys(value) {
+  if (Array.isArray(value)) return value.map(sortCanonicalKeys);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.keys(value).sort().map((key) => [key, sortCanonicalKeys(value[key])]),
+  );
 }

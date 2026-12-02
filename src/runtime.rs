@@ -942,9 +942,7 @@ pub struct AnnotationRecord {
 pub(crate) struct ResultBinding {
     pub schema: String,
     pub engine: AnnotationEngine,
-    pub query_length: usize,
-    pub query_sha256: [u8; 32],
-    pub raw_query_sha256: [u8; 32],
+    pub query: PreparedQueryBinding,
     pub scope: ResultBindingScope,
 }
 
@@ -957,6 +955,21 @@ pub(crate) struct PreparedQueryBinding {
     pub query_sha256: [u8; 32],
     #[serde(serialize_with = "serialize_sha256")]
     pub raw_query_sha256: [u8; 32],
+}
+
+impl PreparedQueryBinding {
+    fn from_prepared_query(query: &PreparedQuery, raw_query: &str) -> Self {
+        Self {
+            schema: "cdr3po.prepared-query-binding/1",
+            query_length: query.as_str().len(),
+            query_sha256: Sha256::digest(query.as_str().as_bytes()).into(),
+            raw_query_sha256: Sha256::digest(raw_query.as_bytes()).into(),
+        }
+    }
+
+    pub(crate) fn to_json(&self) -> Result<String, Cdr3poError> {
+        checked::try_serialize_pretty(self, 256, "wasm_output_bytes", Cdr3poOperation::Annotation)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1200,9 +1213,9 @@ impl BoundAnnotationRecord {
         let binding = ResultBindingRef {
             schema: &self.binding.schema,
             engine: self.binding.engine,
-            query_length: self.binding.query_length,
-            query_sha256: &self.binding.query_sha256,
-            raw_query_sha256: &self.binding.raw_query_sha256,
+            query_length: self.binding.query.query_length,
+            query_sha256: &self.binding.query.query_sha256,
+            raw_query_sha256: &self.binding.query.raw_query_sha256,
             scope: self.binding.scope,
             raw_reference_sha256: &self.record.provenance.reference.raw_sha256,
             provenance: &self.record.provenance,
@@ -1219,9 +1232,9 @@ impl BoundAnnotationRecord {
         let binding = ResultBindingRef {
             schema: &self.binding.schema,
             engine: self.binding.engine,
-            query_length: self.binding.query_length,
-            query_sha256: &self.binding.query_sha256,
-            raw_query_sha256: &self.binding.raw_query_sha256,
+            query_length: self.binding.query.query_length,
+            query_sha256: &self.binding.query.query_sha256,
+            raw_query_sha256: &self.binding.query.raw_query_sha256,
             scope: self.binding.scope,
             raw_reference_sha256: &self.record.provenance.reference.raw_sha256,
             provenance: &self.record.provenance,
@@ -1268,7 +1281,7 @@ pub enum Cdr3poOperation {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(untagged)]
+#[serde(rename_all_fields = "camelCase", untagged)]
 pub enum Cdr3poErrorDetails {
     Empty {},
     Profile {
@@ -1620,9 +1633,7 @@ impl AnnotationRuntime {
                 Cdr3poOperation::Annotation,
             )?,
             engine: AnnotationEngine::Trust4Port,
-            query_length: prepared_query.as_str().len(),
-            query_sha256: Sha256::digest(prepared_query.as_str().as_bytes()).into(),
-            raw_query_sha256: Sha256::digest(request.sequence.as_bytes()).into(),
+            query: PreparedQueryBinding::from_prepared_query(&prepared_query, request.sequence),
             scope: request.scope.into(),
         };
         Ok(BoundAnnotationRecord { record, binding })
@@ -1632,7 +1643,7 @@ impl AnnotationRuntime {
         &self,
         request: AnnotationRequest<'_>,
     ) -> Result<(AnnotationRecord, PreparedQuery), Cdr3poError> {
-        let scope_qualification = self.validate_scope(request.scope)?;
+        let scope_qualification = validate_request_scope(self.profile, request.scope)?;
         let prepared_query = self
             .query_preparation
             .prepare(request.sequence, limit_policy(self.limits))?;
@@ -1742,44 +1753,6 @@ impl AnnotationRuntime {
             limits,
             reference_identity,
         })
-    }
-
-    fn validate_scope(&self, scope: QueryScopeEvidence) -> Result<bool, Cdr3poError> {
-        let ProfileSelection::BuiltIn(profile_id) = self.profile else {
-            return Ok(false);
-        };
-        let profile = compatibility_profile(profile_id);
-        match scope {
-            QueryScopeEvidence::Unspecified => Ok(false),
-            QueryScopeEvidence::Known { organism, locus } => {
-                if organism != profile.organism {
-                    return Err(Cdr3poError::new(
-                        Cdr3poErrorCode::ProfileScopeMismatch,
-                        Cdr3poOperation::Annotation,
-                        "query organism is outside the selected compatibility profile",
-                        Cdr3poErrorDetails::Scope {
-                            profile: profile_id,
-                            expected_organism: profile.organism,
-                            actual_organism: organism,
-                            locus,
-                        },
-                    ));
-                }
-                if !profile.loci.contains(&locus) {
-                    return Err(Cdr3poError::new(
-                        Cdr3poErrorCode::ProfileScopeMismatch,
-                        Cdr3poOperation::Annotation,
-                        "query receptor locus is outside the selected compatibility profile",
-                        Cdr3poErrorDetails::Locus {
-                            profile: profile_id,
-                            organism,
-                            locus,
-                        },
-                    ));
-                }
-                Ok(true)
-            }
-        }
     }
 
     fn provenance(&self, scope_verified: bool) -> Result<AnnotationProvenance, Cdr3poError> {
@@ -1897,15 +1870,53 @@ impl AnnotationRuntime {
 pub(crate) fn prepare_query_binding(
     policy: QueryPreparationPolicyId,
     limits: RuntimeLimitPolicyId,
-    raw_query: &str,
+    profile: ProfileSelection,
+    request: AnnotationRequest<'_>,
 ) -> Result<PreparedQueryBinding, Cdr3poError> {
-    let prepared_query = policy.prepare(raw_query, limit_policy(limits))?;
-    Ok(PreparedQueryBinding {
-        schema: "cdr3po.prepared-query-binding/1",
-        query_length: prepared_query.as_str().len(),
-        query_sha256: Sha256::digest(prepared_query.as_str().as_bytes()).into(),
-        raw_query_sha256: Sha256::digest(raw_query.as_bytes()).into(),
-    })
+    validate_request_scope(profile, request.scope)?;
+    let prepared_query = policy.prepare(request.sequence, limit_policy(limits))?;
+    Ok(PreparedQueryBinding::from_prepared_query(
+        &prepared_query,
+        request.sequence,
+    ))
+}
+
+fn validate_request_scope(
+    selection: ProfileSelection,
+    scope: QueryScopeEvidence,
+) -> Result<bool, Cdr3poError> {
+    let (ProfileSelection::BuiltIn(profile_id), QueryScopeEvidence::Known { organism, locus }) =
+        (selection, scope)
+    else {
+        return Ok(false);
+    };
+    let profile = compatibility_profile(profile_id);
+    if organism != profile.organism {
+        return Err(Cdr3poError::new(
+            Cdr3poErrorCode::ProfileScopeMismatch,
+            Cdr3poOperation::Annotation,
+            "query organism is outside the selected compatibility profile",
+            Cdr3poErrorDetails::Scope {
+                profile: profile_id,
+                expected_organism: profile.organism,
+                actual_organism: organism,
+                locus,
+            },
+        ));
+    }
+    if !profile.loci.contains(&locus) {
+        return Err(Cdr3poError::new(
+            Cdr3poErrorCode::ProfileScopeMismatch,
+            Cdr3poOperation::Annotation,
+            "query receptor locus is outside the selected compatibility profile",
+            Cdr3poErrorDetails::Locus {
+                profile: profile_id,
+                organism,
+                locus,
+            },
+        ));
+    }
+    Ok(true)
 }
 
 pub(crate) fn custom_reference_raw_sha256(

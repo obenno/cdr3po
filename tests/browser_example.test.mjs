@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import test from 'node:test';
 
@@ -15,9 +15,11 @@ import {
   browserValidationOptions,
   prepareBrowserProjectLock,
   runBrowserValidation,
+  seedBrowserNpmCache,
   verifyInstalledCandidateBinding,
 } from '../scripts/run-browser-example-validation.mjs';
 import {
+  createBrowserExampleServer,
   contentSecurityPolicyForHtml,
   contentTypeForPath,
 } from '../scripts/serve-browser-example.mjs';
@@ -29,12 +31,22 @@ test('browser validation requires explicit replacement candidate inputs', () => 
 
   assert.equal(options.candidatePath, undefined);
   assert.equal(options.receiptPath, undefined);
+  assert.equal(options.contractPath, undefined);
+  assert.equal(options.inventoryPath, undefined);
   assert.equal(options.workspace, undefined);
-  assert.equal(options.contractPath, resolve(import.meta.dirname, '../qualification/browser/candidate.json'));
-  assert.equal(options.queryRoot, '/data/tmp/opencode/cdr3po-candidate-natural-v1-762');
+  assert.equal(options.queryRoot, undefined);
+  assert.equal(options.fixturePath, undefined);
   assert.throws(
     () => browserValidationOptions({ candidatePath: '/data/tmp/opencode/candidate.tgz' }),
     /candidate receipt path is required/,
+  );
+  assert.throws(
+    () =>
+      browserValidationOptions({
+        candidatePath: '/data/tmp/opencode/candidate.tgz',
+        receiptPath: '/data/tmp/opencode/receipt.json',
+      }),
+    /candidate contract path is required/,
   );
 });
 
@@ -43,7 +55,7 @@ test('Pixi browser validation task forwards all controlled input paths', async (
 
   assert.match(
     pixi,
-    /\[feature\.browser\.tasks\.browser-example-validate\][\s\S]*args\s*=\s*\["candidate",\s*"receipt",\s*"workspace",\s*"query_root"\][\s\S]*cmd\s*=\s*"node scripts\/run-browser-example-validation\.mjs \{\{ candidate \}\} \{\{ receipt \}\} \{\{ workspace \}\} \{\{ query_root \}\}"/u,
+    /\[feature\.browser\.tasks\.browser-example-validate\][\s\S]*args\s*=\s*\["candidate",\s*"receipt",\s*"contract",\s*"inventory",\s*"workspace",\s*"query_root",\s*"fixture"\][\s\S]*cmd\s*=\s*"node scripts\/run-browser-example-validation\.mjs \{\{ candidate \}\} \{\{ receipt \}\} \{\{ contract \}\} \{\{ inventory \}\} \{\{ workspace \}\} \{\{ query_root \}\} \{\{ fixture \}\}"/u,
   );
 });
 
@@ -53,7 +65,7 @@ test('browser documentation never advertises a bare controlled validation task',
     assert.doesNotMatch(documentation, /^pixi run browser-example-validate\s*$/mu, relative);
     assert.match(
       documentation,
-      /pixi run browser-example-validate \\\n\s+\/data\/tmp\/opencode\//u,
+      /pixi run browser-example-validate \\\n\s+\/data\/tmp\/opencode\/[\s\S]*browser-candidate-contract\.json[\s\S]*browser-installed-inventory\.json/u,
       relative,
     );
   }
@@ -92,6 +104,16 @@ test('browser validation tracks the sealed ticket 19 candidate binding', async (
     contract.policy.publicationStatus,
     'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
   );
+
+  for (const relative of ['../docs/browser-example.md', '../examples/browser/README.md']) {
+    const documentation = await readFile(resolve(import.meta.dirname, relative), 'utf8');
+    assert.match(documentation, /historical.*0\.2\.0/is, relative);
+    assert.doesNotMatch(
+      documentation,
+      /tracked browser contract and installed-package inventory bind that exact `1\.0\.0` tarball/iu,
+      relative,
+    );
+  }
 });
 
 test('installed browser inventory binds candidate bytes, receipt, and source', () => {
@@ -173,6 +195,31 @@ test('localhost server maps WebAssembly, gzip, ESM, and FASTA MIME types explici
   assert.equal(contentTypeForPath('query.fa'), 'text/plain; charset=utf-8');
 });
 
+test('localhost server declares the exact response byte length', async () => {
+  const workspace = resolve(controlledRoot, `cdr3po-browser-server-length-${process.pid}`);
+  await rm(workspace, { recursive: true, force: true });
+  await mkdir(workspace, { recursive: true, mode: 0o700 });
+  const payload = Buffer.from('binary asset bytes\n');
+  await writeFile(resolve(workspace, 'asset.fa.gz'), payload);
+  const server = await createBrowserExampleServer(workspace);
+  try {
+    await new Promise((resolveListen, rejectListen) => {
+      server.once('error', rejectListen);
+      server.listen(0, '127.0.0.1', resolveListen);
+    });
+    const address = server.address();
+    assert.equal(typeof address, 'object');
+    const response = await fetch(`http://127.0.0.1:${address.port}/asset.fa.gz`);
+    assert.equal(response.headers.get('content-length'), String(payload.length));
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), payload);
+  } finally {
+    await new Promise((resolveClose, rejectClose) => {
+      server.close((error) => (error ? rejectClose(error) : resolveClose()));
+    });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test('localhost CSP authorizes only the exact generated inline import map', () => {
   const source = '{"imports":{"@obenno/cdr3po":"./vendor/cdr3po/npm/dist/index.js"}}';
   const html = `<script type="importmap">${source}</script>`;
@@ -247,6 +294,99 @@ test('controlled install rewrites only the sealed-candidate lock entry for npm c
   }
 });
 
+test('browser npm cache seed copies only lock-derived current-platform entries', async () => {
+  const workspace = resolve(controlledRoot, `cdr3po-browser-cache-seed-${process.pid}`);
+  const cacheRoot = resolve(workspace, 'cache');
+  const sourceCacheRoot = resolve(workspace, 'source-cache');
+  await rm(workspace, { recursive: true, force: true });
+  await mkdir(workspace, { recursive: true, mode: 0o700 });
+  try {
+    const lockPath = resolve(workspace, 'package-lock.json');
+    const resolvedTarball = 'https://registry.npmjs.org/vite/-/vite-8.3.5.tgz';
+    const content = Buffer.from('fixture Vite archive bytes');
+    const contentDigest = createHash('sha512').update(content).digest('hex');
+    const integrity = `sha512-${createHash('sha512').update(content).digest('base64')}`;
+    const cacheKey = `make-fetch-happen:request-cache:${resolvedTarball}`;
+    const cacheKeyDigest = createHash('sha256').update(cacheKey).digest('hex');
+    const indexPath = resolve(
+      sourceCacheRoot,
+      `index-v5/${cacheKeyDigest.slice(0, 2)}/${cacheKeyDigest.slice(2, 4)}/${cacheKeyDigest.slice(4)}`,
+    );
+    const contentPath = resolve(
+      sourceCacheRoot,
+      `content-v2/sha512/${contentDigest.slice(0, 2)}/${contentDigest.slice(2, 4)}/${contentDigest.slice(4)}`,
+    );
+    const indexEntry = JSON.stringify({
+      key: cacheKey,
+      integrity,
+      time: 1,
+      size: content.length,
+      metadata: {
+        time: 1,
+        url: resolvedTarball,
+        reqHeaders: {},
+        resHeaders: { 'cache-control': 'public, immutable, max-age=31557600' },
+        options: { compress: true },
+      },
+    });
+    const indexLine = `\n${createHash('sha1').update(indexEntry).digest('hex')}\t${indexEntry}`;
+    await mkdir(resolve(indexPath, '..'), { recursive: true, mode: 0o700 });
+    await mkdir(resolve(contentPath, '..'), { recursive: true, mode: 0o700 });
+    await writeFile(indexPath, indexLine);
+    await writeFile(contentPath, content);
+    await writeFile(
+      lockPath,
+      `${JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          '': { devDependencies: { vite: '8.3.5' } },
+          'node_modules/vite': {
+            version: '8.3.5',
+            resolved: resolvedTarball,
+            integrity,
+          },
+          'node_modules/fsevents': {
+            version: '2.3.3',
+            resolved: 'https://registry.npmjs.org/fsevents/-/fsevents-2.3.3.tgz',
+            integrity: 'sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==',
+            os: ['darwin'],
+          },
+        },
+      }, null, 2)}\n`,
+    );
+
+    const seed = await seedBrowserNpmCache({ lockPath, cacheRoot, sourceCacheRoot });
+    assert.equal(seed.schema, 'cdr3po.browser-npm-cache-seed/1');
+    assert.equal(seed.entryCount, 1);
+    assert.equal(seed.fileCount, 2);
+    assert.deepEqual(seed.entries.map((entry) => entry.packagePath), ['node_modules/vite']);
+    assert.deepEqual(seed.entries[0].content, {
+      path: `_cacache/content-v2/sha512/${contentDigest.slice(0, 2)}/${contentDigest.slice(2, 4)}/${contentDigest.slice(4)}`,
+      bytes: content.length,
+      sha256: createHash('sha256').update(content).digest('hex'),
+    });
+    assert.deepEqual(seed.entries[0].index, {
+      path: `_cacache/index-v5/${cacheKeyDigest.slice(0, 2)}/${cacheKeyDigest.slice(2, 4)}/${cacheKeyDigest.slice(4)}`,
+      bytes: Buffer.byteLength(indexLine),
+      sha256: createHash('sha256').update(indexLine).digest('hex'),
+    });
+    assert.equal(seed.bytes, Buffer.byteLength(indexLine) + content.length);
+    const files = [];
+    async function visit(directory) {
+      for (const entry of await readdir(directory, { withFileTypes: true })) {
+        const absolute = resolve(directory, entry.name);
+        if (entry.isDirectory()) await visit(absolute);
+        else files.push(absolute);
+      }
+    }
+    await visit(cacheRoot);
+    assert.equal(files.length, 2);
+    assert.ok(files.every((file) => file.includes('/_cacache/')));
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test('browser build contract requires exact copied assets, module graph, and no external references', async () => {
   const workspace = resolve(controlledRoot, `cdr3po-browser-build-test-${process.pid}`);
   const installedRoot = resolve(workspace, 'installed');
@@ -262,7 +402,7 @@ test('browser build contract requires exact copied assets, module graph, and no 
       'npm/dist/metadata.js': 'export const metadata = true;\n',
       'npm/dist/worker.js': 'export const worker = true;\n',
       'npm/dist/worker-protocol.js': 'export const protocol = true;\n',
-      'npm/dist/worker-runtime.js': 'export {};\n',
+      'npm/dist/worker-runtime.js': 'post({ schema: WORKER_PROTOCOL_SCHEMA, type: "result", id: message.id, record, binding });\n',
       'npm/dist/cdr3po.wasm': Buffer.from([0, 97, 115, 109]),
       'references/human-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 1]),
       'references/mouse-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 2]),
@@ -335,7 +475,7 @@ test('browser setup copies only verified installed package assets and creates an
       'npm/dist/index.js': 'export const PACKAGE_NAME = "@obenno/cdr3po";\n',
       'npm/dist/direct.js': 'export const direct = true;\n',
       'npm/dist/worker.js': 'export const worker = true;\n',
-      'npm/dist/worker-runtime.js': 'export {};\n',
+      'npm/dist/worker-runtime.js': 'post({ schema: WORKER_PROTOCOL_SCHEMA, type: "result", id: message.id, record, binding });\n',
       'npm/dist/cdr3po.wasm': Buffer.from([0, 97, 115, 109]),
       'references/human-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 1]),
       'references/mouse-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 2]),
@@ -400,7 +540,7 @@ test('browser setup rejects a workspace symlink escape before deleting protected
   await mkdir(exampleRoot, { recursive: true });
   await writeFile(resolve(exampleRoot, 'package.json'), '{"name":"example"}\n');
   await writeFile(sentinel, 'preserve me');
-  const { candidate, receiptPath, contractPath } = await createCandidateFixture(fixtureRoot);
+  const { candidate, receiptPath, contractPath, inventoryPath } = await createCandidateFixture(fixtureRoot);
   await symlink(protectedRoot, workspaceLink);
 
   try {
@@ -409,6 +549,7 @@ test('browser setup rejects a workspace symlink escape before deleting protected
         candidatePath: candidate,
         receiptPath,
         contractPath,
+        inventoryPath,
         workspace: workspaceLink,
         exampleRoot,
       }),
@@ -425,15 +566,17 @@ test('controlled validation rejects an overlapping workspace before running npm'
   const queryRoot = resolve(fixtureRoot, 'queries');
   await rm(fixtureRoot, { recursive: true, force: true });
   await mkdir(queryRoot, { recursive: true });
-  const { candidate, receiptPath, contractPath } = await createCandidateFixture(fixtureRoot);
+  const { candidate, receiptPath, contractPath, inventoryPath } = await createCandidateFixture(fixtureRoot);
   try {
     await assert.rejects(
       runBrowserValidation({
         candidatePath: candidate,
         receiptPath,
         contractPath,
+        inventoryPath,
         workspace: queryRoot,
         queryRoot,
+        fixturePath: candidate,
       }),
       /browser validation workspace must not overlap a protected input/,
     );
@@ -452,6 +595,7 @@ async function createCandidateFixture(
   const candidate = resolve(workspace, 'candidate.tgz');
   const receiptPath = resolve(workspace, 'receipt.json');
   const contractPath = resolve(workspace, 'contract.json');
+  const inventoryPath = resolve(workspace, 'installed-inventory.json');
   await mkdir(workspace, { recursive: true, mode: 0o700 });
   await writeFile(candidate, 'sealed candidate bytes', { mode: 0o600 });
   const candidateSha256 = await sha256File(candidate);
@@ -491,5 +635,27 @@ async function createCandidateFixture(
     policy,
   };
   await writeFile(contractPath, `${JSON.stringify(contract)}\n`, { mode: 0o600 });
-  return { candidate, receiptPath, contractPath, contract, candidateSha256, receiptSha256 };
+  await writeFile(
+    inventoryPath,
+    `${JSON.stringify({
+      schema: 'cdr3po.browser-installed-inventory/1',
+      package: receipt.artifact.package,
+      version: receipt.artifact.version,
+      candidateSha256,
+      receiptSha256,
+      source: { commit: source.commit, tree: source.tree },
+      paths: [],
+      sha256: {},
+    })}\n`,
+    { mode: 0o600 },
+  );
+  return {
+    candidate,
+    receiptPath,
+    contractPath,
+    inventoryPath,
+    contract,
+    candidateSha256,
+    receiptSha256,
+  };
 }

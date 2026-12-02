@@ -4,14 +4,23 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
-import { spawnSync } from "node:child_process";
 
 import {
+  attestBuildReceipt,
+  BUILD_ARTIFACTS,
+  BUILD_RECEIPT_NAME,
+  PACKED_WASM_PATH,
+} from "./source-build.mjs";
+import {
   decodeUtf8,
-  QUALIFICATION_PROCESS_ENVIRONMENT,
+  executableIdentity,
   reexecWithQualificationEnvironment,
   runQualificationProcess,
+  spawnQualificationProcess,
 } from "./subprocess.mjs";
+import { createEvidenceStaging, freezeDirectory } from "../controlled-files.mjs";
+import { parseActualPackOutput } from "./pack-provenance.mjs";
+import { readSealedPackInput, verifyApprovedPackedWasm, verifyPackProcessOutput, verifySealedPackClaim } from "./sealed-pack.mjs";
 
 const PUBLICATION_STATUS = "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION";
 const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment";
@@ -40,9 +49,25 @@ const COMPARATOR_FIELDS = [
 const SOURCE_BASELINE_COMMIT = "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c";
 const SOURCE_BASELINE_VERSION = "v1.1.10";
 const QUERY_PREPARATION_POLICY = "iupac-query-preparation/1";
+const RUNTIME_LIMIT_POLICY = "runtime-limits/1";
 const PROFILE_REVISION = 2;
 const PRODUCTION_BUILDER = path.join(path.dirname(new URL(import.meta.url).pathname), "build-native.mjs");
+const PREPARATION_RECEIPT_SCHEMA = "cdr3po.candidate-qualification-preparation/2";
+const FINAL_LINEAGE_SCHEMA = "cdr3po.final-candidate-lineage/1";
+const FINAL_HANDOFF_POLICY = "issue-13-exact-candidate-to-issue-14-distribution/1";
+const ACCEPTED_RUNTIME_LIMITS_SOURCE = Object.freeze({
+  commit: "f1632b3f5bf1300eda542ac26c0df1179e6a7d73",
+  issue: 16,
+  policy: RUNTIME_LIMIT_POLICY,
+});
+const ACCEPTED_IUPAC_SOURCE = Object.freeze({
+  commit: "6963c87ea6d12ada526a9c52dc5b552b20c74da2",
+  issue: 19,
+  policy: QUERY_PREPARATION_POLICY,
+});
 const AMBIGUITY_CODES = [..."RYSWKMBDHVN"];
+const ADAPTER_MUTATION_CASES = 155;
+const MAX_CANDIDATE_TAR_BYTES = 64 * 1024 * 1024;
 const AMBIGUITY_RESULT_ORIENTATION_CLASSES = ["forward-result"];
 const AMBIGUITY_ORGANISM_LOCUS_STRATA = ["human-IGH"];
 const REVERSE_RESULT_UNAVAILABILITY_SCHEMA = "cdr3po.reverse-result-unavailability/1";
@@ -87,6 +112,10 @@ const AMBIGUITY_REQUIRED_PLACEMENT_CLASSES = [
   "junction",
   "j-overlap",
 ];
+const ACGT_PRODUCTION_ROWS = 300;
+const AMBIGUITY_PRODUCTION_ROWS = 264;
+const PINNED_GIT_EXECUTABLE = "/usr/bin/git";
+let pinnedGit;
 
 function fail(message) {
   throw new Error(message);
@@ -142,11 +171,12 @@ function assertExactKeys(value, expected, label) {
   }
 }
 
-function readJson(file, label) {
+function readJson(file, label, bytes = fs.readFileSync(file)) {
+  const text = decodeUtf8(bytes, label);
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch (error) {
-    fail(`${label} could not be read: ${error.message}`);
+    return JSON.parse(text);
+  } catch {
+    fail(`${label} is malformed JSON`);
   }
 }
 
@@ -172,6 +202,7 @@ function parseArgs(argv) {
     index += 1;
   }
   const commonRequired = [
+    "--actual-pack-json",
     "--candidate",
     "--candidate-receipt",
     "--integration-base",
@@ -200,12 +231,15 @@ function parseArgs(argv) {
   for (const option of dualSuites) {
     if (!values.has(option)) fail(`missing required argument: ${option}`);
   }
-  const allowed = new Set([...commonRequired, ...dualSuites, "--fixture-builder"]);
+  const allowed = new Set([...commonRequired, ...dualSuites, "--fixture-builder", "--pixi-executable"]);
   for (const option of values.keys()) {
     if (!allowed.has(option)) fail(`unknown argument: ${option}`);
   }
   if (fixture !== values.has("--fixture-builder")) {
     fail("--fixture and --fixture-builder must be supplied together");
+  }
+  if (values.has("--pixi-executable") && (fixture || !path.isAbsolute(values.get("--pixi-executable")))) {
+    fail("--pixi-executable requires an absolute production executable path");
   }
   const resolved = Object.fromEntries(
     [...values].map(([option, value]) => [
@@ -220,6 +254,7 @@ function run(command, args, options = {}) {
   if (options.env !== undefined) fail("qualification subprocess environment overrides are unsupported");
   const result = runQualificationProcess(command, args, {
     cwd: options.cwd,
+    expected: options.expected ?? (command === PINNED_GIT_EXECUTABLE ? pinnedGit : undefined),
     input: options.input,
     label: options.label ?? command,
     maxBuffer: options.maxBuffer ?? 256 * 1024 * 1024,
@@ -235,14 +270,14 @@ function run(command, args, options = {}) {
 }
 
 function runStatus(command, args, label) {
-  const result = spawnSync(command, args, {
-    encoding: null,
-    env: QUALIFICATION_PROCESS_ENVIRONMENT,
+  const result = spawnQualificationProcess(command, args, {
+    expected: pinnedGit,
     maxBuffer: 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
   if (result.error) fail(`${label} failed: ${result.error.code ?? "could not be started"}`);
   if (result.signal) fail(`${label} was terminated by ${result.signal}`);
+  if (result.stderr?.length > 0) fail(`${label} emitted stderr`);
   return result.status;
 }
 
@@ -255,9 +290,26 @@ function pinnedPixiExecutable(toolingRoot) {
     (candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile(),
   );
   if (!executable) {
-    fail(`pinned Pixi executable is missing: ${candidates.join(" or ")}`);
+    fail("pinned Pixi executable is missing; supply its absolute path with --pixi-executable");
   }
   return executable;
+}
+
+function pinnedGitIdentity() {
+  if (!path.isAbsolute(PINNED_GIT_EXECUTABLE) || !fs.existsSync(PINNED_GIT_EXECUTABLE)) {
+    fail(`pinned Git executable is missing: ${PINNED_GIT_EXECUTABLE}`);
+  }
+  const identity = executableIdentity(PINNED_GIT_EXECUTABLE);
+  const version = run(identity.path, ["--version"], { expected: identity, label: "Git version" }).stdout.trim();
+  if (!/^git version \d+(?:\.\d+)+(?:[.-][0-9A-Za-z]+)*$/.test(version)) {
+    fail("pinned Git executable version is malformed");
+  }
+  return Object.freeze({ ...identity, version });
+}
+
+function assertGitIdentity(expected) {
+  const actual = pinnedGitIdentity();
+  if (!sameValue(actual, expected)) fail("pinned Git executable identity drift");
 }
 
 function isWithin(candidate, root) {
@@ -288,6 +340,7 @@ function verifyPaths(args) {
   const inputs = {
     candidate: args.candidate,
     candidate_receipt: args.candidate_receipt,
+    actual_pack_json: args.actual_pack_json,
     integration_base_repository: args.source_repository,
     source_repository: args.source_repository,
     stage_receipt: args.stage_receipt,
@@ -321,31 +374,84 @@ function verifyPaths(args) {
     if (!fs.statSync(args.output_root).isDirectory()) fail(`output root is not a directory: ${args.output_root}`);
     if (fs.readdirSync(args.output_root).length > 0) fail(`output root must be empty: ${args.output_root}`);
   }
-  fs.mkdirSync(path.dirname(args.output_root), { recursive: true, mode: 0o700 });
 }
 
 function verifyCandidate(args) {
-  const receipt = readJson(args.candidate_receipt, "candidate receipt");
-  const stageReceipt = readJson(args.stage_receipt, "candidate stage receipt");
-  const candidate = measurement(args.candidate);
+  const sealed = !args.fixture;
+  const receipt = readJson(args.candidate_receipt, "candidate receipt",
+    readSealedPackInput(args.candidate_receipt, "candidate receipt", { sealed }));
+  const stageBytes = readSealedPackInput(args.stage_receipt, "candidate stage receipt", { sealed });
+  const stageReceipt = readJson(args.stage_receipt, "candidate stage receipt", stageBytes);
+  const actualPackBytes = readSealedPackInput(args.actual_pack_json, "raw actual npm pack JSON", { sealed });
+  const actualPack = parseActualPackOutput(actualPackBytes);
+  const candidateBytes = readSealedPackInput(args.candidate, "sealed candidate", { sealed, limit: MAX_CANDIDATE_TAR_BYTES });
+  const candidate = { bytes: candidateBytes.length, sha256: sha256(candidateBytes) };
+  if (receipt.schema !== "cdr3po.candidate-receipt/1") {
+    fail("candidate receipt schema drift");
+  }
   if (candidate.bytes !== receipt.artifact?.size || candidate.sha256 !== receipt.artifact?.sha256) {
     fail("sealed candidate identity drift");
   }
-  const candidateBytes = fs.readFileSync(args.candidate);
   const integrity = `sha512-${crypto.createHash("sha512").update(candidateBytes).digest("base64")}`;
-  if (receipt.artifact?.integrity !== undefined && receipt.artifact.integrity !== integrity) {
-    fail("sealed candidate npm integrity drift");
+  const artifactIdentity = {
+    integrity,
+    sha1: crypto.createHash("sha1").update(candidateBytes).digest("hex"),
+    sha256: candidate.sha256,
+    sha512: crypto.createHash("sha512").update(candidateBytes).digest("hex"),
+    size: candidate.bytes,
+  };
+  for (const [field, expected] of Object.entries(artifactIdentity)) {
+    if (receipt.artifact?.[field] !== expected) fail(`sealed candidate ${field} identity drift`);
   }
-  const stage = measurement(args.stage_receipt);
+  if (
+    receipt.artifact?.successfulRealPackInvocations !== 1 ||
+    receipt.pack?.successfulRealPackInvocations !== 1
+  ) {
+    fail("candidate receipt must attest exactly one successful real npm pack invocation");
+  }
+  const actualPackMeasurement = { bytes: actualPackBytes.length, sha256: sha256(actualPackBytes) };
+  if (
+    path.resolve(receipt.pack?.actualPackJson ?? "") !== args.actual_pack_json ||
+    receipt.pack?.actualPackJsonSha256 !== actualPackMeasurement.sha256
+  ) {
+    fail("candidate receipt raw actual npm pack binding drift");
+  }
+  const packRecord = validateActualPackRecord(actualPack, "raw actual npm pack JSON");
+  if (
+    packRecord.name !== receipt.artifact.package ||
+    packRecord.version !== receipt.artifact.version ||
+    packRecord.filename !== path.basename(args.candidate) ||
+    packRecord.size !== candidate.bytes ||
+    packRecord.shasum !== artifactIdentity.sha1 ||
+    packRecord.integrity !== integrity ||
+    packRecord.entryCount !== receipt.artifact.entryCount ||
+    packRecord.unpackedSize !== receipt.artifact.unpackedSize
+  ) {
+    fail("raw actual npm pack identity drift");
+  }
+  const stage = { bytes: stageBytes.length, sha256: sha256(stageBytes) };
   if (stage.sha256 !== receipt.staging?.receiptSha256) fail("candidate stage receipt identity drift");
   if (
     stageReceipt.schema !== "cdr3po.controlled-package-stage/1" ||
     stageReceipt.package?.publicationStatus !== PUBLICATION_STATUS ||
     stageReceipt.package?.researchOnly !== true ||
     !Array.isArray(stageReceipt.paths) ||
+    !Array.isArray(stageReceipt.stagingPaths) ||
     !Array.isArray(stageReceipt.files)
   ) {
     fail("candidate stage receipt contract drift");
+  }
+  if (
+    stageReceipt.source?.workingTreeClean !== true ||
+    stageReceipt.source?.untrackedFiles !== 0 ||
+    stageReceipt.source?.commit !== receipt.source?.commit ||
+    stageReceipt.source?.tree !== receipt.source?.tree ||
+    path.resolve(stageReceipt.source?.repository ?? "") !== args.source_repository ||
+    receipt.source?.workingTreeClean !== true ||
+    receipt.source?.untrackedFiles !== 0 ||
+    path.resolve(receipt.source?.repository ?? "") !== args.source_repository
+  ) {
+    fail("candidate source cleanliness or stage provenance drift");
   }
   if (
     receipt.policy?.publicationStatus !== PUBLICATION_STATUS ||
@@ -354,18 +460,191 @@ function verifyCandidate(args) {
   ) {
     fail("candidate receipt policy drift");
   }
-  return { candidate, receipt, stage, stageReceipt };
+  if (sealed) verifyPackProcessOutput(receipt, actualPackBytes);
+  const packClaim = args.fixture ? fixturePackClaim(receipt) : verifySealedPackClaim(receipt, stageReceipt);
+  return {
+    actualPack: actualPackMeasurement,
+    actualPackRecord: packRecord,
+    candidate,
+    candidateBytes,
+    packClaim,
+    receipt,
+    stage,
+    stageReceipt,
+  };
+}
+
+function fixturePackClaim(receipt) {
+  const marker = receipt.pack?.claim?.markerSha256;
+  return {
+    marker: {
+      bytes: Number.isSafeInteger(receipt.pack?.claim?.markerBytes) ? receipt.pack.claim.markerBytes : 0,
+      path: receipt.pack?.claim?.markerPath ?? "fixture-candidate-pack-claim",
+      sha256: typeof marker === "string" ? marker : "0".repeat(64),
+    },
+    path: receipt.pack?.claim?.path ?? "fixture-candidate-pack-claim",
+    schema: "cdr3po.candidate-pack-claim/1",
+    stage_identity: receipt.pack?.claim?.stageIdentity ?? "0".repeat(64),
+    verified: true,
+  };
+}
+
+function validateActualPackRecord(value, label) {
+  if (!Array.isArray(value) || value.length !== 1) {
+    fail(`${label} must contain exactly one package record`);
+  }
+  const record = value[0];
+  if (!record || typeof record !== "object" || Array.isArray(record)) {
+    fail(`${label} record is malformed`);
+  }
+  for (const field of ["entryCount", "size", "unpackedSize"]) {
+    if (!Number.isSafeInteger(record[field]) || record[field] < 0) {
+      fail(`${label} ${field} is malformed`);
+    }
+  }
+  for (const field of ["filename", "integrity", "name", "shasum", "version"]) {
+    if (typeof record[field] !== "string" || record[field].length === 0) {
+      fail(`${label} ${field} is malformed`);
+    }
+  }
+  if (!Array.isArray(record.files) || record.files.length !== record.entryCount) {
+    fail(`${label} file count drift`);
+  }
+  return record;
 }
 
 function git(repository, args, label) {
-  return run("git", ["-C", repository, ...args], { label }).stdout.trim();
+  return run(PINNED_GIT_EXECUTABLE, ["-C", repository, ...args], { label }).stdout.trim();
 }
 
 function gitFile(repository, commit, relative) {
-  return run("git", ["-C", repository, "show", `${commit}:${relative}`], {
+  return run(PINNED_GIT_EXECUTABLE, ["-C", repository, "show", `${commit}:${relative}`], {
     encoding: null,
     label: `source file ${relative}`,
   }).stdout;
+}
+
+function verifyGitSource(repository, source, label) {
+  const commit = git(repository, ["rev-parse", `${source.commit}^{commit}`], `${label} commit verification`);
+  const tree = git(repository, ["rev-parse", `${source.commit}^{tree}`], `${label} tree verification`);
+  if (commit !== source.commit) fail(`${label} commit identity drift`);
+  return { commit, tree };
+}
+
+function verifyGitAncestry(repository, ancestor, descendant, label) {
+  const status = runStatus(
+    PINNED_GIT_EXECUTABLE,
+    ["-C", repository, "merge-base", "--is-ancestor", ancestor, descendant],
+    `${label} ancestry verification`,
+  );
+  if (status !== 0) fail(`${label} ancestry drift`);
+}
+
+function finalCandidateLineage(args, candidateSource, sourceReconciliation) {
+  const finalCandidate = {
+    commit: candidateSource.commit,
+    issue: 13,
+    tree: candidateSource.tree,
+  };
+  const runtimeLimits = args.fixture
+    ? {
+        commit: candidateSource.commit,
+        fixture_identity: "fixture-accepted-runtime-limits-source",
+        issue: 16,
+        policy: RUNTIME_LIMIT_POLICY,
+        tree: candidateSource.tree,
+      }
+    : {
+        ...ACCEPTED_RUNTIME_LIMITS_SOURCE,
+        ...verifyGitSource(
+          args.source_repository,
+          ACCEPTED_RUNTIME_LIMITS_SOURCE,
+          "accepted runtime-limits source",
+        ),
+      };
+  const iupacQuery = args.fixture
+    ? {
+        commit: candidateSource.commit,
+        fixture_identity: "fixture-accepted-iupac-source",
+        issue: 19,
+        policy: QUERY_PREPARATION_POLICY,
+        tree: candidateSource.tree,
+      }
+    : {
+        ...ACCEPTED_IUPAC_SOURCE,
+        ...verifyGitSource(args.source_repository, ACCEPTED_IUPAC_SOURCE, "accepted IUPAC source"),
+      };
+
+  if (!args.fixture) {
+    verifyGitSource(args.source_repository, finalCandidate, "final candidate source");
+    verifyGitAncestry(
+      args.source_repository,
+      runtimeLimits.commit,
+      iupacQuery.commit,
+      "runtime-limits to IUPAC",
+    );
+    verifyGitAncestry(
+      args.source_repository,
+      iupacQuery.commit,
+      finalCandidate.commit,
+      "IUPAC to final candidate",
+    );
+    verifyGitAncestry(
+      args.source_repository,
+      finalCandidate.commit,
+      sourceReconciliation.integration_base.commit,
+      "final candidate to qualification integration base",
+    );
+  }
+  if (
+    candidateSource.commit !== finalCandidate.commit ||
+    candidateSource.tree !== finalCandidate.tree ||
+    sourceReconciliation.candidate_source?.commit !== finalCandidate.commit ||
+    sourceReconciliation.candidate_source?.tree !== finalCandidate.tree
+  ) {
+    fail("candidate receipt does not bind the final issue #13 source");
+  }
+  if (
+    sourceReconciliation.candidate_source_ancestor !== true ||
+    sourceReconciliation.qualification_relevant_drift.length !== 0 ||
+    sourceReconciliation.unexpected_integration_changes.length !== 0 ||
+    !sourceReconciliation.package_source_checks.every((entry) => entry.passed === true) ||
+    !sourceReconciliation.metadata_checks.every((entry) => entry.passed === true)
+  ) {
+    fail("final candidate handoff source reconciliation drift");
+  }
+
+  return {
+    accepted_sources: {
+      iupac_query_preparation: iupacQuery,
+      runtime_limits: runtimeLimits,
+    },
+    final_candidate: {
+      ...finalCandidate,
+      qualification_integration_base: sourceReconciliation.integration_base,
+    },
+    handoff: {
+      candidate_bytes: "exact-sealed-candidate-no-rebuild",
+      from_issue: 13,
+      policy: FINAL_HANDOFF_POLICY,
+      preparation_receipt: "exact-required-measured-input",
+      publication_status: PUBLICATION_STATUS,
+      qualification_contract: "exact-required-measured-input",
+      source_policy: "reconciled-final-candidate-ancestor-with-zero-qualified-drift",
+      to_issue: 14,
+    },
+    mode: args.fixture ? "fixture" : "production",
+    schema: FINAL_LINEAGE_SCHEMA,
+    source_binding: {
+      candidate_source: sourceReconciliation.candidate_source,
+      candidate_source_ancestor: sourceReconciliation.candidate_source_ancestor,
+      integration_base: sourceReconciliation.integration_base,
+      metadata_checks_passed: sourceReconciliation.metadata_checks.length,
+      package_source_checks_passed: sourceReconciliation.package_source_checks.length,
+      qualification_relevant_drift: sourceReconciliation.qualification_relevant_drift.length,
+      unexpected_integration_changes: sourceReconciliation.unexpected_integration_changes.length,
+    },
+  };
 }
 
 function buildRelevantCargoManifest(text) {
@@ -423,14 +702,12 @@ function verifySourceReconciliation(args, candidateSource, repository, stageRece
     ["rev-parse", `${integrationCommit}^{tree}`],
     "integration base tree verification",
   );
-  const ancestry = spawnSync(
-    "git",
+  const ancestry = runStatus(
+    PINNED_GIT_EXECUTABLE,
     ["-C", args.source_repository, "merge-base", "--is-ancestor", candidateSource.commit, integrationCommit],
-    { encoding: null, env: QUALIFICATION_PROCESS_ENVIRONMENT, maxBuffer: 1024 * 1024 },
+    "candidate/integration ancestry check",
   );
-  if (ancestry.error) fail(`candidate/integration ancestry check failed: ${ancestry.error.message}`);
-  if (ancestry.stderr?.length > 0) fail("candidate/integration ancestry check emitted stderr");
-  const candidateSourceAncestor = ancestry.status === 0;
+  const candidateSourceAncestor = ancestry === 0;
   if (!candidateSourceAncestor) fail("candidate source is not an ancestor of the fixed integration base");
 
   const packageSourcePaths = stageReceipt.paths.filter(
@@ -438,12 +715,12 @@ function verifySourceReconciliation(args, candidateSource, repository, stageRece
   );
   const packageSourceChecks = packageSourcePaths.map((relative) => {
     const candidateBytes = run(
-      "git",
+      PINNED_GIT_EXECUTABLE,
       ["-C", repository, "show", `${candidateSource.commit}:${relative}`],
       { encoding: null, label: `candidate package source ${relative}` },
     ).stdout;
     const integrationBytes = run(
-      "git",
+      PINNED_GIT_EXECUTABLE,
       ["-C", repository, "show", `${integrationCommit}:${relative}`],
       { encoding: null, label: `integration package source ${relative}` },
     ).stdout;
@@ -464,13 +741,10 @@ function verifySourceReconciliation(args, candidateSource, repository, stageRece
     "npm/src",
     "scripts/build-package.mjs",
     "tsconfig.package.json",
-  ].filter((relative) => {
-    return runStatus(
-      "git",
-      ["-C", args.source_repository, "cat-file", "-e", `${candidateSource.commit}:${relative}`],
-      `source path verification for ${relative}`,
-    ) === 0;
-  });
+  ].filter((relative) => git(
+    args.source_repository, ["ls-tree", "--name-only", candidateSource.commit, "--", relative],
+    `source path verification for ${relative}`,
+  ) !== "");
   const qualificationRelevantDrift = git(
     args.source_repository,
     ["diff", "--name-only", `${candidateSource.commit}..${integrationCommit}`, "--", ...relevantPaths],
@@ -531,20 +805,38 @@ function verifySourceReconciliation(args, candidateSource, repository, stageRece
     .filter((relative) => !allowedIntegrationPath(relative));
   const metadataChecks = [
     {
-      candidate: sha256(buildRelevantCargoManifest(gitFile(repository, candidateSource.commit, "Cargo.toml").toString("utf8"))),
-      integration: sha256(buildRelevantCargoManifest(gitFile(repository, integrationCommit, "Cargo.toml").toString("utf8"))),
+      candidate: sha256(buildRelevantCargoManifest(decodeUtf8(
+        gitFile(repository, candidateSource.commit, "Cargo.toml"),
+        "candidate Cargo manifest",
+      ))),
+      integration: sha256(buildRelevantCargoManifest(decodeUtf8(
+        gitFile(repository, integrationCommit, "Cargo.toml"),
+        "integration Cargo manifest",
+      ))),
       path: "Cargo.toml",
       scope: "all non-browser-exclusion content",
     },
     {
-      candidate: sha256(defaultPixiLock(gitFile(repository, candidateSource.commit, "pixi.lock").toString("utf8"))),
-      integration: sha256(defaultPixiLock(gitFile(repository, integrationCommit, "pixi.lock").toString("utf8"))),
+      candidate: sha256(defaultPixiLock(decodeUtf8(
+        gitFile(repository, candidateSource.commit, "pixi.lock"),
+        "candidate Pixi lock",
+      ))),
+      integration: sha256(defaultPixiLock(decodeUtf8(
+        gitFile(repository, integrationCommit, "pixi.lock"),
+        "integration Pixi lock",
+      ))),
       path: "pixi.lock",
       scope: "default environment binding",
     },
     {
-      candidate: sha256(buildRelevantPixiManifest(gitFile(repository, candidateSource.commit, "pixi.toml").toString("utf8"))),
-      integration: sha256(buildRelevantPixiManifest(gitFile(repository, integrationCommit, "pixi.toml").toString("utf8"))),
+      candidate: sha256(buildRelevantPixiManifest(decodeUtf8(
+        gitFile(repository, candidateSource.commit, "pixi.toml"),
+        "candidate Pixi manifest",
+      ))),
+      integration: sha256(buildRelevantPixiManifest(decodeUtf8(
+        gitFile(repository, integrationCommit, "pixi.toml"),
+        "integration Pixi manifest",
+      ))),
       path: "pixi.toml",
       scope: "default dependencies and non-browser tasks",
     },
@@ -580,7 +872,10 @@ function verifySourceReconciliation(args, candidateSource, repository, stageRece
 function tarString(buffer, start, length) {
   const bytes = buffer.subarray(start, start + length);
   const zero = bytes.indexOf(0);
-  return bytes.subarray(0, zero === -1 ? bytes.length : zero).toString("utf8");
+  return decodeUtf8(
+    bytes.subarray(0, zero === -1 ? bytes.length : zero),
+    "candidate archive header",
+  );
 }
 
 function tarNumber(buffer, start, length, label) {
@@ -589,10 +884,12 @@ function tarNumber(buffer, start, length, label) {
   return raw === "" ? 0 : Number.parseInt(raw, 8);
 }
 
-function extractCandidate(candidateFile, stageReceipt, outputRoot) {
+function extractCandidate(candidateBytes, stageReceipt, outputRoot) {
   let tar;
   try {
-    tar = zlib.gunzipSync(fs.readFileSync(candidateFile));
+    tar = zlib.gunzipSync(candidateBytes, {
+      maxOutputLength: MAX_CANDIDATE_TAR_BYTES,
+    });
   } catch (error) {
     fail(`sealed candidate could not be decoded: ${error.message}`);
   }
@@ -649,27 +946,29 @@ function safeRelative(value) {
 }
 
 function archiveSource(repository, commit, tree, destination, scratchRoot) {
-  const actualCommit = run("git", ["-C", repository, "rev-parse", `${commit}^{commit}`], {
+  const actualCommit = run(PINNED_GIT_EXECUTABLE, ["-C", repository, "rev-parse", `${commit}^{commit}`], {
     label: "source commit verification",
   }).stdout.trim();
-  const actualTree = run("git", ["-C", repository, "rev-parse", `${commit}^{tree}`], {
+  const actualTree = run(PINNED_GIT_EXECUTABLE, ["-C", repository, "rev-parse", `${commit}^{tree}`], {
     label: "source tree verification",
   }).stdout.trim();
   if (actualCommit !== commit || actualTree !== tree) fail("candidate source commit/tree identity drift");
   fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
   const archive = path.join(scratchRoot, "source.tar");
-  run("git", ["-C", repository, "archive", "--format=tar", "--output", archive, commit], {
+  run(PINNED_GIT_EXECUTABLE, ["-C", repository, "archive", "--format=tar", "--output", archive, commit], {
     label: "exact source archive",
   });
-  run("tar", ["-xf", archive, "-C", destination], { label: "exact source extraction" });
+  run("/usr/bin/tar", ["-xf", archive, "-C", destination], { label: "exact source extraction" });
   fs.rmSync(archive);
   return { commit: actualCommit, tree: actualTree };
 }
 
-function invokeBuilder(args, sourceRoot, buildRoot) {
+function invokeBuilder(args, sourceRoot, buildRoot, sourceIdentity, toolchain) {
   const builder = args.fixture ? args.fixture_builder : PRODUCTION_BUILDER;
   if (!fs.existsSync(builder)) fail(`qualification builder is missing: ${builder}`);
-  const harness = path.join(args.tooling_root, "qualification", "candidate", "rust-library-runner.rs");
+  const harness = path.join(
+    args.fixture ? args.tooling_root : sourceRoot, "qualification", "candidate", "rust-library-runner.rs",
+  );
   const subprocessHelper = path.join(args.tooling_root, "qualification", "candidate", "subprocess.mjs");
   if (!fs.existsSync(subprocessHelper)) {
     fail(`qualification subprocess helper is missing: ${subprocessHelper}`);
@@ -684,26 +983,33 @@ function invokeBuilder(args, sourceRoot, buildRoot) {
       buildRoot,
       "--harness-source",
       harness,
+      "--source-commit",
+      sourceIdentity.commit,
+      "--source-tree",
+      sourceIdentity.tree,
       ...(args.fixture
         ? []
         : [
             "--pixi-executable",
-            pinnedPixiExecutable(args.tooling_root),
+            args.pixi_executable ?? pinnedPixiExecutable(args.tooling_root),
             "--tooling-root",
             args.tooling_root,
           ]),
     ],
-    { label: args.fixture ? "synthetic qualification build" : "exact native qualification build" },
+    { expected: args.fixture ? undefined : toolchain.exact.node,
+      label: args.fixture ? "synthetic qualification build" : "exact native qualification build" },
   );
-  const artifacts = {
-    native: path.join(buildRoot, "bin", "cdr3po"),
-    rust_harness: path.join(buildRoot, "bin", "rust-library-runner"),
-    rlib: path.join(buildRoot, "lib", "libcdr3po.rlib"),
-  };
+  const artifacts = Object.fromEntries(Object.entries(BUILD_ARTIFACTS).map(([name, { file }]) => [name, path.join(buildRoot, file)]));
   for (const [role, file] of Object.entries(artifacts)) {
     if (!fs.existsSync(file) || !fs.statSync(file).isFile()) fail(`builder did not produce ${role}: ${file}`);
   }
-  return { artifacts, builder, subprocessHelper };
+  const receipt = attestBuildReceipt(
+    path.join(buildRoot, BUILD_RECEIPT_NAME),
+    sourceIdentity,
+    Object.fromEntries(Object.entries(artifacts).map(([name, file]) => [name, measurement(file)])),
+    args.fixture ? undefined : { archivedRoot: sourceRoot, buildRoot, toolchain: toolchain.versions },
+  );
+  return { artifacts, builder, receipt, subprocessHelper };
 }
 
 function finalPath(stagingRoot, outputRoot, file) {
@@ -715,7 +1021,11 @@ function measuredInput(stagingRoot, outputRoot, file, role) {
   return { ...measurement(file), path: finalPath(stagingRoot, outputRoot, file), role };
 }
 
-function loadRegressionCorpus(file) {
+function measuredPath(stagingRoot, outputRoot, file) {
+  return { ...measurement(file), path: finalPath(stagingRoot, outputRoot, file) };
+}
+
+function loadRegressionCorpus(file, fixture) {
   const manifest = readJson(file, "qualification corpus manifest");
   if (
     manifest.schema !== "cdr3po.qualification-corpus/1" ||
@@ -725,6 +1035,12 @@ function loadRegressionCorpus(file) {
     !Array.isArray(manifest.rows)
   ) {
     fail("qualification corpus manifest contract drift");
+  }
+  if (
+    !fixture &&
+    (manifest.summary.records !== ACGT_PRODUCTION_ROWS || manifest.rows.length !== ACGT_PRODUCTION_ROWS)
+  ) {
+    fail("qualification corpus must contain exactly 300 ACGT rows");
   }
   if (!manifest.rows.every((row) => typeof row.sequence === "string" && /^[ACGT]+$/.test(row.sequence))) {
     fail("qualification corpus is not restricted to the ACGT qualification alphabet");
@@ -771,7 +1087,7 @@ function loadRegressionOracle(file, inputs, corpus) {
   return evidence;
 }
 
-function loadAmbiguityCorpus(file) {
+function loadAmbiguityCorpus(file, fixture) {
   const manifest = readJson(file, "ambiguity conformance corpus manifest");
   if (
     manifest.schema !== "cdr3po.ambiguity-conformance-corpus/1" ||
@@ -782,6 +1098,13 @@ function loadAmbiguityCorpus(file) {
     manifest.rows.length !== manifest.summary.records
   ) {
     fail("ambiguity conformance corpus manifest contract drift");
+  }
+  if (
+    !fixture &&
+    (manifest.summary.records !== AMBIGUITY_PRODUCTION_ROWS ||
+      manifest.rows.length !== AMBIGUITY_PRODUCTION_ROWS)
+  ) {
+    fail("ambiguity conformance corpus must contain exactly 264 rows");
   }
   for (const field of [
     "codes",
@@ -1123,6 +1446,7 @@ function validateReverseResultUnavailability(value, evidence) {
 }
 
 function loadSuites(args) {
+  const fixtureEvidence = args.fixture;
   const ambiguityInputs = {
     identity: args.ambiguity_corpus_identity,
     manifest: args.ambiguity_corpus_manifest,
@@ -1139,10 +1463,10 @@ function loadSuites(args) {
     selection: args.regression_corpus_selection,
     sources: args.regression_corpus_sources,
   };
-  const ambiguityCorpus = loadAmbiguityCorpus(ambiguityInputs.manifest);
+  const ambiguityCorpus = loadAmbiguityCorpus(ambiguityInputs.manifest, fixtureEvidence);
   ambiguityCorpus.manifest_path = ambiguityInputs.manifest;
   verifyAmbiguityCorpusIdentity(ambiguityInputs.identity, ambiguityCorpus);
-  const regressionCorpus = loadRegressionCorpus(regressionInputs.manifest);
+  const regressionCorpus = loadRegressionCorpus(regressionInputs.manifest, fixtureEvidence);
   verifyRegressionCorpusIdentities(regressionInputs, regressionCorpus);
   return {
     suites: {
@@ -1154,7 +1478,7 @@ function loadSuites(args) {
           ambiguityInputs.oracle_evidence,
           ambiguityInputs,
           ambiguityCorpus,
-          args.fixture,
+          fixtureEvidence,
         ),
       },
       "acgt-regression": {
@@ -1235,13 +1559,13 @@ function packageReferences(packageRoot, profiles) {
 
 function surfaceInputs({ args, build, packageRoot, stageReceipt, stagingRoot }) {
   const outputRoot = args.output_root;
-  const tooling = path.join(args.tooling_root, "qualification", "candidate");
+  const runtimeSource = args.fixture ? args.tooling_root : path.join(stagingRoot, "source");
   const commonSource = ["Cargo.lock", "Cargo.toml", "pixi.lock", "pixi.toml"]
     .map((name) => path.join(stagingRoot, "source", name))
     .filter((file) => fs.existsSync(file));
   const nodeExecutable = args.fixture
     ? process.execPath
-    : path.join(args.tooling_root, ".pixi", "envs", "default", "bin", "node");
+    : path.join(fs.realpathSync.native(path.join(args.tooling_root, ".pixi/envs/default")), "bin", "node");
   if (!fs.existsSync(nodeExecutable)) fail(`pinned Node executable is missing after build: ${nodeExecutable}`);
   const common = [
     measuredInput(stagingRoot, outputRoot, nodeExecutable, "node-runtime"),
@@ -1250,35 +1574,64 @@ function surfaceInputs({ args, build, packageRoot, stageReceipt, stagingRoot }) 
   const packageFiles = stageReceipt.paths.map((relative) =>
     measuredInput(stagingRoot, outputRoot, path.join(packageRoot, relative), `installed:${relative}`),
   );
-  const runner = (name) => path.join(tooling, name);
+  const artifactInput = (name) => measuredInput(
+    stagingRoot, outputRoot, build.artifacts[name], BUILD_ARTIFACTS[name].role,
+  );
+  const runner = (name) => path.join(runtimeSource, "qualification/candidate", name);
+  const runtimeHelpers = [
+    measuredInput(stagingRoot, outputRoot, runner("subprocess.mjs"), "subprocess-helper"),
+    measuredInput(stagingRoot, outputRoot, path.join(runtimeSource, "qualification/controlled-files.mjs"), "controlled-files-helper"),
+  ];
+  const mutationTooling = [
+    measuredInput(stagingRoot, outputRoot, runner("run-adapter-mutations.mjs"), "adapter-mutation-runner"),
+    measuredInput(stagingRoot, outputRoot, runner("annotation-mutant-injection.mjs"), "adapter-mutation-injection"),
+    measuredInput(
+      stagingRoot,
+      outputRoot,
+      path.join(runtimeSource, "tests", "support", "annotation_record_mutants.mjs"),
+      "adapter-mutation-definitions",
+    ),
+    measuredInput(
+      stagingRoot,
+      outputRoot,
+      path.join(runtimeSource, "tests", "fixtures", "trust4_port_toy.fa"),
+      "adapter-mutation-reference",
+    ),
+  ];
   return {
     nodeExecutable: finalPath(stagingRoot, outputRoot, nodeExecutable),
     inputs: {
       "rust-library": [
         ...common,
-        measuredInput(stagingRoot, outputRoot, build.subprocessHelper, "subprocess-helper"),
+        ...runtimeHelpers,
         measuredInput(stagingRoot, outputRoot, runner("run-rust-library.mjs"), "surface-runner"),
-        measuredInput(stagingRoot, outputRoot, build.artifacts.rust_harness, "rust-library-harness"),
-        measuredInput(stagingRoot, outputRoot, build.artifacts.rlib, "cdr3po-rlib"),
+        artifactInput("rust_harness"),
+        artifactInput("rlib"),
+        ...packageFiles.filter(({ role }) => role.startsWith("installed:references/")),
       ],
       "native-cli": [
         ...common,
-        measuredInput(stagingRoot, outputRoot, build.subprocessHelper, "subprocess-helper"),
+        ...runtimeHelpers,
         measuredInput(stagingRoot, outputRoot, runner("run-native-cli.mjs"), "surface-runner"),
-        measuredInput(stagingRoot, outputRoot, build.artifacts.native, "native-cli-binary"),
+        artifactInput("native"),
+        ...packageFiles.filter(({ role }) => role.startsWith("installed:references/")),
       ],
       "direct-annotator": [
         ...common,
-        measuredInput(stagingRoot, outputRoot, build.subprocessHelper, "subprocess-helper"),
+        ...runtimeHelpers,
         measuredInput(stagingRoot, outputRoot, runner("run-package.mjs"), "surface-runner"),
+        measuredInput(stagingRoot, outputRoot, runner("worker-node-host.mjs"), "node-worker-host"),
+        artifactInput("wasm"),
+        ...mutationTooling,
         measuredInput(stagingRoot, outputRoot, args.stage_receipt, "candidate-stage-receipt"),
         ...packageFiles,
       ],
       "worker-annotator": [
         ...common,
-        measuredInput(stagingRoot, outputRoot, build.subprocessHelper, "subprocess-helper"),
+        ...runtimeHelpers,
         measuredInput(stagingRoot, outputRoot, runner("run-package.mjs"), "surface-runner"),
         measuredInput(stagingRoot, outputRoot, runner("worker-node-host.mjs"), "node-worker-host"),
+        ...mutationTooling,
         measuredInput(stagingRoot, outputRoot, args.stage_receipt, "candidate-stage-receipt"),
         ...packageFiles,
       ],
@@ -1331,6 +1684,7 @@ function buildContract(context) {
     packageRoot,
     profiles,
     references,
+    lineage,
     sourceReconciliation,
     stageReceipt,
     stagingRoot,
@@ -1347,12 +1701,19 @@ function buildContract(context) {
   const { nodeExecutable, inputs } = surfaceInputs(context);
   const packageFinal = finalPath(stagingRoot, args.output_root, packageRoot);
   const buildFinal = finalPath(stagingRoot, args.output_root, path.join(stagingRoot, "build"));
-  const runner = (name) => path.join(args.tooling_root, "qualification", "candidate", name);
+  const runner = (surface) => inputs[surface].find(({ role }) => role === "surface-runner").path;
   const referenceManifest = path.join(packageFinal, "references", "manifest.json");
   const humanPack = path.join(packageFinal, "references", "human-bcr@1.fa.gz");
   const mousePack = path.join(packageFinal, "references", "mouse-bcr@1.fa.gz");
   return {
+    build_receipt: {
+      ...build.receipt,
+      path: finalPath(stagingRoot, args.output_root, build.receipt.path),
+    },
     candidate: {
+      actual_pack: candidate.actualPack,
+      actual_pack_path: args.actual_pack_json,
+      pack_claim: candidate.packClaim,
       receipt: measurement(args.candidate_receipt),
       receipt_path: args.candidate_receipt,
       sha256: candidate.candidate.sha256,
@@ -1371,6 +1732,7 @@ function buildContract(context) {
     },
     profiles,
     references,
+    lineage,
     runtime: {
       algorithm: {
         id: "trust4-standalone-port",
@@ -1379,14 +1741,21 @@ function buildContract(context) {
       },
       cdr3po_version: candidate.receipt.artifact.version,
       query_preparation_policy: QUERY_PREPARATION_POLICY,
-      runtime_limit_policy: "runtime-limits/1",
+      runtime_limit_policy: RUNTIME_LIMIT_POLICY,
       trust4_baseline: { commit: SOURCE_BASELINE_COMMIT, version: SOURCE_BASELINE_VERSION },
+    },
+    adapter_mutation_matrix: {
+      cases: ADAPTER_MUTATION_CASES,
+      schema: "cdr3po.adapter-mutation-matrix-contract/1",
+      surfaces: ["direct-annotator", "worker-annotator"],
     },
     schema: "cdr3po.candidate-qualification-contract/2",
     source: {
       commit: candidate.receipt.source.commit,
       repository: candidate.receipt.source.repository,
       tree: candidate.receipt.source.tree,
+      untracked_files: candidate.receipt.source.untrackedFiles,
+      working_tree_clean: candidate.receipt.source.workingTreeClean,
     },
     source_reconciliation: sourceReconciliation,
     storage: {
@@ -1396,7 +1765,7 @@ function buildContract(context) {
       "rust-library": {
         command: [
           nodeExecutable,
-          runner("run-rust-library.mjs"),
+          runner("rust-library"),
           "--binary",
           path.join(buildFinal, "bin", "rust-library-runner"),
           "--corpus-manifest",
@@ -1415,7 +1784,7 @@ function buildContract(context) {
       "native-cli": {
         command: [
           nodeExecutable,
-          runner("run-native-cli.mjs"),
+          runner("native-cli"),
           "--binary",
           path.join(buildFinal, "bin", "cdr3po"),
           "--corpus-manifest",
@@ -1434,7 +1803,7 @@ function buildContract(context) {
       "direct-annotator": {
         command: [
           nodeExecutable,
-          runner("run-package.mjs"),
+          runner("direct-annotator"),
           "--corpus-manifest",
           "{corpus_manifest}",
           "--package-root",
@@ -1451,7 +1820,7 @@ function buildContract(context) {
       "worker-annotator": {
         command: [
           nodeExecutable,
-          runner("run-package.mjs"),
+          runner("worker-annotator"),
           "--corpus-manifest",
           "{corpus_manifest}",
           "--package-root",
@@ -1468,32 +1837,24 @@ function buildContract(context) {
     },
     toolchain: {
       ...candidate.receipt.toolchain,
+      git: context.gitIdentity,
       preparation_script: measurement(path.resolve(process.argv[1])),
       qualification_builder: measurement(build.builder),
       subprocess_helper: measurement(build.subprocessHelper),
     },
+    ...(!args.fixture ? { toolchain_exact: candidate.receipt.toolchainExact } : {}),
   };
-}
-
-function makeReadOnly(root) {
-  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-    const target = path.join(root, entry.name);
-    if (entry.isDirectory()) makeReadOnly(target);
-    else if (entry.isFile()) {
-      const executable = (fs.statSync(target).mode & 0o111) !== 0;
-      fs.chmodSync(target, executable ? 0o555 : 0o444);
-    }
-  }
 }
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
   verifyPaths(args);
+  const gitIdentity = pinnedGitIdentity();
+  pinnedGit = gitIdentity;
   const candidate = verifyCandidate(args);
   const suiteBundle = loadSuites(args);
-  const stagingRoot = fs.mkdtempSync(
-    path.join(path.dirname(args.output_root), `.${path.basename(args.output_root)}.staging-`),
-  );
+  const staging = createEvidenceStaging(args.output_root, { allowEmptyDestination: true });
+  const stagingRoot = staging.path;
   try {
     const sourceRoot = path.join(stagingRoot, "source");
     const packageRoot = path.join(stagingRoot, "package");
@@ -1508,6 +1869,7 @@ function main() {
       args.source_repository,
       candidate.stageReceipt,
     );
+    const lineage = finalCandidateLineage(args, candidateSource, sourceReconciliation);
     const source = archiveSource(
       args.source_repository,
       candidate.receipt.source.commit,
@@ -1515,9 +1877,20 @@ function main() {
       sourceRoot,
       stagingRoot,
     );
+    staging.assertStaged();
     fs.mkdirSync(packageRoot, { mode: 0o700 });
-    extractCandidate(args.candidate, candidate.stageReceipt, packageRoot);
-    const build = invokeBuilder(args, sourceRoot, buildRoot);
+    extractCandidate(candidate.candidateBytes, candidate.stageReceipt, packageRoot);
+    const build = invokeBuilder(args, sourceRoot, buildRoot, source, {
+      versions: candidate.receipt.toolchain,
+      exact: candidate.receipt.toolchainExact,
+    });
+    staging.assertStaged();
+    const packedWasm = path.join(packageRoot, PACKED_WASM_PATH);
+    const packedWasmIdentity = measurement(packedWasm);
+    if (!args.fixture) verifyApprovedPackedWasm(candidate.receipt, packedWasmIdentity);
+    if (!sameValue(packedWasmIdentity, measurement(build.artifacts.wasm))) {
+      fail("packed WASM does not match the exact candidate-source WASM build");
+    }
     const profiles = packageProfiles(packageRoot, args.fixture);
     const references = packageReferences(packageRoot, profiles);
     const context = {
@@ -1527,6 +1900,8 @@ function main() {
       packageRoot,
       profiles,
       references,
+      lineage,
+      gitIdentity,
       source,
       sourceReconciliation,
       stageReceipt: candidate.stageReceipt,
@@ -1538,43 +1913,62 @@ function main() {
     writeJson(contractFile, contract);
     const preparationReceipt = {
       build: Object.fromEntries(
-        Object.entries(build.artifacts).map(([name, file]) => [name, measurement(file)]),
+        Object.entries(build.artifacts).map(([name, file]) => [
+          name,
+          measuredPath(stagingRoot, args.output_root, file),
+        ]),
       ),
+      build_receipt: contract.build_receipt,
       candidate: {
-        artifact: candidate.candidate,
-        receipt: measurement(args.candidate_receipt),
-        stage_receipt: candidate.stage,
+        actual_pack: { path: args.actual_pack_json, ...candidate.actualPack },
+        artifact: { path: args.candidate, ...candidate.candidate },
+        pack_claim: candidate.packClaim,
+        receipt: { path: args.candidate_receipt, ...measurement(args.candidate_receipt) },
+        stage_receipt: { path: args.stage_receipt, ...candidate.stage },
       },
-      contract: measurement(contractFile),
+      contract: measuredPath(stagingRoot, args.output_root, contractFile),
+      lineage,
       fixture: args.fixture,
       package: {
         files: candidate.stageReceipt.paths.length,
-        manifest: measurement(path.join(packageRoot, "references", "manifest.json")),
-        wasm: measurement(path.join(packageRoot, "npm", "dist", "cdr3po.wasm")),
+        name: candidate.receipt.artifact.package,
+        version: candidate.receipt.artifact.version,
+        manifest: measuredPath(
+          stagingRoot,
+          args.output_root,
+          path.join(packageRoot, "references", "manifest.json"),
+        ),
+        wasm: measuredPath(
+          stagingRoot,
+          args.output_root,
+          packedWasm,
+        ),
       },
       policy: {
         publication_status: PUBLICATION_STATUS,
         research_only: true,
         use_limitation: USE_LIMITATION,
       },
-      schema: "cdr3po.candidate-qualification-preparation/1",
-      source,
+      schema: PREPARATION_RECEIPT_SCHEMA,
+      source: contract.source,
       source_reconciliation: sourceReconciliation,
       status: args.fixture ? "SYNTHETIC_PREPARATION_READY" : "EXACT_CANDIDATE_PREPARATION_READY",
       tooling: {
         builder: measurement(build.builder),
+        git: gitIdentity,
         prepare: measurement(path.resolve(process.argv[1])),
       },
     };
+    assertGitIdentity(gitIdentity);
     writeJson(path.join(stagingRoot, "preparation-receipt.json"), preparationReceipt);
-    makeReadOnly(packageRoot);
-    makeReadOnly(buildRoot);
-    if (fs.existsSync(args.output_root)) fs.rmdirSync(args.output_root);
-    fs.renameSync(stagingRoot, args.output_root);
+    freezeDirectory(staging.fd, { executables: true });
+    staging.promote({ executables: true });
     process.stdout.write(`prepared exact candidate qualification workspace at ${args.output_root}\n`);
   } catch (error) {
-    fs.rmSync(stagingRoot, { force: true, recursive: true });
+    staging.rollback();
     throw error;
+  } finally {
+    staging.close();
   }
 }
 

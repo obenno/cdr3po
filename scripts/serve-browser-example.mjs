@@ -68,6 +68,7 @@ export async function createBrowserExampleServer(rootInput) {
     const body = await readFile(canonical);
     const headers = {
       'content-type': contentTypeForPath(canonical),
+      'content-length': String(body.length),
       'cache-control': 'no-store',
       'cross-origin-resource-policy': 'same-origin',
       'x-content-type-options': 'nosniff',

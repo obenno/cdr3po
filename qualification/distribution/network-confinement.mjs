@@ -1,0 +1,787 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { decodeUtf8 } from '../candidate/subprocess.mjs';
+import { identityForBytes, openRegularFilePath, readBoundedFileDescriptor } from '../controlled-files.mjs';
+
+const NETWORK_SYSCALL = /^(?:socket|socketpair|bind|listen|accept|accept4|connect|sendto|sendmsg|sendmmsg|recvfrom|recvmsg|recvmmsg|getsockname|getpeername|shutdown)\(/u;
+const SUCCESSFUL_FILE_OPEN = /^(?:open|openat|openat2)\(.*\) = (?:0|[1-9]\d*)$/u;
+const PROCESS_SYSCALL = /^(?:execve|execveat|clone|clone3|fork|vfork)\(/u;
+const PROCESS_CREATION_SYSCALL = /^(?:clone|clone3|fork|vfork)\(/u;
+const SUCCESSFUL_EXEC = /^(?:execve|execveat)\(.*\) = 0$/u;
+const AF_UNIX_OPERATION = /^(?:socket|socketpair|bind|listen|accept|accept4|connect|sendto|sendmsg|sendmmsg|recvfrom|recvmsg|recvmmsg|shutdown)\(/u;
+const AF_UNIX_EXTERNAL_OPERATION = /^(?:bind|listen|accept|accept4|connect|sendto|sendmsg|sendmmsg|recvfrom|recvmsg|recvmmsg|shutdown)\(/u;
+const IPV4_ADDRESS = /sin_addr=inet_addr\("([^"]+)"\)/u;
+const IPV6_ADDRESS = /sin6_addr=inet_pton\([^,]+,\s*"([^"]+)"\)/u;
+const UNIX_PATH = /sun_path="([^"]+)"/u;
+const LOOPBACK_IPV4 = /^127(?:\.\d{1,3}){3}$/u;
+const PROHIBITED_EXEC_PATTERNS = Object.freeze([
+  /^(?:npm|npm-cli\.js|npm-cli\.cjs)\s+(?:publish|stage\s+publish|dist-tag)(?:\s|$)/iu,
+  /^git\s+(?:push|lfs\s+push)(?:\s|$)/iu,
+  /^gh\s+(?:release|issue|pr)(?:\s|$)/iu,
+  /^(?:docker|podman|oras|skopeo|helm)\s+(?:push|publish)(?:\s|$)/iu,
+  /^(?:aws\s+s3|gsutil|rclone|scp|sftp|rsync)(?:\s|$)/iu,
+  /^(?:vercel|netlify|wrangler|firebase|surge)\s+(?:deploy|publish)(?:\s|$)/iu,
+]);
+export const NETWORK_CONFINEMENT_EXECUTABLES = Object.freeze({
+  bubblewrap: '/usr/bin/bwrap',
+  strace: '/usr/bin/strace',
+});
+export const NETWORK_TRACE_DIRECTORY_NAME = '.network-traces';
+export const PINNED_RUNTIME_ROOT = '/run/cdr3po-pinned';
+export const NETWORK_CONFINEMENT_EXECUTABLE_IDENTITIES = Object.freeze({
+  bubblewrap: Object.freeze({
+    bytes: 80424,
+    sha256: '523da3e7399044be5163aee6f57a77a6bef7454376e28f0a0627920bae1b76b6',
+  }),
+  strace: Object.freeze({
+    bytes: 2370264,
+    sha256: 'f47342683309e807bca57d6d89b82f94a9b39aa614e9c28c2b67cefbc35eee58',
+  }),
+});
+export const NETWORK_CONFINEMENT_EXECUTABLE_VERSIONS = Object.freeze({
+  bubblewrap: 'bubblewrap 0.11.1',
+  strace: 'strace -- version 6.19',
+});
+
+export function networkConfinementCommand(
+  command,
+  args,
+  {
+    tracePrefix,
+    writablePaths = [],
+    readablePaths = [],
+    inheritedFileBinds = [],
+    pinnedRuntimeMounts = [],
+    environment = {},
+    redactExecArguments = false,
+  } = {},
+) {
+  confinementExecutableIdentities();
+  assert.ok(typeof tracePrefix === 'string' && tracePrefix.length > 0, 'network trace prefix is required');
+  const trace = path.resolve(tracePrefix);
+  const traceDirectory = path.dirname(trace);
+  assert.equal(
+    fs.realpathSync.native(traceDirectory),
+    traceDirectory,
+    `network trace directory must be canonical: ${traceDirectory}`,
+  );
+  assert.equal(
+    fs.lstatSync(traceDirectory).isSymbolicLink(),
+    false,
+    `network trace directory must not be a symbolic link: ${traceDirectory}`,
+  );
+  const writableBinds = writablePaths.map((candidate) => {
+    const writable = path.resolve(candidate);
+    const metadata = fs.statSync(writable);
+    assert.ok(metadata.isDirectory() || metadata.isFile(), `writable confinement path is unsupported: ${writable}`);
+    const traceRelation = path.relative(writable, trace);
+    assert.ok(
+      traceRelation.startsWith('..') || path.isAbsolute(traceRelation),
+      `network trace must be outside writable confinement paths: ${trace}`,
+    );
+    return Object.freeze(['--bind', writable, writable]);
+  });
+  const accessiblePaths = new Set([
+    '/usr',
+    '/etc/ld.so.cache',
+    '/etc/ld.so.conf',
+    '/etc/ld.so.conf.d',
+    '/etc/group',
+    '/etc/nsswitch.conf',
+    '/etc/passwd',
+    '/etc/ssl',
+    '/etc/ca-certificates',
+    '/var/cache/fontconfig',
+    ...readablePaths.map((candidate) => path.resolve(candidate)),
+    ...writablePaths.map((candidate) => path.resolve(candidate)),
+  ]);
+  for (const bind of inheritedFileBinds) {
+    const destination = path.resolve(bind?.path ?? '');
+    for (const candidate of [...accessiblePaths]) {
+      if (isWithinOrEqualPath(destination, candidate)) accessiblePaths.delete(candidate);
+    }
+  }
+  const readOnlyBinds = [...accessiblePaths]
+    .filter((candidate) => fs.existsSync(candidate))
+    .sort((left, right) => left.localeCompare(right))
+    .filter((candidate, index, candidates) =>
+      !candidates.some((parent, parentIndex) =>
+        parentIndex !== index && isContainedPath(parent, candidate)),
+    )
+    .map((candidate) => Object.freeze(['--ro-bind', candidate, candidate]));
+  const descriptorDestinations = new Set();
+  const descriptorBinds = inheritedFileBinds.map((bind, index) => {
+    assert.deepEqual(
+      Object.keys(bind ?? {}).sort(),
+      ['fd', 'path'],
+      `inherited file bind ${index} keys drift`,
+    );
+    assert.ok(Number.isSafeInteger(bind.fd) && bind.fd >= 3, `inherited file bind ${index} fd drift`);
+    const destination = path.resolve(bind.path);
+    assert.ok(
+      isWithinOrEqualPath(PINNED_RUNTIME_ROOT, destination) || readablePaths.includes(destination) ||
+        writablePaths.some((candidate) => isWithinOrEqualPath(path.resolve(candidate), destination)),
+      `inherited file bind ${index} destination is outside the declared confinement paths`,
+    );
+    assert.equal(
+      descriptorDestinations.has(destination),
+      false,
+      `inherited file bind ${index} destination is duplicated`,
+    );
+    descriptorDestinations.add(destination);
+    return Object.freeze(['--ro-bind-fd', String(bind.fd), destination]);
+  });
+  const runtimeMountDestinations = new Set();
+  const runtimeMounts = pinnedRuntimeMounts.map((mount, index) => {
+    assert.deepEqual(
+      Object.keys(mount ?? {}).sort(),
+      ['destination', 'source'],
+      `pinned runtime mount ${index} keys drift`,
+    );
+    const source = path.resolve(mount.source);
+    const destination = path.resolve(mount.destination);
+    assert.ok(fs.existsSync(source), `pinned runtime mount ${index} source is missing`);
+    assert.ok(
+      isWithinOrEqualPath(PINNED_RUNTIME_ROOT, destination),
+      `pinned runtime mount ${index} destination is outside the pinned runtime root`,
+    );
+    assert.equal(
+      runtimeMountDestinations.has(destination),
+      false,
+      `pinned runtime mount ${index} destination is duplicated`,
+    );
+    runtimeMountDestinations.add(destination);
+    return Object.freeze(['--ro-bind', source, destination]);
+  });
+  const runtimeDirectories = pinnedRuntimeDirectories([
+    ...descriptorDestinations,
+    ...runtimeMountDestinations,
+  ]);
+  const environmentArguments = Object.entries(environment).map(([name, value], index) => {
+    assert.match(name, /^[A-Z_][A-Z0-9_]*$/u, `confinement environment name ${index} drift`);
+    assert.equal(typeof value, 'string', `confinement environment value ${name} drift`);
+    return Object.freeze(['--setenv', name, value]);
+  });
+  return Object.freeze({
+    command: NETWORK_CONFINEMENT_EXECUTABLES.strace,
+    args: Object.freeze([
+      '-ff',
+      '-qq',
+      '-f',
+      '-s',
+      redactExecArguments ? '0' : '65535',
+      '-e',
+      redactExecArguments ? 'trace=network,process' : 'trace=network,process,open,openat,openat2',
+      '-o',
+      trace,
+      NETWORK_CONFINEMENT_EXECUTABLES.bubblewrap,
+      '--unshare-net',
+      '--tmpfs',
+      '/',
+      '--dir',
+      '/usr',
+      '--symlink',
+      'usr/bin',
+      '/bin',
+      '--symlink',
+      'usr/lib',
+      '/lib',
+      '--symlink',
+      'usr/lib64',
+      '/lib64',
+      '--dir',
+      '/etc',
+      '--dir',
+      '/var',
+      '--dir',
+      '/var/cache',
+      '--dir',
+      '/home',
+      '--dir',
+      '/home/xzx',
+      '--dir',
+      '/data',
+      '--dir',
+      '/data/tmp',
+      '--dir',
+      '/data/tmp/opencode',
+      ...readOnlyBinds.flat(),
+      '--tmpfs',
+      '/run',
+      '--dev',
+      '/dev',
+      '--proc',
+      '/proc',
+      ...runtimeDirectories.flatMap((directory) => ['--dir', directory]),
+      ...runtimeMounts.flat(),
+      ...writableBinds.flat(),
+      ...descriptorBinds.flat(),
+      ...environmentArguments.flat(),
+      '--',
+      command,
+      ...args,
+    ]),
+    tracePrefix: trace,
+    readablePaths: Object.freeze(readablePaths.map((candidate) => path.resolve(candidate))),
+    writablePaths: Object.freeze(writablePaths.map((candidate) => path.resolve(candidate))),
+  });
+}
+
+export function runNetworkConfinement(
+  command,
+  args,
+  {
+    cwd,
+    env,
+    maxBuffer,
+    timeout,
+    inheritedFileDescriptors = [],
+    beforeSpawn,
+    ...confinementOptions
+  },
+) {
+  const launch = openNetworkConfinement(command, args, { ...confinementOptions, inheritedFileDescriptors });
+  try {
+    if (beforeSpawn !== undefined) {
+      assert.equal(process.env.NODE_TEST_CONTEXT, 'child-v8', 'network confinement before-spawn hook is test-only');
+      beforeSpawn();
+    }
+    const { confined } = launch;
+    const result = spawnSync(confined.command, confined.args, {
+      cwd, env, encoding: null, maxBuffer, timeout,
+      stdio: ['ignore', 'pipe', 'pipe', ...launch.descriptors],
+    });
+    return Object.freeze({ confined, result });
+  } finally {
+    launch.close();
+  }
+}
+
+export function openNetworkConfinement(command, args, { inheritedFileDescriptors = [], ...options }) {
+  const plan = networkConfinementCommand(command, args, options);
+  const tools = openConfinementTools();
+  const straceExec = `/proc/self/fd/${3 + inheritedFileDescriptors.length}`;
+  const bubblewrapExec = `/proc/self/fd/${4 + inheritedFileDescriptors.length}`;
+  const confinementArgs = [...plan.args];
+  confinementArgs[confinementArgs.indexOf(NETWORK_CONFINEMENT_EXECUTABLES.bubblewrap)] = bubblewrapExec;
+  return Object.freeze({
+    confined: Object.freeze({ ...plan, command: straceExec, args: Object.freeze(confinementArgs), bubblewrapExec }),
+    descriptors: Object.freeze([...inheritedFileDescriptors, tools.descriptors.strace, tools.descriptors.bubblewrap]),
+    close: tools.close,
+  });
+}
+
+function pinnedRuntimeDirectories(destinations) {
+  const directories = new Set([PINNED_RUNTIME_ROOT]);
+  for (const destination of destinations) {
+    let current = path.dirname(destination);
+    while (isWithinOrEqualPath(PINNED_RUNTIME_ROOT, current)) {
+      directories.add(current);
+      if (current === PINNED_RUNTIME_ROOT) break;
+      current = path.dirname(current);
+    }
+  }
+  return Object.freeze([...directories].sort((left, right) => {
+    const depth = left.split(path.sep).length - right.split(path.sep).length;
+    return depth === 0 ? left.localeCompare(right) : depth;
+  }));
+}
+
+export function createNetworkTracePrefix(controlledRootInput) {
+  assert.ok(
+    typeof controlledRootInput === 'string' && controlledRootInput.length > 0,
+    'controlled network trace root is required',
+  );
+  const controlledRoot = path.resolve(controlledRootInput);
+  assert.ok(
+    controlledRoot.startsWith('/data/tmp/opencode/'),
+    'network trace root is outside controlled storage',
+  );
+  const networkTraceRoot = path.join(controlledRoot, NETWORK_TRACE_DIRECTORY_NAME);
+  fs.mkdirSync(networkTraceRoot, { recursive: true, mode: 0o700 });
+  assert.equal(
+    fs.realpathSync.native(networkTraceRoot),
+    networkTraceRoot,
+    'network trace root must be canonical',
+  );
+  assert.equal(
+    fs.lstatSync(networkTraceRoot).isSymbolicLink(),
+    false,
+    'network trace root must not be a symbolic link',
+  );
+  const directory = fs.mkdtempSync(path.join(networkTraceRoot, 'run-'));
+  fs.chmodSync(directory, 0o700);
+  return path.join(directory, 'trace');
+}
+
+export function confinementExecutableIdentities() {
+  const tools = openConfinementTools();
+  try {
+    return tools.identities;
+  } finally {
+    tools.close();
+  }
+}
+
+function openConfinementTools() {
+  const identities = {};
+  const descriptors = {};
+  const close = () => {
+    for (const fd of Object.values(descriptors)) fs.closeSync(fd);
+  };
+  try {
+    for (const [name, executable] of Object.entries(NETWORK_CONFINEMENT_EXECUTABLES)) {
+      const fd = openRegularFilePath(executable);
+      descriptors[name] = fd;
+      const expected = NETWORK_CONFINEMENT_EXECUTABLE_IDENTITIES[name];
+      const actual = identityForBytes(readBoundedFileDescriptor(fd, expected.bytes, `${name} confinement executable`));
+      assert.deepEqual(actual, expected, `${name} confinement executable identity drift`);
+      identities[name] = Object.freeze({ ...actual, path: executable, version: NETWORK_CONFINEMENT_EXECUTABLE_VERSIONS[name] });
+    }
+    return { identities: Object.freeze(identities), descriptors, close };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
+export function auditNetworkTrace(
+  tracePrefix,
+  {
+    retainRoot,
+    recordedRetainRoot = retainRoot,
+    readablePaths = [],
+    writablePaths = [],
+    privateRuntimePaths = [],
+    monitoredFileReads = [],
+    bubblewrapExec = NETWORK_CONFINEMENT_EXECUTABLES.bubblewrap,
+    expectedExecutableCounts,
+  } = {},
+) {
+  assert.ok(bubblewrapExec === NETWORK_CONFINEMENT_EXECUTABLES.bubblewrap ||
+    /^\/proc\/self\/fd\/[1-9]\d*$/u.test(bubblewrapExec), 'invalid bubblewrap trace executable');
+  const isBubblewrapExec = (line) => SUCCESSFUL_EXEC.test(line) && line.startsWith(`execve("${bubblewrapExec}",`);
+  const isRuntimeExec = (line) => SUCCESSFUL_EXEC.test(line) && !isBubblewrapExec(line);
+  const prefix = path.resolve(tracePrefix);
+  const traceFiles = networkTraceFiles(prefix);
+  assert.ok(traceFiles.length > 0, `network trace is missing: ${prefix}`);
+  const traces = traceFiles.map((file) => {
+    const contents = decodeUtf8(fs.readFileSync(file), `network trace ${path.basename(file)}`);
+    return Object.freeze({
+      file,
+      contents,
+      lines: Object.freeze(contents.split('\n')),
+      processId: traceProcessId(prefix, file),
+      bubblewrapTrace: contents
+        .split('\n')
+        .some(isBubblewrapExec),
+    });
+  });
+  const inheritedRuntimeProcessIds = runtimeDescendantProcessIds(traces, isRuntimeExec);
+  const violations = [];
+  let syscallCount = 0;
+  let processSyscallCount = 0;
+  let nonemptyTraceFileCount = 0;
+  let nonemptyDescendantTraceCount = 0;
+  let runtimeTraceCount = 0;
+  let runtimeExecCount = 0;
+  let runtimeProcessSyscallCount = 0;
+  let internetSocketCount = 0;
+  let bubblewrapTraceCount = 0;
+  const families = new Set();
+  const processIds = new Set();
+  const executedArgv = [];
+  const monitoredReads = normalizeMonitoredFileReads(monitoredFileReads);
+  const monitoredReadCounts = new Map(monitoredReads.map((entry) => [entry.id, 0]));
+  for (const trace of traces) {
+    const { file, contents, lines, processId, bubblewrapTrace } = trace;
+    let runtimeStarted = inheritedRuntimeProcessIds.has(processId);
+    let runtimeEvidence = runtimeStarted && contents.length > 0;
+    if (bubblewrapTrace) bubblewrapTraceCount += 1;
+    if (contents.length > 0) nonemptyTraceFileCount += 1;
+    if (!bubblewrapTrace && contents.length > 0) nonemptyDescendantTraceCount += 1;
+    if (processId !== undefined) processIds.add(processId);
+    for (const line of lines) {
+      const processSyscall = PROCESS_SYSCALL.test(line);
+      if (processSyscall) processSyscallCount += 1;
+      if (isRuntimeExec(line)) {
+        // With strace -s 0, executable paths remain visible but argument strings do not.
+        const argv = expectedExecutableCounts === undefined
+          ? execArgv(line)
+          : redactedExecPath(line);
+        assert.ok(argv !== undefined, `runtime exec argv is malformed: ${path.basename(file)}`);
+        executedArgv.push(argv);
+        runtimeStarted = true;
+        runtimeEvidence = true;
+        runtimeExecCount += 1;
+        runtimeProcessSyscallCount += 1;
+        continue;
+      }
+      if (runtimeStarted && processSyscall) runtimeProcessSyscallCount += 1;
+      if (runtimeStarted && SUCCESSFUL_FILE_OPEN.test(line)) {
+        for (const monitored of monitoredReads) {
+          if (fileOpenMatches(line, monitored.path)) {
+            monitoredReadCounts.set(monitored.id, monitoredReadCounts.get(monitored.id) + 1);
+          }
+        }
+      }
+      if (!NETWORK_SYSCALL.test(line)) continue;
+      syscallCount += 1;
+      const family = /\{?sa_family=([A-Z0-9_]+)/u.exec(line)?.[1] ??
+        /socket(?:pair)?\((AF_[A-Z0-9_]+)/u.exec(line)?.[1];
+      if (runtimeStarted && family !== undefined && AF_UNIX_OPERATION.test(line)) {
+        families.add(family);
+      }
+      if (
+         runtimeStarted &&
+         family === 'AF_UNIX' &&
+         AF_UNIX_EXTERNAL_OPERATION.test(line) &&
+         syscallSucceeded(line) &&
+         !isPrivateUnixSocketOperation(line, privateRuntimePaths)
+       ) {
+        violations.push({ file: path.basename(file), rule: 'af-unix-forbidden' });
+      }
+      if (
+        runtimeStarted &&
+        (family === 'AF_INET' || family === 'AF_INET6') &&
+        syscallSucceeded(line)
+      ) {
+        const value = IPV4_ADDRESS.exec(line)?.[1] ?? IPV6_ADDRESS.exec(line)?.[1] ?? '';
+        if (line.startsWith('bind(') && isUnspecifiedAddress(value, family)) continue;
+        internetSocketCount += 1;
+        if (value !== '' && !isLoopbackAddress(value, family)) {
+          violations.push({ file: path.basename(file), rule: 'non-loopback-inet-address' });
+        }
+      }
+    }
+    if (runtimeEvidence) runtimeTraceCount += 1;
+  }
+  assert.equal(bubblewrapTraceCount, 1, `network trace does not contain exactly one bubblewrap process: ${prefix}`);
+  assert.ok(nonemptyTraceFileCount > 0, `network trace contains no process evidence: ${prefix}`);
+  assert.ok(processSyscallCount > 0, `network trace contains no process syscall evidence: ${prefix}`);
+  assert.ok(processIds.size >= 2, `network trace contains no descendant process trace evidence: ${prefix}`);
+  assert.ok(
+    nonemptyDescendantTraceCount > 0,
+    `network trace contains no nonempty descendant process evidence: ${prefix}`,
+  );
+  assert.ok(runtimeExecCount > 0, `network trace contains no runtime exec evidence: ${prefix}`);
+  assert.ok(runtimeTraceCount > 0, `network trace contains no runtime descendant trace evidence: ${prefix}`);
+  assert.ok(
+    runtimeProcessSyscallCount > 0,
+    `network trace contains no runtime process syscall evidence: ${prefix}`,
+  );
+  assert.deepEqual(violations, [], `runtime network audit found ${violations.length} violation(s)`);
+  if (expectedExecutableCounts !== undefined) {
+    const counts = new Map();
+    for (const [executable] of executedArgv) counts.set(executable, (counts.get(executable) ?? 0) + 1);
+    const expected = Object.entries(expectedExecutableCounts);
+    assert.ok(counts.size === expected.length && expected.every(([file, count]) => counts.get(file) === count),
+      'private runtime executable path or count drift');
+  }
+  const processViolations = [];
+  for (const [index, argv] of executedArgv.entries()) {
+    const rendered = effectiveExecArgv(argv).join(' ');
+    for (const pattern of PROHIBITED_EXEC_PATTERNS) {
+      if (pattern.test(rendered)) processViolations.push({ execution: index, rule: pattern.source });
+    }
+  }
+  assert.deepEqual(
+    processViolations,
+    [],
+    `runtime process audit found ${processViolations.length} violation(s)`,
+  );
+  const retainedTraces = retainRoot === undefined
+    ? null
+    : retainNetworkTraceFiles(prefix, retainRoot, traceFiles, recordedRetainRoot);
+  return Object.freeze({
+    schema: 'cdr3po.runtime-network-confinement/1',
+    status: 'passed',
+    mode: 'bubblewrap-unshared-network-namespace-with-strace-descendant-audit',
+    filesystem: Object.freeze({
+      schema: 'cdr3po.filesystem-confinement/1',
+      readablePaths: Object.freeze(readablePaths.map((candidate) => path.resolve(candidate))),
+      writablePaths: Object.freeze(writablePaths.map((candidate) => path.resolve(candidate))),
+      privateRuntimePaths: Object.freeze(privateRuntimePaths.map((candidate) => path.resolve(candidate))),
+    }),
+    namespace: Object.freeze({ externalInterfaces: false, loopbackOnly: true }),
+    traceFiles: Object.freeze(traceFiles.map((file) => {
+      const bytes = fs.readFileSync(file);
+      return Object.freeze({
+        name: path.basename(file),
+        bytes: bytes.length,
+        sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+      });
+    })),
+    retainedTraces,
+    descendantProcessTraceCount: processIds.size - 1,
+    nonemptyDescendantTraceCount,
+    processSyscallCount,
+    runtimeExecCount,
+    runtimeTraceCount,
+    runtimeProcessSyscallCount,
+    syscallCount,
+    internetSocketCount,
+    families: Object.freeze([...families].sort()),
+    executedArgv: Object.freeze(executedArgv.map((argv) => Object.freeze([...argv]))),
+    monitoredFileReads: Object.freeze({
+      schema: 'cdr3po.monitored-file-reads/1',
+      total: [...monitoredReadCounts.values()].reduce((total, count) => total + count, 0),
+      files: Object.freeze(monitoredReads.map((entry) => Object.freeze({
+        id: entry.id,
+        reads: monitoredReadCounts.get(entry.id),
+      }))),
+    }),
+    violations: Object.freeze([]),
+  });
+}
+
+export function retainNetworkTraceFiles(
+  tracePrefix,
+  destinationRootInput,
+  filesInput,
+  recordedRootInput = destinationRootInput,
+) {
+  const prefix = path.resolve(tracePrefix);
+  const destinationRoot = path.resolve(destinationRootInput);
+  const recordedRoot = path.resolve(recordedRootInput);
+  const files = filesInput ?? networkTraceFiles(prefix);
+  assert.ok(
+    destinationRoot.startsWith('/data/tmp/opencode/'),
+    'retained network traces are outside controlled storage',
+  );
+  assert.ok(
+    recordedRoot.startsWith('/data/tmp/opencode/'),
+    'recorded retained network traces are outside controlled storage',
+  );
+  fs.mkdirSync(destinationRoot, { recursive: true, mode: 0o700 });
+  const identities = [];
+  for (const file of files) {
+    const destination = path.join(destinationRoot, path.basename(file));
+    fs.copyFileSync(file, destination, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(destination, 0o600);
+    const bytes = fs.readFileSync(destination);
+    const identity = {
+      path: path.join(recordedRoot, path.basename(file)),
+      bytes: bytes.length,
+      sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+    };
+    Object.defineProperty(identity, 'physicalPath', {
+      enumerable: false,
+      value: destination,
+    });
+    identities.push(Object.freeze(identity));
+  }
+  return Object.freeze({
+    schema: 'cdr3po.retained-network-traces/1',
+    root: recordedRoot,
+    files: Object.freeze(identities),
+  });
+}
+
+function runtimeDescendantProcessIds(traces, isRuntimeExec) {
+  const inheritedRuntimeProcessIds = new Set();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const trace of traces) {
+      let runtimeStarted = inheritedRuntimeProcessIds.has(trace.processId);
+      for (const line of trace.lines) {
+        if (isRuntimeExec(line)) runtimeStarted = true;
+        if (!runtimeStarted || !PROCESS_CREATION_SYSCALL.test(line)) continue;
+        const childProcessId = successfulChildProcessId(line);
+        if (childProcessId !== undefined && !inheritedRuntimeProcessIds.has(childProcessId)) {
+          inheritedRuntimeProcessIds.add(childProcessId);
+          changed = true;
+        }
+      }
+    }
+  }
+  return inheritedRuntimeProcessIds;
+}
+
+function syscallSucceeded(line) {
+  return /\) = (?:0|[1-9]\d*)$/u.test(line);
+}
+
+function isPrivateUnixSocketOperation(line, writablePaths) {
+  if (!line.startsWith('bind(')) return false;
+  const socketPath = UNIX_PATH.exec(line)?.[1];
+  if (socketPath === undefined || !path.isAbsolute(socketPath)) return false;
+  return writablePaths.some((candidate) => isWithinOrEqualPath(path.resolve(candidate), socketPath));
+}
+
+function successfulChildProcessId(line) {
+  const match = /\) = (\d+)$/u.exec(line);
+  return match?.[1];
+}
+
+function normalizeMonitoredFileReads(entries) {
+  assert.ok(Array.isArray(entries), 'monitored file-read contracts are malformed');
+  const seenIds = new Set();
+  const seenPaths = new Set();
+  return Object.freeze(entries.map((entry, index) => {
+    assert.ok(entry && typeof entry === 'object' && !Array.isArray(entry), `monitored file read ${index} is malformed`);
+    assert.deepEqual(Object.keys(entry).sort(), ['id', 'path'], `monitored file read ${index} keys drift`);
+    assert.ok(typeof entry.id === 'string' && entry.id.length > 0, `monitored file read ${index} ID drift`);
+    assert.ok(typeof entry.path === 'string' && path.isAbsolute(entry.path), `monitored file read ${index} path drift`);
+    const absolute = path.resolve(entry.path);
+    assert.equal(seenIds.has(entry.id), false, `monitored file read ID is duplicated: ${entry.id}`);
+    assert.equal(seenPaths.has(absolute), false, `monitored file read path is duplicated: ${absolute}`);
+    seenIds.add(entry.id);
+    seenPaths.add(absolute);
+    return Object.freeze({ id: entry.id, path: absolute });
+  }));
+}
+
+function fileOpenMatches(line, monitoredPath) {
+  const normalizedPath = JSON.stringify(monitoredPath);
+  if (!line.includes(normalizedPath)) return false;
+  const flags = fileOpenFlags(line);
+  return flags !== undefined && !/(?:^|\|)(?:O_WRONLY|O_RDWR)(?:\||$)/u.test(flags);
+}
+
+function fileOpenFlags(line) {
+  const closingResult = line.lastIndexOf(') = ');
+  if (closingResult < 0) return undefined;
+  const argumentsText = line.slice(line.indexOf('(') + 1, closingResult);
+  let inString = false;
+  let escaped = false;
+  let bracketDepth = 0;
+  const parts = [];
+  let start = 0;
+  for (let index = 0; index < argumentsText.length; index += 1) {
+    const character = argumentsText[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === '"') inString = false;
+      continue;
+    }
+    if (character === '"') inString = true;
+    else if ('([{'.includes(character)) bracketDepth += 1;
+    else if (')]}'.includes(character)) bracketDepth -= 1;
+    else if (character === ',' && bracketDepth === 0) {
+      parts.push(argumentsText.slice(start, index).trim());
+      start = index + 1;
+    }
+  }
+  parts.push(argumentsText.slice(start).trim());
+  if (line.startsWith('open(')) return parts[1];
+  if (line.startsWith('openat(') || line.startsWith('openat2(')) return parts[2];
+  return undefined;
+}
+
+export function removeNetworkTraceFiles(tracePrefix) {
+  const prefix = path.resolve(tracePrefix);
+  for (const file of networkTraceFiles(prefix, false)) {
+    fs.rmSync(file, { force: true });
+  }
+  const directory = path.dirname(prefix);
+  if (
+    path.basename(prefix) === 'trace' &&
+    path.basename(path.dirname(directory)) === NETWORK_TRACE_DIRECTORY_NAME &&
+    fs.existsSync(directory)
+  ) {
+    fs.rmSync(directory, { force: true, recursive: true });
+  }
+}
+
+function execArgv(line) {
+  if (!SUCCESSFUL_EXEC.test(line)) return undefined;
+  const start = line.indexOf('[');
+  if (start < 0) return undefined;
+  let inString = false;
+  let escaped = false;
+  let end = -1;
+  for (let index = start + 1; index < line.length; index += 1) {
+    const character = line[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (character === '\\' && inString) {
+      escaped = true;
+      continue;
+    }
+    if (character === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (character === ']' && !inString) {
+      end = index;
+      break;
+    }
+  }
+  if (end < 0) return undefined;
+  try {
+    const argv = JSON.parse(line.slice(start, end + 1));
+    return Array.isArray(argv) && argv.every((value) => typeof value === 'string')
+      ? argv
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function redactedExecPath(line) {
+  const file = /^execve\("([a-zA-Z0-9_./-]+)", \[\.\.\.\], /u.exec(line)?.[1];
+  return file === undefined ? undefined : [file];
+}
+
+function effectiveExecArgv(argv) {
+  const executable = path.basename(argv[0] ?? '').toLowerCase();
+  if (
+    argv.length >= 3 &&
+    /^(?:node|node\.exe)$/u.test(executable) &&
+    /^(?:npm|npm-cli\.js|npm-cli\.cjs)$/u.test(path.basename(argv[1]).toLowerCase())
+  ) {
+    return ['npm', ...argv.slice(2)];
+  }
+  if (/^(?:npm|npm-cli\.js|npm-cli\.cjs)$/u.test(executable)) return ['npm', ...argv.slice(1)];
+  return [...argv];
+}
+
+function isContainedPath(root, candidate) {
+  const relation = path.relative(root, candidate);
+  return relation !== '' && !relation.startsWith('..') && !path.isAbsolute(relation);
+}
+
+function isWithinOrEqualPath(root, candidate) {
+  const relation = path.relative(root, candidate);
+  return relation === '' || (!relation.startsWith('..') && !path.isAbsolute(relation));
+}
+
+function networkTraceFiles(prefix, required = true) {
+  const directory = path.dirname(prefix);
+  const basename = path.basename(prefix);
+  const traceFiles = fs.existsSync(directory)
+    ? fs.readdirSync(directory)
+        .filter((name) => name === basename || name.startsWith(`${basename}.`))
+        .sort()
+        .map((name) => path.join(directory, name))
+    : [];
+  if (required) assert.ok(traceFiles.length > 0, `network trace is missing: ${prefix}`);
+  return traceFiles;
+}
+
+function traceProcessId(prefix, file) {
+  const name = path.basename(file);
+  const basename = path.basename(prefix);
+  if (name === basename) return 'root';
+  const suffix = name.slice(`${basename}.`.length);
+  return /^\d+$/u.test(suffix) ? suffix : undefined;
+}
+
+function isLoopbackAddress(value, family) {
+  if (family === 'AF_INET') return LOOPBACK_IPV4.test(value);
+  const normalized = value.toLowerCase().split('%', 1)[0];
+  return normalized === '::1' || normalized.startsWith('::ffff:127.');
+}
+
+function isUnspecifiedAddress(value, family) {
+  return family === 'AF_INET' ? value === '0.0.0.0' : value === '::';
+}

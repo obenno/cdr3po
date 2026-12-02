@@ -17,18 +17,23 @@ full requalification.
 
 ## Controlled validation
 
-The controlled validation inputs are supplied explicitly for the current sealed
-ticket #19 candidate. The tracked browser contract and installed-package
-inventory bind that exact `1.0.0` tarball, while the tarball, receipt, Reference
-Packs, queries, and generated browser evidence remain in controlled storage.
+The tracked `qualification/browser/candidate.json` and
+`qualification/browser/installed-inventory.json` files are immutable historical
+`0.2.0` ticket #19 evidence. They do not bind, describe, or authorize a final
+`1.0.0` candidate. Every final-candidate browser run must receive a newly
+generated candidate contract and installed-package inventory from the same
+controlled final-#13 evidence lineage as the tarball and receipt.
 
 Required inputs are:
 
 - the current sealed candidate tarball;
 - its exact candidate receipt;
+- its exact candidate contract;
+- its exact installed-package inventory;
 - a new controlled validation workspace;
 - controlled query root:
-  `/data/tmp/opencode/cdr3po-candidate-natural-v1-762`.
+  `/data/tmp/opencode/cdr3po-candidate-natural-v1-762`;
+- an explicit reviewed fixture path under controlled staging.
 
 Run:
 
@@ -37,19 +42,23 @@ pixi run browser-example-test
 pixi run browser-example-validate \
   /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.0.0.tgz \
   /data/tmp/opencode/CONTROLLED/candidate-receipt.json \
+  /data/tmp/opencode/CONTROLLED/browser-candidate-contract.json \
+  /data/tmp/opencode/CONTROLLED/browser-installed-inventory.json \
   /data/tmp/opencode/CONTROLLED/browser-workspace \
-  /data/tmp/opencode/cdr3po-candidate-natural-v1-762
+  /data/tmp/opencode/cdr3po-candidate-natural-v1-762 \
+  /data/tmp/opencode/CONTROLLED/trust4-port-toy.fa
 ```
 
 The second command is intentionally a controlled check rather than a dependency
 of ordinary source validation. It requires the exact local candidate, its
-receipt, and the two hash-pinned controlled IGH query files. It creates and may
+receipt, contract, inventory, the two hash-pinned controlled IGH query files,
+and the reviewed fixture copy. It creates and may
 replace only its controlled workspace. The candidate, receipt, query root, and
 repository template are checked as disjoint protected inputs before any cleanup.
 The ordinary `pixi run validate` gate includes the repository-safe contract
 tests but not the exact-candidate run, because the retained tarball and controlled
 queries are deliberately outside Git. Candidate qualification runs the explicit
-four-argument `pixi run browser-example-validate ...` command as a separate
+seven-argument `pixi run browser-example-validate ...` command as a separate
 controlled phase.
 
 All candidate paths are explicit:
@@ -58,8 +67,11 @@ All candidate paths are explicit:
 node scripts/run-browser-example-validation.mjs \
   /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.0.0.tgz \
   /data/tmp/opencode/CONTROLLED/qualification-receipt.json \
+  /data/tmp/opencode/CONTROLLED/browser-candidate-contract.json \
+  /data/tmp/opencode/CONTROLLED/browser-installed-inventory.json \
   /data/tmp/opencode/CONTROLLED/browser-workspace \
-  /data/tmp/opencode/CONTROLLED/query-root
+  /data/tmp/opencode/CONTROLLED/query-root \
+  /data/tmp/opencode/CONTROLLED/trust4-port-toy.fa
 ```
 
 The candidate and receipt are rehashed and rebound before and after every major

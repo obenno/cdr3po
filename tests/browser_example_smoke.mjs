@@ -7,27 +7,39 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const toolingRoot = dirname(fileURLToPath(import.meta.url));
 const [distRootInput, evidenceRootInput] = process.argv.slice(2);
 assert.ok(distRootInput && evidenceRootInput, 'usage: browser_example_smoke DIST_ROOT EVIDENCE_ROOT');
 const distRoot = resolve(distRootInput);
 const evidenceRoot = resolve(evidenceRootInput);
 const playwrightRoot = resolve(evidenceRoot, 'playwright');
 const chromePath = process.env.CHROME_PATH;
-assert.equal(
-  chromePath,
-  '/opt/google/chrome/chrome',
-  'CHROME_PATH must be the attested Google Chrome binary',
+assert.ok(chromePath && chromePath.startsWith('/'), 'CHROME_PATH must name an absolute attested Chrome binary');
+const pythonPath = process.env.BROWSER_PYTHON_PATH;
+assert.ok(pythonPath && pythonPath.startsWith('/'), 'BROWSER_PYTHON_PATH must name the pinned Python binary');
+const browserNodePath = process.env.BROWSER_NODE_PATH;
+assert.ok(browserNodePath && browserNodePath.startsWith('/'), 'BROWSER_NODE_PATH must name the pinned Node binary');
+const browserNpmCliPath = process.env.BROWSER_NPM_CLI_PATH;
+assert.ok(browserNpmCliPath && browserNpmCliPath.startsWith('/'), 'BROWSER_NPM_CLI_PATH must name the pinned npm CLI');
+const playwrightPackageRoot = process.env.PLAYWRIGHT_PACKAGE_ROOT;
+assert.ok(
+  playwrightPackageRoot && playwrightPackageRoot.startsWith('/'),
+  'PLAYWRIGHT_PACKAGE_ROOT must name the pinned Playwright package',
 );
+const browserToolchainIdentityJson = process.env.BROWSER_TOOLCHAIN_IDENTITY_JSON;
+assert.ok(browserToolchainIdentityJson, 'BROWSER_TOOLCHAIN_IDENTITY_JSON must bind original toolchain paths');
+const tempRoot = process.env.TMPDIR;
+assert.ok(tempRoot && tempRoot.startsWith('/'), 'TMPDIR must name the controlled browser temp directory');
+assert.equal(process.env.PYTHONDONTWRITEBYTECODE, '1', 'Python bytecode writes must be disabled');
 const port = await reserveLoopbackPort();
 
 await rm(evidenceRoot, { recursive: true, force: true });
 await mkdir(playwrightRoot, { recursive: true, mode: 0o700 });
 
 const server = spawn(
-  process.execPath,
-  [resolve(root, 'scripts/serve-browser-example.mjs'), distRoot, String(port)],
-  { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] },
+  browserNodePath,
+  [resolve(toolingRoot, 'serve-browser-example.mjs'), distRoot, String(port)],
+  { cwd: toolingRoot, stdio: ['ignore', 'pipe', 'pipe'] },
 );
 let serverOutput = '';
 server.stdout.setEncoding('utf8').on('data', (chunk) => (serverOutput += chunk));
@@ -36,15 +48,26 @@ server.stderr.setEncoding('utf8').on('data', (chunk) => (serverOutput += chunk))
 try {
   await waitForPort(port);
   await execFileAsync(
-    'python',
+    pythonPath,
     [
-      resolve(root, 'tests/browser_example_playwright.py'),
+      resolve(toolingRoot, 'browser_example_playwright.py'),
       `http://127.0.0.1:${port}/`,
       playwrightRoot,
     ],
     {
-      cwd: root,
-      env: { ...process.env, CHROME_PATH: chromePath },
+      cwd: toolingRoot,
+      env: {
+        BROWSER_NODE_PATH: browserNodePath,
+        BROWSER_NPM_CLI_PATH: browserNpmCliPath,
+        BROWSER_PYTHON_PATH: pythonPath,
+        BROWSER_TOOLCHAIN_IDENTITY_JSON: browserToolchainIdentityJson,
+        CHROME_PATH: chromePath,
+        LC_ALL: 'C',
+        PLAYWRIGHT_PACKAGE_ROOT: playwrightPackageRoot,
+        PYTHONDONTWRITEBYTECODE: '1',
+        TMPDIR: tempRoot,
+        TZ: 'UTC',
+      },
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
       timeout: 180_000,

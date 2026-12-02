@@ -21,18 +21,29 @@ function sha256(text) {
   return crypto.createHash("sha256").update(text).digest("hex");
 }
 
-function runFixture({ cargoStderr = "expected", rustcStderr = "expected" } = {}) {
+function runFixture({ cargoStderr = "expected", rustcStderr = "expected", wasmStderr = cargoStderr } = {}) {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-native-build-"));
   const source = path.join(workspace, "source");
   const output = path.join(workspace, "build");
   const harness = path.join(workspace, "rust-library-runner.rs");
   const fakePixi = path.join(workspace, "pixi");
+  const toolRoot = path.join(source, ".pixi", "envs", "default");
+  const executables = {
+    cargo: path.join(toolRoot, "bin", "cargo"),
+    node: path.join(toolRoot, "bin", "node"),
+    npm_cli: path.join(toolRoot, "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+    rustc: path.join(toolRoot, "bin", "rustc"),
+  };
   fs.mkdirSync(source);
   fs.writeFileSync(path.join(source, "pixi.toml"), "[workspace]\nname='fixture'\nchannels=[]\nplatforms=['linux-64']\n");
   fs.writeFileSync(path.join(source, "pixi.lock"), "fixture lock\n");
   fs.writeFileSync(path.join(source, "Cargo.toml"), "[package]\nname='cdr3po'\nversion='0.1.0'\n");
   fs.writeFileSync(path.join(source, "Cargo.lock"), "# fixture lock\n");
   fs.writeFileSync(harness, "fn main() {}\n");
+  for (const [name, file] of Object.entries(executables)) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, name, { mode: 0o700 });
+  }
   fs.writeFileSync(
     fakePixi,
     `#!${process.execPath}
@@ -50,19 +61,23 @@ if (args.length === 1 && args[0] === "--version") {
   process.stdout.write("pixi 0.77.1\\n");
   process.exit(0);
 }
-const executable = args[args.indexOf("--executable") + 1];
+const command = args[args.indexOf("--executable") + 1];
+const executable = path.basename(command);
 const executableArgs = args.slice(args.indexOf("--executable") + 2);
 if (executable === "node" && executableArgs[0] === "--version") process.stdout.write("v24.22.3\\n");
+else if (executable === "node" && executableArgs[0] === ${JSON.stringify(executables.npm_cli)} && executableArgs[1] === "--version") process.stdout.write("11.19.1\\n");
 else if (executable === "npm" && executableArgs[0] === "--version") process.stdout.write("11.19.1\\n");
 else if (executable === "rustc" && executableArgs[0] === "--version") process.stdout.write("rustc 1.98.1 (fixture)\\n");
 else if (executable === "cargo" && executableArgs[0] === "--version") process.stdout.write("cargo 1.98.1 (fixture)\\n");
 else if (executable === "cargo" && executableArgs[0] === "build") {
-  const mode = ${JSON.stringify(cargoStderr)};
+  const wasm = executableArgs.includes("--lib") && executableArgs.includes("wasm32-unknown-unknown");
+  const mode = wasm ? ${JSON.stringify(wasmStderr)} : ${JSON.stringify(cargoStderr)};
   if (mode === "expected") {
     process.stderr.write("warning: fixture source contains an expected dead-code warning\\n");
     process.stderr.write("   --> src/lib.rs:1:1\\n");
     process.stderr.write("    |\\n");
     process.stderr.write("1 | fixture\\n");
+    if (wasm) process.stderr.write("...\\n");
     process.stderr.write("    | ^^^^^^^\\n");
     process.stderr.write("    |\\n");
     process.stderr.write("    = note: fixture note\\n");
@@ -73,10 +88,15 @@ else if (executable === "cargo" && executableArgs[0] === "build") {
   } else if (mode === "invalid-utf8") {
     process.stderr.write(Buffer.from([0xff]));
   }
-  const release = path.join(process.cwd(), "target", "release");
+  const release = wasm
+    ? path.join(process.cwd(), "target", "wasm32-unknown-unknown", "release")
+    : path.join(process.cwd(), "target", "release");
   fs.mkdirSync(path.join(release, "deps"), { recursive: true });
-  fs.writeFileSync(path.join(release, "cdr3po"), "native fixture\\n", { mode: 0o755 });
-  fs.writeFileSync(path.join(release, "libcdr3po.rlib"), "rlib fixture\\n");
+  if (wasm) fs.writeFileSync(path.join(release, "cdr3po.wasm"), "wasm fixture\\n");
+  else {
+    fs.writeFileSync(path.join(release, "cdr3po"), "native fixture\\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(release, "libcdr3po.rlib"), "rlib fixture\\n");
+  }
 } else if (executable === "rustc") {
   const mode = ${JSON.stringify(rustcStderr)};
   if (mode === "expected") process.stderr.write("warning: fixture harness contains an expected warning\\n");
@@ -115,6 +135,10 @@ else if (executable === "cargo" && executableArgs[0] === "build") {
       "1.98.1",
       "--expected-cargo",
       "1.98.1",
+      "--source-commit",
+      "a".repeat(40),
+      "--source-tree",
+      "b".repeat(40),
     ],
     {
       cwd: ROOT,
@@ -129,11 +153,11 @@ else if (executable === "cargo" && executableArgs[0] === "build") {
     },
   );
 
-  return { fakePixi, output, result };
+  return { executables, fakePixi, output, result, source };
 }
 
 test("builds and records exact native qualification artifacts through pinned Pixi tools", () => {
-  const { fakePixi, output, result } = runFixture();
+  const { executables, fakePixi, output, result, source } = runFixture();
 
   assert.equal(result.status, 0, result.stderr);
   assert.equal(fs.readFileSync(path.join(output, "bin", "cdr3po"), "utf8"), "native fixture\n");
@@ -148,7 +172,26 @@ test("builds and records exact native qualification artifacts through pinned Pix
     pixi: "0.77.1",
     rustc: "1.98.1",
   });
-  assert.equal(receipt.commands.length, 2);
+  assert.equal(receipt.commands.length, 3);
+  assert.deepEqual(receipt.executables, Object.fromEntries(
+    Object.entries(executables).map(([name, file]) => [name, { path: file, ...measurement(file) }]),
+  ));
+  assert.deepEqual(receipt.commands.find(({ argv }) => argv.includes("wasm32-unknown-unknown")), {
+    argv: [
+      fakePixi, "run", "--manifest-path", path.join(source, "pixi.toml"),
+      "--frozen", "--offline", "--no-install", "--no-progress", "--executable", executables.cargo,
+      "build", "--manifest-path", path.join(source, "Cargo.toml"),
+      "--target-dir", path.join(source, "target"), "--lib", "--target", "wasm32-unknown-unknown",
+      "--release", "--locked", "--offline",
+    ],
+    cwd: source,
+  });
+  assert.deepEqual(receipt.artifacts.wasm, measurement(path.join(output, "wasm", "cdr3po.wasm")));
+  assert.equal(fs.readFileSync(path.join(output, "wasm", "cdr3po.wasm"), "utf8"), "wasm fixture\n");
+  assert.deepEqual(receipt.source, {
+    commit: "a".repeat(40),
+    tree: "b".repeat(40),
+  });
   const cargoDiagnostics =
     "warning: fixture source contains an expected dead-code warning\n" +
     "   --> src/lib.rs:1:1\n" +
@@ -170,6 +213,11 @@ test("builds and records exact native qualification artifacts through pinned Pix
       lines: 1,
       sha256: sha256("warning: fixture harness contains an expected warning\n"),
     },
+    wasm_release_build: {
+      bytes: Buffer.byteLength(cargoDiagnostics) + 4,
+      lines: 10,
+      sha256: sha256(cargoDiagnostics.replace("1 | fixture\n", "1 | fixture\n...\n")),
+    },
   });
   assert.deepEqual(receipt.process_environment, { LC_ALL: "C", TZ: "UTC" });
   assert.deepEqual(receipt.pixi_executable, {
@@ -180,6 +228,7 @@ test("builds and records exact native qualification artifacts through pinned Pix
 
 for (const [label, options, message] of [
   ["native release", { cargoStderr: "unknown" }, /native release build emitted unknown diagnostic/],
+  ["WASM release", { wasmStderr: "unknown" }, /WASM release build emitted unknown diagnostic/],
   ["Rust harness", { rustcStderr: "unknown" }, /Rust library qualification harness build emitted unknown diagnostic/],
 ]) {
   test(`rejects unknown stderr from a successful ${label} build`, () => {

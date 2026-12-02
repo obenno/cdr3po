@@ -102,6 +102,10 @@ async function executeAnnotation(message: WorkerAnnotateRequest): Promise<void> 
       failTerminal(contractProtocolError(converted), message.id);
       return;
     }
+    if (!isCdr3poError(error)) {
+      failTerminal(terminatedError(), null, true, "terminated");
+      return;
+    }
     post({
       schema: WORKER_PROTOCOL_SCHEMA,
       type: "error",
@@ -109,10 +113,6 @@ async function executeAnnotation(message: WorkerAnnotateRequest): Promise<void> 
       error: converted.toJSON()
     });
     if (converted.code === "RUNTIME_TERMINATED") {
-      failTerminal(terminatedError(), null, true, "terminated");
-      return;
-    }
-    if (!isCdr3poError(error)) {
       failTerminal(terminatedError(), null, true, "terminated");
     }
   }

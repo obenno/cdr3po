@@ -6,6 +6,7 @@ channels = ["conda-forge"]
 platforms = ["linux-64"]
 
 [dependencies]
+bun = "1.4.*"
 typescript = "5.9.*"
 nodejs = "24.*"
 rust = "1.98.*"
@@ -18,8 +19,8 @@ playwright-python = "==1.58.0"
 python = "==3.14.4"
 
 [feature.browser.tasks.browser-example-validate]
-args = ["candidate", "receipt", "workspace", "query_root"]
-cmd = "node scripts/run-browser-example-validation.mjs {{ candidate }} {{ receipt }} {{ workspace }} {{ query_root }}"
+args = ["candidate", "receipt", "contract", "inventory", "workspace", "query_root", "fixture"]
+cmd = "node scripts/run-browser-example-validation.mjs {{ candidate }} {{ receipt }} {{ contract }} {{ inventory }} {{ workspace }} {{ query_root }} {{ fixture }}"
 
 [environments]
 browser-example-validate = { features = ["browser"], no-default-feature = true }
@@ -46,8 +47,10 @@ candidate-native-build-test = "node --test tests/candidate_native_build.test.mjs
 candidate-preparation-test = "node --test tests/candidate_preparation.test.mjs"
 candidate-qualification-test = "node --test tests/candidate_qualification.test.mjs"
 candidate-surface-runners-test = "node --test tests/candidate_surface_runners.test.mjs"
+distribution-qualification-test = "node --test tests/distribution_qualification.test.mjs"
+distribution-qualification = "node qualification/distribution/qualify.mjs"
 architecture-contract-test = "node --test tests/architecture_contract.test.mjs"
 runtime-architecture-test = "node --test tests/runtime_architecture.test.mjs"
-validate = { depends-on = ["fmt", "check", "test", "architecture-contract-test", "runtime-architecture-test", "browser-example-test", "corpus-replay-test", "oracle-replay-test", "ambiguity-oracle-replay-test", "candidate-native-build-test", "candidate-preparation-test", "candidate-qualification-test", "candidate-surface-runners-test", "reference-pack-test", "build", "wasm-build", "wasm-parity", "wasm-runtime-lifecycle", "package-inventory", "worker-browser-smoke"] }
+validate = { depends-on = ["fmt", "check", "test", "architecture-contract-test", "runtime-architecture-test", "browser-example-test", "corpus-replay-test", "oracle-replay-test", "ambiguity-oracle-replay-test", "candidate-native-build-test", "candidate-preparation-test", "candidate-qualification-test", "candidate-surface-runners-test", "distribution-qualification-test", "reference-pack-test", "build", "wasm-build", "wasm-parity", "wasm-runtime-lifecycle", "package-inventory", "worker-browser-smoke"] }
 annotate = "cargo run --locked --bin cdr3po --"
 compare-trust4 = "cargo run --locked --bin compare-trust4 --"
