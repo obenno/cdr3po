@@ -54,13 +54,13 @@ pack identities, profile scope, upstream TRUST4 identity, the
 and the controlling publication value:
 
 ```text
-PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION
+PUBLICATION_BLOCKED_PENDING_QUALIFICATION
 ```
 
 It maps IMGT-derived V/D/J, human coordinate-derived C, and mouse C as distinct
-components. Empty `rightsEvidenceIds` means accepted Written Redistribution
-Clarification and Component Rights Closure have not been recorded; it does not
-mean that no evidence is required.
+components. Both exact packs carry the accepted public npm review ID
+`trust4-npm-rights-review-2026-12-03`. Keep the approved `NOTICE` and `LICENSES.md`
+with them. Package publication still requires qualification of the exact tarball.
 
 ## Controlled candidate assembly
 

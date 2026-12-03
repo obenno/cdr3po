@@ -92,7 +92,7 @@ fn fixture_manifest() -> ReferencePackManifestEntry {
   },
   "fastaPolicy": "repository-test-bcr-fasta/1",
   "upstream": {"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},
-  "rightsDecision": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+  "rightsDecision": "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
   "rightsEvidenceIds": [],
   "componentRights": [{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],
   "licenseEntries": ["cdr3po-software-mit"],
@@ -132,7 +132,7 @@ fn canonical_package_manifest_parses_package_publication_and_notice_metadata() {
     assert_eq!(manifest.package_version, env!("CARGO_PKG_VERSION"));
     assert_eq!(
         manifest.publication.status,
-        "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION"
+        "PUBLICATION_BLOCKED_PENDING_QUALIFICATION"
     );
     assert!(manifest.publication.research_only);
     assert_eq!(
@@ -660,35 +660,35 @@ fn verified_pack_rejects_manifest_integrity_format_and_policy_mutations() {
             r#"{
   "id":"repository-test-bcr@1","profile":"repository-test-bcr","species":{"name":"Synthetic repository fixture","taxon":0},"qualifiedLoci":["IGH","IGK","IGL"],"asset":"tests/fixtures/trust4_port_toy.fa.gz","compression":{"format":"gzip","deterministic":true},
   "compressed":{"bytes":100,"sha256":"0db119d92b54221e8dddc5726645946debe82bb832ed349e04c5d9fcd663ad69"},
-  "raw":{"bytes":127,"records":3,"sha256":"ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"repository-test-bcr-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
+  "raw":{"bytes":127,"records":3,"sha256":"ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"repository-test-bcr-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_QUALIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
             Cdr3poErrorCode::ReferenceManifestInvalid,
         ),
         (
             r#"{
   "id":"repository-test-bcr@1","profile":"repository-test-bcr","species":{"name":"Synthetic repository fixture","taxon":0},"qualifiedLoci":["IGH","IGK","IGL"],"asset":"tests/fixtures/trust4_port_toy.fa.gz","compression":{"format":"gzip","deterministic":true},
   "compressed":{"bytes":100,"sha256":"9db119d92b54221e8dddc5726645946debe82bb832ed349e04c5d9fcd663ad69"},
-  "raw":{"bytes":127,"records":4,"sha256":"ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"repository-test-bcr-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
+  "raw":{"bytes":127,"records":4,"sha256":"ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"repository-test-bcr-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_QUALIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
             Cdr3poErrorCode::ReferenceManifestInvalid,
         ),
         (
             r#"{
   "id":"repository-test-bcr@1","profile":"repository-test-bcr","species":{"name":"Synthetic repository fixture","taxon":0},"qualifiedLoci":["IGH","IGK","IGL"],"asset":"tests/fixtures/trust4_port_toy.fa.gz","compression":{"format":"gzip","deterministic":true},
   "compressed":{"bytes":100,"sha256":"9db119d92b54221e8dddc5726645946debe82bb832ed349e04c5d9fcd663ad69"},
-  "raw":{"bytes":127,"records":3,"sha256":"bd63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"repository-test-bcr-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
+  "raw":{"bytes":127,"records":3,"sha256":"bd63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"repository-test-bcr-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_QUALIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
             Cdr3poErrorCode::ReferenceManifestInvalid,
         ),
         (
             r#"{
   "id":"repository-test-bcr@1","profile":"repository-test-bcr","species":{"name":"Synthetic repository fixture","taxon":0},"qualifiedLoci":["IGH","IGK","IGL"],"asset":"tests/fixtures/trust4_port_toy.fa.gz","compression":{"format":"gzip","deterministic":true},
   "compressed":{"bytes":101,"sha256":"9db119d92b54221e8dddc5726645946debe82bb832ed349e04c5d9fcd663ad69"},
-  "raw":{"bytes":127,"records":3,"sha256":"ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"repository-test-bcr-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
+  "raw":{"bytes":127,"records":3,"sha256":"ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"repository-test-bcr-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_QUALIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
             Cdr3poErrorCode::ReferenceManifestInvalid,
         ),
         (
             r#"{
   "id":"repository-test-bcr@1","profile":"repository-test-bcr","species":{"name":"Synthetic repository fixture","taxon":0},"qualifiedLoci":["IGH","IGK","IGL"],"asset":"tests/fixtures/trust4_port_toy.fa.gz","compression":{"format":"gzip","deterministic":true},
   "compressed":{"bytes":100,"sha256":"9db119d92b54221e8dddc5726645946debe82bb832ed349e04c5d9fcd663ad69"},
-  "raw":{"bytes":127,"records":3,"sha256":"ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"strict-custom-reference-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
+  "raw":{"bytes":127,"records":3,"sha256":"ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},"fastaPolicy":"strict-custom-reference-fasta/1","upstream":{"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},"rightsDecision":"PUBLICATION_BLOCKED_PENDING_QUALIFICATION","rightsEvidenceIds":[],"componentRights":[{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],"licenseEntries":["cdr3po-software-mit"],"qualificationCorpus":"qualification-natural-v1","researchOnly":true}"#,
             Cdr3poErrorCode::ReferenceManifestInvalid,
         ),
     ];

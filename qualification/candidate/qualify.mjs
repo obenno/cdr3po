@@ -356,7 +356,7 @@ function validateContract(contract) {
   if (!contract.policy?.research_only) fail("qualification must remain research-only");
   if (
     contract.policy.publication_status !==
-    "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION"
+    "PUBLICATION_BLOCKED_PENDING_QUALIFICATION"
   ) {
     fail("qualification contract does not preserve the Publication Gate");
   }
@@ -1077,7 +1077,7 @@ function validateReferenceContract(references, profiles, policy) {
       fail(`${organism} reference identity drift`);
     }
   }
-  if (policy.publication_status !== "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION") {
+  if (policy.publication_status !== "PUBLICATION_BLOCKED_PENDING_QUALIFICATION") {
     fail("qualification reference contract does not preserve the Publication Gate");
   }
 }
@@ -2739,7 +2739,7 @@ function buildReport(
   };
 }
 
-function humanSummary(report) {
+function humanSummary(report, reportSha256) {
   const fixtureNotice = report.fixture
     ? "\n> **Synthetic fixture evidence only.** This validates the qualification gate itself and does not establish production qualification, TRUST4 Oracle Parity, Cross-target Conformance, or Distribution Qualification for the sealed candidate.\n"
     : "";
@@ -2826,6 +2826,7 @@ ${surfaceRows}`;
   return `# cdr3po exact-candidate qualification
 
 Status: **${report.status}**
+Qualification report SHA-256: \`${reportSha256}\`
 ${fixtureNotice}
 
 ## Candidate and source
@@ -2952,7 +2953,7 @@ ${surfaceInputs}
 `;
 }
 
-function validateHumanSummary(report, summary) {
+function validateHumanSummary(report, summary, reportSha256) {
   const requiredHeadings = [
     "## Candidate and source",
     "## Toolchains and runtimes",
@@ -2970,6 +2971,7 @@ function validateHumanSummary(report, summary) {
     }
   }
   const requiredValues = [
+    reportSha256,
     report.candidate.artifact.package,
     report.candidate.artifact.version,
     report.candidate.artifact.sha256,
@@ -3218,13 +3220,14 @@ async function main() {
       adapterMutationMatrix,
     );
     const reportBytes = canonicalBytes(report);
-    const summary = humanSummary(report);
-    validateHumanSummary(report, summary);
+    const reportSha256 = sha256(reportBytes);
+    const summary = humanSummary(report, reportSha256);
+    validateHumanSummary(report, summary, reportSha256);
     writeControlledFile(path.join(stagingRoot, "qualification-report.json"), reportBytes);
     writeControlledFile(path.join(stagingRoot, "SUMMARY.md"), summary);
     writeControlledFile(
       path.join(stagingRoot, "qualification-report.json.sha256"),
-      `${sha256(reportBytes)}  qualification-report.json\n`,
+      `${reportSha256}  qualification-report.json\n`,
     );
     writeControlledFile(path.join(stagingRoot, "SUMMARY.md.sha256"), `${sha256(summary)}  SUMMARY.md\n`);
     freezeDirectory(staging.fd);

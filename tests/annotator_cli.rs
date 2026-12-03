@@ -232,7 +232,7 @@ fn fixture_manifest_json() -> String {
   "schema": "cdr3po.reference-manifest/1",
   "package": {"name":"@obenno/cdr3po","version":"0.1.0"},
   "packageVersion": "0.1.0",
-  "publication": {"status":"PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION","researchOnly":true},
+  "publication": {"status":"PUBLICATION_BLOCKED_PENDING_QUALIFICATION","researchOnly":true},
   "notices": ["LICENSE","LICENSES.md","NOTICE","README.md"],
   "packs": [{
     "id": "repository-test-bcr@1",
@@ -245,7 +245,7 @@ fn fixture_manifest_json() -> String {
     "raw": {"bytes":127,"records":3,"sha256":"ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"},
     "fastaPolicy": "repository-test-bcr-fasta/1",
     "upstream": {"project":"TRUST4","tag":"v1.1.10","commit":"4032f90b82b3cca6d56aaa7645cc7ee51dd3889c","fileCommit":"71105c308ebff1a711f6b348ee6fe9dee29a4ec0","path":"packages/annotator-rs/tests/fixtures/trust4_port_toy.fa"},
-    "rightsDecision": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+    "rightsDecision": "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
     "rightsEvidenceIds": [],
     "componentRights": [{"component":"repository-owned-synthetic-fixture","status":"repository-test-only"}],
     "licenseEntries": ["cdr3po-software-mit"],

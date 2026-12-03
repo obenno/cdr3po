@@ -25,15 +25,15 @@ function validate(manifest) {
   assert.equal(manifest.package.version, manifest.packageVersion);
   assert.equal(
     manifest.publication.status,
-    'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+    'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
   );
   assert.equal(manifest.publication.researchOnly, true);
   assert.deepEqual(manifest.notices, ['LICENSE', 'LICENSES.md', 'NOTICE', 'README.md']);
   assert.deepEqual(manifest.packs.map(({ id }) => id), ['human-bcr@1', 'mouse-bcr@1']);
   for (const pack of manifest.packs) {
-    assert.equal(pack.rightsDecision, manifest.publication.status);
+    assert.equal(pack.rightsDecision, 'APPROVED_FOR_PUBLIC_NPM');
     assert.equal(pack.researchOnly, true);
-    assert.deepEqual(pack.rightsEvidenceIds, []);
+    assert.deepEqual(pack.rightsEvidenceIds, ['trust4-npm-rights-review-2026-12-03']);
     assert.deepEqual(pack.notices, manifest.notices);
   }
 }

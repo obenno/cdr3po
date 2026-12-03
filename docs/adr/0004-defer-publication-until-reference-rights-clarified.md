@@ -1,6 +1,6 @@
 # Public npm publication waits for written reference redistribution clarification
 
-Status: accepted
+Status: superseded by [ADR-0007](0007-accept-published-reference-rights-evidence.md). The following records the original decision.
 
 Exact bundled TRUST4 reference parity is a first-release requirement, so cdr3po retains `human-bcr@1` and `mouse-bcr@1` as package sidecars and may implement, pack locally, and qualify the complete `@obenno/cdr3po` artifact under controlled access. Registry upload or other external distribution—including public or private npm, `npm stage publish`, public Git, release assets, hosted CI artifacts, package mirrors, CDNs, and deployed previews—is nevertheless prohibited until authorized written clarification covers the exact historical transformed bytes, npm's hosting and copying role, unrestricted public/private/commercial recipients, downstream redistribution, the live GENE-DB policy conflict, and required notices.
 

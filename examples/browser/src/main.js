@@ -44,7 +44,7 @@ try {
   assert(PACKAGE_METADATA.researchOnly === true, 'root metadata must state research-only use');
   assert(
     PACKAGE_METADATA.publicationStatus ===
-      'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+      'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
     'root metadata must retain the publication block',
   );
   assert(COMPATIBILITY_PROFILES.length === 2, 'expected two built-in Compatibility Profiles');

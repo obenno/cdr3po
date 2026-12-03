@@ -16,7 +16,7 @@ import {
 export const FINAL_PACKAGE = "@obenno/cdr3po";
 export const FINAL_VERSION = "1.0.0";
 export const PUBLICATION_STATUS =
-  "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION";
+  "PUBLICATION_BLOCKED_PENDING_QUALIFICATION";
 export const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment";
 export const QUERY_PREPARATION_POLICY = "iupac-query-preparation/1";
 export const RUNTIME_LIMIT_POLICY = "runtime-limits/1";

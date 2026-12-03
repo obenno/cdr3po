@@ -2551,8 +2551,9 @@ function reattest(options, checks, phase, storage, fixtureClaimRoot) {
     policy: Object.freeze({
       publicationStatus: binding.policy.publicationStatus,
       queryPreparationPolicy: binding.policy.queryPreparationPolicy,
-      rightsEvidenceIdsEmpty: binding.manifest.packs.every((pack) =>
-        Array.isArray(pack.rightsEvidenceIds) && pack.rightsEvidenceIds.length === 0),
+      acceptedPackRightsEvidence: binding.manifest.packs.every((pack) =>
+        Array.isArray(pack.rightsEvidenceIds) && pack.rightsEvidenceIds.length === 1 &&
+        pack.rightsEvidenceIds[0] === 'trust4-npm-rights-review-2026-12-03'),
       runtimeLimitPolicy: binding.policy.runtimeLimitPolicy,
     }),
     qualificationReportSha256: binding.evidence.qualificationReport.sha256,

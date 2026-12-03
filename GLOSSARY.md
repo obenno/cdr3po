@@ -100,9 +100,9 @@ _Avoid_: Test gate, release checklist item
 The state in which a package candidate and exact reference packs may be implemented, packed locally, and qualified under controlled access but cannot be uploaded or distributed externally while the publication gate remains open.
 _Avoid_: Cancelled release, failed qualification
 
-**Written Redistribution Clarification**:
-A retained statement from an identified authorized authority confirming the exact historical transformed bytes, covered components, hosting and copying rights, commercial recipients, downstream redistribution, and required notices for the intended package.
-_Avoid_: Assumed permission, technical provenance
+**Redistribution Evidence Review**:
+A release approver's recorded decision about whether the applicable terms cover a component in the intended distribution. The review can rely on published licenses, provider policies and provenance; correspondence with a rights holder is another source of evidence.
+_Avoid_: Assuming coverage because a file is available for download
 
 **Component Rights Closure**:
 Evidence that every independently sourced component in a composite reference pack is either covered by an authority empowered to license it or has its own adequate redistribution basis.

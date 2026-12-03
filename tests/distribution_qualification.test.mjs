@@ -467,6 +467,28 @@ test('final-candidate binding requires 90,240 frozen-field comparisons and bound
   }
 });
 
+test('rights audit accepts the shipped line-wrapped clauses and rejects a missing disclaimer', () => {
+  const documents = Object.fromEntries(['README.md', 'NOTICE', 'LICENSES.md'].map((name) =>
+    [name, fs.readFileSync(new URL(`../${name}`, import.meta.url))]));
+  const fixture = createFinalCandidateFixture({ documents });
+  try {
+    const binding = verifyFinalCandidateBinding(fixture);
+    const cargoManifestPath = path.resolve('Cargo.toml');
+    assert.equal(auditMetadataAndRights(binding, cargoManifestPath).status, 'passed');
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+
+  const missing = createFinalCandidateFixture({ documents: { ...documents, 'README.md': 'Research use only.\n' } });
+  try {
+    const binding = verifyFinalCandidateBinding(missing);
+    assert.throws(() => auditMetadataAndRights(binding, path.resolve('Cargo.toml')),
+      /README\.md is missing required rights language/u);
+  } finally {
+    removeFinalCandidateFixture(missing.root);
+  }
+});
+
 test('distribution audits accept the exact candidate and reject leak, rights, and upload drift', () => {
   const fixture = createFinalCandidateFixture();
   try {
@@ -2026,8 +2048,8 @@ test('distribution report, summary, evidence inventory, and freeze contracts rej
       /distribution summary is missing.*pending terminal verification/u,
     );
     assert.throws(
-      () => validateDistributionSummary(report, summary.replace('External distribution remains prohibited.', '')),
-      /distribution summary is missing External distribution remains prohibited/,
+      () => validateDistributionSummary(report, summary.replace('External distribution of the unqualified tarball remains prohibited.', '')),
+      /distribution summary is missing External distribution of the unqualified tarball remains prohibited/,
     );
 
     fs.writeFileSync(path.join(evidenceRoot, 'report.json'), canonicalJson(report));
@@ -3742,7 +3764,7 @@ function monotonicNow() {
   };
 }
 
-function createFinalCandidateFixture({ relocatedPixi = false } = {}) {
+function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } = {}) {
   finalCandidateFixtureOrdinal += 1;
   const fixtureIdentity = finalCandidateFixtureOrdinal.toString(16).padStart(40, '0');
   const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-distribution-binding-'));
@@ -3769,6 +3791,7 @@ function createFinalCandidateFixture({ relocatedPixi = false } = {}) {
     'LICENSES.md': 'Research-only and not validated for clinical diagnosis or treatment. Modified TRUST4 software. Requested IMGT and IMGT/GENE-DB citations, modification notice, and no-endorsement wording.\n',
     'NOTICE': 'Research use only. Not validated for clinical diagnosis or treatment. No sponsorship, affiliation, or endorsement. TRUST4 software modification. Requested IMGT and IMGT/GENE-DB citations. GRCh38/GENCODE/INSDC/NCBI provenance.\n',
     'README.md': 'Research-only fixture package. Not validated for clinical diagnosis or treatment.\n',
+    ...documents,
     'npm/dist/build-info.json': canonicalJson({
       packageVersion: '1.0.0',
       schema: 'cdr3po.package-build/1',
@@ -4575,7 +4598,7 @@ function distributionPhaseChecks(binding) {
     policy: {
       publicationStatus: binding.policy.publicationStatus,
       queryPreparationPolicy: binding.policy.queryPreparationPolicy,
-      rightsEvidenceIdsEmpty: true,
+      acceptedPackRightsEvidence: true,
       runtimeLimitPolicy: binding.policy.runtimeLimitPolicy,
     },
   }));
@@ -4719,23 +4742,23 @@ function referenceManifest() {
     packs: [
       {
         componentRights: [
-          { component: 'human-coordinate-derived-c', status: 'PENDING_COMPONENT_RIGHTS_CLOSURE' },
-          { component: 'imgt-derived-vdj', status: 'PENDING_WRITTEN_REDISTRIBUTION_CLARIFICATION' },
+          { component: 'human-coordinate-derived-c', status: 'APPROVED_FOR_PUBLIC_NPM' },
+          { component: 'imgt-derived-vdj', status: 'APPROVED_FOR_PUBLIC_NPM' },
         ],
         id: 'human-bcr@1',
         researchOnly: true,
-        rightsDecision: PUBLICATION_STATUS,
-        rightsEvidenceIds: [],
+        rightsDecision: 'APPROVED_FOR_PUBLIC_NPM',
+        rightsEvidenceIds: ['trust4-npm-rights-review-2026-12-03'],
       },
       {
         componentRights: [
-          { component: 'imgt-derived-vdj', status: 'PENDING_WRITTEN_REDISTRIBUTION_CLARIFICATION' },
-          { component: 'mouse-c', status: 'PENDING_COMPONENT_RIGHTS_CLOSURE' },
+          { component: 'imgt-derived-vdj', status: 'APPROVED_FOR_PUBLIC_NPM' },
+          { component: 'mouse-c', status: 'APPROVED_FOR_PUBLIC_NPM' },
         ],
         id: 'mouse-bcr@1',
         researchOnly: true,
-        rightsDecision: PUBLICATION_STATUS,
-        rightsEvidenceIds: [],
+        rightsDecision: 'APPROVED_FOR_PUBLIC_NPM',
+        rightsEvidenceIds: ['trust4-npm-rights-review-2026-12-03'],
       },
     ],
     publication: { researchOnly: true, status: PUBLICATION_STATUS },

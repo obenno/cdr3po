@@ -235,20 +235,20 @@ export function auditMetadataAndRights(binding, cargoManifestPath) {
   );
   assert.equal(
     componentRights['human-bcr@1:imgt-derived-vdj'],
-    'PENDING_WRITTEN_REDISTRIBUTION_CLARIFICATION',
+    'APPROVED_FOR_PUBLIC_NPM',
   );
   assert.equal(
     componentRights['mouse-bcr@1:imgt-derived-vdj'],
-    'PENDING_WRITTEN_REDISTRIBUTION_CLARIFICATION',
+    'APPROVED_FOR_PUBLIC_NPM',
   );
   assert.equal(
     componentRights['human-bcr@1:human-coordinate-derived-c'],
-    'PENDING_COMPONENT_RIGHTS_CLOSURE',
+    'APPROVED_FOR_PUBLIC_NPM',
   );
-  assert.equal(componentRights['mouse-bcr@1:mouse-c'], 'PENDING_COMPONENT_RIGHTS_CLOSURE');
+  assert.equal(componentRights['mouse-bcr@1:mouse-c'], 'APPROVED_FOR_PUBLIC_NPM');
   for (const pack of manifest.packs) {
-    assert.deepEqual(pack.rightsEvidenceIds, [], `${pack.id} unexpectedly gained rights evidence`);
-    assert.equal(pack.rightsDecision, PUBLICATION_STATUS, `${pack.id} rights decision drift`);
+    assert.deepEqual(pack.rightsEvidenceIds, ['trust4-npm-rights-review-2026-12-03'], `${pack.id} accepted rights evidence mismatch`);
+    assert.equal(pack.rightsDecision, 'APPROVED_FOR_PUBLIC_NPM', `${pack.id} rights decision drift`);
     assert.equal(pack.researchOnly, true, `${pack.id} research-only status drift`);
   }
   const exportChecks = Object.entries(packageJson.exports ?? {}).map(([subpath, descriptor]) => {
@@ -290,7 +290,8 @@ export function auditMetadataAndRights(binding, cargoManifestPath) {
   const clauses = {};
   for (const [relative, patterns] of Object.entries(requiredClauses)) {
     assert.ok(inventory.contents.has(relative), `required rights document is missing: ${relative}`);
-    const text = decodeUtf8(inventory.contents.get(relative), `packed rights document ${relative}`);
+    const text = decodeUtf8(inventory.contents.get(relative), `packed rights document ${relative}`)
+      .replace(/\s+/gu, ' ');
     clauses[relative] = patterns.map((pattern) => {
       assert.match(text, pattern, `${relative} is missing required rights language`);
       return pattern.source;
@@ -308,7 +309,7 @@ export function auditMetadataAndRights(binding, cargoManifestPath) {
     exports: Object.freeze(exportChecks),
     manifestSha256: inventory.files['references/manifest.json'].sha256,
     componentRights: Object.freeze(componentRights),
-    rightsEvidenceIdsEmpty: true,
+    acceptedPackRightsEvidence: true,
     publicationStatus: PUBLICATION_STATUS,
     policies: Object.freeze({
       queryPreparation: 'iupac-query-preparation/1',

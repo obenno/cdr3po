@@ -31,7 +31,7 @@ const buildPackage = resolve(root, 'scripts/build-package.mjs');
 const workerBrowserSmoke = resolve(root, 'tests/worker_browser_smoke.mjs');
 const FIXED_CHILD_PID = 424_242;
 const PACK_POLICY = Object.freeze({
-  publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+  publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
   researchOnly: true,
   useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
 });
@@ -55,7 +55,7 @@ test('package inventory checker accepts only its exact approved file and digest 
         cdr3po: {
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         files: ['payload.txt'],
       }, null, 2)}\n`,
@@ -70,7 +70,7 @@ test('package inventory checker accepts only its exact approved file and digest 
           license: 'SEE LICENSE IN LICENSES.md',
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         paths: ['package.json', 'payload.txt'],
         controlledPaths: [],
@@ -129,7 +129,7 @@ test('controlled package staging copies only approved files and rejects sidecar 
         cdr3po: {
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         files: ['payload.txt', 'references/**'],
       }, null, 2)}\n`,
@@ -144,7 +144,7 @@ test('controlled package staging copies only approved files and rejects sidecar 
           license: 'SEE LICENSE IN LICENSES.md',
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         paths: ['package.json', 'payload.txt', 'references/test.fa.gz'],
         stagingPaths: ['staging-helper.txt'],
@@ -1149,7 +1149,7 @@ test('package inventory checker accepts line-wrapped research and non-clinical n
     const archiveRoot = resolve(workspace, 'archive', 'package');
     const contractPath = resolve(workspace, 'inventory.json');
     const tarball = resolve(workspace, 'candidate.tgz');
-    const publicationStatus = 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION';
+    const publicationStatus = 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION';
     const packageJson = `${JSON.stringify({
       name: '@obenno/notice-fixture',
       version: '1.0.0',
@@ -1242,7 +1242,7 @@ test('controlled package staging refuses source files that escape the declared s
         cdr3po: {
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         files: [],
       }, null, 2)}\n`,
@@ -1257,7 +1257,7 @@ test('controlled package staging refuses source files that escape the declared s
           license: 'SEE LICENSE IN LICENSES.md',
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         paths: ['package.json', '../outside.txt'],
         controlledPaths: [],
@@ -1309,7 +1309,7 @@ test('controlled package staging refuses symlink escapes from either source root
         cdr3po: {
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         files: ['payload.txt'],
       }, null, 2)}\n`,
@@ -1324,7 +1324,7 @@ test('controlled package staging refuses symlink escapes from either source root
           license: 'SEE LICENSE IN LICENSES.md',
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         paths: ['package.json', 'payload.txt'],
         controlledPaths: [],
@@ -1373,7 +1373,7 @@ test('controlled package staging requires every staging-only helper to be digest
         cdr3po: {
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         files: [],
       }, null, 2)}\n`,
@@ -1388,7 +1388,7 @@ test('controlled package staging requires every staging-only helper to be digest
           license: 'SEE LICENSE IN LICENSES.md',
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         paths: ['package.json'],
         stagingPaths: ['helper.mjs'],
@@ -1437,7 +1437,7 @@ test('controlled package staging refuses an output that overlaps controlled asse
       cdr3po: {
         researchOnly: true,
         useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-        publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+        publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
       },
       files: [],
     }, null, 2)}\n`;
@@ -1452,7 +1452,7 @@ test('controlled package staging refuses an output that overlaps controlled asse
           license: 'SEE LICENSE IN LICENSES.md',
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         paths: ['package.json'],
         controlledPaths: [],
@@ -1505,7 +1505,7 @@ test('controlled package staging refuses an output that contains its inventory c
       cdr3po: {
         researchOnly: true,
         useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-        publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+        publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
       },
       files: [],
     }, null, 2)}\n`;
@@ -1518,7 +1518,7 @@ test('controlled package staging refuses an output that contains its inventory c
         license: 'SEE LICENSE IN LICENSES.md',
         researchOnly: true,
         useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-        publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+        publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
       },
       paths: ['package.json'],
       controlledPaths: [],
@@ -1569,7 +1569,7 @@ test('controlled package staging refuses canonical output overlap through a syml
       cdr3po: {
         researchOnly: true,
         useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-        publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+        publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
       },
       files: [],
     }, null, 2)}\n`;
@@ -1584,7 +1584,7 @@ test('controlled package staging refuses canonical output overlap through a syml
           license: 'SEE LICENSE IN LICENSES.md',
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         paths: ['package.json'],
         controlledPaths: [],
@@ -1635,7 +1635,7 @@ test('controlled package staging refuses to place its receipt inside the package
       cdr3po: {
         researchOnly: true,
         useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-        publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+        publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
       },
       files: [],
     }, null, 2)}\n`;
@@ -1650,7 +1650,7 @@ test('controlled package staging refuses to place its receipt inside the package
           license: 'SEE LICENSE IN LICENSES.md',
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         paths: ['package.json'],
         controlledPaths: [],
@@ -1705,7 +1705,7 @@ test('controlled package staging refuses a canonical in-package receipt through 
       cdr3po: {
         researchOnly: true,
         useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-        publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+        publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
       },
       files: [],
     }, null, 2)}\n`;
@@ -1720,7 +1720,7 @@ test('controlled package staging refuses a canonical in-package receipt through 
           license: 'SEE LICENSE IN LICENSES.md',
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         paths: ['package.json'],
         controlledPaths: [],
@@ -1775,7 +1775,7 @@ test('controlled package staging protects source, assets, contract, and output f
         cdr3po: {
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         files: [],
       }, null, 2)}\n`;
@@ -1788,7 +1788,7 @@ test('controlled package staging protects source, assets, contract, and output f
           license: 'SEE LICENSE IN LICENSES.md',
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         paths: ['package.json'],
         controlledPaths: [],
@@ -1881,7 +1881,7 @@ test('controlled package staging protects every input from its derived staging c
         cdr3po: {
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         files: [],
       }, null, 2)}\n`;
@@ -1897,7 +1897,7 @@ test('controlled package staging protects every input from its derived staging c
             license: 'SEE LICENSE IN LICENSES.md',
             researchOnly: true,
             useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-            publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+            publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
           },
           paths: ['package.json'],
           controlledPaths: [],
@@ -2076,7 +2076,7 @@ test('controlled package staging rejects dangling receipt symlinks to protected 
         cdr3po: {
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         files: [],
       }, null, 2)}\n`;
@@ -2088,7 +2088,7 @@ test('controlled package staging rejects dangling receipt symlinks to protected 
           license: 'SEE LICENSE IN LICENSES.md',
           researchOnly: true,
           useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
         },
         paths: ['package.json'],
         controlledPaths: [],
@@ -2255,7 +2255,7 @@ test('destructive package workspaces reject existing and dangling symlink leaves
             cdr3po: {
               researchOnly: true,
               useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-              publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+              publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
             },
             files: [],
           }, null, 2)}\n`;
@@ -2270,7 +2270,7 @@ test('destructive package workspaces reject existing and dangling symlink leaves
                 license: 'SEE LICENSE IN LICENSES.md',
                 researchOnly: true,
                 useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-                publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+                publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
               },
               paths: ['package.json'],
               controlledPaths: [],
@@ -3011,7 +3011,7 @@ async function createInventoryFixture(label) {
       cdr3po: {
         researchOnly: true,
         useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-        publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+        publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
       },
       files: ['payload.txt'],
     }, null, 2)}\n`,
@@ -3026,7 +3026,7 @@ async function createInventoryFixture(label) {
         license: 'SEE LICENSE IN LICENSES.md',
         researchOnly: true,
         useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-        publicationStatus: 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+        publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
       },
       paths: ['package.json', 'payload.txt'],
       controlledPaths: [],

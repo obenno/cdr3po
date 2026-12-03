@@ -6,7 +6,7 @@
   "package": {
     "license": "SEE LICENSE IN LICENSES.md",
     "name": "@obenno/cdr3po",
-    "publicationStatus": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+    "publicationStatus": "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
     "researchOnly": true,
     "useLimitation": "not-validated-for-clinical-diagnosis-or-treatment",
     "version": "1.0.0"
@@ -58,16 +58,16 @@
   "schema": "cdr3po.package-inventory/1",
   "sha256": {
     "LICENSE": "cff2ab5f9a6d57496be2d43fda878c0cf5e8071ff1503e5a16d4b5c5ba113b97",
-    "LICENSES.md": "0a347fa09b6a16177899b186046d79e694a652b4ca8a14ebb4cbf1ec2e23869e",
-    "NOTICE": "f8c8025f1d09fcfe8c2996c04c91ea3ed685497b56d490f860fa1e5d2380b733",
+    "LICENSES.md": "8d33c0db138a8eaa15bfc9ba06ae34e82c75f0f9c7a3be67ea27095fec4d912c",
+    "NOTICE": "3feb300d5ac42a3330cba7f9f870f551e4fea3a10774b9f4bcac251385bf07d3",
     "README.md": "0e92013760ee26610fc7e7c2bdeae2f312a438e8065dbbe2c86947de1f8708ad",
     "docs/direct-annotator.md": "38767d6b5f5b8275695f7eeeb5d1a6cd21faa9296bebab3a189f22464693f13d",
-    "docs/reference-packs.md": "b33f9a8bfc5bd18815813471b5ce38eee16922d58ecba327fe8de0b658469c3d",
+    "docs/reference-packs.md": "74f3e92758e00d12a59dc010df40fd05d7e7258f66f06a8055ce69c69df88662",
     "docs/worker-annotator.md": "fceed47b3c6d226877d93610ba6c19babfd8eccc3a8ff7c806e47edd8dfed7c4",
     "npm/dist/assets.d.ts": "27727e87479c602c3caa7fd9f7f6da5ffccd5a1d71ce43160edcbd3eae7dfb8e",
     "npm/dist/assets.js": "24849f73708648c59cad00218d76b80d154bb5e7c3df06a1fa1d8a4ebd32412b",
     "npm/dist/build-info.json": "72d3e16ce755e890c4af273ab8e926d836c4190bdf014927ebe98c115e08a4e4",
-    "npm/dist/cdr3po.wasm": "ac0df7deb9eb4f6f1f99288aa7e8cd6980c8d6b3f4d1ec430ba32bb5bd857976",
+    "npm/dist/cdr3po.wasm": "571a892009cd98f91fe7767118b36e185c71dc757f874417fef66ce163f0d457",
     "npm/dist/contracts.d.ts": "b0e0e673f03f94393cca4fe77892fd30204c84743f06293a4129cf8fa342ef3a",
     "npm/dist/contracts.js": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881",
     "npm/dist/direct-internal.d.ts": "e63274b3a465d2e698aa1ca9c4c8ac8de2db010939238e78b821803385e14b95",
@@ -78,8 +78,8 @@
     "npm/dist/errors.js": "28be56e1278dd49a907232f513847faba2211023e8882a65ea42cd5feb411c84",
     "npm/dist/index.d.ts": "82cbcc04034421840a6b7d7e40b02ac0cac455f2ea4aeabd56bc12fb6d7cfe3d",
     "npm/dist/index.js": "8c2ba6cf70eb386d375152370d55c5616bd273441dd2739846c83963befe8e5f",
-    "npm/dist/metadata.d.ts": "6196acd815f776aa323ad2cb03ae283b2717a88645369e21806a792cdf003d37",
-    "npm/dist/metadata.js": "6a7b7c54f85193a7728f55b7f3ae432f5c02753eaee70ced1a20945acdac59c9",
+    "npm/dist/metadata.d.ts": "8bbcc418dc7951bd9afe9e58d76643bef0775c9f10b09b4f00be3189e3681387",
+    "npm/dist/metadata.js": "87bf124160750eb67eb5376cfdb1c88de9f4248c0623b8b0f77af77335d94388",
     "npm/dist/query-transport.d.ts": "32b0ca3618ac016925b83df74965d77d51be1eedc85263016e4a1d57350159cc",
     "npm/dist/query-transport.js": "2bf05e7bcbeeeb0a1b2966481c77f021d7131fbc11633ba36406e15b86cdab5d",
     "npm/dist/record-validation.d.ts": "975d2ee14669733409140d6991c3ed65ae323c073725058b140e04d5ebbbc008",
@@ -94,9 +94,9 @@
     "npm/dist/worker-runtime.js": "d69962424555683aa7c94854aed4b4e39dde9b8b5df2511a8c58e7685a7cbda3",
     "npm/dist/worker.d.ts": "8353660153f3949fef9736957e8bef6f0d76b999ccc7cdedbabd0f8bf7c9255c",
     "npm/dist/worker.js": "f377c4c81ac18d08fa48d4d4b9083ccc089e168386870c95606730b393d11eee",
-    "package.json": "d0919c94af01da5cf37c57e5c4aaf009de3be2cbd5154849802bd52fb5abc0de",
+    "package.json": "8ec5d30b2dba1131eaaf3b327341546449a57a9e0ca21dfb55070249ead35509",
     "references/human-bcr@1.fa.gz": "81ec9f11362b52a24d74e79fc57e087014fe162eb5cf69132b4e174ecbcb7327",
-    "references/manifest.json": "aec1663fd35e61c47c56b8553fd35eb203de5b9ac28b3d33a8d50d119ef005ad",
+    "references/manifest.json": "e46a0452fcbffd42932f291de1309111df06897aed908c294c5ae6eb7e377239",
     "references/mouse-bcr@1.fa.gz": "f26e3ee7c4e61ace9962aa4a6803e006f6b51eda5a4b776ee7f6c5ce52c00a75"
   }
 }

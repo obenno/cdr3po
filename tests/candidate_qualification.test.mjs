@@ -211,7 +211,8 @@ function buildRegressionFixture(workspace) {
         profile: "human-bcr",
         raw: referencePacks.human.raw,
         researchOnly: true,
-        rightsDecision: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+        rightsDecision: "APPROVED_FOR_PUBLIC_NPM",
+        rightsEvidenceIds: ["trust4-npm-rights-review-2026-12-03"],
       },
       {
         compressed: referencePacks.mouse.compressed,
@@ -219,12 +220,13 @@ function buildRegressionFixture(workspace) {
         profile: "mouse-bcr",
         raw: referencePacks.mouse.raw,
         researchOnly: true,
-        rightsDecision: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+        rightsDecision: "APPROVED_FOR_PUBLIC_NPM",
+        rightsEvidenceIds: ["trust4-npm-rights-review-2026-12-03"],
       },
     ],
     publication: {
       researchOnly: true,
-      status: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+      status: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
     },
     schema: "cdr3po.reference-manifest/1",
   });
@@ -233,7 +235,7 @@ function buildRegressionFixture(workspace) {
   fs.writeFileSync(packedWasm, "fixture wasm bytes\n");
   writeCanonicalJson(path.join(packageRoot, "package.json"), {
     cdr3po: {
-      publicationStatus: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+      publicationStatus: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
       researchOnly: true,
     },
     name: "@obenno/cdr3po",
@@ -246,7 +248,7 @@ function buildRegressionFixture(workspace) {
     files: packageFiles,
     package: {
       name: "@obenno/cdr3po",
-      publicationStatus: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+      publicationStatus: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
       researchOnly: true,
       version: "0.1.0",
     },
@@ -301,7 +303,7 @@ function buildRegressionFixture(workspace) {
       successfulRealPackInvocations: 1,
     },
     policy: {
-      publicationStatus: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+      publicationStatus: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
       researchOnly: true,
       useLimitation: "not-validated-for-clinical-diagnosis-or-treatment",
     },
@@ -616,7 +618,7 @@ process.stdout.write(JSON.stringify(output) + "\\n");
       },
     },
     policy: {
-      publication_status: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+      publication_status: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
       research_only: true,
       use_limitation: "not-validated-for-clinical-diagnosis-or-treatment",
     },
@@ -1973,13 +1975,17 @@ test("qualifies all four public surfaces twice and emits deterministic fixture e
   assert.equal(report.authorization.publication_authorized, false);
   assert.equal(
     report.authorization.publication_status,
-    "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+    "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
   );
   const summary = fs.readFileSync(path.join(output, "SUMMARY.md"), "utf8");
   assert.match(
     summary,
     /Synthetic fixture evidence only.*does not establish production qualification/is,
   );
+  const reportDigest = measurement(path.join(output, "qualification-report.json")).sha256;
+  assert.ok(summary.includes(`Qualification report SHA-256: \`${reportDigest}\``), "summary must bind the exact report bytes for distribution");
+  assert.equal(fs.readFileSync(path.join(output, "qualification-report.json.sha256"), "utf8"),
+    `${reportDigest}  qualification-report.json\n`);
   assert.match(summary, /Distribution Qualification:\*\* not established by this report/);
   assert.equal(report.runtime.cdr3po_version, report.candidate.artifact.version);
   assert.equal(report.source_reconciliation.passed, true);

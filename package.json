@@ -12,7 +12,7 @@
   "cdr3po": {
     "researchOnly": true,
     "useLimitation": "not-validated-for-clinical-diagnosis-or-treatment",
-    "publicationStatus": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION"
+    "publicationStatus": "PUBLICATION_BLOCKED_PENDING_QUALIFICATION"
   },
   "repository": {
     "type": "git",

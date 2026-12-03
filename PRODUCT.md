@@ -58,10 +58,8 @@ The intended first-release package carries two immutable exact-TRUST4 reference 
 - A caller-provided `custom` reference is hash-identified but always unqualified; it cannot inherit either bundled profile's qualification.
 - Internal implementation, local packaging, and controlled qualification of the exact packs may proceed only on local, self-hosted, or organization-controlled systems whose authorized users, provider access, retention, backups, logs, and artifacts cannot expose the bytes beyond the approved project boundary.
 - Before clearance, the candidate and sidecars must not be uploaded to public or private npm, `npm stage publish`, public Git or Git LFS, release hosting, third-party CI artifacts, OCI registries, package mirrors, CDNs, hosted previews, static-hosting buckets, shared object-storage URLs, issue attachments, chat, email, paste, or file-transfer services accessible to unapproved recipients. A hosted private service is not presumed internal.
-- External distribution is prohibited until authorized written clarification confirms that the exact historical transformed reference bytes may be hosted, copied, cached, backed up, analyzed, downloaded, used, and redistributed through the intended public npm package by unrestricted public, private, and commercial recipients.
-- The clarification must identify the exact raw files and hashes, historical 2020–2021 scope, transformations and composite components, downstream redistribution rights, any CNRS agreement or payment condition, the conflicting GENE-DB private-company language, and required attribution, modification, trademark, and no-endorsement wording.
-- The clarification must be retained in its original form and come from a named person or office with documented authority for the rights it addresses. A generic license statement, contributor opinion, silence, technical provenance, oracle parity, internal qualification, informal risk acceptance, or counsel risk memorandum does not satisfy this gate.
-- Clarification is necessary but not automatically sufficient: each component outside the responder's authority needs an independently adequate rights basis. The human coordinate-derived records and the 51 separately sourced mouse C records must be expressly covered by an authorized source or closed separately in the release evidence.
+- A release approver may authorize redistribution of the exact historical bytes on published licenses, provider reuse policies and documented provenance. Separate correspondence is optional. The [publication checklist](docs/reference-publication-gate.md) covers npm hosting and downstream public, private and commercial redistribution.
+- Record the basis and notices for IMGT-derived V/D/J, the human coordinate-derived records and all 51 mouse C records separately. Address the older IMGT download notices and document material uncertainties and why they do or do not affect the rights decision. A known incompatible term or an unsupported component blocks the complete pack.
 - Release approval must bind the accepted rights evidence, component-scope mapping, required notices, package inventory, reference manifest, and exact packed-tarball SHA-256. If satisfying the gate changes any reference, compression, manifest, notice, metadata, package content, or qualified byte, the prior candidate is invalid and the package must be rebuilt and fully requalified.
 - Replacing the exact packs with a no-bundle design or independently rebuilt current-source packs is a new product decision and cannot retain the exact TRUST4-reference parity claim without fresh qualification.
 
@@ -98,7 +96,7 @@ A release is not complete when the packed package cannot build and run that exam
 - `LICENSE` contains the cdr3po MIT license. `NOTICE` and `LICENSES.md` separately identify cdr3po software, adapted TRUST4 software, IMGT-derived records, GENCODE/GRCh38/INSDC-derived records, and OAS qualification data.
 - The TRUST4 software license must not be presented as relicensing biological reference data.
 - Required attribution, license, modification, provenance-uncertainty, and no-endorsement notices travel with the applicable components.
-- The reference manifest records a publication-blocked rights decision, component-to-evidence mapping, and retained clarification evidence identifiers; it must not imply that one authority speaks for components outside its control.
+- The reference manifest records the publication decision and the accepted evidence identifiers for each pack. The release record maps them to components; it must not imply that one authority speaks for components outside its control.
 - Qualification corpora, oracle output, full source downloads, and rights-research captures remain outside the npm artifact.
 - README, API documentation, browser example, qualification report, package notices, and release notes carry the research-only and non-clinical-use limitation.
 
@@ -112,7 +110,7 @@ A release is not complete when the packed package cannot build and run that exam
 ## Non-Goals
 
 - Owning downstream application review state, privacy policy, manifests, provenance envelopes, or user-interface lifecycle.
-- Publishing the exact historical reference packs while their written redistribution clarification is unresolved.
+- Publishing the exact historical reference packs before the release approver has accepted the component evidence and the candidate has passed qualification.
 - Claiming parity with the complete TRUST4 suite when only the standalone annotation path is implemented and validated.
 - Claiming qualification for TCR, other organisms, reverse-oriented queries, custom references, or synthetic/reference-derived qualification quotas in `1.0.0`.
 - Maintaining separate biological implementations for native, npm, or Bun consumers.

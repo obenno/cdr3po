@@ -189,7 +189,8 @@ function createFixture(workspace, { candidateExtraPath = null, differentWasm = f
         profile: "human-bcr",
         raw: referencePacks.human.raw,
         researchOnly: true,
-        rightsDecision: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+        rightsDecision: "APPROVED_FOR_PUBLIC_NPM",
+        rightsEvidenceIds: ["trust4-npm-rights-review-2026-12-03"],
       },
       {
         compressed: referencePacks.mouse.compressed,
@@ -197,12 +198,13 @@ function createFixture(workspace, { candidateExtraPath = null, differentWasm = f
         profile: "mouse-bcr",
         raw: referencePacks.mouse.raw,
         researchOnly: true,
-        rightsDecision: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+        rightsDecision: "APPROVED_FOR_PUBLIC_NPM",
+        rightsEvidenceIds: ["trust4-npm-rights-review-2026-12-03"],
       },
     ],
     publication: {
       researchOnly: true,
-      status: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+      status: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
     },
     schema: "cdr3po.reference-manifest/1",
   });
@@ -221,7 +223,7 @@ function createFixture(workspace, { candidateExtraPath = null, differentWasm = f
     files: paths.map((relative) => ({ path: relative, ...measurement(path.join(packageArchive, relative)) })),
     package: {
       name: "@obenno/cdr3po",
-      publicationStatus: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+      publicationStatus: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
       researchOnly: true,
       version: "0.1.0",
     },
@@ -286,7 +288,7 @@ function createFixture(workspace, { candidateExtraPath = null, differentWasm = f
       successfulRealPackInvocations: 1,
     },
     policy: {
-      publicationStatus: "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+      publicationStatus: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
       researchOnly: true,
       useLimitation: "not-validated-for-clinical-diagnosis-or-treatment",
     },
@@ -830,6 +832,58 @@ test("prepares independently identified ambiguity-conformance and ACGT-regressio
   );
   assert.match(contract.toolchain.git.version, /^git version /u);
   assert.deepEqual(preparationReceipt.tooling.git, contract.toolchain.git);
+});
+
+test("preparation omits Cargo target hard links and attests the four retained artifacts", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-prepare-cargo-target-"));
+  const fixture = createFixture(workspace);
+  fs.appendFileSync(fixture.builder, `
+const release = path.join(values.get("--source-root"), "target", "release");
+fs.mkdirSync(path.join(release, "deps"), { recursive: true });
+fs.copyFileSync(path.join(output, "lib/libcdr3po.rlib"), path.join(release, "libcdr3po.rlib"));
+fs.linkSync(path.join(release, "libcdr3po.rlib"), path.join(release, "deps/libcdr3po.rlib"));
+`);
+  const output = path.join(workspace, "prepared");
+  const result = spawnSync(process.execPath, dualSuitePrepareArgs(fixture, output), { cwd: ROOT, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.lstatSync(path.join(output, "source/target"), { throwIfNoEntry: false }), undefined);
+  const preparation = JSON.parse(fs.readFileSync(path.join(output, "preparation-receipt.json")));
+  const build = JSON.parse(fs.readFileSync(preparation.build_receipt.path));
+  for (const [role, key, file] of [
+    ["native", "native_cli", "bin/cdr3po"], ["rlib", "rust_library_rlib", "lib/libcdr3po.rlib"],
+    ["rust_harness", "rust_library_harness", "bin/rust-library-runner"], ["wasm", "wasm", "wasm/cdr3po.wasm"],
+  ]) {
+    const retained = path.join(output, "build", file);
+    assert.deepEqual(preparation.build[role], { path: retained, ...measurement(retained) });
+    assert.deepEqual(build.artifacts[key], measurement(retained));
+    assert.equal(fs.statSync(retained).nlink, 1);
+  }
+});
+
+test("preparation rejects a symlinked Cargo target without touching its destination", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-prepare-linked-target-"));
+  const fixture = createFixture(workspace);
+  const outside = path.join(workspace, "outside");
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, "keep"), "unchanged");
+  fs.appendFileSync(fixture.builder, `fs.symlinkSync(${JSON.stringify(outside)}, path.join(values.get("--source-root"), "target"));\n`);
+  const output = path.join(workspace, "prepared");
+  const result = spawnSync(process.execPath, dualSuitePrepareArgs(fixture, output), { cwd: ROOT, encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /staged Cargo target must be a directory/);
+  assert.equal(fs.readFileSync(path.join(outside, "keep"), "utf8"), "unchanged");
+  assert.equal(fs.existsSync(output), false);
+});
+
+test("preparation still rejects hard links in retained build artifacts", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-prepare-linked-artifact-"));
+  const fixture = createFixture(workspace);
+  fs.appendFileSync(fixture.builder, `fs.linkSync(path.join(output, "lib/libcdr3po.rlib"), path.join(output, "lib/alias.rlib"));\n`);
+  const output = path.join(workspace, "prepared");
+  const result = spawnSync(process.execPath, dualSuitePrepareArgs(fixture, output), { cwd: ROOT, encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /immutable evidence file must have exactly one link/);
+  assert.equal(fs.existsSync(output), false);
 });
 
 test("preparation caps candidate decompression before archive parsing", () => {

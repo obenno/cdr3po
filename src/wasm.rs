@@ -693,7 +693,7 @@ pub extern "C" fn cdr3po_package_metadata_json() -> *mut c_char {
         "version": env!("CARGO_PKG_VERSION"),
         "researchOnly": true,
         "license": "SEE LICENSE IN LICENSES.md",
-        "publicationStatus": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
+        "publicationStatus": "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
         "useLimitation": "not-validated-for-clinical-diagnosis-or-treatment",
         "compatibilityProfiles": compatibility_profiles(),
         "runtimeLimits": runtime_limits_v1(),

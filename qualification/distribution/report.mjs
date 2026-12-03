@@ -51,8 +51,7 @@ const TERMINAL_CHECKSUM_SIDECAR_TARGETS = Object.freeze([
   'audits/generated-evidence-leak-audit-manifest.json',
 ]);
 
-const WRITTEN_CLARIFICATION = 'PENDING_WRITTEN_REDISTRIBUTION_CLARIFICATION';
-const COMPONENT_CLOSURE = 'PENDING_COMPONENT_RIGHTS_CLOSURE';
+const COMPONENT_CLOSURE = 'APPROVED_FOR_PUBLIC_NPM';
 
 export function buildDistributionReport({
   binding,
@@ -117,7 +116,7 @@ export function buildDistributionReport({
   );
   const report = {
     authorization: {
-      componentRightsClosure: false,
+      componentRightsClosure: true,
       externalDistributionAuthorized: false,
       publicationAuthorized: false,
       publicationStatus: PUBLICATION_STATUS,
@@ -170,7 +169,7 @@ export function buildDistributionReport({
     policy: {
       componentRights: metadataAndRightsAudit.componentRights,
       publicationStatus: PUBLICATION_STATUS,
-      rightsEvidenceIdsEmpty: true,
+      acceptedPackRightsEvidence: true,
     },
     priorQualification: {
       report: binding.evidence.qualificationReport,
@@ -580,17 +579,17 @@ export function validateDistributionReport(report) {
   assert.equal(report.authorization?.redistributionAuthorized, false);
   assert.equal(report.authorization?.externalDistributionAuthorized, false);
   assert.equal(report.authorization?.writtenRedistributionClarification, false);
-  assert.equal(report.authorization?.componentRightsClosure, false);
+  assert.equal(report.authorization?.componentRightsClosure, true);
   assert.equal(report.authorization?.publicationStatus, PUBLICATION_STATUS);
   assert.equal(report.policy?.publicationStatus, PUBLICATION_STATUS);
-  assert.equal(report.policy?.rightsEvidenceIdsEmpty, true);
+  assert.equal(report.policy?.acceptedPackRightsEvidence, true);
   assert.equal(
     report.policy?.componentRights?.['human-bcr@1:imgt-derived-vdj'],
-    WRITTEN_CLARIFICATION,
+    COMPONENT_CLOSURE,
   );
   assert.equal(
     report.policy?.componentRights?.['mouse-bcr@1:imgt-derived-vdj'],
-    WRITTEN_CLARIFICATION,
+    COMPONENT_CLOSURE,
   );
   assert.equal(
     report.policy?.componentRights?.['human-bcr@1:human-coordinate-derived-c'],
@@ -640,7 +639,7 @@ export function validateDistributionReport(report) {
       {
         publicationStatus: report.policy.publicationStatus,
         queryPreparationPolicy: report.metadataAndRightsAudit.policies.queryPreparation,
-        rightsEvidenceIdsEmpty: true,
+        acceptedPackRightsEvidence: true,
         runtimeLimitPolicy: report.metadataAndRightsAudit.policies.runtimeLimits,
       },
       `re-attestation ${index} policy snapshot drift`,
@@ -708,7 +707,7 @@ ${toolchains}
 - Storage ID: \`${report.storageAuthorization.storageId}\`
 - Approval IDs: ${approvals}
 - Authorized users digest: \`${report.storageAuthorization.authorizedUsersDigest}\`
-- Frozen candidate path: \`${report.storageFreeze.candidate.storedPath}\`
+- Candidate storage path: \`${report.storageFreeze.candidate.storedPath}\`
 - Freeze record: \`${report.storageFreeze.recordPath}\`
 - Freeze record SHA-256: \`${report.storageFreeze.freezeRecord.sha256}\`
 - Post-freeze attestation: \`${report.storageFreeze.postFreezeAttestationPath}\`
@@ -717,13 +716,13 @@ ${toolchains}
 ## Publication and component-rights state
 
 - Publication status: \`${PUBLICATION_STATUS}\`
-- IMGT-derived V/D/J: \`${WRITTEN_CLARIFICATION}\`
+- IMGT-derived V/D/J: \`${COMPONENT_CLOSURE}\`
 - Human coordinate-derived C: \`${COMPONENT_CLOSURE}\`
 - Mouse C: \`${COMPONENT_CLOSURE}\`
 - Publication authorized: **no**.
-- Redistribution authorized: **no**.
-- External distribution remains prohibited.
-- Technical Distribution Qualification does not satisfy Written Redistribution Clarification or Component Rights Closure.
+- Reference packs approved for public npm with the reviewed notices; tarball release pending qualification.
+- External distribution of the unqualified tarball remains prohibited.
+- Technical Distribution Qualification does not authorize redistribution.
 
 ## Invalidation
 
@@ -774,12 +773,11 @@ export function validateDistributionSummary(report, summary) {
     report.storageFreeze.postFreezeAttestation.sha256,
     ...report.storageAuthorization.approvalIds,
     PUBLICATION_STATUS,
-    WRITTEN_CLARIFICATION,
     COMPONENT_CLOSURE,
     SUMMARY_FREEZE_PENDING,
     SUMMARY_COMPLETION_AUTHORITY,
-    'External distribution remains prohibited.',
-    'Technical Distribution Qualification does not satisfy Written Redistribution Clarification or Component Rights Closure.',
+    'External distribution of the unqualified tarball remains prohibited.',
+    'Technical Distribution Qualification does not authorize redistribution.',
     report.invalidation.rule,
   ]) {
     assert.ok(summary.includes(String(required)), `distribution summary is missing ${required}`);
@@ -906,11 +904,11 @@ export function buildFreezeRecord({
     policy: {
       componentRights: {
         'human-bcr@1:human-coordinate-derived-c': COMPONENT_CLOSURE,
-        'human-bcr@1:imgt-derived-vdj': WRITTEN_CLARIFICATION,
-        'mouse-bcr@1:imgt-derived-vdj': WRITTEN_CLARIFICATION,
+        'human-bcr@1:imgt-derived-vdj': COMPONENT_CLOSURE,
+        'mouse-bcr@1:imgt-derived-vdj': COMPONENT_CLOSURE,
         'mouse-bcr@1:mouse-c': COMPONENT_CLOSURE,
       },
-      rightsEvidenceIdsEmpty: true,
+      acceptedPackRightsEvidence: true,
     },
     frozenAt,
     invalidation: { status: 'valid', successor: null, rule: invalidationContract().rule },
@@ -965,9 +963,9 @@ export function validateFreezeRecord(record, binding) {
   assert.equal(record.authorization?.redistributionAuthorized, false);
   assert.equal(record.authorization?.externalDistributionAuthorized, false);
   assert.equal(record.authorization?.publicationStatus, PUBLICATION_STATUS);
-  assert.equal(record.policy?.rightsEvidenceIdsEmpty, true);
-  assert.equal(record.policy?.componentRights?.['human-bcr@1:imgt-derived-vdj'], WRITTEN_CLARIFICATION);
-  assert.equal(record.policy?.componentRights?.['mouse-bcr@1:imgt-derived-vdj'], WRITTEN_CLARIFICATION);
+  assert.equal(record.policy?.acceptedPackRightsEvidence, true);
+  assert.equal(record.policy?.componentRights?.['human-bcr@1:imgt-derived-vdj'], COMPONENT_CLOSURE);
+  assert.equal(record.policy?.componentRights?.['mouse-bcr@1:imgt-derived-vdj'], COMPONENT_CLOSURE);
   assert.equal(record.policy?.componentRights?.['human-bcr@1:human-coordinate-derived-c'], COMPONENT_CLOSURE);
   assert.equal(record.policy?.componentRights?.['mouse-bcr@1:mouse-c'], COMPONENT_CLOSURE);
   assert.equal(record.invalidation?.status, 'valid');

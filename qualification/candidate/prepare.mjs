@@ -19,7 +19,7 @@ import {
   runQualificationProcess,
   spawnQualificationProcess,
 } from "./subprocess.mjs";
-import { createEvidenceStaging, freezeDirectory } from "../controlled-files.mjs";
+import { createEvidenceStaging, descriptorPath, freezeDirectory, removeDirectoryContents, sameFile } from "../controlled-files.mjs";
 import { parseActualPackOutput } from "./pack-provenance.mjs";
 import { assertFrozenSuite } from "./frozen-suites.mjs";
 import {
@@ -27,7 +27,7 @@ import {
 } from "../distribution/storage-control.mjs";
 import { readSealedPackInput, verifyApprovedPackedWasm, verifyPackProcessOutput, verifySealedPackClaim } from "./sealed-pack.mjs";
 
-const PUBLICATION_STATUS = "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION";
+const PUBLICATION_STATUS = "PUBLICATION_BLOCKED_PENDING_QUALIFICATION";
 const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment";
 const COMPARATOR_FIELDS = [
   "sequence",
@@ -1025,6 +1025,30 @@ function invokeBuilder(args, sourceRoot, buildRoot, sourceIdentity, toolchain) {
   return { artifacts, builder, receipt, subprocessHelper };
 }
 
+// The builder has copied and attested the four release artifacts in build/. Cargo's
+// hard-linked intermediates belong only to this private staged source archive.
+function discardCargoTarget(stagingFd) {
+  const directoryFlags = fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW;
+  const sourceFd = fs.openSync(path.join(descriptorPath(stagingFd), "source"), directoryFlags);
+  try {
+    const target = path.join(descriptorPath(sourceFd), "target");
+    const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+    if (!stat) return;
+    if (!stat.isDirectory()) fail("staged Cargo target must be a directory");
+    const targetFd = fs.openSync(target, directoryFlags);
+    try {
+      if (!sameFile(stat, fs.fstatSync(targetFd))) fail("staged Cargo target identity changed");
+      removeDirectoryContents(targetFd);
+      if (!sameFile(stat, fs.lstatSync(target))) fail("staged Cargo target identity changed");
+      fs.rmdirSync(target);
+    } finally {
+      fs.closeSync(targetFd);
+    }
+  } finally {
+    fs.closeSync(sourceFd);
+  }
+}
+
 function finalPath(stagingRoot, outputRoot, file) {
   if (!isWithin(file, stagingRoot)) return file;
   return path.join(outputRoot, path.relative(stagingRoot, file));
@@ -1560,7 +1584,10 @@ function packageReferences(packageRoot, profiles) {
         entry.id !== profile.pack_id ||
         entry.raw?.sha256 !== profile.raw_sha256 ||
         entry.researchOnly !== true ||
-        entry.rightsDecision !== PUBLICATION_STATUS ||
+        entry.rightsDecision !== "APPROVED_FOR_PUBLIC_NPM" ||
+        !Array.isArray(entry.rightsEvidenceIds) ||
+        entry.rightsEvidenceIds.length !== 1 ||
+        entry.rightsEvidenceIds[0] !== "trust4-npm-rights-review-2026-12-03" ||
         !Number.isSafeInteger(entry.raw?.bytes) ||
         !Number.isSafeInteger(entry.raw?.records) ||
         !Number.isSafeInteger(entry.compressed?.bytes) ||
@@ -1926,6 +1953,7 @@ async function main() {
     if (!sameValue(packedWasmIdentity, measurement(build.artifacts.wasm))) {
       fail("packed WASM does not match the exact candidate-source WASM build");
     }
+    discardCargoTarget(staging.fd);
     const profiles = packageProfiles(packageRoot, args.fixture);
     const references = packageReferences(packageRoot, profiles);
     const context = {

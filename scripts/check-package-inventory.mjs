@@ -141,7 +141,7 @@ async function verifyRequiredContent(packageRoot, contract) {
     assert.equal(manifest.package.version, contract.package.version);
     assert.equal(
       manifest.publication.status,
-      'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION',
+      'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
     );
     assert.equal(manifest.publication.researchOnly, true);
     assert.deepEqual(manifest.notices, ['LICENSE', 'LICENSES.md', 'NOTICE', 'README.md']);

@@ -59,7 +59,7 @@ const mutationRoot = path.join(projectRoot, '.cdr3po-installed-consumer-mutation
 phase = 'package-metadata';
 assert.equal(root.PACKAGE_NAME, '@obenno/cdr3po');
 assert.equal(root.VERSION, '1.0.0');
-assert.equal(root.PACKAGE_METADATA.publicationStatus, 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION');
+assert.equal(root.PACKAGE_METADATA.publicationStatus, 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION');
 assert.equal(root.COMPATIBILITY_PROFILES[0].queryPreparationPolicy, 'iupac-query-preparation/1');
 assert.equal(root.COMPATIBILITY_PROFILES[0].runtimeLimitPolicy, 'runtime-limits/1');
 const runtimeImmutability = assertPublicMetadataImmutability(root);

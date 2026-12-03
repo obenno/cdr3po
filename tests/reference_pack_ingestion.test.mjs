@@ -486,7 +486,7 @@ test('reference manifest writer emits canonical blocked component-specific metad
     assert.equal(manifest.schema, 'cdr3po.reference-manifest/1');
     assert.equal(manifest.package.name, '@obenno/cdr3po');
     assert.equal(manifest.package.version, '1.0.0');
-    assert.equal(manifest.publication.status, 'PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION');
+    assert.equal(manifest.publication.status, 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION');
     assert.equal(manifest.publication.researchOnly, true);
     assert.deepEqual(manifest.notices, ['LICENSE', 'LICENSES.md', 'NOTICE', 'README.md']);
     assert.deepEqual(manifest.packs.map((pack) => pack.id), ['human-bcr@1', 'mouse-bcr@1']);
@@ -499,11 +499,11 @@ test('reference manifest writer emits canonical blocked component-specific metad
       ['imgt-derived-vdj', 'mouse-c'],
     );
     for (const pack of manifest.packs) {
-      assert.equal(pack.rightsDecision, manifest.publication.status);
+      assert.equal(pack.rightsDecision, 'APPROVED_FOR_PUBLIC_NPM');
       assert.equal(pack.researchOnly, true);
       assert.equal(pack.qualificationCorpus, 'qualification-natural-v1');
       assert.deepEqual(pack.notices, manifest.notices);
-      assert.deepEqual(pack.rightsEvidenceIds, []);
+      assert.deepEqual(pack.rightsEvidenceIds, ['trust4-npm-rights-review-2026-12-03']);
     }
     assert.deepEqual(
       await readFile(resolve(root, 'references/manifest.json')),

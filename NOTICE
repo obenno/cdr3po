@@ -11,23 +11,45 @@ without rewriting headers, records, ordering, or sequence content.
 
 The reference files contain separately governed components. IMGT-derived V/D/J,
 human coordinate-derived C records, and mouse C records are identified
-separately in `LICENSES.md` and `references/manifest.json`. Current and
-historical redistribution scope, transformed/composite-file coverage, and
-component authority remain unresolved. Controlled internal assembly and testing
-do not authorize public or private registry upload or other external
-distribution.
+separately in `LICENSES.md` and `references/manifest.json`. Their evidence review
+supports redistribution with the credits and conditions below. The project has
+not approved a package for upload. The research-only statement describes the
+software's validation; it does not restrict recipients' rights in CC BY data.
 
 IMGT, IMGT/GENE-DB, GENCODE, GRCh38, INSDC, NCBI, TRUST4, and other upstream
 names are used only for truthful source identification and attribution. cdr3po
 is independent; no sponsorship, affiliation, or endorsement is implied. No
-upstream logo or trademark license is claimed. If accepted clarification binds
-IMGT-derived material to CC BY 4.0, the eventual release must carry that license
-notice/text or URI, source identity, supplied creator/project attribution,
-requested IMGT and IMGT/GENE-DB citations, modification notice, and warranty
-disclaimer reference. Human coordinate-derived records require separate
-GRCh38/GENCODE/INSDC/NCBI provenance, requested source/submission citations, and
-third-party-rights caveats. Exact final wording remains subject to accepted
-component-specific rights evidence; this notice is not a clearance statement.
+upstream logo or trademark license is claimed.
+
+IMGT data and metadata: Copyright 1995-2026 IMGT®, founded by Marie-Paule
+Lefranc, Montpellier, France (Institut de Génétique Humaine, Université de
+Montpellier and CNRS). IMGT offers its data under CC BY 4.0:
+https://creativecommons.org/licenses/by/4.0/ . Source terms and warranty
+disclaimer: https://www.imgt.org/about/termsofuse.php . Source collections:
+https://www.imgt.org/download/V-QUEST/ and https://www.imgt.org/download/GENE-DB/ .
+Requested IMGT and IMGT/GENE-DB citations: Lefranc et al., NAR (2015),
+doi:10.1093/nar/gku1056; Lefranc, Frontiers in Immunology (2014),
+doi:10.3389/fimmu.2014.00022; Lefranc et al., NAR (2009),
+doi:10.1093/nar/gkn838; Giudicelli, Chaume and Lefranc, NAR (2005),
+doi:10.1093/nar/gki010 (PMID:15608191).
+
+Modification notice: TRUST4's historical files contain selected alleles,
+shortened headers, changes in case, gaps and sequence boundaries, and constant
+regions. The original IMGT release is not known. cdr3po adds gzip transport
+without changing those FASTA bytes. For TRUST4 file identities see the shipped
+references/manifest.json and https://github.com/liulab-dfci/TRUST4/tree/v1.1.10 .
+
+GRCh38/GENCODE/INSDC/NCBI provenance (human constant regions): Genome
+Reference Consortium Human Build 38, base GenBank accession GCA_000001405.15;
+exact historical assembly patch and GENCODE annotation release (v31 or v32)
+are unconfirmed. TRUST4 joined annotated exons. Compared with its hg38 file,
+the bundled TRAC and IGHM records are shorter by two and three bases,
+respectively, consistent with terminal trims. Credit the Genome Reference
+Consortium and GENCODE (Mudge et al., NAR 2025, doi:10.1093/nar/gkae1078).
+See https://www.gencodegenes.org/pages/data_access and the original assembly
+at https://www.ncbi.nlm.nih.gov/grc/human/data?asm=GRCh38 . INSDC does not
+restrict redistribution; original submitters' or other third-party rights
+may still apply. The IMGT license does not cover these records by association.
 
 The initial cdr3po Rust adaptation was migrated from AbStitcher's
 `packages/annotator-rs` implementation at Git commit

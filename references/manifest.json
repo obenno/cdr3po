@@ -16,11 +16,11 @@
       "componentRights": [
         {
           "component": "human-coordinate-derived-c",
-          "status": "PENDING_COMPONENT_RIGHTS_CLOSURE"
+          "status": "APPROVED_FOR_PUBLIC_NPM"
         },
         {
           "component": "imgt-derived-vdj",
-          "status": "PENDING_WRITTEN_REDISTRIBUTION_CLARIFICATION"
+          "status": "APPROVED_FOR_PUBLIC_NPM"
         }
       ],
       "compressed": {
@@ -36,8 +36,8 @@
       "licenseEntries": [
         "adapted-trust4-software-mit",
         "cdr3po-software-mit",
-        "human-coordinate-derived-c-rights-pending",
-        "imgt-derived-vdj-rights-pending"
+        "human-coordinate-derived-c-genomic-reuse",
+        "imgt-derived-vdj-cc-by-4.0"
       ],
       "notices": [
         "LICENSE",
@@ -58,8 +58,10 @@
         "sha256": "f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2"
       },
       "researchOnly": true,
-      "rightsDecision": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
-      "rightsEvidenceIds": [],
+      "rightsDecision": "APPROVED_FOR_PUBLIC_NPM",
+      "rightsEvidenceIds": [
+        "trust4-npm-rights-review-2026-12-03"
+      ],
       "species": {
         "name": "Homo sapiens",
         "taxon": 9606
@@ -77,11 +79,11 @@
       "componentRights": [
         {
           "component": "imgt-derived-vdj",
-          "status": "PENDING_WRITTEN_REDISTRIBUTION_CLARIFICATION"
+          "status": "APPROVED_FOR_PUBLIC_NPM"
         },
         {
           "component": "mouse-c",
-          "status": "PENDING_COMPONENT_RIGHTS_CLOSURE"
+          "status": "APPROVED_FOR_PUBLIC_NPM"
         }
       ],
       "compressed": {
@@ -97,8 +99,8 @@
       "licenseEntries": [
         "adapted-trust4-software-mit",
         "cdr3po-software-mit",
-        "imgt-derived-vdj-rights-pending",
-        "mouse-c-rights-pending"
+        "imgt-derived-vdj-cc-by-4.0",
+        "mouse-c-imgt-cc-by-4.0"
       ],
       "notices": [
         "LICENSE",
@@ -119,8 +121,10 @@
         "sha256": "76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2"
       },
       "researchOnly": true,
-      "rightsDecision": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION",
-      "rightsEvidenceIds": [],
+      "rightsDecision": "APPROVED_FOR_PUBLIC_NPM",
+      "rightsEvidenceIds": [
+        "trust4-npm-rights-review-2026-12-03"
+      ],
       "species": {
         "name": "Mus musculus",
         "taxon": 10090
@@ -136,7 +140,7 @@
   ],
   "publication": {
     "researchOnly": true,
-    "status": "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION"
+    "status": "PUBLICATION_BLOCKED_PENDING_QUALIFICATION"
   },
   "schema": "cdr3po.reference-manifest/1"
 }

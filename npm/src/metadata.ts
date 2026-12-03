@@ -53,7 +53,7 @@ export const PACKAGE_NAME = "@obenno/cdr3po" as const;
 export const VERSION = "1.0.0" as const;
 export const RESEARCH_ONLY = true as const;
 export const PUBLICATION_STATUS =
-  "PUBLICATION_BLOCKED_PENDING_ACCEPTED_WRITTEN_CLARIFICATION" as const;
+  "PUBLICATION_BLOCKED_PENDING_QUALIFICATION" as const;
 export const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment" as const;
 export const INTERNAL_RUNTIME_ALGORITHM = deepFreeze({
   id: "trust4-standalone-port",
@@ -349,22 +349,22 @@ function manifestEntry(
       fileCommit: pack.upstreamFileCommit,
       path: pack.upstreamPath
     },
-    rightsDecision: PUBLICATION_STATUS,
-    rightsEvidenceIds: [],
+    rightsDecision: "APPROVED_FOR_PUBLIC_NPM",
+    rightsEvidenceIds: ["trust4-npm-rights-review-2026-12-03"],
     componentRights: componentRights.map((entry) => ({ ...entry })),
     licenseEntries:
       profile.id === "human-bcr"
         ? [
             "adapted-trust4-software-mit",
             "cdr3po-software-mit",
-            "human-coordinate-derived-c-rights-pending",
-            "imgt-derived-vdj-rights-pending"
+            "human-coordinate-derived-c-genomic-reuse",
+            "imgt-derived-vdj-cc-by-4.0"
           ]
         : [
             "adapted-trust4-software-mit",
             "cdr3po-software-mit",
-            "imgt-derived-vdj-rights-pending",
-            "mouse-c-rights-pending"
+            "imgt-derived-vdj-cc-by-4.0",
+            "mouse-c-imgt-cc-by-4.0"
           ],
     notices: PACKAGE_NOTICES,
     qualificationCorpus: profile.qualificationCorpus.id,
@@ -380,12 +380,12 @@ export const INTERNAL_REFERENCE_MANIFEST: DeepReadonly<ReferenceManifest> = deep
   notices: PACKAGE_NOTICES,
   packs: [
     manifestEntry(COMPATIBILITY_PROFILES[0], [
-      { component: "human-coordinate-derived-c", status: "PENDING_COMPONENT_RIGHTS_CLOSURE" },
-      { component: "imgt-derived-vdj", status: "PENDING_WRITTEN_REDISTRIBUTION_CLARIFICATION" }
+      { component: "human-coordinate-derived-c", status: "APPROVED_FOR_PUBLIC_NPM" },
+      { component: "imgt-derived-vdj", status: "APPROVED_FOR_PUBLIC_NPM" }
     ]),
     manifestEntry(COMPATIBILITY_PROFILES[1], [
-      { component: "imgt-derived-vdj", status: "PENDING_WRITTEN_REDISTRIBUTION_CLARIFICATION" },
-      { component: "mouse-c", status: "PENDING_COMPONENT_RIGHTS_CLOSURE" }
+      { component: "imgt-derived-vdj", status: "APPROVED_FOR_PUBLIC_NPM" },
+      { component: "mouse-c", status: "APPROVED_FOR_PUBLIC_NPM" }
     ])
   ]
 });
