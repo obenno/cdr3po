@@ -60,15 +60,28 @@ test('Pixi browser validation task forwards all controlled input paths', async (
   );
 });
 
-test('browser documentation never advertises a bare controlled validation task', async () => {
+test('browser documentation supplies offline flags, controlled inputs, and the tooling directory', async () => {
   for (const relative of ['../docs/browser-example.md', '../examples/browser/README.md']) {
     const documentation = await readFile(resolve(import.meta.dirname, relative), 'utf8');
-    assert.doesNotMatch(documentation, /^pixi run browser-example-validate\s*$/mu, relative);
-    assert.match(
-      documentation,
-      /pixi run browser-example-validate \\\n\s+\/data\/tmp\/opencode\/[\s\S]*browser-candidate-contract\.json[\s\S]*browser-installed-inventory\.json/u,
-      relative,
-    );
+    const commands = documentation.replaceAll(/\\\r?\n[ \t]*/gu, ' ')
+      .split(/\r?\n/u)
+      .map((line) => line.trim().split(/\s+/u))
+      .filter(([program, subcommand, ...args]) =>
+        program === 'pixi' && subcommand === 'run' && args.includes('browser-example-validate'));
+    assert.ok(commands.length > 0, `${relative}: no standalone browser validation command`);
+    for (const args of commands) {
+      const taskIndex = args.lastIndexOf('browser-example-validate');
+      const inputs = args.slice(taskIndex + 1, -2);
+      assert.equal(inputs.length, 7, `${relative}: expected seven controlled inputs`);
+      assert.ok(inputs.every((path) => path.startsWith(`${controlledRoot}/`)), relative);
+      assert.match(inputs[2], /\/browser-candidate-contract\.json$/u, relative);
+      assert.match(inputs[3], /\/browser-installed-inventory\.json$/u, relative);
+      assert.deepEqual(args.slice(-2), ['--', '"$BROWSER_TOOLING_ROOT"'], relative);
+      const flags = args.slice(2, taskIndex);
+      for (const flag of ['--offline', '--locked', '--no-install']) {
+        assert.ok(flags.includes(flag), `${relative}: missing Pixi flag ${flag}`);
+      }
+    }
   }
 });
 
