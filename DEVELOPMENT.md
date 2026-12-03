@@ -13,7 +13,7 @@
 
 ## STATE
 
-- Source: The full pinned offline gate passed at `ce632f6`. The rights-integrated source at `f0cd809` passed 93 candidate preparation/qualification tests; its full validation exposed a receipt-permission fixture failure under umask 077. See RECEIPT-UMASK.
+- Source: Full pinned offline validation passed on the rights-integrated source at `4a8fd27` under umask 077. The source pass does not establish exact-candidate oracle parity.
 - Evidence: #13 is blocked before staging: the storage authorization is a draft without storage-owner or release-governance approval or a reviewed digest index. Once approved, seal one 1.0.0 tarball and compare it against the frozen TRUST4 oracle. #14 requires the same authorization and unchanged #13 bytes. #18 schedules 155 independent cases per adapter.
 - AOCI: The source review includes governed Code index and Baseline maintenance. Its alignment is independent of qualification and publication evidence.
 - Cargo, Pixi and `@obenno/cdr3po` = 1.0.0. Rust owns the native/CLI/WASM contract: `cdr3po.annotation/2` wraps the legacy `/1` projection and `cdr3po.annotation-provenance/1`; failures use `cdr3po.error/1`. JS root is inert; Direct and Worker share the Rust engine (`cdr3po.worker/1` transport).
@@ -27,6 +27,8 @@
 - November decisions: [docs/dev-log/2026-11.md](docs/dev-log/2026-11.md). Exact pre-migration working-tree notes, including December evidence: [docs/dev-log/archive-2026-12-pre-aoci.md](docs/dev-log/archive-2026-12-pre-aoci.md).
 
 ## LOG
+
+2026-12-03T20:03Z RIGHTS-SOURCE-PASS[AQG]: D:Record the pinned offline validation after correcting the receipt fixture. | C:No production staging or candidate pack. | F:pixi.toml, tests/package_inventory.test.mjs | V:full validate @4a8fd27 #13; 599 package tests, 39-file inventory and browser Worker smoke passed | L:Controlled storage approval, then exact tarball comparison.
 
 2026-12-03T19:56Z RECEIPT-UMASK[AQB]: D:Explicitly seal the synthetic receipt before testing rejection of extra fields. | C:Creation under umask 077 produced 0400 rather than the required 0444, so preflight stopped at the permissions check. | F:tests/package_inventory.test.mjs | V:focused fixture reproduced red then passed under 077 #13 | L:Full offline gate and controlled candidate qualification are separate.
 
