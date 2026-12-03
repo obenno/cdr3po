@@ -541,7 +541,8 @@ test('controlled candidate pack rejects extra receipt file fields that could cha
   try {
     const alternateReceipt = resolve(fixture.workspace, 'alternate-stage-receipt.json');
     const files = fixture.stageReceipt.files.map((file) => ({ ...file, comment: 'same file bytes' }));
-    await writeFile(alternateReceipt, JSON.stringify({ ...fixture.stageReceipt, files }), { mode: 0o444 });
+    await writeFile(alternateReceipt, JSON.stringify({ ...fixture.stageReceipt, files }), { mode: 0o600 });
+    await chmod(alternateReceipt, 0o444);
     fixture.stageReceiptPath = alternateReceipt;
     await assert.rejects(runCandidatePack(fixture), (error) => {
       assert.match(error.stderr, /stage receipt file measurement fields/);

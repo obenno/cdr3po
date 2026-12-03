@@ -13,7 +13,7 @@
 
 ## STATE
 
-- Source: The full pinned offline gate (`pixi run --offline --locked --no-install validate`) passed at reviewed integration commit `ce632f6` (#13/#14/#18), with a clean worktree before and after. The pass applies to that tested commit.
+- Source: The full pinned offline gate passed at `ce632f6`. The rights-integrated source at `f0cd809` passed 93 candidate preparation/qualification tests; its full validation exposed a receipt-permission fixture failure under umask 077. See RECEIPT-UMASK.
 - Evidence: #13 is blocked before staging: the storage authorization is a draft without storage-owner or release-governance approval or a reviewed digest index. Once approved, seal one 1.0.0 tarball and compare it against the frozen TRUST4 oracle. #14 requires the same authorization and unchanged #13 bytes. #18 schedules 155 independent cases per adapter.
 - AOCI: The source review includes governed Code index and Baseline maintenance. Its alignment is independent of qualification and publication evidence.
 - Cargo, Pixi and `@obenno/cdr3po` = 1.0.0. Rust owns the native/CLI/WASM contract: `cdr3po.annotation/2` wraps the legacy `/1` projection and `cdr3po.annotation-provenance/1`; failures use `cdr3po.error/1`. JS root is inert; Direct and Worker share the Rust engine (`cdr3po.worker/1` transport).
@@ -27,6 +27,8 @@
 - November decisions: [docs/dev-log/2026-11.md](docs/dev-log/2026-11.md). Exact pre-migration working-tree notes, including December evidence: [docs/dev-log/archive-2026-12-pre-aoci.md](docs/dev-log/archive-2026-12-pre-aoci.md).
 
 ## LOG
+
+2026-12-03T19:56Z RECEIPT-UMASK[AQB]: D:Explicitly seal the synthetic receipt before testing rejection of extra fields. | C:Creation under umask 077 produced 0400 rather than the required 0444, so preflight stopped at the permissions check. | F:tests/package_inventory.test.mjs | V:focused fixture reproduced red then passed under 077 #13 | L:Full offline gate and controlled candidate qualification are separate.
 
 2026-12-03T19:31Z RIGHTS-INTEGRATION[WQG]: D:Carry the accepted pack rights forward on the reviewed qualification branch. | C:Preserve frozen oracle pins, approval checks and terminal evidence rules; keep controlled sidecars out of the worktree. | F:docs/reference-packs.md, qualification/reference-packs/, qualification/distribution/ | V:offline package build #13 #14 | L:Exact-candidate comparison awaits storage authorization.
 
