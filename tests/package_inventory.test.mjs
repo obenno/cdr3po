@@ -456,7 +456,7 @@ test('controlled candidate pack preflight validates inputs and plans a scripts-d
   const fixture = await createCandidatePackFixture('preflight-no-pack');
   try {
     const { stdout } = await runCandidatePack(fixture, fixture.stageReceipt.source, ['--preflight']);
-    const result = JSON.parse(stdout.slice(0, stdout.lastIndexOf('\n}') + 2));
+    const result = JSON.parse(stdout);
     assert.equal(result.status, 'CANDIDATE_PACK_PREFLIGHT_PASSED_NO_PACK');
     assert.equal(result.claim.stageIdentity, fixture.stageIdentitySha256);
     assert.ok(result.pack.argv.includes('--ignore-scripts'));
@@ -2893,7 +2893,16 @@ function runCandidatePack(fixture, reviewed, extraArgs = []) {
   return execFileAsync(
     process.execPath,
     ['--test', '--test-isolation=none', stageControlledPackage],
-    { cwd: root, env: { LC_ALL: 'C', TZ: 'UTC', CDR3PO_TEST_PACK_ARGS: JSON.stringify(args) } },
+    {
+      cwd: root,
+      env: {
+        LC_ALL: 'C',
+        TZ: 'UTC',
+        CDR3PO_TEST_PACK_ARGS: JSON.stringify(args),
+        // Keep test reporting off CLI stdout without changing the fixture's required argv.
+        NODE_OPTIONS: '--test-reporter=spec --test-reporter-destination=stderr',
+      },
+    },
   );
 }
 

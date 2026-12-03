@@ -13,7 +13,7 @@
 
 ## STATE
 
-- Source: The full pinned offline `validate` pass applies only to `b1ea197`. At `ed3cace` the gate stopped on a stale browser-doc assertion; the repair passes focused offline checks. The full gate must be rerun after merge.
+- Source: The full pinned offline `validate` pass applies only to `b1ea197`. At `ed3cace`, the gate hit a stale browser-doc assertion and an extended fixture run found test-runner output appended to pack preflight JSON. Both fixes pass focused offline checks; full gate pending after merge.
 - Evidence: Paused before sealing. #13 needs genuine Controlled Internal Staging approval binding the reviewed digest index and fixed claim ledger, then an exact sealed 1.0.0 candidate and accepted cross-target/oracle evidence. #14 requires the same authorization and unchanged #13 bytes; exact-profile consumer smoke and the terminal envelope are pending. #18 schedules 155 independent cases per adapter; fixture passes do not verify rejection by sealed bytes.
 - AOCI: The source review includes governed Code index and Baseline maintenance. Its alignment is independent of qualification and publication evidence.
 - Cargo, Pixi and `@obenno/cdr3po` = 1.0.0. Rust owns the native/CLI/WASM contract: `cdr3po.annotation/2` wraps the legacy `/1` projection and `cdr3po.annotation-provenance/1`; failures use `cdr3po.error/1`. JS root is inert; Direct and Worker share the Rust engine (`cdr3po.worker/1` transport).
@@ -28,6 +28,7 @@
 
 ## LOG
 
+2026-12-03T02:08Z PACK-PREFLIGHT-STDOUT[APB]: D:Send the nested Node test report to stderr so it cannot follow the preflight JSON. | C:Both successful preflight fixtures parse all of stdout as one JSON document. | F:tests/package_inventory.test.mjs | V:reproduced red; 4/4 focused green, reference-pack-test 70/70, browser-example-test 18/18 #13 #14 | L:Full gate after merge; paused before sealing.
 2026-12-03T01:57Z BROWSER-DOC-CHECK[ABB]: D:Fix the stale browser-doc assertion that failed the gate at ed3cace. | C:Require the offline flags, seven controlled inputs, and tooling forwarding; reject bare calls even with flags. | F:tests/browser_example.test.mjs | V:browser-example-test 18/18; doc probes 4/4 #14 | L:Full gate rerun after merge.
 2026-12-03T01:40Z REVIEW-STORAGE-PREFLIGHT[AQB]: D:Reject a storage record that cannot support the same #13/#14 handoff before staging reads assets. | C:Require the reviewed digest-index identity for #13 and fixed-ledger coverage at staging. | F:scripts/stage-controlled-package.mjs, qualification/distribution/storage-control.mjs | V:7 focused storage fixtures #13 #14 | L:Paused before sealing; genuine approval still pending.
 2026-12-03T01:31Z CHECKPOINT-VALIDATE[AQG]: D:Record the completed host retry of the full pinned offline source gate. | C:Use fresh TMPDIR and npm cache, offline Cargo/npm, no task cache or installs. | F:pixi.toml, tests/ | V:full validate passed @b1ea197, including 62 distribution fixtures and browser Worker smoke #13 #14 #18 | L:Maintainer will rerun the full gate on merged review fixes; paused before sealing.
