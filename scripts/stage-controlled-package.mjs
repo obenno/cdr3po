@@ -12,13 +12,16 @@ import {
 } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
-import { gunzipSync } from 'node:zlib';
 import {
   createEvidenceStaging, descriptorPath, freezeDirectory, openDirectoryPath, openRegularFilePath,
   readBoundedFileDescriptor, removeDirectoryContents, renameExclusive, sameFile, verifyFrozenDirectory,
 } from '../qualification/controlled-files.mjs';
 import { auditNetworkTrace, openNetworkConfinement, PINNED_RUNTIME_ROOT } from '../qualification/distribution/network-confinement.mjs';
+import {
+  assertApprovedStoragePaths, authorizeStoragePaths, reattestStorageAuthorization, storageAuthorizationIdentity,
+} from '../qualification/distribution/storage-control.mjs';
 import { attestBuildReceipt, BUILD_ARTIFACTS, PACKED_WASM_PATH } from '../qualification/candidate/source-build.mjs';
+import { MAX_CANDIDATE_TAR_BYTES as MAX_TAR_OUTPUT_BYTES, readCandidateTarFiles } from '../qualification/candidate/pack-tar.mjs';
 import {
   candidatePackStageIdentity,
   COMMITTED_PACK_INVENTORY,
@@ -29,7 +32,6 @@ const execFileAsync = promisify(execFile);
 const GIT_EXECUTABLE = '/usr/bin/git';
 const GIT_ENVIRONMENT = Object.freeze({ LC_ALL: 'C', TZ: 'UTC' });
 const MAX_PACK_OUTPUT_BYTES = 16 * 1024 * 1024;
-const MAX_TAR_OUTPUT_BYTES = 64 * 1024 * 1024;
 const MAX_EXECUTABLE_BYTES = 256 * 1024 * 1024;
 const PACK_TIMEOUT = 180_000;
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
@@ -67,9 +69,8 @@ try {
   process.exitCode = 1;
 }
 
-async function stageControlledPackage({ sourceRoot, assetsRoot, contractPath, outputPath, receiptPath }) {
+async function stageControlledPackage({ sourceRoot, assetsRoot, contractPath, outputPath, receiptPath, storageControlPath }) {
   await requireDirectory(sourceRoot, 'source root');
-  await requireDirectory(assetsRoot, 'controlled assets root');
   await requireControlledReadPath(assetsRoot, 'controlled assets root');
   await requireControlledMutationPath(outputPath, 'staged package output');
   await requireControlledMutationPath(receiptPath, 'staging receipt');
@@ -97,6 +98,18 @@ async function stageControlledPackage({ sourceRoot, assetsRoot, contractPath, ou
   const contractBytes = readRegularBytes(contractPath, 'inventory contract');
   const contract = parseUtf8Json(contractBytes, 'inventory contract');
   validateContract(contract);
+  // The one data-bearing stage fixture uses a fixed, repository-safe text payload.
+  const fixtureName = contract.package.name;
+  const synthetic = (fixtureName === '@obenno/candidate-fixture' && contract.controlledPaths.length === 0) ||
+    (fixtureName === '@obenno/stage-fixture' && (contract.controlledPaths.length === 0 ||
+      (contract.controlledPaths.length === 1 && contract.controlledPaths[0] === 'references/test.fa.gz' &&
+        contract.sha256['references/test.fa.gz'] === sha256('approved controlled sidecar\n'))));
+  assert.ok(synthetic || storageControlPath, 'missing required option --storage-control');
+  const storageInputs = { 'controlled assets root': assetsRoot, 'candidate pack claim ledger': PACK_CLAIM_ROOT };
+  const storageOutputs = { 'staged package output': outputPath, 'staging receipt': receiptPath, 'temporary staging': staging };
+  const storage = storageControlPath && await authorizeStoragePaths(storageControlPath, storageInputs, storageOutputs);
+  const attestStorage = () => storage && reattestStorageAuthorization(storage, { ...storageInputs, ...storageOutputs });
+  await requireDirectory(assetsRoot, 'controlled assets root');
   const controlledPaths = new Set(contract.controlledPaths ?? []);
   const stagingPaths = contract.stagingPaths ?? [];
   const copiedPaths = [...contract.paths, ...stagingPaths];
@@ -140,15 +153,18 @@ async function stageControlledPackage({ sourceRoot, assetsRoot, contractPath, ou
       source,
       stagingPaths,
       files,
+      ...(storage ? { storageAuthorization: storageAuthorizationIdentity(storage) } : {}),
     })}\n`);
     receipt.seal(receiptBytes);
     freezeDirectory(work.fd, { executables: true });
     verifyStageTree(work.fd, files, 'staged package changed before publication');
+    await attestStorage();
     work.promote({ executables: true });
     verifyStageTree(work.fd, files, 'staged package changed during publication');
     receipt.promote();
     receipt.verify(receiptBytes);
     work.assertPublished();
+    await attestStorage();
   } catch (error) {
     throw rollback(error, [() => receipt?.rollback(), () => work?.rollback(), ...parentRollbacks(parents)]);
   } finally {
@@ -194,12 +210,27 @@ async function packCandidate({
   reviewedTree,
   buildReceiptPath,
   buildReceiptSha256,
+  storageControlPath,
   fixture,
   preflight,
 }) {
-  const claimRoot = fixture ? resolve(dirname(toolchainPath), '.fixture-pack-claims') : PACK_CLAIM_ROOT;
+  const syntheticPreflight = NODE_TEST_CONTEXT && preflight && !storageControlPath;
+  assert.ok(fixture || syntheticPreflight || storageControlPath, 'missing required option --storage-control');
+  const claimRoot = fixture || syntheticPreflight ? resolve(dirname(toolchainPath), '.fixture-pack-claims') : PACK_CLAIM_ROOT;
   const buildRoot = dirname(buildReceiptPath);
   const buildWasmPath = resolve(buildRoot, BUILD_ARTIFACTS.wasm.file);
+  const workRoot = resolve(dirname(candidateDirectory), `.${basename(candidateDirectory)}.pack-${process.pid}`);
+  const storageInputs = {
+    'controlled package stage': stageRoot, 'stage receipt': stageReceiptPath, 'inventory contract': contractPath,
+    'toolchain identity input': toolchainPath, 'archived build': buildRoot,
+  };
+  const storageOutputs = {
+    'candidate directory': candidateDirectory, 'actual pack JSON': actualPackPath,
+    'candidate receipt': candidateReceiptPath, 'candidate pack workspace': workRoot, 'candidate pack claim ledger': claimRoot,
+  };
+  const storage = storageControlPath && await authorizeStoragePaths(storageControlPath, storageInputs, storageOutputs);
+  const storageIdentity = storage && storageAuthorizationIdentity(storage);
+  const approvePath = storage && ((file, label) => assertApprovedStoragePaths(storage, { [label]: file }));
   await requireControlledReadPath(stageRoot, 'controlled package stage');
   await requireDirectory(stageRoot, 'controlled package stage');
   await requireControlledReadPath(stageReceiptPath, 'stage receipt');
@@ -216,12 +247,14 @@ async function packCandidate({
   const contractBytes = readRegularBytes(contractPath, 'inventory contract');
   const contract = parseUtf8Json(contractBytes, 'inventory contract');
   validateContract(contract);
-  if (fixture) {
-    assert.ok(contract.package?.name === '@obenno/candidate-fixture' && contract.controlledPaths.length === 0 &&
-      dirname(npmCliPath) === dirname(toolchainPath), 'fixture pack requires a synthetic package and local fixture CLI');
+  if (fixture || syntheticPreflight) {
+    assert.ok(contract.package?.name === '@obenno/candidate-fixture' && contract.controlledPaths.length === 0,
+      'fixture pack requires a synthetic package');
+    if (fixture) assert.equal(dirname(npmCliPath), dirname(toolchainPath), 'fixture pack requires a local fixture CLI');
   }
   const stageReceiptBytes = readRegularBytes(stageReceiptPath, 'stage receipt', MAX_PACK_OUTPUT_BYTES, { sealed: true });
   const stageReceipt = parseUtf8Json(stageReceiptBytes, 'stage receipt');
+  if (storage) assert.deepEqual(stageReceipt.storageAuthorization, storageIdentity, 'stage storage authorization binding drift');
   assert.match(reviewedCommit, /^[0-9a-f]{40}$/u, 'reviewed commit must be a full Git object ID');
   assert.match(reviewedTree, /^[0-9a-f]{40}$/u, 'reviewed tree must be a full Git object ID');
   assert.ok(
@@ -249,10 +282,9 @@ async function packCandidate({
   const toolchainInput = parseUtf8Json(toolchainBytes, 'toolchain identity input');
   const approval = await verifyPackApproval({
     buildReceiptPath, buildReceiptSha256, buildRoot, buildWasmPath, contractPath, contractBytes,
-    stageReceipt, toolchainInput, fixture,
+    stageReceipt, toolchainInput, fixture, approvePath,
   });
 
-  const workRoot = resolve(dirname(candidateDirectory), `.${basename(candidateDirectory)}.pack-${process.pid}`);
   await requireControlledMutationPath(workRoot, 'candidate pack workspace');
   const protectedPaths = [
     ['controlled package stage', stageRoot],
@@ -303,6 +335,7 @@ async function packCandidate({
       npmCli: toolchainInput.exact.npmCli,
       stageReceipt: { path: stageReceiptPath, ...measurement(stageReceiptBytes) },
       toolchain: { path: toolchainPath, ...measurement(toolchainBytes) },
+      ...(storage ? { storageAuthorization: storageIdentity } : {}),
     },
     policy: {
       maximumSuccessfulRealPackInvocations: 1,
@@ -378,6 +411,7 @@ async function packCandidate({
         schema: 'cdr3po.candidate-pack-preflight/1',
         status: 'CANDIDATE_PACK_PREFLIGHT_PASSED_NO_PACK',
         approval: approval.binding,
+        ...(storage ? { storageAuthorization: storageIdentity } : {}),
         claim: { path: claimPath, stageIdentity: stageIdentity.sha256 },
         pack: { ...packLaunch.plan, environment: packEnvironment },
         toolchain: toolchainInput.toolchain,
@@ -427,6 +461,7 @@ async function packCandidate({
 
     const receipt = {
       approval: approval.binding,
+      ...(storage ? { storageAuthorization: storageIdentity } : {}),
       artifact: {
         candidateDirectoryEntryCount: 1,
         candidateDirectoryMode: '0555',
@@ -536,6 +571,7 @@ async function packCandidate({
   }
 
   async function reattest(when) {
+    if (storage) await reattestStorageAuthorization(storage, { ...storageInputs, ...storageOutputs, 'archived source': approval.archivedRoot });
     workspace.assertLocation();
     assertDirectoryLocation(stageFd, stageRoot, `controlled package stage path changed ${when}`);
     runtime.assertUnchanged();
@@ -547,7 +583,7 @@ async function packCandidate({
     assert.deepEqual(await verifyCleanCommittedSource(stageReceipt.source.repository), stageReceipt.source, `stage source changed ${when}`);
     const current = await verifyPackApproval({
       buildReceiptPath, buildReceiptSha256, buildRoot, buildWasmPath, contractPath, contractBytes,
-      stageReceipt, toolchainInput, fixture,
+      stageReceipt, toolchainInput, fixture, approvePath,
     });
     assert.deepEqual(current.binding, approval.binding, `reviewed build provenance changed ${when}`);
     workspace.assertLocation();
@@ -599,7 +635,7 @@ async function verifyCommittedInventory(repository, commit, contractBytes) {
 }
 
 async function verifyPackApproval({ buildReceiptPath, buildReceiptSha256, buildRoot, buildWasmPath,
-  contractPath, contractBytes, stageReceipt, toolchainInput, fixture }) {
+  contractPath, contractBytes, stageReceipt, toolchainInput, fixture, approvePath }) {
   await requireControlledReadPath(buildReceiptPath, 'archived build receipt');
   await requireControlledReadPath(buildWasmPath, 'archived WASM');
   assert.match(buildReceiptSha256, /^[0-9a-f]{64}$/u, 'reviewed build receipt digest must be SHA-256');
@@ -612,6 +648,7 @@ async function verifyPackApproval({ buildReceiptPath, buildReceiptSha256, buildR
   assert.deepEqual(build.source, source, 'archived build receipt commit/tree drift');
   const archivedRoot = build.commands?.[0]?.cwd;
   assert.ok(isAbsolute(archivedRoot ?? '') && resolve(archivedRoot) === archivedRoot, 'archived source root must be an absolute canonical directory');
+  approvePath?.(archivedRoot, 'archived source');
   await requireControlledReadPath(archivedRoot, 'archived source');
   await assertDisjointPaths(archivedRoot, repository, 'archived source must not be the reviewed checkout');
   await assertDisjointPaths(archivedRoot, buildRoot, 'archived source must be disjoint from build output');
@@ -898,7 +935,7 @@ function verifyPackRecord(record, contract, stageReceipt, tarballBytes) {
   assert.equal(record.size, tarballBytes.length, 'npm pack tarball size mismatch');
   assert.equal(record.shasum, sha1(tarballBytes), 'npm pack tarball shasum mismatch');
   assert.equal(record.integrity, integrity(tarballBytes), 'npm pack tarball integrity mismatch');
-  const archive = inspectCandidateTarball(tarballBytes);
+  const archive = readCandidateTarFiles(tarballBytes);
   assert.deepEqual(
     record.files.map(({ path }) => path).sort(),
     [...contract.paths].sort(),
@@ -910,7 +947,7 @@ function verifyPackRecord(record, contract, stageReceipt, tarballBytes) {
     'npm pack inventory must be path-sorted',
   );
   const stagedFiles = new Map(stageReceipt.files.map((entry) => [entry.path, entry]));
-  assert.deepEqual(archive.paths, [...contract.paths].sort(), 'candidate tarball inventory mismatch');
+  assert.deepEqual([...archive.keys()].sort(), [...contract.paths].sort(), 'candidate tarball inventory mismatch');
   for (const file of record.files) {
     assert.ok(file && typeof file === 'object' && !Array.isArray(file), 'npm pack file record is malformed');
     assertSafeRelativePath(file.path);
@@ -919,10 +956,10 @@ function verifyPackRecord(record, contract, stageReceipt, tarballBytes) {
     const expected = stagedFiles.get(file.path);
     assert.ok(expected, `npm pack inventory contains unexpected path: ${file.path}`);
     assert.equal(file.size, expected.bytes, `npm pack file size mismatch: ${file.path}`);
-    const archived = archive.files.get(file.path);
+    const archived = archive.get(file.path);
     assert.ok(archived, `candidate tarball is missing path: ${file.path}`);
-    assert.equal(archived.bytes, expected.bytes, `candidate tarball file size mismatch: ${file.path}`);
-    assert.equal(archived.sha256, expected.sha256, `candidate tarball file SHA-256 mismatch: ${file.path}`);
+    assert.equal(archived.bytes.length, expected.bytes, `candidate tarball file size mismatch: ${file.path}`);
+    assert.equal(sha256(archived.bytes), expected.sha256, `candidate tarball file SHA-256 mismatch: ${file.path}`);
     assert.equal(archived.mode, file.mode, `candidate tarball file mode mismatch: ${file.path}`);
   }
   assert.equal(
@@ -930,69 +967,6 @@ function verifyPackRecord(record, contract, stageReceipt, tarballBytes) {
     contract.paths.reduce((total, path) => total + stagedFiles.get(path).bytes, 0),
     'npm pack unpacked size mismatch',
   );
-}
-
-function inspectCandidateTarball(candidateBytes) {
-  let tar;
-  try {
-    tar = gunzipSync(candidateBytes, { maxOutputLength: MAX_TAR_OUTPUT_BYTES });
-  } catch {
-    throw new Error('candidate tarball gzip could not be decoded');
-  }
-  const files = new Map();
-  let offset = 0;
-  while (offset + 512 <= tar.length) {
-    const header = tar.subarray(offset, offset + 512);
-    if (header.every((byte) => byte === 0)) {
-      assert.ok(tar.subarray(offset).every((byte) => byte === 0), 'candidate tarball has trailing data');
-      break;
-    }
-    const name = tarString(header, 0, 100);
-    const prefix = tarString(header, 345, 155);
-    const archivePath = prefix ? `${prefix}/${name}` : name;
-    const size = tarNumber(header, 124, 12, 'size');
-    const mode = tarNumber(header, 100, 8, 'mode');
-    const type = String.fromCharCode(header[156] || 48);
-    const dataStart = offset + 512;
-    const dataEnd = dataStart + size;
-    assert.ok(dataEnd <= tar.length, `candidate tarball entry is truncated: ${archivePath}`);
-    assert.ok(archivePath.startsWith('package/'), `candidate tarball path is outside package/: ${archivePath}`);
-    const relativePath = archivePath.slice('package/'.length).replace(/\/$/u, '');
-    assertSafeRelativePath(relativePath);
-    if (type === '0' || type === '\0') {
-      assert.ok(!files.has(relativePath), `candidate tarball path is duplicated: ${relativePath}`);
-      const bytes = Buffer.from(tar.subarray(dataStart, dataEnd));
-      files.set(relativePath, {
-        bytes: bytes.length,
-        mode,
-        sha256: sha256(bytes),
-      });
-    } else {
-      assert.equal(type, '5', `candidate tarball entry type is unsupported: ${archivePath}`);
-    }
-    offset = dataStart + Math.ceil(size / 512) * 512;
-  }
-  assert.ok(offset <= tar.length, 'candidate tarball structure is malformed');
-  assert.ok(tar.length - offset >= 512, 'candidate tarball end marker is missing');
-  return {
-    files,
-    paths: [...files.keys()].sort(),
-  };
-}
-
-function tarString(buffer, start, length) {
-  const bytes = buffer.subarray(start, start + length);
-  const zero = bytes.indexOf(0);
-  return decodeUtf8(
-    bytes.subarray(0, zero === -1 ? bytes.length : zero),
-    'npm candidate archive header',
-  );
-}
-
-function tarNumber(buffer, start, length, label) {
-  const raw = tarString(buffer, start, length).trim();
-  assert.match(raw, /^[0-7]*$/u, `candidate tarball has an invalid ${label} field`);
-  return raw === '' ? 0 : Number.parseInt(raw, 8);
 }
 
 function openPackRuntime(input, nodeExecutable, npmCliPath, fixture) {
@@ -1530,6 +1504,7 @@ function parseArguments(argv) {
     else if (option === '--reviewed-tree') options.reviewedTree = value;
     else if (option === '--build-receipt') options.buildReceiptPath = resolve(value);
     else if (option === '--build-receipt-sha256') options.buildReceiptSha256 = value;
+    else if (option === '--storage-control') options.storageControlPath = resolve(value);
     else throw new Error(`unknown argument: ${option}`);
   }
   const required = command === 'stage'

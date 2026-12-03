@@ -33,9 +33,11 @@ export function runConfinedQualification({ node, native, nodeExecutions = 1, arg
     const pinnedRuntimeMounts = fs.readdirSync(lib)
       .filter((name) => /^lib.*\.so(?:\.|$)/u.test(name))
       .map((name) => ({ source: path.join(lib, name), destination: path.join(RUNTIME_ROOT, "lib", name) }));
+    const runtimeArgs = args.map((value) => value === native?.path ? NATIVE : value);
+    const invocation = { argv: [NODE, ...runtimeArgs], cwd: '/', environment: QUALIFICATION_PROCESS_ENVIRONMENT };
     const { confined, result } = runNetworkConfinement(
       NODE,
-      args.map((value) => value === native?.path ? NATIVE : value),
+      runtimeArgs,
       {
         cwd: "/",
         env: QUALIFICATION_PROCESS_ENVIRONMENT,
@@ -58,7 +60,7 @@ export function runConfinedQualification({ node, native, nodeExecutions = 1, arg
       privateRuntimePaths: [RUNTIME_ROOT],
       readablePaths,
     });
-    return { stdout: result.stdout, audit };
+    return { stdout: result.stdout, audit, invocation };
   } finally {
     for (const fd of descriptors) fs.closeSync(fd);
   }

@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { verifyBrowserBuild } from './browser-build-contract.mjs';
 import {
   assertDisjointPaths,
+  decodeUtf8,
+  readBrowserJson,
   requireControlledMutationPath,
   requireControlledReadPath,
   sha256File,
@@ -25,10 +27,15 @@ import {
   createNetworkTracePrefix,
   openNetworkConfinement,
   PINNED_RUNTIME_ROOT,
-  removeNetworkTraceFiles,
 } from '../qualification/distribution/network-confinement.mjs';
+import { createEvidenceStaging } from '../qualification/controlled-files.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const reviewedBrowserTooling = Object.freeze({
+  smoke: resolve(root, 'tests/browser_example_smoke.mjs'),
+  server: resolve(root, 'scripts/serve-browser-example.mjs'),
+  playwright: resolve(root, 'tests/browser_example_playwright.py'),
+});
 const browserEnvironmentRoot = resolve(root, '.pixi/envs/browser-example-validate');
 const browserEnvironmentBin = resolve(browserEnvironmentRoot, 'bin');
 const browserExecutables = Object.freeze({
@@ -48,7 +55,6 @@ const npmProcessEnvironment = Object.freeze({
   npm_config_update_notifier: 'false',
 });
 const browserTempRoot = '/data/tmp/opencode/cdr3po-browser';
-const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
 export function browserValidationOptions(options = {}) {
   const supplied = [
@@ -75,13 +81,7 @@ export function browserValidationOptions(options = {}) {
     workspace: options.workspace,
     queryRoot: options.queryRoot,
     fixturePath: options.fixturePath ?? (supplied ? resolve(root, 'tests/fixtures/trust4_port_toy.fa') : undefined),
-    toolingPaths: options.toolingPaths ?? (supplied
-      ? Object.freeze({
-          smoke: resolve(root, 'tests/browser_example_smoke.mjs'),
-          server: resolve(root, 'scripts/serve-browser-example.mjs'),
-          playwright: resolve(root, 'tests/browser_example_playwright.py'),
-        })
-      : undefined),
+    toolingPaths: options.toolingPaths ?? (supplied ? reviewedBrowserTooling : undefined),
   });
 }
 
@@ -129,27 +129,19 @@ export async function runBrowserValidation(options = {}) {
   assert.deepEqual(Object.keys(toolingPaths).sort(), ['playwright', 'server', 'smoke']);
   const workspaceRoot = resolve(workspace);
   const evidenceRoot = resolve(workspaceRoot, 'browser-evidence');
-  const smokeTraceRoot = resolve(
-    dirname(workspaceRoot),
-    `.${basename(workspaceRoot)}-smoke-network-audit`,
-  );
-  const contract = JSON.parse(await readFile(contractPath, 'utf8'));
+  const traceAnchor = resolve(dirname(workspaceRoot), `${basename(workspaceRoot)}-network-audit`);
   let browserToolchain;
   let projectRoot;
+  let traceWorkspace;
   let before;
   let executablePaths;
   let chromeExecutable;
   try {
     await requireControlledReadPath(queryRoot, 'controlled query root');
     await requireControlledMutationPath(workspaceRoot, 'browser validation workspace');
-    await requireControlledMutationPath(smokeTraceRoot, 'browser smoke trace workspace');
-    await assertDisjointPaths(
-      workspaceRoot,
-      smokeTraceRoot,
-      'browser workspace must not overlap the smoke trace workspace',
-    );
+    await requireControlledMutationPath(traceAnchor, 'browser trace workspace');
     await requireControlledReadPath(fixturePath, 'browser fixture');
-    for (const protectedPath of [
+    const protectedPaths = [
       candidatePath,
       receiptPath,
       contractPath,
@@ -158,13 +150,24 @@ export async function runBrowserValidation(options = {}) {
       fixturePath,
       ...Object.values(toolingPaths),
       root,
-    ]) {
+    ];
+    for (const protectedPath of protectedPaths) {
       await assertDisjointPaths(
         workspaceRoot,
         protectedPath,
         'browser validation workspace must not overlap a protected input',
       );
+      await assertDisjointPaths(
+        traceAnchor,
+        protectedPath,
+        'browser trace workspace must not overlap a protected input',
+      );
     }
+    for (const source of Object.values(toolingPaths)) {
+      await requireControlledReadPath(source, `browser tooling ${basename(source)}`);
+    }
+    const contract = await readBrowserJson(contractPath, 'browser candidate contract');
+    const expectedInventory = await readBrowserJson(inventoryPath, 'browser installed-package inventory');
     executablePaths = await verifiedBrowserExecutables();
     assert.ok(contract.toolchain, 'browser candidate toolchain is required');
     chromeExecutable = await openPinnedFile(
@@ -173,6 +176,7 @@ export async function runBrowserValidation(options = {}) {
       { kind: 'chrome' },
     );
     before = await verifyCandidateBinding({ candidatePath, receiptPath, contract });
+    verifyInstalledCandidateBinding(expectedInventory, before);
     ({ projectRoot } = await setupBrowserExample({
       candidatePath,
       receiptPath,
@@ -180,7 +184,17 @@ export async function runBrowserValidation(options = {}) {
       inventoryPath,
       workspace: workspaceRoot,
     }));
+    // Raw phase traces belong to this run and stay outside subprocess write mounts.
+    traceWorkspace = createEvidenceStaging(traceAnchor);
+    for (const protectedPath of [workspaceRoot, ...protectedPaths]) {
+      await assertDisjointPaths(
+        traceWorkspace.path,
+        protectedPath,
+        'browser trace workspace must not overlap a protected input or the browser workspace',
+      );
+    }
 
+    await verifyCandidateBinding({ candidatePath, receiptPath, contract });
     await prepareBrowserProjectLock({
       projectRoot,
       candidatePath,
@@ -216,10 +230,11 @@ export async function runBrowserValidation(options = {}) {
       '--no-fund',
       '--offline',
     ];
+    await verifyCandidateBinding({ candidatePath, receiptPath, contract });
     const install = await run(installCommand[0], installCommand.slice(1), {
       cwd: projectRoot,
       env: installEnvironment,
-      traceRoot: workspaceRoot,
+      traceWorkspace,
       retainTraceRoot: resolve(workspaceRoot, 'retained-network-traces/install'),
       recordedRetainTraceRoot: resolve(evidenceRoot, 'network-traces/install'),
       readablePaths: [candidatePath],
@@ -238,8 +253,6 @@ export async function runBrowserValidation(options = {}) {
     await verifyCandidateBinding({ candidatePath, receiptPath, contract });
 
     const installedRoot = resolve(projectRoot, 'node_modules/@obenno/cdr3po');
-    const expectedInventory = JSON.parse(await readFile(inventoryPath, 'utf8'));
-    verifyInstalledCandidateBinding(expectedInventory, before);
     await verifyInstalledPackageInventory(
       installedRoot,
       expectedInventory,
@@ -260,13 +273,13 @@ export async function runBrowserValidation(options = {}) {
     );
     const toolingRoot = resolve(workspaceRoot, 'tooling');
     await mkdir(toolingRoot, { recursive: true, mode: 0o700 });
-    for (const [source, filename] of [
-      [toolingPaths.smoke, 'browser_example_smoke.mjs'],
-      [toolingPaths.server, 'serve-browser-example.mjs'],
-      [toolingPaths.playwright, 'browser_example_playwright.py'],
-    ]) {
+    for (const [name, reviewedPath] of Object.entries(reviewedBrowserTooling)) {
+      const source = toolingPaths[name];
+      const filename = basename(reviewedPath);
+      const destination = resolve(toolingRoot, filename);
       await requireControlledReadPath(source, `browser tooling ${filename}`);
-      await cp(source, resolve(toolingRoot, filename), { errorOnExist: true, force: false });
+      await cp(source, destination, { errorOnExist: true, force: false });
+      assert.equal(await sha256File(destination), await sha256File(reviewedPath), `browser tooling ${filename} differs from reviewed source`);
     }
     const liveInputs = Object.freeze({
       fixture: Object.freeze({
@@ -305,7 +318,7 @@ export async function runBrowserValidation(options = {}) {
     try {
       build = await run(buildCommand[0], buildCommand.slice(1), {
         cwd: projectRoot,
-        traceRoot: workspaceRoot,
+        traceWorkspace,
         retainTraceRoot: resolve(workspaceRoot, 'retained-network-traces/build'),
         recordedRetainTraceRoot: resolve(evidenceRoot, 'network-traces/build'),
         writablePinnedPaths: [pinnedViteCli.path],
@@ -319,6 +332,7 @@ export async function runBrowserValidation(options = {}) {
       `${build.stdout}${build.stderr}`,
       { mode: 0o600 },
     );
+    await verifyCandidateBinding({ candidatePath, receiptPath, contract });
     const buildReport = await verifyBrowserBuild({
       distRoot: resolve(projectRoot, 'dist'),
       installedRoot,
@@ -353,7 +367,7 @@ export async function runBrowserValidation(options = {}) {
     const smoke = await run(smokeCommand[0], smokeCommand.slice(1), {
       cwd: toolingRoot,
       env: smokeEnvironment,
-      traceRoot: smokeTraceRoot,
+      traceWorkspace,
       retainTraceRoot: resolve(workspaceRoot, 'retained-network-traces/smoke'),
       recordedRetainTraceRoot: resolve(evidenceRoot, 'network-traces/smoke'),
       writablePaths: [workspaceRoot],
@@ -369,7 +383,7 @@ export async function runBrowserValidation(options = {}) {
       mode: 0o600,
     });
     const after = await verifyCandidateBinding({ candidatePath, receiptPath, contract });
-    const browserReport = JSON.parse(await readFile(resolve(evidenceRoot, 'playwright/report.json'), 'utf8'));
+    const browserReport = await readBrowserJson(resolve(evidenceRoot, 'playwright/report.json'), 'Playwright report');
     browserToolchain = await collectBrowserToolchainIdentities(
       executablePaths,
       chromeExecutable,
@@ -520,19 +534,25 @@ export async function runBrowserValidation(options = {}) {
     }
     throw error;
   } finally {
-    if (projectRoot !== undefined) {
-      await Promise.all([
-        rm(resolve(projectRoot, 'node_modules'), { recursive: true, force: true }),
-        rm(resolve(projectRoot, 'public'), { recursive: true, force: true }),
-        rm(resolve(projectRoot, '.npm-cache'), { recursive: true, force: true }),
-        rm(resolve(projectRoot, '.npm-logs'), { recursive: true, force: true }),
-      ]);
+    try {
+      if (projectRoot !== undefined) {
+        await Promise.all([
+          rm(resolve(projectRoot, 'node_modules'), { recursive: true, force: true }),
+          rm(resolve(projectRoot, 'public'), { recursive: true, force: true }),
+          rm(resolve(projectRoot, '.npm-cache'), { recursive: true, force: true }),
+          rm(resolve(projectRoot, '.npm-logs'), { recursive: true, force: true }),
+        ]);
+      }
+    } finally {
+      try {
+        if (traceWorkspace !== undefined) {
+          try { traceWorkspace.rollback(); } finally { traceWorkspace.close(); }
+        }
+      } finally {
+        await Promise.all([...Object.values(executablePaths ?? {}), chromeExecutable]
+          .filter(Boolean).map((executable) => executable.close()));
+      }
     }
-    if (executablePaths !== undefined) {
-      await Promise.all(Object.values(executablePaths).map((executable) => executable.close()));
-    }
-    if (chromeExecutable !== undefined) await chromeExecutable.close();
-    await rm(smokeTraceRoot, { recursive: true, force: true });
   }
 }
 
@@ -666,7 +686,7 @@ export async function prepareBrowserProjectLock({
 }) {
   const projectRoot = resolve(projectRootInput);
   const lockPath = resolve(projectRoot, 'package-lock.json');
-  const lock = JSON.parse(await readFile(lockPath, 'utf8'));
+  const lock = await readBrowserJson(lockPath, 'browser package lock');
   const candidateSpecifier = `file:${resolve(candidatePath)}`;
   assert.match(candidateIntegrity, /^sha512-[A-Za-z0-9+/]+={0,2}$/u, 'candidate integrity is invalid');
   assert.equal(lock?.lockfileVersion, 3, 'browser package lock must use lockfileVersion 3');
@@ -697,7 +717,7 @@ export async function seedBrowserNpmCache({
   cacheRoot,
   sourceCacheRoot = resolve(process.env.HOME ?? '', '.npm/_cacache'),
 }) {
-  const lock = JSON.parse(await readFile(resolve(lockPath), 'utf8'));
+  const lock = await readBrowserJson(resolve(lockPath), 'browser package lock');
   assert.equal(lock?.lockfileVersion, 3, 'browser package lock must use lockfileVersion 3');
   const dependencies = Object.entries(lock.packages ?? {})
     .filter(([packagePath, entry]) =>
@@ -810,7 +830,7 @@ function cacheIndexPath(cacheRoot, key) {
 }
 
 async function cachedIndexEntry(indexPath, key, dependency) {
-  const contents = await readFile(indexPath, 'utf8');
+  const contents = decodeUtf8(await readFile(indexPath), 'browser npm cache index');
   const entries = contents.split('\n').filter(Boolean).map((line) => {
     const separator = line.indexOf('\t');
     assert.ok(separator > 0, `browser cache index is malformed: ${dependency.packagePath}`);
@@ -884,8 +904,8 @@ async function run(
   {
     cwd,
     env = processEnvironment,
-    traceRoot = cwd,
-    retainTraceRoot = traceRoot,
+    traceWorkspace,
+    retainTraceRoot,
     recordedRetainTraceRoot = retainTraceRoot,
     writablePaths = [cwd],
     readablePaths = [],
@@ -916,27 +936,27 @@ async function run(
       ? pinnedByPath.get(resolve(value)).path
       : value
   );
-  const tracePrefix = createNetworkTracePrefix(traceRoot);
-  let launch;
+  traceWorkspace.assertStaged();
+  const tracePrefix = createNetworkTracePrefix(traceWorkspace.path);
+  const launch = openNetworkConfinement(executionCommand, executionArguments, {
+    tracePrefix,
+    readablePaths: [
+      cwd,
+      ...arguments_.filter(
+        (value) =>
+          typeof value === 'string' &&
+          value.startsWith('/') &&
+          !pinnedByPath.has(resolve(value)),
+      ),
+      ...readablePaths,
+    ],
+    writablePaths,
+    inheritedFileBinds: pinnedRuntime.binds,
+    inheritedFileDescriptors: pinnedRuntime.descriptors,
+    pinnedRuntimeMounts: pinnedRuntime.mounts,
+    environment: pinnedRuntime.runtimeEnvironment,
+  });
   try {
-    launch = openNetworkConfinement(executionCommand, executionArguments, {
-      tracePrefix,
-      readablePaths: [
-        cwd,
-        ...arguments_.filter(
-          (value) =>
-            typeof value === 'string' &&
-            value.startsWith('/') &&
-            !pinnedByPath.has(resolve(value)),
-        ),
-        ...readablePaths,
-      ],
-      writablePaths,
-      inheritedFileBinds: pinnedRuntime.binds,
-      inheritedFileDescriptors: pinnedRuntime.descriptors,
-      pinnedRuntimeMounts: pinnedRuntime.mounts,
-      environment: pinnedRuntime.runtimeEnvironment,
-    });
     const { confined: confinement } = launch;
     const result = await spawnBuffered(confinement.command, confinement.args, {
       cwd,
@@ -947,6 +967,7 @@ async function run(
     });
     const stdoutBytes = Buffer.from(result.stdout ?? []);
     const stderrBytes = Buffer.from(result.stderr ?? []);
+    traceWorkspace.assertStaged();
     return Object.freeze({
       ...result,
       stdout: decodeUtf8(stdoutBytes, `${command} stdout`),
@@ -968,7 +989,7 @@ async function run(
       ),
     });
   } finally {
-    try { launch?.close(); } finally { removeNetworkTraceFiles(tracePrefix); }
+    launch.close();
   }
 }
 
@@ -1157,14 +1178,6 @@ function commandEvidence(argv, cwd, result, bindAddress) {
   });
 }
 
-function decodeUtf8(bytes, label) {
-  try {
-    return utf8Decoder.decode(bytes);
-  } catch {
-    throw new Error(`${label} contains invalid UTF-8`);
-  }
-}
-
 function commandLabel(command) {
   return command.split('/').at(-1).toLowerCase().replace(/[^a-z0-9]+/gu, '-') || 'command';
 }
@@ -1186,8 +1199,9 @@ function sha512Bytes(bytes) {
 }
 
 async function main() {
-  const [candidatePath, receiptPath, contractPath, inventoryPath, workspace, queryRoot, fixturePath] =
-    process.argv.slice(2);
+  const args = process.argv.slice(2);
+  assert.ok(args.length <= 8, 'browser validation accepts at most eight arguments');
+  const [candidatePath, receiptPath, contractPath, inventoryPath, workspace, queryRoot, fixturePath, toolingRoot] = args;
   await runBrowserValidation({
     ...(candidatePath === undefined ? {} : { candidatePath }),
     ...(receiptPath === undefined ? {} : { receiptPath }),
@@ -1196,6 +1210,9 @@ async function main() {
     ...(workspace === undefined ? {} : { workspace }),
     ...(queryRoot === undefined ? {} : { queryRoot }),
     ...(fixturePath === undefined ? {} : { fixturePath }),
+    ...(toolingRoot ? { toolingPaths: Object.freeze(Object.fromEntries(
+      Object.entries(reviewedBrowserTooling).map(([name, file]) => [name, resolve(toolingRoot, basename(file))]),
+    )) } : {}),
   });
 }
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -9,10 +10,15 @@ import { createEvidenceStaging, freezeDirectory } from "../controlled-files.mjs"
 import { runConfinedQualification } from "./confined-execution.mjs";
 import { verifyPreparedSourceBuild } from "./source-build.mjs";
 import { parseActualPackOutput } from "./pack-provenance.mjs";
+import { assertFrozenSuite, assertNaturalStrata } from "./frozen-suites.mjs";
+import {
+  assertApprovedStoragePaths, authorizeStoragePaths, reattestStorageAuthorization, storageAuthorizationIdentity,
+} from "../distribution/storage-control.mjs";
 import { readSealedPackInput, verifyApprovedPackedWasm, verifyPackProcessOutput, verifySealedPackClaim } from "./sealed-pack.mjs";
 import {
   decodeUtf8,
   executableIdentity,
+  QUALIFICATION_PROCESS_ENVIRONMENT,
   reexecWithQualificationEnvironment,
   runQualificationProcess,
   spawnQualificationProcess,
@@ -143,19 +149,14 @@ function parseArgs(argv) {
   for (const required of ["--contract", "--evidence-root", "--preparation-receipt"]) {
     if (!values.has(required)) fail(`missing required argument: ${required}`);
   }
-  if (values.size !== 3) {
-    const unknown = [...values.keys()].find(
-      (value) =>
-        value !== "--contract" &&
-        value !== "--evidence-root" &&
-        value !== "--preparation-receipt",
-    );
-    fail(`unknown option: ${unknown}`);
-  }
+  const unknown = [...values.keys()].find((value) =>
+    !["--contract", "--evidence-root", "--preparation-receipt", "--storage-control"].includes(value));
+  if (unknown) fail(`unknown option: ${unknown}`);
   return {
     contract: path.resolve(values.get("--contract")),
     evidenceRoot: path.resolve(values.get("--evidence-root")),
     preparationReceipt: path.resolve(values.get("--preparation-receipt")),
+    storageControl: values.has("--storage-control") ? path.resolve(values.get("--storage-control")) : undefined,
   };
 }
 
@@ -348,7 +349,10 @@ function validateContract(contract) {
     fail(`unsupported qualification contract schema: ${contract.schema}`);
   }
   const suiteContracts = validateSuiteSet(contract.suites);
-  for (const suite of suiteContracts) validateSuiteContract(suite, contract.fixture === true);
+  for (const suite of suiteContracts) {
+    validateSuiteContract(suite, contract.fixture === true);
+    if (contract.fixture !== true) assertFrozenSuite(suite);
+  }
   if (!contract.policy?.research_only) fail("qualification must remain research-only");
   if (
     contract.policy.publication_status !==
@@ -605,8 +609,9 @@ function verifyFinalLineageAncestry(lineage, contract) {
   }
 }
 
-function verifyPreparationReceipt(file, contractFile, contractBytes, contract, candidate) {
-  const receiptRead = readJson(file, "candidate preparation receipt");
+function verifyPreparationReceipt(file, contractFile, contractBytes, contract, candidate, approvePath) {
+  const receiptRead = readJson(file, "candidate preparation receipt", contract.fixture === true ? undefined
+    : readSealedPackInput(file, "candidate preparation receipt"));
   const receipt = receiptRead.value;
   if (receipt.schema !== PREPARATION_RECEIPT_SCHEMA) {
     fail(`unsupported preparation receipt schema: ${receipt.schema}`);
@@ -666,6 +671,7 @@ function verifyPreparationReceipt(file, contractFile, contractBytes, contract, c
     !sameValue(receipt.lineage, contract.lineage) ||
     !sameValue(receipt.source, contract.source) ||
     !sameValue(receipt.source_reconciliation, contract.source_reconciliation) ||
+    (contract.fixture !== true && !sameValue(receipt.storage, contract.storage)) ||
     !sameValue(receipt.policy, contract.policy)
   ) {
     fail("preparation receipt source, lineage, or policy binding drift");
@@ -715,6 +721,7 @@ function verifyPreparationReceipt(file, contractFile, contractBytes, contract, c
     ["package WASM", receipt.package.wasm],
   ]) {
     assertString(artifact?.path, `preparation receipt ${name} path`);
+    approvePath?.(artifact.path, `preparation receipt ${name}`);
     verifyMeasurement(artifact.path, artifact, `preparation receipt ${name}`);
   }
   verifyFinalLineageAncestry(receipt.lineage, contract);
@@ -752,6 +759,7 @@ function validateSuiteContract(suite, fixture) {
   if (!fixture && suite.name === "acgt-regression" && corpus.records !== 300) {
     fail("qualification ACGT corpus must contain exactly 300 rows");
   }
+  if (!fixture && suite.name === "acgt-regression") assertNaturalStrata(corpus.strata);
   if (!fixture && suite.name === "ambiguity-conformance" && corpus.records !== 264) {
     fail("qualification ambiguity corpus must contain exactly 264 rows");
   }
@@ -1191,7 +1199,7 @@ function verifyEvidenceModes(contract) {
   }
 }
 
-function verifyCandidate(contract) {
+function verifyCandidate(contract, storage) {
   const sealed = contract.fixture !== true;
   const candidate = path.resolve(contract.candidate.tarball_path);
   const receiptPath = path.resolve(contract.candidate.receipt_path);
@@ -1255,6 +1263,10 @@ function verifyCandidate(contract) {
     fail("candidate receipt stage identity drift");
   }
   const stageReceipt = readJson(declaredStagePath, "candidate stage receipt", stageBytes).value;
+  if (storage) {
+    assert.deepEqual(receipt.storageAuthorization, contract.storage.authorization, "candidate storage authorization binding drift");
+    assert.deepEqual(stageReceipt.storageAuthorization, contract.storage.authorization, "stage storage authorization binding drift");
+  }
   if (
     stageReceipt.source?.commit !== contract.source.commit ||
     stageReceipt.source?.tree !== contract.source.tree ||
@@ -1290,7 +1302,9 @@ function verifyCandidate(contract) {
   ) {
     fail("candidate receipt must attest exactly one successful real npm pack invocation");
   }
-  const packClaim = sealed ? verifySealedPackClaim(receipt, stageReceipt) : contractFixturePackClaim(receipt);
+  const packClaim = sealed ? verifySealedPackClaim(receipt, stageReceipt, {
+    approvePath(file) { assertApprovedStoragePaths(storage, { "candidate pack claim marker": file }); },
+  }) : contractFixturePackClaim(receipt);
   if (sealed && !sameValue(receipt.toolchainExact, contract.toolchain_exact)) {
     fail("qualification contract exact toolchain differs from the sealed receipt");
   }
@@ -1471,12 +1485,12 @@ function verifyPackedInventory(candidateBytes, stageReceipt, receipt) {
 
 function loadCorpus(contract, suite) {
   const manifestPath = path.resolve(suite.corpus.manifest_path);
-  const manifestMeasurement = verifyMeasurement(
+  const { identity: manifestMeasurement, bytes: manifestBytes } = verifiedSuiteInput(
     manifestPath,
     suite.corpus.manifest,
     `${suite.name} corpus manifest`,
   );
-  const manifest = readJson(manifestPath, `${suite.name} corpus manifest`).value;
+  const manifest = readJson(manifestPath, `${suite.name} corpus manifest`, manifestBytes).value;
   const ambiguitySuite = suite.kind === "ambiguity-conformance";
   if (manifest.schema !== (ambiguitySuite
     ? "cdr3po.ambiguity-conformance-corpus/1"
@@ -1509,6 +1523,9 @@ function loadCorpus(contract, suite) {
   if (!manifest.files || typeof manifest.files !== "object" || Array.isArray(manifest.files)) {
     fail("qualification corpus FASTA inventory is malformed");
   }
+  if (contract.fixture !== true && !sameValue(manifest.files, suite.corpus.files)) {
+    fail(`${suite.name} frozen corpus FASTA inventory drift`);
+  }
   const corpusRoot = path.dirname(manifestPath);
   const files = Object.fromEntries(
     Object.entries(manifest.files).map(([name, expected]) => {
@@ -1519,7 +1536,7 @@ function loadCorpus(contract, suite) {
       return [
         name,
         {
-          ...verifyMeasurement(file, expected, `${suite.name} corpus FASTA ${name}`),
+          ...expected,
           path: file,
         },
       ];
@@ -1607,6 +1624,7 @@ function loadCorpus(contract, suite) {
   if (!ambiguitySuite && !sameValue(strata, suite.corpus.strata)) {
     fail("qualification corpus row strata drift");
   }
+  if (!ambiguitySuite && contract.fixture !== true) assertNaturalStrata(strata);
   if (ambiguitySuite) {
     for (const [groupId, group] of ambiguityGroups) {
       if (!sameValue([...group.run_classes].sort(), [...AMBIGUITY_RUN_CLASSES].sort())) {
@@ -1657,7 +1675,7 @@ function loadCorpus(contract, suite) {
     fail("qualification corpus FASTA inventory does not match manifest row strata");
   }
   for (const [filename, expected] of expectedFastas) {
-    const actual = fs.readFileSync(files[filename].path);
+    const { bytes: actual } = verifiedSuiteInput(files[filename].path, files[filename], `${suite.name} corpus FASTA ${filename}`);
     if (!actual.equals(Buffer.from(expected))) {
       fail(`qualification corpus FASTA ${filename} does not exactly reproduce manifest rows`);
     }
@@ -1758,17 +1776,17 @@ function validateAmbiguityRowBindings(row) {
 function loadOracle(contract, suite, corpus) {
   const evidencePath = path.resolve(suite.oracle.evidence_path);
   const aggregatePath = path.resolve(suite.oracle.aggregate_path);
-  const evidenceMeasurement = verifyMeasurement(
+  const { identity: evidenceMeasurement, bytes: evidenceBytes } = verifiedSuiteInput(
     evidencePath,
     suite.oracle.evidence,
     `${suite.name} TRUST4 oracle evidence`,
   );
-  const aggregateMeasurement = verifyMeasurement(
+  const { identity: aggregateMeasurement, bytes: aggregateBytes } = verifiedSuiteInput(
     aggregatePath,
     suite.oracle.aggregate,
     `${suite.name} TRUST4 oracle aggregate`,
   );
-  const evidence = readJson(evidencePath, "TRUST4 oracle evidence").value;
+  const evidence = readJson(evidencePath, "TRUST4 oracle evidence", evidenceBytes).value;
   const acceptedSchemas = suite.kind === "ambiguity-conformance"
     ? ["cdr3po.trust4-ambiguity-oracle-evidence/1", "cdr3po.trust4-ambiguity-oracle-fixture-evidence/1"]
     : ["cdr3po.trust4-oracle-evidence/1"];
@@ -1870,7 +1888,7 @@ function loadOracle(contract, suite, corpus) {
       fail("reverse-result unavailability reference identity drift");
     }
   }
-  const text = decodeUtf8(fs.readFileSync(aggregatePath), "TRUST4 oracle aggregate");
+  const text = decodeUtf8(aggregateBytes, "TRUST4 oracle aggregate");
   if (!text.endsWith("\n")) fail("TRUST4 oracle aggregate is not LF-terminated");
   const lines = text.slice(0, -1).split("\n");
   if (lines.length !== suite.corpus.records) fail("TRUST4 oracle aggregate row-count drift");
@@ -1892,6 +1910,30 @@ function loadOracle(contract, suite, corpus) {
     return row;
   });
   return { aggregateMeasurement, evidence, evidenceMeasurement, rows };
+}
+
+function verifiedSuiteInput(file, expected, label) {
+  return measuredCandidateInput(file, expected, label, { sealed: false, limit: MAX_CANDIDATE_TAR_BYTES });
+}
+
+function supplementalSuiteInputs(suite) {
+  return [
+    ['corpus identity', suite.corpus.identity_path, suite.corpus.identity],
+    ['corpus selection implementation', suite.corpus.selection_implementation_path, suite.corpus.selection_implementation],
+    ['corpus sources', suite.corpus.source_manifest_path, suite.corpus.source_manifest],
+    ['TRUST4 oracle contract', suite.oracle.contract_path, suite.oracle.contract],
+  ].filter(([, file]) => file !== undefined);
+}
+
+function reattestSuiteInputs(suite, corpus, oracle) {
+  const inputs = [
+    ...supplementalSuiteInputs(suite),
+    ['corpus manifest', suite.corpus.manifest_path, corpus.manifestMeasurement],
+    ...Object.entries(corpus.files).map(([name, identity]) => [`corpus FASTA ${name}`, identity.path, identity]),
+    ['TRUST4 oracle aggregate', suite.oracle.aggregate_path, oracle.aggregateMeasurement],
+    ['TRUST4 oracle evidence', suite.oracle.evidence_path, oracle.evidenceMeasurement],
+  ];
+  for (const [label, file, identity] of inputs) verifiedSuiteInput(file, identity, `${suite.name} ${label}`);
 }
 
 function expandCommand(command, values) {
@@ -2069,6 +2111,7 @@ function runAdapterMutationMatrix(contract, suite, stagingRoot) {
   writeCanonicalJson(outputFile, output);
   return {
     confinement: result.audit,
+    invocation: result.invocation,
     cases: output.cases,
     evidence: measurement(outputFile),
     passed: true,
@@ -2085,9 +2128,10 @@ function runSurface(contract, suite, corpus, oracle, surface, runNumber, surface
     surface,
   });
   const label = `${surface} run ${runNumber}`;
+  const fixtureInvocation = { argv: command, cwd: path.dirname(command[0]), environment: QUALIFICATION_PROCESS_ENVIRONMENT };
   const result = contract.fixture === true
     ? runQualificationProcess(command[0], command.slice(1), {
-      cwd: path.dirname(command[0]), label, maxBuffer: CHILD_OUTPUT_MAX_BYTES, timeout: CHILD_TIMEOUT_MS,
+      cwd: fixtureInvocation.cwd, label, maxBuffer: CHILD_OUTPUT_MAX_BYTES, timeout: CHILD_TIMEOUT_MS,
     })
     : confinedRun(contract, suite, surface, command, path.join(surfaceRoot, `run-${runNumber}-traces`), label);
   const stdout = result.stdout;
@@ -2110,6 +2154,7 @@ function runSurface(contract, suite, corpus, oracle, surface, runNumber, surface
   return {
     canonicalOutput,
     confinement: result.audit,
+    invocation: result.invocation ?? fixtureInvocation,
     lifecycle: output.lifecycle,
     output,
     records,
@@ -2486,11 +2531,12 @@ function buildSuiteReport(
         implementation: surface.descriptor.implementation,
         inputs: surfaceInputs[surface.name],
         invocation: surface.descriptor.invocation,
-        command: surface.descriptor.command,
+        command: surface.runs[0].invocation.argv,
         lifecycle: surface.runs[0].lifecycle,
         records: rows,
         runs: surface.runs.map((run, index) => ({
           ...(run.confinement === undefined ? {} : { confinement: run.confinement }),
+          invocation: run.invocation,
           record_aggregate: run.recordsMeasurement,
           run: index + 1,
           run_output: run.runMeasurement,
@@ -2502,6 +2548,7 @@ function buildSuiteReport(
     comparator: suite.comparator,
     corpus: {
       id: suite.corpus.id,
+      files: Object.fromEntries(Object.entries(corpus.files).map(([name, { path: _path, ...identity }]) => [name, identity])),
       identity: suite.corpus.identity,
       manifest: corpus.manifestMeasurement,
       records: rows,
@@ -2655,6 +2702,7 @@ function buildReport(
     source: contract.source,
     source_reconciliation: contract.source_reconciliation,
     status: fixture ? "SYNTHETIC_FIXTURE_EVIDENCE" : "QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED",
+    ...(fixture ? {} : { storage: contract.storage }),
     suites: suiteReports,
     surfaces: primary.surfaces,
     tooling: {
@@ -2722,11 +2770,10 @@ function humanSummary(report) {
         `| \`${name}\` | ${value.implementation} | ${value.invocation} | ${value.records} | ${value.runs.length} | \`${value.runs[0].record_aggregate.sha256}\` | \`${value.runs[1].record_aggregate.sha256}\` | pass |`,
     )
     .join("\n");
-  const surfaceCommands = Object.entries(report.surfaces)
-    .map(
-      ([name, value]) =>
-        `- \`${name}\`: ${value.command.map((part) => `\`${part}\``).join(" ")}`,
-    )
+  const surfaceCommands = Object.entries(report.suites)
+    .flatMap(([suite, evidence]) => Object.entries(evidence.surfaces).flatMap(([name, surface]) =>
+      surface.runs.map((run) =>
+        `- \`${suite}/${name}\` run ${run.run}: ${run.invocation.argv.map((arg) => `\`${arg}\``).join(" ")} (cwd \`${run.invocation.cwd}\`; \`LC_ALL=C TZ=UTC\`)`)))
     .join("\n");
   const surfaceInputs = Object.entries(report.surfaces)
     .flatMap(([name, value]) =>
@@ -3060,38 +3107,63 @@ function writeCanonicalJson(file, value) {
   writeControlledFile(file, canonicalJson(value));
 }
 
-function main() {
+async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const contractRead = readJson(args.contract, "qualification contract");
+  const storageInputs = { "qualification contract": args.contract, "preparation receipt": args.preparationReceipt };
+  const storageOutputs = { "qualification evidence root": args.evidenceRoot };
+  const storage = args.storageControl === undefined ? undefined
+    : await authorizeStoragePaths(args.storageControl, storageInputs, storageOutputs);
+  const contractRead = readJson(args.contract, "qualification contract",
+    readSealedPackInput(args.contract, "qualification contract", { sealed: storage !== undefined }));
   const contract = contractRead.value;
   const gitIdentity = verifyCurrentGitIdentity(contract.toolchain.git);
   pinnedGit = gitIdentity;
   validateContract(contract);
-  const candidateBefore = verifyCandidate(contract);
+  const suites = validateSuiteSet(contract.suites);
+  const production = contract.fixture !== true;
+  const approvePath = production && storage ? (file, label = "prepared source build input") => {
+    assertApprovedStoragePaths(storage, { [label]: file });
+    if (isPathWithin(file, args.evidenceRoot) || isPathWithin(args.evidenceRoot, file)) {
+      fail(`qualification evidence root must not overlap ${label}`);
+    }
+  } : undefined;
+  if (production) {
+    if (!storage) fail("missing required argument: --storage-control");
+    assert.deepEqual(contract.storage, { authorization: storageAuthorizationIdentity(storage) }, "qualification storage authorization binding drift");
+    Object.assign(storageInputs, qualificationStorageInputs(contract, suites));
+    for (const [label, file] of Object.entries(storageInputs)) approvePath(file, label);
+  } else {
+    verifyControlledEvidenceRoot(args.evidenceRoot, contract.storage);
+  }
+  const candidateBefore = verifyCandidate(contract, storage);
   const preparationReceipt = verifyPreparationReceipt(
     args.preparationReceipt,
     args.contract,
     contractRead.bytes,
     contract,
     candidateBefore,
+    approvePath,
   );
   verifyEvidenceModes(contract);
   verifyCurrentSourceReconciliation(contract.source_reconciliation, contract.source);
-  verifyControlledEvidenceRoot(args.evidenceRoot, contract.storage);
   const surfaceInputsBefore = verifySurfaceInputs(contract);
   const sourceBuild = verifyPreparedSourceBuild(
-    contract, preparationReceipt.value, args.preparationReceipt, candidateBefore.inventory.wasm,
+    contract, preparationReceipt.value, args.preparationReceipt, candidateBefore.inventory.wasm, { approvePath },
   );
-  const suites = validateSuiteSet(contract.suites);
+  if (production) await reattestStorageAuthorization(storage, { ...storageInputs, ...storageOutputs });
   const staging = createEvidenceStaging(args.evidenceRoot, { allowEmptyDestination: true });
   const stagingRoot = staging.path;
   try {
+    if (production) await reattestStorageAuthorization(storage, { ...storageInputs, ...storageOutputs, "qualification staging": stagingRoot });
     const suiteReports = {};
+    const suiteInputs = [];
     for (const suite of suites) {
       const corpus = loadCorpus(contract, suite);
       const oracle = loadOracle(contract, suite, corpus);
+      reattestSuiteInputs(suite, corpus, oracle);
       const surfaces = runSurfaces(contract, suite, corpus, oracle, stagingRoot);
       staging.assertStaged();
+      suiteInputs.push([suite, corpus, oracle]);
       suiteReports[suite.name] = buildSuiteReport(
         contract,
         suite,
@@ -3107,11 +3179,14 @@ function main() {
       stagingRoot,
     );
     staging.assertStaged();
+    for (const inputs of suiteInputs) reattestSuiteInputs(...inputs);
+    const contractIdentity = { bytes: contractRead.bytes.length, sha256: sha256(contractRead.bytes) };
+    measuredCandidateInput(args.contract, contractIdentity, "qualification contract", { sealed: production });
     const surfaceInputsAfter = verifySurfaceInputs(contract);
     if (!sameValue(surfaceInputsBefore, surfaceInputsAfter)) {
       fail("qualification surface input identity changed during execution");
     }
-    const candidateAfter = verifyCandidate(contract);
+    const candidateAfter = verifyCandidate(contract, storage);
     if (!sameValue(candidateBefore, candidateAfter)) fail("sealed candidate identity changed during qualification");
     const preparationReceiptAfter = verifyPreparationReceipt(
       args.preparationReceipt,
@@ -3119,19 +3194,23 @@ function main() {
       contractRead.bytes,
       contract,
       candidateAfter,
+      approvePath,
     );
     if (!sameValue(preparationReceipt, preparationReceiptAfter)) {
       fail("preparation receipt identity changed during qualification");
     }
     const sourceBuildAfter = verifyPreparedSourceBuild(
-      contract, preparationReceiptAfter.value, args.preparationReceipt, candidateAfter.inventory.wasm,
+      contract, preparationReceiptAfter.value, args.preparationReceipt, candidateAfter.inventory.wasm, { approvePath },
     );
     if (!sameValue(sourceBuild, sourceBuildAfter)) fail("source build receipt changed during qualification");
     verifyCurrentSourceReconciliation(contract.source_reconciliation, contract.source);
     verifyCurrentGitIdentity(gitIdentity);
+    if (production) {
+      await reattestStorageAuthorization(storage, { ...storageInputs, ...storageOutputs, "qualification staging": stagingRoot });
+    }
     const report = buildReport(
       contract,
-      { bytes: contractRead.bytes.length, sha256: sha256(contractRead.bytes) },
+      contractIdentity,
       preparationReceipt.measurement,
       candidateBefore,
       suiteReports,
@@ -3150,6 +3229,7 @@ function main() {
     writeControlledFile(path.join(stagingRoot, "SUMMARY.md.sha256"), `${sha256(summary)}  SUMMARY.md\n`);
     freezeDirectory(staging.fd);
     staging.promote();
+    if (production) await reattestStorageAuthorization(storage, { ...storageInputs, ...storageOutputs });
     process.stdout.write(
       `qualified ${report.totals.suite_rows} suite rows across ${report.totals.suites} suites and ${report.totals.surfaces} surfaces at ${args.evidenceRoot}\n`,
     );
@@ -3161,8 +3241,46 @@ function main() {
   }
 }
 
+function qualificationStorageInputs(contract, suites) {
+  const inputs = {
+    candidate: contract.candidate.tarball_path,
+    'candidate receipt': contract.candidate.receipt_path,
+    'stage receipt': contract.candidate.stage_receipt_path,
+    'raw npm pack output': contract.candidate.actual_pack_path,
+    'pack claim marker': contract.candidate.pack_claim.marker.path,
+    'source build receipt': contract.build_receipt.path,
+  };
+  for (const [surface, descriptor] of Object.entries(contract.surfaces)) {
+    for (const input of descriptor.inputs.filter(({ role }) => role !== "node-runtime")) {
+      inputs[`${surface} ${input.role}`] = input.path;
+    }
+  }
+  for (const suite of suites) {
+    for (const [label, file] of [
+      ['corpus manifest', suite.corpus.manifest_path],
+      ['corpus identity', suite.corpus.identity_path],
+      ['TRUST4 oracle contract', suite.oracle.contract_path],
+      ['TRUST4 oracle aggregate', suite.oracle.aggregate_path],
+      ['TRUST4 oracle evidence', suite.oracle.evidence_path],
+      ...(suite.kind === 'acgt-regression' ? [
+        ['corpus sources', suite.corpus.source_manifest_path],
+        ['corpus selection implementation', suite.corpus.selection_implementation_path],
+      ] : []),
+    ]) {
+      const key = `${suite.name} ${label}`;
+      assertString(file, key);
+      inputs[key] = file;
+    }
+    for (const filename of Object.keys(suite.corpus.files ?? {})) {
+      assert.ok(filename === path.basename(filename) && filename.endsWith('.fa'), 'corpus FASTA path is malformed');
+      inputs[`${suite.name} ${filename}`] = path.resolve(path.dirname(suite.corpus.manifest_path), filename);
+    }
+  }
+  return inputs;
+}
+
 try {
-  main();
+  await main();
 } catch (error) {
   process.stderr.write(`candidate qualification failed: ${error.message}\n`);
   process.exitCode = 1;

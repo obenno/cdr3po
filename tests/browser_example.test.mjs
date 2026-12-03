@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -177,6 +178,16 @@ test('browser validation binds candidate bytes to an exact receipt', async () =>
     const verified = await verifyCandidateBinding({ candidatePath: candidate, receiptPath, contract });
     assert.equal(verified.candidateSha256, candidateSha256);
     assert.equal(verified.receiptSha256, receiptSha256);
+
+    const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+    const falseIntegrity = `sha512-${Buffer.alloc(64).toString('base64')}`;
+    receipt.artifact.integrity = falseIntegrity;
+    await writeFile(receiptPath, JSON.stringify(receipt));
+    await assert.rejects(verifyCandidateBinding({ candidatePath: candidate, receiptPath, contract: {
+      ...contract,
+      candidate: { ...contract.candidate, integrity: falseIntegrity },
+      receipt: { ...contract.receipt, sha256: await sha256File(receiptPath) },
+    } }), /candidate npm integrity mismatch/u);
 
     await writeFile(candidate, 'changed candidate bytes');
     await assert.rejects(
@@ -564,8 +575,11 @@ test('browser setup rejects a workspace symlink escape before deleting protected
 test('controlled validation rejects an overlapping workspace before running npm', async () => {
   const fixtureRoot = resolve(controlledRoot, `cdr3po-browser-overlap-test-${process.pid}`);
   const queryRoot = resolve(fixtureRoot, 'queries');
+  const oldTraceRoot = resolve(fixtureRoot, '.queries-smoke-network-audit');
   await rm(fixtureRoot, { recursive: true, force: true });
   await mkdir(queryRoot, { recursive: true });
+  await mkdir(oldTraceRoot);
+  await writeFile(resolve(oldTraceRoot, 'previous-run.txt'), 'keep previous trace');
   const { candidate, receiptPath, contractPath, inventoryPath } = await createCandidateFixture(fixtureRoot);
   try {
     await assert.rejects(
@@ -580,6 +594,55 @@ test('controlled validation rejects an overlapping workspace before running npm'
       }),
       /browser validation workspace must not overlap a protected input/,
     );
+    assert.equal(await readFile(resolve(oldTraceRoot, 'previous-run.txt'), 'utf8'), 'keep previous trace');
+  } finally {
+    await rm(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+test('controlled browser setup rejects malformed UTF-8 even inside a JSON string', async () => {
+  const fixtureRoot = resolve(controlledRoot, `cdr3po-browser-utf8-test-${process.pid}`);
+  const workspace = resolve(fixtureRoot, 'workspace');
+  const { candidate, receiptPath, contractPath, inventoryPath } = await createCandidateFixture(fixtureRoot);
+  try {
+    const valid = (await readFile(contractPath, 'utf8')).trimEnd();
+    await writeFile(contractPath, Buffer.concat([
+      Buffer.from(`${valid.slice(0, -1)},"note":"`), Buffer.from([0xff]), Buffer.from('"}\n'),
+    ]));
+    await assert.rejects(
+      setupBrowserExample({ candidatePath: candidate, receiptPath, contractPath, inventoryPath, workspace }),
+      /browser candidate contract contains invalid UTF-8/,
+    );
+    await assert.rejects(() => readdir(workspace), { code: 'ENOENT' });
+  } finally {
+    await rm(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+test('standalone CLI accepts explicit controlled browser tooling and leaves preflight outputs untouched', async () => {
+  const fixtureRoot = resolve(controlledRoot, `cdr3po-browser-cli-test-${process.pid}`);
+  const workspace = resolve(fixtureRoot, 'workspace');
+  const toolingRoot = resolve(fixtureRoot, 'tooling');
+  const queryRoot = resolve(fixtureRoot, 'queries');
+  const { candidate, receiptPath, contractPath, inventoryPath } = await createCandidateFixture(fixtureRoot);
+  try {
+    await mkdir(toolingRoot);
+    await mkdir(queryRoot);
+    for (const file of ['browser_example_smoke.mjs', 'serve-browser-example.mjs', 'browser_example_playwright.py']) {
+      await writeFile(resolve(toolingRoot, file), 'synthetic tooling fixture\n');
+    }
+    // A valid path set reaches inventory validation without launching any tool.
+    await writeFile(inventoryPath, Buffer.from([0x22, 0xff, 0x22]));
+    const command = resolve(import.meta.dirname, '../scripts/run-browser-example-validation.mjs');
+    const paths = [candidate, receiptPath, contractPath, inventoryPath, workspace, queryRoot, candidate];
+    const runCli = (...args) => spawnSync(process.execPath, [command, ...paths, ...args], { encoding: 'utf8' });
+    const supplied = runCli(toolingRoot);
+    assert.equal(supplied.status, 1, supplied.stderr);
+    assert.match(supplied.stderr, /browser installed-package inventory contains invalid UTF-8/u);
+    const defaulted = runCli();
+    assert.equal(defaulted.status, 1, defaulted.stderr);
+    assert.match(defaulted.stderr, /browser tooling .* must be below/u);
+    await assert.rejects(() => readdir(workspace), { code: 'ENOENT' });
   } finally {
     await rm(fixtureRoot, { recursive: true, force: true });
   }
@@ -610,7 +673,7 @@ async function createCandidateFixture(
       version: '0.1.0',
       size: 22,
       sha256: candidateSha256,
-      integrity: 'sha512-test',
+      integrity: `sha512-${createHash('sha512').update('sealed candidate bytes').digest('base64')}`,
     },
     policy,
   };

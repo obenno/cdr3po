@@ -988,7 +988,7 @@ test("preparation rejects ambiguity evidence whose reverse-result search reports
   assert.equal(fs.existsSync(output), false);
 });
 
-test("production preparation refuses unsealed inputs before accepting synthetic oracle evidence", () => {
+test("production preparation requires storage approval before reading candidate inputs", () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-production-evidence-"));
   const output = fs.mkdtempSync("/data/tmp/opencode/cdr3po-candidate-production-output-");
   fs.rmdirSync(output);
@@ -1006,7 +1006,7 @@ test("production preparation refuses unsealed inputs before accepting synthetic 
     assert.equal(result.status, 1, result.stdout);
     assert.match(
       result.stderr,
-      /candidate receipt mode drift/,
+      /missing required argument: --storage-control/,
     );
     assert.equal(fs.existsSync(output), false);
   } finally {

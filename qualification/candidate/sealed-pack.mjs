@@ -82,6 +82,9 @@ export function verifySealedPackClaim(receipt, stage, { approvePath, fixtureClai
   }, 'candidate pack claim policy drift');
 
   const approval = receipt.approval;
+  if (receipt.storageAuthorization !== undefined) {
+    assert.deepEqual(marker.inputs?.storageAuthorization, receipt.storageAuthorization, 'candidate pack storage authorization binding drift');
+  }
   assert.ok(approval && receipt.toolchainExact, 'candidate pack approval or measured toolchain is missing');
   assert.deepEqual(marker.inputs?.approval, approval, 'candidate pack approval binding drift');
   assert.deepEqual(approval.source, stageIdentity.source, 'candidate pack approval source drift');

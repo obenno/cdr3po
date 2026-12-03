@@ -5,6 +5,27 @@ import { lstat, readFile, readlink, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 
 export const CONTROLLED_ROOT = '/data/tmp/opencode';
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
+export function decodeUtf8(bytes, label) {
+  try {
+    return utf8Decoder.decode(bytes);
+  } catch {
+    throw new Error(`${label} contains invalid UTF-8`);
+  }
+}
+
+export async function readBrowserJson(path, label) {
+  return parseBrowserJson(decodeUtf8(await readFile(path), label), label);
+}
+
+function parseBrowserJson(text, label) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`${label} must be valid JSON`);
+  }
+}
 
 export async function sha256File(path) {
   const hash = createHash('sha256');
@@ -38,22 +59,19 @@ export async function verifyCandidateBinding({ candidatePath, receiptPath, contr
   assert.ok(candidateMetadata.isFile(), 'candidate must be a regular file');
   assert.ok(receiptMetadata.isFile(), 'qualification receipt must be a regular file');
 
-  const [candidateSha256, receiptSha256, receiptText] = await Promise.all([
-    sha256File(candidate),
-    sha256File(receiptFile),
-    readFile(receiptFile, 'utf8'),
+  const [candidateIdentity, receiptBytes] = await Promise.all([
+    candidateHashes(candidate),
+    readFile(receiptFile),
   ]);
+  const { sha256: candidateSha256, integrity: candidateIntegrity } = candidateIdentity;
+  const receiptSha256 = createHash('sha256').update(receiptBytes).digest('hex');
   assert.equal(candidateSha256, contract.candidate.sha256, 'candidate SHA-256 mismatch');
-  assert.equal(candidateMetadata.size, contract.candidate.bytes, 'candidate byte length mismatch');
+  assert.equal(candidateIdentity.bytes, contract.candidate.bytes, 'candidate byte length mismatch');
+  assert.equal(candidateIntegrity, contract.candidate.integrity, 'candidate npm integrity mismatch');
   assert.equal(basename(candidate), contract.candidate.filename, 'candidate filename mismatch');
   assert.equal(receiptSha256, contract.receipt.sha256, 'qualification receipt SHA-256 mismatch');
 
-  let receipt;
-  try {
-    receipt = JSON.parse(receiptText);
-  } catch {
-    assert.fail('qualification receipt must be valid JSON');
-  }
+  const receipt = parseBrowserJson(decodeUtf8(receiptBytes, 'candidate receipt'), 'candidate receipt');
   assert.equal(receipt.schema, contract.receipt.schema, 'qualification receipt schema mismatch');
   assert.equal(receipt.status, contract.receipt.status, 'qualification receipt status mismatch');
   assert.equal(receipt.artifact?.filename, contract.candidate.filename, 'receipt candidate filename mismatch');
@@ -76,6 +94,18 @@ export async function verifyCandidateBinding({ candidatePath, receiptPath, contr
     receiptSha256,
     receipt: Object.freeze(receipt),
   });
+}
+
+async function candidateHashes(path) {
+  const sha256 = createHash('sha256');
+  const sha512 = createHash('sha512');
+  let bytes = 0;
+  for await (const chunk of createReadStream(path)) {
+    bytes += chunk.length;
+    sha256.update(chunk);
+    sha512.update(chunk);
+  }
+  return { bytes, sha256: sha256.digest('hex'), integrity: `sha512-${sha512.digest('base64')}` };
 }
 
 export async function requireControlledReadPath(path, label) {

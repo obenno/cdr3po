@@ -25,6 +25,9 @@ export const DISTRIBUTION_COMPLETED_EVIDENCE_STATUS =
   'DISTRIBUTION_COMPLETION_CORE_READY_TERMINAL_ENVELOPE_PENDING';
 export const DISTRIBUTION_TERMINAL_EVIDENCE_STATUS =
   'DISTRIBUTION_QUALIFIED_CONTROLLED_PUBLICATION_BLOCKED';
+const SUMMARY_FREEZE_PENDING = 'controlled evidence freeze: **pending terminal verification**';
+const SUMMARY_COMPLETION_AUTHORITY =
+  'Only the verified `terminal-evidence-envelope.json` attests completed Distribution Qualification.';
 export const FREEZE_RECORD_SCHEMA = 'cdr3po.controlled-candidate-freeze/1';
 export const POST_FREEZE_ATTESTATION_SCHEMA =
   'cdr3po.controlled-candidate-post-freeze-attestation/1';
@@ -692,10 +695,9 @@ Status: **${report.status}**
 - metadata and rights-status audit: **passed**
 - no-upload audit: **passed**
 - controlled-storage authorization: **passed**
-- controlled candidate/evidence freeze: **passed**
+- ${SUMMARY_FREEZE_PENDING}
 
-The candidate and #14 evidence are frozen for Controlled Internal Staging under the recorded storage
-authorization. Publication and redistribution remain blocked.
+This summary records checks before the evidence tree is frozen. ${SUMMARY_COMPLETION_AUTHORITY}
 
 ## Toolchains
 
@@ -774,6 +776,8 @@ export function validateDistributionSummary(report, summary) {
     PUBLICATION_STATUS,
     WRITTEN_CLARIFICATION,
     COMPONENT_CLOSURE,
+    SUMMARY_FREEZE_PENDING,
+    SUMMARY_COMPLETION_AUTHORITY,
     'External distribution remains prohibited.',
     'Technical Distribution Qualification does not satisfy Written Redistribution Clarification or Component Rights Closure.',
     report.invalidation.rule,

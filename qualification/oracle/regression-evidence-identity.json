@@ -1,0 +1,14 @@
+{
+  "schema": "cdr3po.frozen-regression-oracle/1",
+  "contract": {
+    "bytes": 11069,
+    "sha256": "ded3adf054cdf7c8d21b61309d4de4569c7e16f140bce33ba27c3306726c6009"
+  },
+  "evidence": {
+    "bytes": 151028,
+    "sha256": "ff054ca220e374b4197443366c270991cd97942e3571e2719605568e5b50f5dc"
+  },
+  "deterministic_aggregate": {
+    "sha256": "8021bedd8192affa4d8fffb51a8ef3e33d0484b39d2fee56abcca1a69d5843a7"
+  }
+}

@@ -1197,6 +1197,41 @@ test('Worker profile initialization preserves the bounded file-asset resource er
   }
 });
 
+test('Direct and Worker return the same safe envelope for an unreadable asset', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'cdr3po-missing-asset-'));
+  try {
+    const { createDirectAnnotator } = await import(directEntry);
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const directError = await rejectionOf(createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => pathToFileURL(resolve(directory, 'missing.wasm')),
+    }));
+    assert.equal(directError?.message, 'asset bytes could not be loaded');
+    await withBrowserWorker(
+      class extends ScriptedWorker {
+        onPost(message) {
+          if (message.type !== 'initialize') return;
+          this.emitMessage({
+            schema: 'cdr3po.worker/1',
+            type: 'error',
+            id: null,
+            error: { ...directError.toJSON(), message: 'arbitrary diagnostic' },
+          });
+        }
+      },
+      async () => {
+        const received = await rejectionOf(createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: fixture },
+          locateAsset: () => wasmUrl,
+        }));
+        assert.deepEqual(received.toJSON(), directError.toJSON());
+      },
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('worker startup, protocol, and unexpected termination failures are terminal', async () => {
   const { createWorkerAnnotator } = await import(workerEntry);
 

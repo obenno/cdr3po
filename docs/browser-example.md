@@ -1,82 +1,84 @@
 # Localhost Browser Integration
 
-The runnable browser example validates the sealed local `@obenno/cdr3po`
-candidate through its public ESM root, Direct Annotator, and Worker Annotator.
-It is for research use only and is not validated for clinical diagnosis or
-treatment. The exact Human and Mouse Reference Packs remain publication-blocked;
-successful local browser execution does not authorize upload, hosting, preview
-deployment, or redistribution.
+The runnable [browser template](../examples/browser/README.md) in the source
+repository demonstrates the public ESM root, Direct Annotator, and Worker
+Annotator with a sealed local `@obenno/cdr3po` tarball. It is for research use
+only and is not validated for clinical diagnosis or treatment. The Publication
+Gate still prohibits external distribution, including hosted previews.
 
-This document and `examples/browser/README.md` are the post-candidate browser
-integration documentation. The sealed candidate's packed `README.md` predates
-ticket #10 and remains byte-identical to its qualified inventory, so its older
-“browser example remains later work” sentence is not rewritten in place. Treat
-this document and the current Product Record as authoritative for the completed
-localhost example; changing the packed README would require a new candidate and
-full requalification.
+## Distribution Qualification
 
-## Controlled validation
+Candidate qualification (#13) supplies the accepted `1.0.0` tarball and its
+bound evidence. Distribution Qualification (#14) installs those unchanged bytes
+in clean npm and Bun consumers and runs the localhost browser template. #14
+derives the browser candidate contract and installed-package inventory from the
+verified #13 handoff; it does not rebuild or repack the candidate. The tracked
+`qualification/browser/candidate.json` and
+`qualification/browser/installed-inventory.json` are immutable historical
+`0.2.0` (#19) evidence and cannot be used for `1.0.0`.
 
-The tracked `qualification/browser/candidate.json` and
-`qualification/browser/installed-inventory.json` files are immutable historical
-`0.2.0` ticket #19 evidence. They do not bind, describe, or authorize a final
-`1.0.0` candidate. Every final-candidate browser run must receive a newly
-generated candidate contract and installed-package inventory from the same
-controlled final-#13 evidence lineage as the tarball and receipt.
-
-Required inputs are:
-
-- the current sealed candidate tarball;
-- its exact candidate receipt;
-- its exact candidate contract;
-- its exact installed-package inventory;
-- a new controlled validation workspace;
-- controlled query root:
-  `/data/tmp/opencode/cdr3po-candidate-natural-v1-762`;
-- an explicit reviewed fixture path under controlled staging.
-
-Run:
+After #13 is accepted, run from the reviewed checkout with the pinned Pixi
+environments and offline dependency caches already provisioned. Supply the
+eight #13 handoff files at their original bound paths, with the preparation
+tree, mutation evidence, and pack claim retained. Keep the handoff files
+single-link and read-only (`0444`). Use the same
+`cdr3po.controlled-storage-authorization/1` record used by #13; it must cover
+the inputs, claim ledger, and new controlled outputs and bind the reviewed
+digest index. The query root contains the hash-pinned
+`human-igh.fa` and `mouse-igh.fa` inputs; the evidence root must be new and
+disjoint.
 
 ```bash
-pixi run browser-example-test
-pixi run browser-example-validate \
+pixi run --offline --locked --no-install distribution-qualification \
+  --candidate "$CANDIDATE" --candidate-receipt "$CANDIDATE_RECEIPT" \
+  --stage-receipt "$STAGE_RECEIPT" --actual-pack-json "$ACTUAL_PACK_JSON" \
+  --qualification-contract "$QUALIFICATION_CONTRACT" \
+  --preparation-receipt "$PREPARATION_RECEIPT" \
+  --qualification-report "$QUALIFICATION_REPORT" \
+  --qualification-summary "$QUALIFICATION_SUMMARY" \
+  --storage-control "$STORAGE_CONTROL" \
+  --controlled-digest-index "$CONTROLLED_DIGEST_INDEX" \
+  --query-root "$QUERY_ROOT" --evidence-root "$DISTRIBUTION_EVIDENCE_ROOT"
+```
+
+Only the verified `terminal-evidence-envelope.json` attests completed
+Distribution Qualification. A source test, standalone browser pass, or
+historical result does not establish a final `1.0.0` result or clear the
+Publication Gate.
+
+## Standalone browser check
+
+`pixi run browser-example-test` checks repository-safe fixtures and is included
+in `pixi run validate`. For an authorized standalone check, run from the
+reviewed checkout with the pinned browser environment and offline npm cache
+already provisioned. Supply the exact tarball and candidate receipt, the browser
+contract and inventory for those bytes, a fresh disjoint workspace, the approved
+query root, and a controlled copy of the reviewed fixture.
+
+Set `$BROWSER_TOOLING_ROOT` to an approved directory below `/data/tmp/opencode`
+containing byte-identical copies of `tests/browser_example_smoke.mjs`,
+`scripts/serve-browser-example.mjs`, and `tests/browser_example_playwright.py`
+from the reviewed checkout, with their original basenames. The `--` forwards
+that directory to the runner after Pixi's seven declared arguments:
+
+```bash
+pixi run --offline --locked --no-install browser-example-validate \
   /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.0.0.tgz \
   /data/tmp/opencode/CONTROLLED/candidate-receipt.json \
   /data/tmp/opencode/CONTROLLED/browser-candidate-contract.json \
   /data/tmp/opencode/CONTROLLED/browser-installed-inventory.json \
   /data/tmp/opencode/CONTROLLED/browser-workspace \
-  /data/tmp/opencode/cdr3po-candidate-natural-v1-762 \
-  /data/tmp/opencode/CONTROLLED/trust4-port-toy.fa
-```
-
-The second command is intentionally a controlled check rather than a dependency
-of ordinary source validation. It requires the exact local candidate, its
-receipt, contract, inventory, the two hash-pinned controlled IGH query files,
-and the reviewed fixture copy. It creates and may
-replace only its controlled workspace. The candidate, receipt, query root, and
-repository template are checked as disjoint protected inputs before any cleanup.
-The ordinary `pixi run validate` gate includes the repository-safe contract
-tests but not the exact-candidate run, because the retained tarball and controlled
-queries are deliberately outside Git. Candidate qualification runs the explicit
-seven-argument `pixi run browser-example-validate ...` command as a separate
-controlled phase.
-
-All candidate paths are explicit:
-
-```bash
-node scripts/run-browser-example-validation.mjs \
-  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.0.0.tgz \
-  /data/tmp/opencode/CONTROLLED/qualification-receipt.json \
-  /data/tmp/opencode/CONTROLLED/browser-candidate-contract.json \
-  /data/tmp/opencode/CONTROLLED/browser-installed-inventory.json \
-  /data/tmp/opencode/CONTROLLED/browser-workspace \
   /data/tmp/opencode/CONTROLLED/query-root \
-  /data/tmp/opencode/CONTROLLED/trust4-port-toy.fa
+  /data/tmp/opencode/CONTROLLED/trust4-port-toy.fa \
+  -- "$BROWSER_TOOLING_ROOT"
 ```
 
-The candidate and receipt are rehashed and rebound before and after every major
-install, copy, build, and browser check. The workflow never runs `npm pack`, a
-package build, `npm publish`, `npm stage publish`, an upload, or a deployment.
+The runner may replace the workspace and uses sibling scratch paths; keep all
+of them within approved storage and separate from the checkout and protected
+inputs. It rechecks the candidate and receipt through install, build, and
+browser execution. A successful standalone run writes
+`browser-validation-evidence.json` and retains the Playwright report and
+screenshot under the controlled workspace.
 
 ## Clean-project and asset model
 
@@ -95,8 +97,10 @@ The tracked `package-lock.json` freezes Vite `8.3.5` and its complete transitive
 graph. Setup rewrites the two `file:__CDR3PO_CANDIDATE__` lock entries to the
 absolute controlled tarball path and replaces the reviewed
 `__CDR3PO_CANDIDATE_INTEGRITY__` placeholder with the npm integrity from the
-verified candidate receipt. It then runs `npm ci` with package scripts, audit,
-and funding disabled. All registry dependency integrity values remain unchanged.
+verified candidate receipt. It then runs `npm ci --offline --ignore-scripts
+--no-audit --no-fund` from a cache seeded with the lock-pinned registry
+dependencies already in the local npm cache. Registry integrity values remain
+unchanged.
 Bun consumers can use the same local artifact without rebuilding:
 
 ```bash
@@ -209,10 +213,9 @@ The example initializes both immutable descriptors:
 - Mouse BCR Profile → `mouse-bcr@1`.
 
 It renders complete Annotation Provenance but does not render or log query or
-reference sequence content. The sealed candidate reports both profiles as
-`unqualified` with reason `PROFILE_NOT_QUALIFIED`. That result is expected:
-successful initialization and annotation do not make a profile qualified and do
-not clear the Publication Gate.
+reference sequence content. It expects both pending profiles to report
+`unqualified` with reason `PROFILE_NOT_QUALIFIED`. Successful initialization
+and annotation do not make a profile qualified or clear the Publication Gate.
 
 ## Typed failures and lifecycle behavior
 

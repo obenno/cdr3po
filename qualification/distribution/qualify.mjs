@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertDisjointPaths } from '../../scripts/browser-validation-lib.mjs';
 
 import {
+  artifactIdentity,
   browserCandidateContract,
   browserInstalledInventory,
   canonicalJson,
@@ -54,7 +55,7 @@ import {
   validateTerminalEvidenceEnvelope,
   writeCanonicalFile,
 } from './report.mjs';
-import { assertApprovedStoragePaths, assertNoSymlinkComponents, verifyStorageControl } from './storage-control.mjs';
+import { assertApprovedStoragePaths, assertNoSymlinkComponents, storageAuthorizationIdentity, verifyStorageControl } from './storage-control.mjs';
 import {
   auditNetworkTrace,
   createNetworkTracePrefix,
@@ -67,6 +68,7 @@ import {
 } from './network-confinement.mjs';
 import { decodeUtf8 } from '../candidate/subprocess.mjs';
 import { readSealedPackInput } from '../candidate/sealed-pack.mjs';
+import { MAX_CANDIDATE_TAR_BYTES } from '../candidate/pack-tar.mjs';
 import {
   createEvidenceStaging, descriptorPath, freezeDirectory, openDirectoryPath, openRegularFilePath,
   readBoundedFileDescriptor, identityForBytes, removeDirectoryContents, sameFile, verifyFrozenDirectory,
@@ -342,13 +344,12 @@ export async function runDistributionQualification(optionsInput, dependencies = 
       runProcess,
       commandNow,
       commands,
-      injectedTestProcessRunner,
+      attest,
       executables: DISTRIBUTION_EXECUTABLES,
       evidenceRoot,
       stagingRoot,
       consumerEvidenceRoot: consumersRoot,
     });
-    attest('npm-install-after');
     attest('npm-after');
 
     const bun = await qualifyConsumer({
@@ -360,13 +361,12 @@ export async function runDistributionQualification(optionsInput, dependencies = 
       runProcess,
       commandNow,
       commands,
-      injectedTestProcessRunner,
+      attest,
       executables: DISTRIBUTION_EXECUTABLES,
       evidenceRoot,
       stagingRoot,
       consumerEvidenceRoot: consumersRoot,
     });
-    attest('bun-install-after');
     attest('bun-after');
 
     attest('browser-before');
@@ -989,12 +989,21 @@ async function qualifyConsumer({
   runProcess,
   commandNow,
   commands,
-  injectedTestProcessRunner,
+  attest,
   executables,
   evidenceRoot,
   stagingRoot,
   consumerEvidenceRoot,
 }) {
+  const candidateChecks = [];
+  const checkCandidate = (check) => {
+    const bytes = readSealedPackInput(binding.candidate.path, `${check}: candidate`, { limit: MAX_CANDIDATE_TAR_BYTES });
+    const actual = artifactIdentity(bytes);
+    assert.equal(actual.sha256, binding.candidate.sha256, `${check}: candidate SHA-256 drift`);
+    assert.equal(actual.integrity, binding.candidate.integrity, `${check}: candidate npm integrity drift`);
+    assert.equal(actual.bytes, binding.candidate.bytes, `${check}: candidate size drift`);
+    candidateChecks.push({ check, bytes: actual.bytes, sha256: actual.sha256, npmIntegrity: actual.integrity });
+  };
   const pinnedDistributionExecutables = openDistributionExecutables();
   try {
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -1032,6 +1041,7 @@ async function qualifyConsumer({
         '--offline',
         '--save-text-lockfile',
       ];
+  checkCandidate(`${runtime} lock bootstrap`);
   const bootstrap = runAndRecord(
     runProcess,
     commandNow,
@@ -1058,6 +1068,7 @@ async function qualifyConsumer({
   assert.ok(fs.statSync(lockPath).isFile(), `${runtime} lock bootstrap did not create its lockfile`);
   fs.rmSync(path.join(root, 'node_modules'), { recursive: true, force: true });
   assert.ok(!fs.existsSync(path.join(root, 'node_modules')), `${runtime} lock bootstrap cleanup failed`);
+  checkCandidate(`${runtime} lock binding`);
   const before = { package: measurement(packagePath), lock: measurement(lockPath) };
   const expectedLockBinding = runtime === 'npm'
     ? verifyNpmConsumerLock(fs.readFileSync(lockPath), binding, root)
@@ -1065,6 +1076,7 @@ async function qualifyConsumer({
   const installCommand = runtime === 'npm'
     ? [executables.node, executables.npmCli, 'ci', '--ignore-scripts', '--no-audit', '--no-fund', '--offline']
     : [executables.bun, 'install', '--frozen-lockfile', '--ignore-scripts', '--offline'];
+  checkCandidate(`${runtime} locked install`);
   const install = runAndRecord(runProcess, commandNow, installCommand[0], installCommand.slice(1), {
     cwd: root,
     label: `${runtime} locked install`,
@@ -1077,6 +1089,7 @@ async function qualifyConsumer({
       : [pinnedDistributionExecutables.bun],
   });
   commands.push(install.command);
+  attest(`${runtime}-install-after`);
   assert.deepEqual(measurement(packagePath), before.package, `${runtime} install mutated package.json`);
   assert.deepEqual(measurement(lockPath), before.lock, `${runtime} install mutated its lockfile`);
   const verifiedLock = runtime === 'npm'
@@ -1084,9 +1097,11 @@ async function qualifyConsumer({
     : verifyBunConsumerLock(fs.readFileSync(lockPath), binding, root);
   assert.deepEqual(verifiedLock, expectedLockBinding, `${runtime} lock binding drift after install`);
   const installedRoot = path.join(root, 'node_modules', '@obenno', 'cdr3po');
+  checkCandidate(`${runtime} installed inventory`);
   const installedInventory = verifyInstalledInventory(installedRoot, binding, {
     recordedRoot: path.join(evidenceRoot, 'consumers', `${runtime}-installed-package`),
   });
+  checkCandidate(`${runtime} root import side-effect audit`);
   const rootSideEffects = await verifyRootImportSideEffects(
     installedRoot,
     binding,
@@ -1100,18 +1115,21 @@ async function qualifyConsumer({
     pinnedDistributionExecutables,
   );
   const exports = await verifyInstalledRuntimeExports(installedRoot, binding, {
-    runImportAudit: ({ runtimeFile, subpath }) => verifyInstalledExportImportSideEffects({
-      runtime,
-      runtimeFile,
-      subpath,
-      runProcess,
-      commandNow,
-      commands,
-      stagingRoot,
-      consumerEvidenceRoot,
-      evidenceRoot,
-      pinnedDistributionExecutables,
-    }),
+    runImportAudit: ({ runtimeFile, subpath }) => {
+      checkCandidate(`${runtime} ${subpath} installed export import audit`);
+      return verifyInstalledExportImportSideEffects({
+        runtime,
+        runtimeFile,
+        subpath,
+        runProcess,
+        commandNow,
+        commands,
+        stagingRoot,
+        consumerEvidenceRoot,
+        evidenceRoot,
+        pinnedDistributionExecutables,
+      });
+    },
   });
   const smokeHarnessPath = path.join(root, 'smoke-installed-consumer.mjs');
   fs.copyFileSync(
@@ -1172,6 +1190,7 @@ async function qualifyConsumer({
     'ES2022,DOM',
     typeSourcePath,
   ];
+  checkCandidate(`${runtime} installed type check`);
   const typeCheck = runAndRecord(runProcess, commandNow, typeCommand[0], typeCommand.slice(1), {
     cwd: root,
     label: `${runtime} installed type check`,
@@ -1197,6 +1216,7 @@ async function qualifyConsumer({
         root,
         inputRoot,
       ];
+  checkCandidate(`${runtime} installed consumer checks`);
   const smoke = runAndRecord(runProcess, commandNow, smokeCommand[0], smokeCommand.slice(1), {
     cwd: root,
     label: `${runtime} installed consumer checks`,
@@ -1208,6 +1228,7 @@ async function qualifyConsumer({
       : [pinnedDistributionExecutables.bun],
   });
   commands.push(smoke.command);
+  checkCandidate(`${runtime} post-smoke`);
   const behavior = parseSingleJson(smoke.stdout, `${runtime} consumer output`);
   assert.equal(behavior.status, 'passed', `${runtime} consumer behavior failed`);
   assert.equal(behavior.runtime, runtime, `${runtime} consumer runtime drift`);
@@ -1334,6 +1355,7 @@ async function qualifyConsumer({
     status: 'passed',
     runtime,
     candidateSha256: binding.candidate.sha256,
+    candidateChecks,
     lock: copiedConsumerFile(
       lockPath,
       path.join(consumerEvidenceRoot, `${runtime}-lock.json`),
@@ -1915,6 +1937,7 @@ function collectToolchains(
     [
       'pixi.lock',
       'pixi.toml',
+      'qualification/candidate/pack-tar.mjs',
       'qualification/distribution/audits.mjs',
       'qualification/distribution/binding.mjs',
       'qualification/distribution/consumer.mjs',
@@ -2543,6 +2566,7 @@ function verifyDistributionBinding(options, storage, fixtureClaimRoot) {
   return verifyFinalCandidateBinding({
     ...bindingArguments(options),
     approvePath(file) { assertApprovedStoragePaths(storage, { 'candidate handoff input': file }); },
+    expectedStorageAuthorization: storageAuthorizationIdentity(storage),
     fixtureClaimRoot,
   });
 }

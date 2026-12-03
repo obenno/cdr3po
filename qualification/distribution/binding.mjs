@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import zlib from "node:zlib";
 
 import { PACKED_WASM_PATH, verifyPreparedSourceBuild } from "../candidate/source-build.mjs";
 import { parseActualPackOutput } from "../candidate/pack-provenance.mjs";
+import { MAX_CANDIDATE_TAR_BYTES, readCandidateTarFiles } from "../candidate/pack-tar.mjs";
 import { readSealedPackInput, verifyApprovedPackedWasm, verifyPackProcessOutput, verifySealedPackClaim } from "../candidate/sealed-pack.mjs";
 import {
   assertDisjointPaths,
@@ -57,7 +57,6 @@ const FROZEN_AIRR_FIELDS = Object.freeze([
   "complete_vdj",
 ]);
 const EXPECTED_FIELD_COMPARISONS = 564 * 4 * 2 * FROZEN_AIRR_FIELDS.length;
-const MAX_CANDIDATE_TAR_BYTES = 64 * 1024 * 1024;
 
 export function canonicalJson(value) {
   return `${JSON.stringify(canonical(value), null, 2)}\n`;
@@ -160,6 +159,7 @@ export function verifyFinalCandidateBinding({
   qualificationReportPath,
   qualificationSummaryPath,
   approvePath,
+  expectedStorageAuthorization,
   fixtureClaimRoot,
 }) {
   const candidate = path.resolve(candidatePath);
@@ -268,6 +268,13 @@ export function verifyFinalCandidateBinding({
     stage.paths.length + stage.stagingPaths.length,
     "stage paths overlap",
   );
+  const authorization = receipt.storageAuthorization;
+  validateMeasurement(authorization, "candidate storage authorization identity");
+  if (expectedStorageAuthorization !== undefined) {
+    assert.deepEqual(authorization, expectedStorageAuthorization, "candidate storage authorization binding drift");
+  }
+  assert.deepEqual(stage.storageAuthorization, authorization, "stage storage authorization binding drift");
+  const storage = { authorization };
   assert.deepEqual(receipt.source, stage.source, "candidate/stage source provenance drift");
   const packClaim = verifySealedPackClaim(receipt, stage, { approvePath, fixtureClaimRoot });
   assert.equal(receipt.source?.workingTreeClean, true, "candidate source is not clean");
@@ -326,6 +333,7 @@ export function verifyFinalCandidateBinding({
     measure(actualPackJson),
     "qualification contract actual-pack identity drift",
   );
+  assert.deepEqual(contract.storage, storage, "qualification contract storage authorization binding drift");
   assert.equal(contract.candidate?.size, artifact.bytes, "qualification contract candidate size drift");
   assert.equal(contract.candidate?.sha256, artifact.sha256, "qualification contract candidate SHA-256 drift");
   assert.deepEqual(contract.source, {
@@ -372,6 +380,7 @@ export function verifyFinalCandidateBinding({
     { path: qualificationContract, ...measure(qualificationContract) },
     "preparation receipt qualification-contract binding drift",
   );
+  assert.deepEqual(preparation.storage, storage, "preparation receipt storage authorization binding drift");
   for (const [name, expected] of Object.entries({
     actual_pack: { path: actualPackJson, ...measure(actualPackJson) },
     artifact: { path: candidate, bytes: artifact.bytes, sha256: artifact.sha256 },
@@ -429,7 +438,8 @@ export function verifyFinalCandidateBinding({
   assert.equal(packRecord.entryCount, receipt.artifact?.entryCount, "candidate entry-count drift");
   assert.equal(packRecord.unpackedSize, receipt.artifact?.unpackedSize, "candidate unpacked-size drift");
 
-  const inventory = inspectCandidateTarball(candidateBytes);
+  const archive = readCandidateTarFiles(candidateBytes);
+  const inventory = tarInventory(archive);
   const expectedPackedPaths = [...stage.paths].sort();
   assert.deepEqual(inventory.paths, expectedPackedPaths, "candidate packed path inventory drift");
   assert.equal(inventory.paths.length, packRecord.entryCount, "candidate tar entry-count drift");
@@ -444,6 +454,7 @@ export function verifyFinalCandidateBinding({
     assert.equal(actual.bytes, expected.bytes, `candidate bytes drift: ${relative}`);
     assert.equal(actual.sha256, expected.sha256, `candidate SHA-256 drift: ${relative}`);
     assert.equal(packed.size, expected.bytes, `raw actual npm pack size drift: ${relative}`);
+    assert.equal(packed.mode, archive.get(relative).mode, `raw actual npm pack mode drift: ${relative}`);
   }
   const packedWasm = inventory.files[PACKED_WASM_PATH];
   validateMeasurement(packedWasm, "candidate packed WASM identity");
@@ -477,6 +488,7 @@ export function verifyFinalCandidateBinding({
   assert.equal(report.schema, "cdr3po.candidate-qualification-evidence/1", "qualification report schema drift");
   assert.equal(report.status, "QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED", "qualification report status drift");
   assert.equal(report.fixture, false, "synthetic qualification report is forbidden");
+  assert.deepEqual(report.storage, storage, "qualification report storage authorization binding drift");
   assert.deepEqual(report.build_receipt, buildReceipt, "qualification report source build receipt drift");
   assert.equal(report.candidate?.artifact?.package, FINAL_PACKAGE, "qualification package drift");
   assert.equal(report.candidate?.artifact?.version, FINAL_VERSION, "qualification version drift");
@@ -750,39 +762,12 @@ export function browserInstalledInventory(binding) {
 }
 
 export function inspectCandidateTarball(candidateBytes) {
-  let tar;
-  try {
-    tar = zlib.gunzipSync(candidateBytes, { maxOutputLength: MAX_CANDIDATE_TAR_BYTES });
-  } catch {
-    throw new Error("candidate gzip could not be decoded");
-  }
-  const contents = new Map();
-  const files = {};
-  let offset = 0;
-  while (offset + 512 <= tar.length) {
-    const header = tar.subarray(offset, offset + 512);
-    if (header.every((byte) => byte === 0)) break;
-    const name = tarString(header, 0, 100);
-    const prefix = tarString(header, 345, 155);
-    const archivePath = prefix ? `${prefix}/${name}` : name;
-    const size = tarNumber(header, 124, 12);
-    const type = String.fromCharCode(header[156] || 48);
-    const dataStart = offset + 512;
-    const dataEnd = dataStart + size;
-    assert.ok(dataEnd <= tar.length, `candidate archive entry is truncated: ${archivePath}`);
-    assert.ok(archivePath.startsWith("package/"), `candidate archive path is outside package/: ${archivePath}`);
-    const relative = archivePath.slice("package/".length).replace(/\/$/u, "");
-    assertSafeRelative(relative, archivePath);
-    if (type === "0" || type === "\0") {
-      assert.ok(!contents.has(relative), `candidate archive path is duplicated: ${relative}`);
-      const bytes = Buffer.from(tar.subarray(dataStart, dataEnd));
-      contents.set(relative, bytes);
-      files[relative] = { bytes: bytes.length, sha256: sha256(bytes) };
-    } else {
-      assert.equal(type, "5", `candidate archive entry type is unsupported: ${archivePath}`);
-    }
-    offset = dataStart + Math.ceil(size / 512) * 512;
-  }
+  return tarInventory(readCandidateTarFiles(candidateBytes));
+}
+
+function tarInventory(archive) {
+  const contents = new Map([...archive].map(([name, { bytes }]) => [name, Buffer.from(bytes)]));
+  const files = Object.fromEntries([...contents].map(([name, bytes]) => [name, { bytes: bytes.length, sha256: sha256(bytes) }]));
   return Object.freeze({ contents, files: Object.freeze(files), paths: Object.freeze([...contents.keys()].sort()) });
 }
 
@@ -796,31 +781,6 @@ function canonical(value) {
 
 function sha256(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
-}
-
-function tarString(buffer, start, length) {
-  const bytes = buffer.subarray(start, start + length);
-  const zero = bytes.indexOf(0);
-  return decodeUtf8(
-    bytes.subarray(0, zero === -1 ? bytes.length : zero),
-    "candidate archive header",
-  );
-}
-
-function tarNumber(buffer, start, length) {
-  const raw = tarString(buffer, start, length).trim();
-  assert.match(raw, /^[0-7]*$/u, "candidate archive has an invalid size field");
-  return raw === "" ? 0 : Number.parseInt(raw, 8);
-}
-
-function assertSafeRelative(relative, archivePath) {
-  assert.ok(
-    relative.length > 0 &&
-      !path.isAbsolute(relative) &&
-      !relative.includes("\\") &&
-      relative.split("/").every((part) => part !== "" && part !== "." && part !== ".."),
-    `candidate archive path is unsafe: ${archivePath}`,
-  );
 }
 
 function browserChromeIdentity(identity) {

@@ -101,7 +101,7 @@ try {
     'query_transport_bytes',
   );
   directFailures.queryRequired = captureSyncError(
-    () => direct.annotate(' \n\t-'),
+    () => direct.annotate(' \n\t'),
     'QUERY_REQUIRED',
   );
 } finally {
@@ -158,7 +158,7 @@ const workerImplementation = await withWorkerRuntime(runtime, async () => {
       'query_bytes',
     );
     const queryFailure = await captureAsyncError(
-      worker.annotate(' \n\t-'),
+      worker.annotate(' \n\t'),
       'QUERY_REQUIRED',
     );
     assert.notEqual(capacityFailure.code, resourceFailure.code);
@@ -391,6 +391,7 @@ const output = {
     defaultCapacity: workerDefaultCapacity,
     capacityError: workerImplementation.capacityFailure,
     resourceLimitError: workerImplementation.resourceFailure,
+    queryFailure: workerImplementation.queryFailure,
     referenceFailure: workerReferenceFailure,
     protocolFailure: workerProtocolFailure,
     disposal: workerDisposal,

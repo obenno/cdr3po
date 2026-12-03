@@ -146,6 +146,7 @@ interface WorkerErrorContract {
 }
 
 const EMPTY_DETAIL_KEYS = Object.freeze([] as const);
+export const ASSET_BYTES_LOAD_MESSAGE = "asset bytes could not be loaded";
 
 const WORKER_ERROR_CONTRACTS: Readonly<Partial<Record<Cdr3poErrorCode, WorkerErrorContract>>> =
   Object.freeze({
@@ -216,7 +217,7 @@ const WORKER_ERROR_CONTRACTS: Readonly<Partial<Record<Cdr3poErrorCode, WorkerErr
     ),
     ASSET_LOAD_FAILED: workerErrorContract(
       "asset.load",
-      "annotation asset could not be loaded",
+      ASSET_BYTES_LOAD_MESSAGE,
       assetDetails
     ),
     INITIALIZATION_FAILED: workerErrorContract(

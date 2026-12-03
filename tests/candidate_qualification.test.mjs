@@ -6,6 +6,8 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { openDirectoryPath, removeDirectoryContents } from "../qualification/controlled-files.mjs";
 import { annotationRecordMutants } from "./support/annotation_record_mutants.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -684,6 +686,8 @@ process.stdout.write(JSON.stringify(output) + "\\n");
             surface,
             "--corpus-manifest",
             "{corpus_manifest}",
+            "--run",
+            "{run}",
           ],
           implementation: surface === "rust-library" || surface === "native-cli" ? "native" : "sealed-candidate",
           inputs: [
@@ -1531,6 +1535,35 @@ test("qualification rejects noncanonical production suite cardinalities", () => 
   assert.equal(fs.existsSync(output), false);
 });
 
+test("production qualification rejects self-declared 300-row strata and replacement oracle measurements", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-unfrozen-"));
+  try {
+    const fixture = buildDualSuiteFixture(workspace);
+    const output = path.join(workspace, "evidence");
+    const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
+    delete contract.fixture;
+    contract.lineage.mode = "production";
+    const regression = contract.suites["acgt-regression"];
+    regression.corpus.records = 300;
+    regression.corpus.strata = { "human-IGH": 300 };
+    const check = (message) => {
+      writeCanonicalJson(fixture.contract, contract);
+      refreshFixturePreparationReceipt(fixture);
+      const result = runQualification(fixture.contract, output);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, message);
+      assert.equal(fs.existsSync(output), false);
+    };
+    check(/qualification ACGT strata must contain exactly 50 rows each/);
+    regression.corpus.strata = Object.fromEntries(
+      ["human-IGH", "human-IGK", "human-IGL", "mouse-IGH", "mouse-IGK", "mouse-IGL"].map((name) => [name, 50]),
+    );
+    check(/acgt-regression frozen oracle evidence identity drift/);
+  } finally {
+    fs.rmSync(workspace, { force: true, recursive: true });
+  }
+});
+
 test("qualification accepts Human-only ambiguity evidence while retaining Human/Mouse regression evidence", () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-reference-scope-"));
   const fixture = buildDualSuiteFixture(workspace);
@@ -1801,18 +1834,12 @@ function assertSummaryGeneratorRejectsMutation({ find, name, replace }) {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-summary-mutant-"));
     const fixture = buildFixture(workspace);
     const output = path.join(workspace, "evidence");
-    const moduleRoot = path.join(workspace, "candidate");
-    fs.mkdirSync(moduleRoot);
-    const mutant = path.join(moduleRoot, "qualify-mutant.mjs");
+    const mutant = path.join(workspace, "qualify-mutant.mjs");
     const source = fs.readFileSync(QUALIFY, "utf8");
     assert.equal(source.includes(find), true, `summary mutation marker is missing: ${find}`);
-    fs.writeFileSync(mutant, source.replace(find, replace), { mode: 0o755 });
-    for (const dependency of ["confined-execution.mjs", "pack-provenance.mjs", "sealed-pack.mjs", "source-build.mjs", "subprocess.mjs"]) {
-      fs.copyFileSync(path.join(path.dirname(QUALIFY), dependency), path.join(moduleRoot, dependency));
-    }
-    fs.copyFileSync(path.join(ROOT, "qualification", "controlled-files.mjs"), path.join(workspace, "controlled-files.mjs"));
-    fs.mkdirSync(path.join(workspace, "distribution"));
-    fs.copyFileSync(path.join(ROOT, "qualification/distribution/network-confinement.mjs"), path.join(workspace, "distribution/network-confinement.mjs"));
+    const mutated = source.replace(find, replace).replace(/from "(\.{1,2}\/[^"\n]+)"/gu,
+      (_match, specifier) => `from "${new URL(specifier, pathToFileURL(QUALIFY)).href}"`);
+    fs.writeFileSync(mutant, mutated, { mode: 0o755 });
 
     const result = runQualification(fixture.contract, output, mutant);
 
@@ -1962,6 +1989,19 @@ test("qualifies all four public surfaces twice and emits deterministic fixture e
     assert.equal(Array.isArray(surface.command), true);
     assert.equal(surface.command.length > 0, true);
   }
+  const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
+  for (const [suiteName, suite] of Object.entries(report.suites)) {
+    for (const [surface, evidence] of Object.entries(suite.surfaces)) {
+      for (const run of evidence.runs) {
+        assert.deepEqual(run.invocation, {
+          argv: [process.execPath, fixture.surfaceRunner, "--surface", surface,
+            "--corpus-manifest", contract.suites[suiteName].corpus.manifest_path, "--run", String(run.run)],
+          cwd: path.dirname(process.execPath),
+          environment: { LC_ALL: "C", TZ: "UTC" },
+        });
+      }
+    }
+  }
   assert.equal(report.references.packs.human.raw.sha256, report.profiles.human.raw_sha256);
   assert.equal(report.references.packs.mouse.raw.sha256, report.profiles.mouse.raw_sha256);
   assert.deepEqual(report.oracle.comparator.fields, report.trust4_oracle_parity.compared_fields);
@@ -2072,6 +2112,36 @@ test("rejects qualification corpus FASTA identity drift before surface execution
   assert.match(result.stderr, /(?:qualification|acgt-regression) corpus FASTA human-igh\.fa identity drift/);
   assert.equal(fs.existsSync(output), false);
 });
+
+for (const [label, relative] of [
+  ["corpus FASTA", "corpus/human-igh.fa"],
+  ["TRUST4 oracle aggregate", "oracle/aggregate.jsonl"],
+  ["TRUST4 oracle evidence", "oracle/oracle-manifest.json"],
+]) {
+  test(`qualification re-attests ${label} after the final surface run`, () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-post-run-"));
+    try {
+      const fixture = buildDualSuiteFixture(workspace);
+      const output = path.join(workspace, "evidence");
+      const file = path.join(workspace, relative);
+      assert.ok(fs.existsSync(file));
+      const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
+      installRunnerMutation(fixture, `
+if (args.get("--corpus-manifest") === ${JSON.stringify(contract.suites["ambiguity-conformance"].corpus.manifest_path)} &&
+    args.get("--surface") === "worker-annotator" && args.get("--run") === "2") {
+  fs.appendFileSync(${JSON.stringify(file)}, "drift");
+}`, { afterOutput: true });
+      const result = runQualification(fixture.contract, output);
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, new RegExp(`${label}.*identity drift`));
+      assert.equal(fs.existsSync(output), false);
+    } finally {
+      const fd = openDirectoryPath(workspace);
+      try { removeDirectoryContents(fd); } finally { fs.closeSync(fd); }
+      fs.rmdirSync(workspace);
+    }
+  });
+}
 
 test("rejects a self-consistent corpus FASTA that does not reproduce manifest rows", () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-corpus-content-"));

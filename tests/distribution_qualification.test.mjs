@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import zlib from 'node:zlib';
@@ -143,6 +144,14 @@ test('candidate tar inspection caps decompression before archive parsing', () =>
     () => inspectCandidateTarball(zlib.gzipSync(oversizedTar, { level: 9, mtime: 0 })),
     /candidate gzip could not be decoded/,
   );
+});
+
+test('candidate tar inspection requires the same termination and trailing-data checks as sealing', () => {
+  const bytes = Buffer.from('software-only fixture\n');
+  const entry = Buffer.concat([tarHeader('package/fixture.txt', bytes.length), bytes, Buffer.alloc(padding(bytes.length))]);
+  assert.deepEqual(inspectCandidateTarball(zlib.gzipSync(Buffer.concat([entry, Buffer.alloc(1024)]))).paths, ['fixture.txt']);
+  assert.throws(() => inspectCandidateTarball(zlib.gzipSync(entry)), /end marker is missing/);
+  assert.throws(() => inspectCandidateTarball(zlib.gzipSync(Buffer.concat([entry, Buffer.alloc(1024), Buffer.from('trailing')]))), /trailing data/);
 });
 
 test('final-candidate binding accepts exact final #13 evidence and derives browser inputs', () => {
@@ -809,6 +818,47 @@ test('organization storage authorization is exact, canonical, current, and fail-
     removeFinalCandidateFixture(fixture.root);
   }
 });
+
+test('production staging rejects storage authorization without a reviewed digest index', () => {
+  assertStageAuthorizationRejected({}, /storage authorization must bind the reviewed controlled digest index/);
+});
+
+test('production staging rejects storage authorization that excludes the fixed claim ledger', () => {
+  assertStageAuthorizationRejected({
+    controlledDigestIndex: { bytes: 1, sha256: sha256TextForFixture('unopened digest index') },
+  }, /candidate pack claim ledger must be below approved storage root/);
+});
+
+function assertStageAuthorizationRejected(overrides, expected) {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-stage-authorization-fixture-'));
+  try {
+    const control = { ...storageControl(root), ...overrides };
+    const now = Date.now();
+    const reviewed = new Date(now - 60_000).toISOString();
+    control.access.reviewedAt = reviewed;
+    control.access.reviewExpiresAt = new Date(now + 60 * 60_000).toISOString();
+    control.backup.lastRestoreTestAt = reviewed;
+    for (const approval of control.approvals) approval.at = reviewed;
+    const authorization = path.join(root, 'fixture-authorization.json');
+    writeCanonicalJson(authorization, control);
+    const result = spawnSync(process.execPath, [
+      'scripts/stage-controlled-package.mjs',
+      '--source-root', process.cwd(),
+      '--assets-root', path.join(root, 'unopened-assets'),
+      '--contract', path.resolve('qualification/reference-packs/package-inventory.json'),
+      '--output', path.join(root, 'stage'),
+      '--receipt', path.join(root, 'stage-receipt.json'),
+      '--storage-control', authorization,
+    ], { encoding: 'utf8', timeout: 10_000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, expected);
+    assert.deepEqual(fs.readdirSync(root), [path.basename(authorization)]);
+  } finally {
+    removeFinalCandidateFixture(root);
+  }
+}
 
 test('distribution freeze refuses a descendant candidate symlink', async () => {
   const fixture = createFinalCandidateFixture();
@@ -1969,8 +2019,12 @@ test('distribution report, summary, evidence inventory, and freeze contracts rej
     );
     const summary = distributionSummary(report);
     validateDistributionSummary(report, summary);
-    assert.match(summary, /controlled candidate\/evidence freeze: \*\*passed\*\*/u);
-    assert.doesNotMatch(summary, /pending terminal evidence/u);
+    assert.match(summary, /controlled evidence freeze: \*\*pending terminal verification\*\*/u);
+    assert.match(summary, /Only the verified `terminal-evidence-envelope\.json` attests completed Distribution Qualification/u);
+    assert.throws(
+      () => validateDistributionSummary(report, summary.replace('**pending terminal verification**', '**passed**')),
+      /distribution summary is missing.*pending terminal verification/u,
+    );
     assert.throws(
       () => validateDistributionSummary(report, summary.replace('External distribution remains prohibited.', '')),
       /distribution summary is missing External distribution remains prohibited/,
@@ -2338,6 +2392,35 @@ test('Bun consumer execution disables runtime auto-install', async () => {
   }
 });
 
+test('distribution re-attests the sealed candidate before the next consumer check', async () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const run = createDistributionRunFixture(fixture, 'candidate-precheck');
+    const labels = [];
+    await assert.rejects(runDistributionQualification(run.options, {
+      commandNow: monotonicNow(),
+      now: monotonicNow(),
+      runBrowser: markedBrowserStub(),
+      runProcess: markInjectedTestRunner((command, args, options) => {
+        labels.push(options.label);
+        const result = injectedProcessStub(command, args, options);
+        if (options.label === 'npm installed type check') {
+          const original = fs.readFileSync(fixture.candidatePath);
+          original[original.length - 1] ^= 1;
+          fs.chmodSync(fixture.candidatePath, 0o600);
+          fs.writeFileSync(fixture.candidatePath, original);
+          fs.chmodSync(fixture.candidatePath, 0o444);
+        }
+        return result;
+      }),
+    }), /npm installed consumer checks: candidate SHA-256 drift/);
+    assert.equal(labels.at(-1), 'npm installed type check');
+    assert.equal(fs.existsSync(run.evidenceRoot), false);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
 test('distribution rejects unmarked injected runners', async () => {
   const fixture = createFinalCandidateFixture();
   try {
@@ -2489,6 +2572,81 @@ test('installed consumer failure emits only its phase, never package exception t
     assert.equal(result.stderr, 'installed consumer checks failed: package-import\n');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('installed consumer passes custom Direct and Worker smoke before requiring controlled profile inputs', (t) => {
+  const root = fs.mkdtempSync(path.join(tmpdir(), 'cdr3po-smoke-custom-'));
+  try {
+    const harness = path.join(root, 'smoke-installed-consumer.mjs');
+    const installed = path.join(root, 'node_modules/@obenno/cdr3po');
+    const inputs = path.join(root, 'inputs');
+    fs.mkdirSync(installed, { recursive: true });
+    fs.mkdirSync(path.join(inputs, 'queries'), { recursive: true });
+    fs.mkdirSync(path.join(installed, 'references'));
+    fs.copyFileSync('scripts/smoke-installed-consumer.mjs', harness);
+    fs.copyFileSync('package.json', path.join(installed, 'package.json'));
+    fs.cpSync('npm/dist', path.join(installed, 'npm/dist'), { recursive: true });
+    fs.copyFileSync('tests/fixtures/trust4_port_toy.fa', path.join(inputs, 'fixture.fa'));
+    fs.copyFileSync('qualification/candidate/worker-node-host.mjs', path.join(inputs, 'worker-node-host.mjs'));
+    for (const name of ['human', 'mouse']) {
+      fs.writeFileSync(path.join(inputs, 'queries', `${name}-igh.fa`), 'synthetic query input\n');
+    }
+    fs.writeFileSync(path.join(installed, 'references/human-bcr@1.fa.gz'), 'synthetic mismatched asset\n');
+    const run = (runtime, executable, flags) => {
+      const result = spawnSync(executable, [...flags, harness, runtime, root, inputs], {
+        cwd: root, encoding: 'utf8', timeout: 30_000,
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 1, `${runtime}: ${result.signal ?? ''}`);
+      assert.equal(result.stdout, '', runtime);
+      assert.equal(result.stderr, 'installed consumer checks failed: profile-checks\n', runtime);
+    };
+    run('npm', process.execPath, []);
+    const bun = path.resolve('.pixi/envs/default/bin/bun');
+    if (fs.existsSync(bun)) {
+      run('bun', bun, ['--no-install']);
+    } else {
+      t.diagnostic('Bun smoke requires the provisioned Pixi environment');
+    }
+  } finally {
+    removeFinalCandidateFixture(root);
+  }
+});
+
+test('installed consumer stdout retains typed Worker query failures', () => {
+  const root = fs.mkdtempSync(path.join(tmpdir(), 'cdr3po-smoke-output-'));
+  try {
+    const harness = path.join(root, 'smoke-installed-consumer.mjs');
+    const installed = path.join(root, 'node_modules/@obenno/cdr3po');
+    const inputs = path.join(root, 'inputs');
+    fs.mkdirSync(path.join(installed, 'references'), { recursive: true });
+    fs.mkdirSync(path.join(inputs, 'queries'), { recursive: true });
+    fs.copyFileSync('package.json', path.join(installed, 'package.json'));
+    fs.cpSync('npm/dist', path.join(installed, 'npm/dist'), { recursive: true });
+    fs.copyFileSync('tests/fixtures/trust4_port_toy.fa', path.join(inputs, 'fixture.fa'));
+    fs.copyFileSync('qualification/candidate/worker-node-host.mjs', path.join(inputs, 'worker-node-host.mjs'));
+    for (const organism of ['human', 'mouse']) {
+      fs.writeFileSync(path.join(inputs, 'queries', `${organism}-igh.fa`), 'synthetic query input\n');
+    }
+    fs.writeFileSync(path.join(installed, 'references/human-bcr@1.fa.gz'), 'synthetic mismatched asset\n');
+
+    // Omit only the controlled profile loop from this fixture copy. The real
+    // custom Direct/Worker checks, cleanup and JSON writer still execute.
+    const source = fs.readFileSync('scripts/smoke-installed-consumer.mjs', 'utf8');
+    const profiles = /(?<=const exactProfiles = \[\];\n)for \(const descriptor of \[[\s\S]+?(?=\nawait Promise\.all\(workerTerminationPromises\);)/u;
+    assert.match(source, profiles);
+    fs.writeFileSync(harness, source.replace(profiles, ''));
+    const result = spawnSync(process.execPath, [harness, 'npm', root, inputs], { cwd: root, encoding: 'utf8', timeout: 30_000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    const evidence = JSON.parse(result.stdout);
+    assert.equal(evidence.worker.queryFailure?.code, 'QUERY_REQUIRED');
+    assert.equal(evidence.cleanup.complete, true);
+    assert.deepEqual(evidence.exactProfiles, []);
+  } finally {
+    removeFinalCandidateFixture(root);
   }
 });
 
@@ -2984,6 +3142,22 @@ test('distribution rejects an empty approved index and a candidate outside appro
   }
 });
 
+test('distribution refuses a storage authorization different from the #13 handoff', async () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const run = createDistributionRunFixture(fixture, 'storage-handoff');
+    const control = JSON.parse(fs.readFileSync(run.options.storage_control, 'utf8'));
+    writeCanonicalJson(run.options.storage_control, { ...control, storageId: 'other-fixture-storage' });
+    await assert.rejects(runDistributionQualification(run.options, {
+      now: monotonicNow(),
+      runProcess: markInjectedTestRunner(() => assert.fail('storage handoff must be checked before commands')),
+    }), /candidate storage authorization binding drift/);
+    assert.equal(fs.existsSync(run.evidenceRoot), false);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
 test('controlled digest audit fails closed when the opened index is renamed during the snapshot', () => {
   const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-controlled-digest-snapshot-'));
   const candidateRoot = path.join(root, 'candidate');
@@ -3050,27 +3224,13 @@ function createDistributionRunFixture(fixture, name) {
   const storageRoot = fixture.root;
   const evidenceRoot = path.join(storageRoot, `evidence-${name}`);
   const queryRoot = path.join(fixture.root, `queries-${name}`);
-  const controlledDigestIndex = path.join(fixture.root, `controlled-digests-${name}.json`);
-  const storageControlPath = path.join(fixture.root, `storage-control-${name}.json`);
+  const { controlledDigestIndex, storageControlPath } = fixture;
   for (const file of [fixture.candidatePath, fixture.candidateReceiptPath, fixture.stageReceiptPath,
     fixture.actualPackJsonPath, fixture.qualificationContractPath, fixture.preparationReceiptPath,
     fixture.qualificationReportPath, fixture.qualificationSummaryPath]) fs.chmodSync(file, 0o444);
   fs.mkdirSync(queryRoot);
   fs.writeFileSync(path.join(queryRoot, 'human-igh.fa'), '>human\nATGC\n');
   fs.writeFileSync(path.join(queryRoot, 'mouse-igh.fa'), '>mouse\nATGC\n');
-  writeCanonicalJson(controlledDigestIndex, {
-    entries: ['references', 'corpus', 'oracle-inputs', 'oracle-outputs', 'upstream-downloads', 'rights-captures']
-      .map((category) => ({
-        approvedPackagePaths: [], category, evidenceId: `fixture-${category}`,
-        sha256: sha256TextForFixture(`file-${category}`),
-        chunkSha256: [{ bytes: 64, sha256: sha256TextForFixture(`chunk-${category}`) }],
-      })),
-    schema: 'cdr3po.controlled-digest-index/1',
-  });
-  writeCanonicalJson(storageControlPath, {
-    ...storageControl(storageRoot),
-    controlledDigestIndex: measurement(controlledDigestIndex),
-  });
   return {
     storageRoot,
     evidenceRoot,
@@ -3087,6 +3247,38 @@ function createDistributionRunFixture(fixture, name) {
       storage_control: storageControlPath,
       query_root: queryRoot,
       controlled_digest_index: controlledDigestIndex,
+    },
+  };
+}
+
+function writeDistributionStorageFixture(storageRoot) {
+  const controlledDigestIndex = path.join(storageRoot, 'controlled-digests.json');
+  const storageControlPath = path.join(storageRoot, 'storage-control.json');
+  writeCanonicalJson(controlledDigestIndex, {
+    entries: ['references', 'corpus', 'oracle-inputs', 'oracle-outputs', 'upstream-downloads', 'rights-captures']
+      .map((category) => ({
+        approvedPackagePaths: [], category, evidenceId: `fixture-${category}`,
+        sha256: sha256TextForFixture(`file-${category}`),
+        chunkSha256: [{ bytes: 64, sha256: sha256TextForFixture(`chunk-${category}`) }],
+      })),
+    schema: 'cdr3po.controlled-digest-index/1',
+  });
+  const control = {
+    ...storageControl(storageRoot),
+    controlledDigestIndex: measurement(controlledDigestIndex),
+  };
+  writeCanonicalJson(storageControlPath, control);
+  const { dev, ino } = fs.statSync(storageRoot);
+  return {
+    controlledDigestIndex,
+    storageControlPath,
+    authorization: {
+      schema: 'cdr3po.controlled-storage-authorization/1',
+      path: storageControlPath,
+      ...measurement(storageControlPath),
+      storageId: control.storageId,
+      root: storageRoot,
+      rootIdentity: { device: String(dev), inode: String(ino) },
     },
   };
 }
@@ -3554,6 +3746,7 @@ function createFinalCandidateFixture({ relocatedPixi = false } = {}) {
   finalCandidateFixtureOrdinal += 1;
   const fixtureIdentity = finalCandidateFixtureOrdinal.toString(16).padStart(40, '0');
   const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-distribution-binding-'));
+  const { controlledDigestIndex, storageControlPath, authorization } = writeDistributionStorageFixture(root);
   const packageRoot = path.join(root, 'package');
   const candidatePath = path.join(root, 'obenno-cdr3po-1.0.0.tgz');
   const candidateReceiptPath = path.join(root, 'candidate-receipt.json');
@@ -3664,6 +3857,7 @@ function createFinalCandidateFixture({ relocatedPixi = false } = {}) {
     schema: 'cdr3po.controlled-package-stage/1',
     source,
     stagingPaths: [],
+    storageAuthorization: authorization,
   });
   const stageReceipt = JSON.parse(fs.readFileSync(stageReceiptPath, 'utf8'));
   const inventoryContract = { path: path.join(root, 'inventory.json'), bytes: 1, sha256: '1'.repeat(64) };
@@ -3703,6 +3897,7 @@ function createFinalCandidateFixture({ relocatedPixi = false } = {}) {
       node: toolchainExact.node,
       npmCli: toolchainExact.npmCli,
       stageReceipt: { path: stageReceiptPath, ...measurement(stageReceiptPath) },
+      storageAuthorization: authorization,
       toolchain: toolchainExact.input,
     },
     policy: {
@@ -3785,6 +3980,7 @@ function createFinalCandidateFixture({ relocatedPixi = false } = {}) {
       receiptSha256: measurement(stageReceiptPath).sha256,
     },
     status: 'CANDIDATE_SEALED_LOCAL_BYTES_PUBLICATION_BLOCKED',
+    storageAuthorization: authorization,
     toolchain: {
       bun: 'fixture-bun',
       cargo: 'fixture-cargo',
@@ -4012,6 +4208,7 @@ function createFinalCandidateFixture({ relocatedPixi = false } = {}) {
       working_tree_clean: true,
     },
     source_reconciliation: sourceReconciliation,
+    storage: { authorization },
     surfaces: {
       'direct-annotator': {
         inputs: [installedWasm, { path: rebuiltWasm, role: 'rebuilt-wasm', ...measurement(rebuiltWasm) }],
@@ -4076,6 +4273,7 @@ function createFinalCandidateFixture({ relocatedPixi = false } = {}) {
     source: qualificationContract.source,
     source_reconciliation: sourceReconciliation,
     status: 'EXACT_CANDIDATE_PREPARATION_READY',
+    storage: { authorization },
     tooling: {
       builder: qualificationContract.toolchain.qualification_builder,
       git: qualificationContract.toolchain.git,
@@ -4155,6 +4353,7 @@ function createFinalCandidateFixture({ relocatedPixi = false } = {}) {
       working_tree_clean: true,
     },
     status: 'QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED',
+    storage: { authorization },
     suites: {
       'acgt-regression': qualificationSuite(300, 6),
       'ambiguity-conformance': qualificationSuite(264, 0),
@@ -4210,6 +4409,8 @@ function createFinalCandidateFixture({ relocatedPixi = false } = {}) {
   );
   return {
     root,
+    controlledDigestIndex,
+    storageControlPath,
     fixtureClaimRoot,
     packageRoot,
     packageFiles: files,

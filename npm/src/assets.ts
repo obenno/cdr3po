@@ -1,5 +1,5 @@
 import type { ReferencePackId } from "./contracts.js";
-import { Cdr3poError, isCdr3poError } from "./errors.js";
+import { ASSET_BYTES_LOAD_MESSAGE, Cdr3poError, isCdr3poError } from "./errors.js";
 
 export type AssetId = "wasm" | ReferencePackId;
 export type AssetLocation = string | URL;
@@ -50,7 +50,7 @@ export async function loadAssetBytes(
     return await readResponseBytes(response, limit);
   } catch (error) {
     if (isCdr3poError(error)) throw error;
-    throw assetError(asset, "asset bytes could not be loaded");
+    throw assetError(asset, ASSET_BYTES_LOAD_MESSAGE);
   }
 }
 

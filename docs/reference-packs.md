@@ -65,6 +65,16 @@ mean that no evidence is required.
 ## Controlled candidate assembly
 
 Build and validate the software-only worktree with the pinned Pixi environment.
+Before controlled work, obtain documented Controlled Internal Staging approval
+for the controlled inputs and the stage, candidate, preparation, and evidence
+destinations, including temporary workspaces and the fixed
+`/data/tmp/opencode/.cdr3po-candidate-pack-claims` ledger. Use the same current,
+genuine `cdr3po.controlled-storage-authorization/1` record (`$STORAGE_CONTROL`)
+throughout #13. Its approved root must cover these locations; containment alone
+is not approval. Bind the reviewed controlled digest index in that record
+before staging: #14 requires the same authorization at the #13 handoff.
+Publication approval is separate.
+
 After source review and integration, use the clean, committed source and its
 generated package graph to assemble the approved inventory under controlled
 storage. Here `$NODE` is the absolute pinned Node executable and `$NPM_CLI` is
@@ -76,7 +86,8 @@ the absolute `npm-cli.js` from the same environment:
   --assets-root "$CONTROLLED_REFERENCE_ASSETS" \
   --contract qualification/reference-packs/package-inventory.json \
   --output "$STAGE_ROOT" \
-  --receipt "$STAGE_RECEIPT"
+  --receipt "$STAGE_RECEIPT" \
+  --storage-control "$STORAGE_CONTROL"
 ```
 
 The staging command copies exactly the contract paths, sources the two sidecars
@@ -90,22 +101,25 @@ qualification workspaces.
 
 Seal the candidate through the claim-enforcing command below. Supply the
 reviewed commit and tree, the archived-source build receipt and its SHA-256,
-the measured toolchain identity file, and distinct controlled outputs. First
-run the same command with `--preflight` appended to verify the staged inventory,
-the archived WASM, tool bytes, and the confined pack invocation without spending
-the claim. Run the command without `--preflight` only after review. The absolute
-npm CLI packs the exact stage offline with lifecycle scripts disabled. Starting
-`npm pack` spends the content-keyed claim even if the process fails or its
-outcome is ambiguous. Preserve the claim, both receipts, and exact pack stdout.
+the measured toolchain identity file, and distinct controlled outputs.
+`$CONTROLLED_INVENTORY` is a controlled copy byte-identical to the staging
+inventory in the reviewed commit. First run the same command with `--preflight`
+appended to verify the staged inventory, archived WASM, tool bytes, and confined
+pack invocation without spending the claim. Run the command without
+`--preflight` only after review. The absolute npm CLI packs the exact stage
+offline with lifecycle scripts disabled. Starting `npm pack` spends the
+content-keyed claim even if the process fails or its outcome is ambiguous.
+Preserve the claim, both receipts, and exact pack stdout.
 
 ```bash
 "$NODE" scripts/stage-controlled-package.mjs pack-candidate \
   --stage-root "$STAGE_ROOT" \
   --stage-receipt "$STAGE_RECEIPT" \
-  --contract qualification/reference-packs/package-inventory.json \
+  --contract "$CONTROLLED_INVENTORY" \
   --candidate-directory "$CANDIDATE_DIRECTORY" \
   --actual-pack-json "$ACTUAL_PACK_JSON" \
   --candidate-receipt "$CANDIDATE_RECEIPT" \
+  --storage-control "$STORAGE_CONTROL" \
   --node "$NODE" \
   --npm-cli "$NPM_CLI" \
   --toolchain "$PACK_TOOLCHAIN_IDENTITY" \
@@ -116,11 +130,25 @@ outcome is ambiguous. Preserve the claim, both receipts, and exact pack stdout.
 ```
 
 Pass the sealed `.tgz`, exact pack stdout, and stage and candidate receipts to
-candidate qualification. Distribution Qualification consumes the accepted
-candidate and qualification evidence unchanged; its clean npm and Bun installs
-use the local tarball and frozen locks, run offline, and disable lifecycle
-scripts. The localhost browser check uses the same bytes. None of these checks
-rebuilds or repacks the candidate.
+`qualification/candidate/prepare.mjs` with the frozen production qualification
+suites and `--storage-control "$STORAGE_CONTROL"`. Then run:
+
+```bash
+"$NODE" qualification/candidate/qualify.mjs \
+  --contract "$QUALIFICATION_CONTRACT" \
+  --preparation-receipt "$PREPARATION_RECEIPT" \
+  --storage-control "$STORAGE_CONTROL" \
+  --evidence-root "$QUALIFICATION_EVIDENCE_ROOT"
+```
+
+Use the prepared `qualification-contract.json` and `preparation-receipt.json`
+at their bound paths and a fresh evidence root. Retain the resulting
+`qualification-report.json` and `SUMMARY.md` with their checksums. Distribution
+Qualification (#14) takes the accepted #13 handoff as-is and tests clean npm,
+Bun, and localhost browser consumers offline, with frozen locks and lifecycle
+scripts disabled. See `docs/browser-example.md` in the matching source checkout
+for the localhost example and the #14 invocation. None of these checks rebuilds
+or repacks the candidate.
 
 ## Built-in Direct and Worker initialization
 

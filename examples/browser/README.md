@@ -4,33 +4,37 @@ This is the tracked source template for the cdr3po localhost browser validation.
 It does not contain the package tarball, WebAssembly, exact Reference Packs,
 controlled queries, `node_modules`, or built output.
 
-The tracked browser candidate contract and installed inventory are historical
-`0.2.0` ticket #19 evidence. A final `1.0.0` run supplies replacement contract
-and inventory files explicitly; it must never treat the historical tracked files
-as final-candidate evidence.
+Distribution Qualification (#14) runs this template against the unchanged,
+accepted #13 candidate and derives the browser contract and installed inventory
+from that binding. The tracked browser contract and inventory are historical
+`0.2.0` (#19) evidence and do not apply to `1.0.0`.
 
-Run it through the repository-controlled setup so the project is created under
-`/data/tmp/opencode`, installs the exact sealed local `.tgz`, and copies browser
-assets only from that installed package:
+For an authorized standalone check, run from the reviewed checkout with the
+pinned browser environment and lock-pinned npm dependencies already provisioned.
+Set `$BROWSER_TOOLING_ROOT` to the approved directory of byte-identical runner
+scripts described in the [integration guide](../../docs/browser-example.md#standalone-browser-check).
+Substitute approved paths below and use a fresh workspace disjoint from the
+inputs and checkout:
 
 ```bash
-pixi run browser-example-validate \
+pixi run --offline --locked --no-install browser-example-validate \
   /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.0.0.tgz \
   /data/tmp/opencode/CONTROLLED/candidate-receipt.json \
   /data/tmp/opencode/CONTROLLED/browser-candidate-contract.json \
   /data/tmp/opencode/CONTROLLED/browser-installed-inventory.json \
   /data/tmp/opencode/CONTROLLED/browser-workspace \
   /data/tmp/opencode/CONTROLLED/query-root \
-  /data/tmp/opencode/CONTROLLED/trust4-port-toy.fa
+  /data/tmp/opencode/CONTROLLED/trust4-port-toy.fa \
+  -- "$BROWSER_TOOLING_ROOT"
 ```
 
 The controlled run:
 
-1. verifies the candidate SHA-256 and qualification-receipt binding;
+1. verifies the candidate SHA-256 and candidate receipt binding;
 2. creates a clean project from this template;
-3. rewrites only the lockfile's sealed-candidate placeholder, then uses `npm ci`
-   with package scripts disabled so Vite and every transitive dependency remain
-   integrity-pinned;
+3. binds the local tarball in the copied manifest and lockfile, then uses
+   offline `npm ci` with package scripts disabled and registry dependencies
+   still integrity-pinned;
 4. verifies every installed file digest;
 5. copies the installed ESM graph, WASM, and exact gzip Reference Packs into
    package-relative and relocated static layouts;
@@ -46,7 +50,7 @@ The controlled run:
 
 Do not run any preview on `0.0.0.0`, deploy `dist/`, upload the candidate,
 or copy generated `public/` assets into Git. The exact Reference Packs remain
-under the Publication Gate.
+under the Publication Gate. A standalone pass records browser evidence only.
 
 See [`../../docs/browser-example.md`](../../docs/browser-example.md) for the
-integration contract and manual controlled commands.
+integration contract and the full Distribution Qualification workflow.

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   assertDisjointPaths,
+  readBrowserJson,
   requireControlledMutationPath,
   sha256File,
   verifyCandidateBinding,
@@ -154,7 +155,7 @@ export async function setupBrowserExample({
   }
   await assertDisjointPaths(workspaceRoot, stagingRoot, 'browser workspace and staging workspace must be disjoint');
 
-  const contract = JSON.parse(await readFile(contractPath, 'utf8'));
+  const contract = await readBrowserJson(contractPath, 'browser candidate contract');
   const binding = await verifyCandidateBinding({ candidatePath, receiptPath, contract });
   await rm(stagingRoot, { recursive: true, force: true });
   await mkdir(resolve(stagingRoot, 'project'), { recursive: true, mode: 0o700 });
@@ -173,7 +174,7 @@ export async function setupBrowserExample({
   });
 
   const stagingPackageJsonPath = resolve(stagingRoot, 'project/package.json');
-  const packageJson = JSON.parse(await readFile(stagingPackageJsonPath, 'utf8'));
+  const packageJson = await readBrowserJson(stagingPackageJsonPath, 'browser package manifest');
   packageJson.dependencies = { '@obenno/cdr3po': `file:${resolve(candidatePath)}` };
   await writeFile(stagingPackageJsonPath, `${JSON.stringify(packageJson, null, 2)}\n`, {
     mode: 0o600,

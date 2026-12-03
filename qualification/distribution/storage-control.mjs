@@ -3,17 +3,20 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { decodeUtf8, preflightControlledInputs } from './binding.mjs';
+import {
+  assertDisjointPaths, CONTROLLED_ROOT, decodeUtf8, requireControlledMutationPath, requireControlledReadPath,
+} from '../../scripts/browser-validation-lib.mjs';
 import { identityForBytes, openRegularFilePath, readBoundedFileDescriptor } from '../controlled-files.mjs';
 
 export const STORAGE_CONTROL_SCHEMA = 'cdr3po.controlled-storage-authorization/1';
 
 export async function verifyStorageControl(file, { now = new Date(), evidenceRoot } = {}) {
   const absolute = path.resolve(file);
-  const mutationPaths = evidenceRoot === undefined
-    ? []
-    : [['distribution evidence root', path.resolve(evidenceRoot)]];
-  await preflightControlledInputs({ 'storage control': absolute }, mutationPaths);
+  await requireControlledReadPath(absolute, 'storage control');
+  if (evidenceRoot !== undefined) {
+    await requireControlledMutationPath(evidenceRoot, 'distribution evidence root');
+    await assertDisjointPaths(evidenceRoot, absolute, 'distribution evidence root must not overlap storage control');
+  }
   const fd = openRegularFilePath(absolute);
   let bytes;
   let value;
@@ -174,6 +177,8 @@ export async function verifyStorageControl(file, { now = new Date(), evidenceRoo
   );
 
   const storageRoot = path.resolve(value.root);
+  if (storageRoot !== CONTROLLED_ROOT) await requireControlledReadPath(storageRoot, 'approved storage root');
+  assert.equal(value.root, storageRoot, 'approved storage root must be canonical');
   assertNoSymlinkComponents(storageRoot, 'approved storage root');
   const storageMetadata = fs.statSync(storageRoot);
   assert.ok(storageMetadata.isDirectory(), 'approved storage root must be a directory');
@@ -211,6 +216,31 @@ export function assertApprovedStoragePaths(storage, paths) {
     assertContained(storage.root, absolute, label);
     assertNoSymlinkComponents(absolute, label);
   }
+}
+
+export function storageAuthorizationIdentity(storage) {
+  const { schema, path, bytes, sha256, storageId, root, rootIdentity } = storage;
+  return { schema, path, bytes, sha256, storageId, root, rootIdentity };
+}
+
+export async function authorizeStoragePaths(file, inputs, outputs) {
+  const storage = await verifyStorageControl(file);
+  assert.ok(storage.control.controlledDigestIndex, 'storage authorization must bind the reviewed controlled digest index');
+  const allInputs = { 'storage control': storage.path, ...inputs };
+  assertApprovedStoragePaths(storage, { ...allInputs, ...outputs });
+  for (const [label, output] of Object.entries(outputs)) {
+    for (const [inputLabel, input] of Object.entries(allInputs)) {
+      await assertDisjointPaths(output, input, `${label} must not overlap ${inputLabel}`);
+    }
+  }
+  return storage;
+}
+
+export async function reattestStorageAuthorization(storage, approvedPaths) {
+  const current = await verifyStorageControl(storage.path);
+  assert.deepEqual(storageAuthorizationIdentity(current), storageAuthorizationIdentity(storage),
+    'storage authorization changed during operation');
+  assertApprovedStoragePaths(current, approvedPaths);
 }
 
 export function assertNoSymlinkComponents(candidateInput, label) {

@@ -309,6 +309,32 @@ test('controlled package staging copies only approved files and rejects sidecar 
   }
 });
 
+test('production package staging requires storage authorization before reading controlled assets', async () => {
+  const workspace = await mkdtemp('/data/tmp/opencode/cdr3po-production-stage-');
+  try {
+    const assetsRoot = resolve(workspace, 'unopened-assets');
+    const output = resolve(workspace, 'stage');
+    const receipt = resolve(workspace, 'stage-receipt.json');
+    await assert.rejects(
+      execFileAsync(process.execPath, [
+        stageControlledPackage,
+        '--source-root', root,
+        '--assets-root', assetsRoot,
+        '--contract', resolve(root, 'qualification/reference-packs/package-inventory.json'),
+        '--output', output,
+        '--receipt', receipt,
+      ], { cwd: root }),
+      (error) => {
+        assert.match(error.stderr, /missing required option --storage-control/);
+        return true;
+      },
+    );
+    assert.deepEqual(await readdir(workspace), []);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test('controlled candidate pack seals one immutable tarball and exact emitted one-record evidence', async () => {
   const fixture = await createCandidatePackFixture('success', {
     prepackStdout: 'prepack chatter\n[{"prepack":true}]',
@@ -440,6 +466,20 @@ test('controlled candidate pack preflight validates inputs and plans a scripts-d
     await assertCandidateOutputsAbsent(fixture);
     await runCandidatePack(fixture);
     assert.equal(JSON.parse(await readFile(fixture.invocationCountPath, 'utf8')).invocations, 1);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('production pack preflight requires storage authorization before opening the stage', async () => {
+  const fixture = await createCandidatePackFixture('no-storage-authorization');
+  try {
+    const args = candidatePackArguments(fixture, fixture.stageReceipt.source, ['--preflight']);
+    args.splice(args.indexOf('--fixture'), 1);
+    await assert.rejects(execFileAsync(process.execPath, [stageControlledPackage, ...args], { cwd: root }),
+      /missing required option --storage-control/);
+    await assertCandidateOutputsAbsent(fixture);
+    assert.equal(await fileExists(fixture.invocationLog), false);
   } finally {
     await cleanupCandidatePackFixture(fixture);
   }
@@ -2849,7 +2889,6 @@ function runCandidatePack(fixture, reviewed, extraArgs = []) {
   const args = candidatePackArguments(fixture, reviewed, extraArgs);
   if (fixture.productionPreflight) {
     assert.ok(extraArgs.includes('--preflight'), 'production-shaped tests may only run preflight');
-    return execFileAsync(process.execPath, [stageControlledPackage, ...args], { cwd: root });
   }
   return execFileAsync(
     process.execPath,
