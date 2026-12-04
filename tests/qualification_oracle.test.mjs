@@ -957,3 +957,103 @@ test("rejects executable, reference, corpus, and nonempty-output identity drift"
     );
   }
 });
+
+test("oracle replay rejects unknown CLI flags, invalid UTF-8 contracts, approved root as output, duplicate FASTA IDs, reordered FASTAs, and unsafe filenames", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-oracle-hardening-"));
+  const fixture = buildFixture(workspace);
+
+  const unknownFlag = spawnSync(
+    process.execPath,
+    [
+      ORACLE,
+      "--contract", fixture.contractPath,
+      "--corpus-root", fixture.corpus,
+      "--evidence-root", path.join(workspace, "ev-unknown"),
+      "--executable", fixture.executable,
+      "--human-reference", fixture.references.human,
+      "--mouse-reference", fixture.references.mouse,
+      "--unexpected-flag", "true",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(unknownFlag.status, 1);
+  assert.match(unknownFlag.stderr, /unknown argument: --unexpected-flag/);
+
+  const badUtf8Contract = path.join(workspace, "bad-utf8-contract.json");
+  fs.writeFileSync(badUtf8Contract, Buffer.from([0x7b, 0xff, 0x7d]));
+  const utf8Result = runOracle({
+    contract: badUtf8Contract,
+    corpusRoot: fixture.corpus,
+    evidenceRoot: path.join(workspace, "ev-utf8"),
+    executable: fixture.executable,
+    references: fixture.references,
+  });
+  assert.equal(utf8Result.status, 1);
+  assert.match(utf8Result.stderr, /invalid UTF-8/);
+
+  const approvedRootResult = runOracle({
+    contract: fixture.contractPath,
+    corpusRoot: fixture.corpus,
+    evidenceRoot: workspace,
+    executable: fixture.executable,
+    references: fixture.references,
+  });
+  assert.equal(approvedRootResult.status, 1);
+  assert.match(approvedRootResult.stderr, /evidence root is outside approved controlled roots/);
+
+  // Unsafe filename key in contract.corpus.files
+  const traversalContract = JSON.parse(fs.readFileSync(fixture.contractPath, "utf8"));
+  traversalContract.corpus.files["../escape.fa"] = { bytes: 1, sha256: "0".repeat(64) };
+  const traversalPath = path.join(workspace, "traversal-contract.json");
+  writeCanonicalJson(traversalPath, traversalContract);
+  const traversalResult = runOracle({
+    contract: traversalPath,
+    corpusRoot: fixture.corpus,
+    evidenceRoot: path.join(workspace, "ev-traversal"),
+    executable: fixture.executable,
+    references: fixture.references,
+  });
+  assert.equal(traversalResult.status, 1);
+  assert.match(traversalResult.stderr, /unsafe corpus filename/);
+
+  // Reordered contract.corpus.files keys relative to manifest.rows
+  const reorderedContract = JSON.parse(fs.readFileSync(fixture.contractPath, "utf8"));
+  const fileEntries = Object.entries(reorderedContract.corpus.files).reverse();
+  reorderedContract.corpus.files = Object.fromEntries(fileEntries);
+  const reorderedPath = path.join(workspace, "reordered-contract.json");
+  fs.writeFileSync(reorderedPath, `${JSON.stringify(reorderedContract, null, 2)}\n`);
+  const reorderedResult = runOracle({
+    contract: reorderedPath,
+    corpusRoot: fixture.corpus,
+    evidenceRoot: path.join(workspace, "ev-reordered"),
+    executable: fixture.executable,
+    references: fixture.references,
+  });
+  assert.equal(reorderedResult.status, 1);
+  assert.match(reorderedResult.stderr, /coverage or ordering mismatch/);
+
+  // Duplicate FASTA ID in corpus FASTA
+  const dupWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-oracle-dup-fasta-"));
+  const dupFixture = buildFixture(dupWorkspace);
+  const manifest = JSON.parse(fs.readFileSync(path.join(dupFixture.corpus, "manifest.json"), "utf8"));
+  const humanIgh = path.join(dupFixture.corpus, "human-igh.fa");
+  const firstRow = manifest.rows.find((row) => row.organism === "human" && row.locus === "IGH");
+  fs.writeFileSync(humanIgh, `>${firstRow.id}\n${firstRow.sequence}\n>${firstRow.id}\n${firstRow.sequence}\n`);
+  const dupIdentityPath = path.join(dupWorkspace, "identity.json");
+  const dupContract = JSON.parse(fs.readFileSync(dupFixture.contractPath, "utf8"));
+  const dupIdentity = JSON.parse(fs.readFileSync(dupContract.corpus.identity.path, "utf8"));
+  dupContract.corpus.files["human-igh.fa"] = measurement(humanIgh);
+  dupIdentity.files["human-igh.fa"] = measurement(humanIgh);
+  writeCanonicalJson(dupIdentityPath, dupIdentity);
+  dupContract.corpus.identity = { path: dupIdentityPath, ...measurement(dupIdentityPath) };
+  writeCanonicalJson(dupFixture.contractPath, dupContract);
+  const dupResult = runOracle({
+    contract: dupFixture.contractPath,
+    corpusRoot: dupFixture.corpus,
+    evidenceRoot: path.join(dupWorkspace, "ev-dup"),
+    executable: dupFixture.executable,
+    references: dupFixture.references,
+  });
+  assert.equal(dupResult.status, 1);
+  assert.match(dupResult.stderr, /duplicates row ID/);
+});

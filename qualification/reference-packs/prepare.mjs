@@ -2,14 +2,22 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
-import { lstat, mkdir, readFile, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
-import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 
-const execFileAsync = promisify(execFile);
+const GZIP_EXECUTABLE = '/usr/bin/gzip';
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 const args = parseArguments(process.argv.slice(2));
+
+function decodeUtf8(bytes, label) {
+  try {
+    return UTF8_DECODER.decode(bytes);
+  } catch {
+    throw new Error(`${label} contains invalid UTF-8`);
+  }
+}
 
 try {
   await prepare(args);
@@ -19,32 +27,45 @@ try {
 }
 
 async function prepare({ contractPath, inputs, outputPath }) {
+  const contractBytes = await readFile(contractPath);
+  const contract = JSON.parse(decodeUtf8(contractBytes, 'ingestion contract'));
   if (inputs.size > 0) {
     const declaredIds = new Set();
-    const contractPreview = JSON.parse(await readFile(contractPath, 'utf8'));
-    for (const pack of contractPreview.packs ?? []) declaredIds.add(pack.id);
+    for (const pack of contract.packs ?? []) declaredIds.add(pack.id);
     for (const id of inputs.keys()) assert.ok(declaredIds.has(id), `unknown controlled input for ${id}`);
   }
-  const contract = JSON.parse(await readFile(contractPath, 'utf8'));
   assert.equal(contract.schema, 'cdr3po.reference-ingestion-contract/1', 'unsupported ingestion contract');
   assert.ok(Array.isArray(contract.packs) && contract.packs.length > 0, 'ingestion contract has no packs');
   for (const pack of contract.packs) assertSafeRelativePath(pack.output, 'pack output');
-  const staging = resolve(dirname(outputPath), `.${basename(outputPath)}.staging-${process.pid}`);
-  validateOutputLayout(contract.packs, staging);
+  validateOutputLayout(contract.packs, outputPath);
   await requireControlledMutationPath(outputPath, 'output');
-  await requireControlledMutationPath(staging, 'temporary staging');
   await assertDisjointPaths(outputPath, contractPath, 'output must not overlap ingestion contract');
-  await assertDisjointPaths(staging, outputPath, 'temporary staging must not overlap output');
-  await assertDisjointPaths(staging, contractPath, 'temporary staging must not overlap ingestion contract');
   for (const [id, inputPath] of inputs) {
     await assertDisjointPaths(outputPath, inputPath, `output must not overlap ${id} input`);
-    await assertDisjointPaths(staging, inputPath, `temporary staging must not overlap ${id} input`);
+  }
+  let outputExisted = false;
+  try {
+    const metadata = await lstat(outputPath);
+    assert.ok(!metadata.isSymbolicLink(), 'output must not contain symbolic links');
+    assert.ok(metadata.isDirectory(), `output is not a directory: ${outputPath}`);
+    assert.equal((await readdir(outputPath)).length, 0, `output directory must be empty: ${outputPath}`);
+    outputExisted = true;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
   }
 
-  await rm(staging, { recursive: true, force: true });
-  await mkdir(staging, { recursive: true, mode: 0o700 });
+  await mkdir(dirname(outputPath), { recursive: true, mode: 0o700 });
+  const staging = await mkdtemp(resolve(dirname(outputPath), `.${basename(outputPath)}.staging-`));
+  await chmod(staging, 0o700);
 
   try {
+    validateOutputLayout(contract.packs, staging);
+    await requireControlledMutationPath(staging, 'temporary staging');
+    await assertDisjointPaths(staging, outputPath, 'temporary staging must not overlap output');
+    await assertDisjointPaths(staging, contractPath, 'temporary staging must not overlap ingestion contract');
+    for (const [id, inputPath] of inputs) {
+      await assertDisjointPaths(staging, inputPath, `temporary staging must not overlap ${id} input`);
+    }
     const receipts = [];
     for (const pack of contract.packs) {
       const inputPath = inputs.get(pack.id);
@@ -54,10 +75,17 @@ async function prepare({ contractPath, inputs, outputPath }) {
       verifyRaw(pack, raw);
       const compressedPath = resolve(staging, pack.output);
       await mkdir(dirname(compressedPath), { recursive: true, mode: 0o700 });
-      await execFileAsync('gzip', ['-n', '-9', '-c', inputPath], {
-        encoding: 'buffer',
+      const gzip = spawnSync(GZIP_EXECUTABLE, ['-n', '-9', '-c'], {
+        encoding: null,
+        env: { LC_ALL: 'C', TZ: 'UTC' },
+        input: raw,
         maxBuffer: pack.raw.bytes + pack.compressed.bytes + 1024 * 1024,
-      }).then(({ stdout }) => writeFile(compressedPath, stdout, { mode: 0o600 }));
+      });
+      assert.ok(!gzip.error, `${pack.id} gzip failed: ${gzip.error?.message}`);
+      assert.ok(!gzip.signal, `${pack.id} gzip terminated by signal ${gzip.signal}`);
+      assert.equal(gzip.status, 0, `${pack.id} gzip exited ${gzip.status}`);
+      assert.equal(Buffer.from(gzip.stderr ?? []).length, 0, `${pack.id} gzip emitted stderr`);
+      await writeFile(compressedPath, Buffer.from(gzip.stdout ?? []), { mode: 0o600 });
       const compressed = await readFile(compressedPath);
       verifyCompressed(pack, compressed, raw);
       receipts.push({
@@ -86,7 +114,11 @@ async function prepare({ contractPath, inputs, outputPath }) {
       { mode: 0o600 },
     );
 
-    await rm(outputPath, { recursive: true, force: true });
+    if (outputExisted) {
+      const current = await lstat(outputPath);
+      assert.ok(!current.isSymbolicLink() && current.isDirectory(), `output is not an empty directory: ${outputPath}`);
+      await rmdir(outputPath);
+    }
     await rename(staging, outputPath);
   } catch (error) {
     await rm(staging, { recursive: true, force: true });

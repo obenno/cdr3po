@@ -316,32 +316,50 @@ test('reference-pack ingestion refuses canonical output overlap through a symlin
   }
 });
 
-test('reference-pack ingestion protects every input from its derived staging cleanup', async () => {
+test('reference-pack ingestion protects every input from colliding with temporary staging', async () => {
   for (const protectedPath of ['output', 'input', 'contract']) {
     const workspace = await controlledWorkspace(`derived-staging-${protectedPath}`);
     try {
       const output = resolve(workspace, 'output');
-      const staging = resolve(dirname(output), `.${basename(output)}.staging-${FIXED_CHILD_PID}`);
+      const collidingDir = resolve(dirname(output), `.${basename(output)}.staging-${FIXED_CHILD_PID}`);
       let input = resolve(workspace, 'input.fa');
       let contract = resolve(workspace, 'contract.json');
       const fixedPidHook = resolve(workspace, 'fixed-pid.mjs');
-      if (protectedPath === 'input') input = resolve(staging, 'input.fa');
-      if (protectedPath === 'contract') contract = resolve(staging, 'contract.json');
-      await mkdir(staging, { recursive: true });
+      if (protectedPath === 'input') input = resolve(collidingDir, 'input.fa');
+      if (protectedPath === 'contract') contract = resolve(collidingDir, 'contract.json');
+      await mkdir(collidingDir, { recursive: true });
       await mkdir(dirname(input), { recursive: true });
       await mkdir(dirname(contract), { recursive: true });
       await writeFile(input, await readFile(fixturePath));
       await writeFile(contract, `${JSON.stringify(repositoryFixtureContract(), null, 2)}\n`);
-      const sentinel = resolve(staging, 'sentinel.txt');
+      const sentinel = resolve(collidingDir, 'sentinel.txt');
       await writeFile(sentinel, `${protectedPath} sentinel\n`);
       await writeFile(
         fixedPidHook,
         `Object.defineProperty(process, 'pid', { value: ${FIXED_CHILD_PID} });\n`,
       );
-      if (protectedPath === 'output') await symlink(staging, output, 'dir');
-
-      await assert.rejects(
-        execFileAsync(
+      if (protectedPath === 'output') {
+        await symlink(collidingDir, output, 'dir');
+        await assert.rejects(
+          execFileAsync(
+            process.execPath,
+            [
+              '--import', pathToFileURL(fixedPidHook).href,
+              prepareScript,
+              '--contract', contract,
+              '--input', `repository-test-bcr@1=${input}`,
+              '--output', output,
+            ],
+            { cwd: root },
+          ),
+          (error) => {
+            assert.match(error.stderr, /output must not contain symbolic links/);
+            return true;
+          },
+          protectedPath,
+        );
+      } else {
+        await execFileAsync(
           process.execPath,
           [
             '--import', pathToFileURL(fixedPidHook).href,
@@ -351,13 +369,8 @@ test('reference-pack ingestion protects every input from its derived staging cle
             '--output', output,
           ],
           { cwd: root },
-        ),
-        (error) => {
-          assert.match(error.stderr, /temporary staging must not overlap|output must not contain symbolic links/);
-          return true;
-        },
-        protectedPath,
-      );
+        );
+      }
       assert.equal(await readFile(sentinel, 'utf8'), `${protectedPath} sentinel\n`);
       assert.deepEqual(await readFile(input), await readFile(fixturePath));
     } finally {
@@ -366,14 +379,14 @@ test('reference-pack ingestion protects every input from its derived staging cle
   }
 });
 
-test('reference-pack ingestion rejects existing and dangling output or staging symlink leaves', async () => {
+test('reference-pack ingestion rejects output symlink leaves and never touches sibling staging symlinks', async () => {
   for (const targetKind of ['output', 'staging']) {
     for (const targetState of ['existing', 'dangling']) {
       const workspace = await controlledWorkspace(`mutation-leaf-${targetKind}-${targetState}`);
       try {
         const output = resolve(workspace, 'output');
-        const staging = resolve(dirname(output), `.${basename(output)}.staging-${FIXED_CHILD_PID}`);
-        const mutationPath = targetKind === 'output' ? output : staging;
+        const siblingStaging = resolve(dirname(output), `.${basename(output)}.staging-${FIXED_CHILD_PID}`);
+        const mutationPath = targetKind === 'output' ? output : siblingStaging;
         const target = resolve(workspace, `${targetKind}-target`);
         const input = resolve(workspace, 'input.fa');
         const contractPath = resolve(workspace, 'contract.json');
@@ -387,8 +400,27 @@ test('reference-pack ingestion rejects existing and dangling output or staging s
         }
         await symlink(target, mutationPath, 'dir');
 
-        await assert.rejects(
-          execFileAsync(
+        if (targetKind === 'output') {
+          await assert.rejects(
+            execFileAsync(
+              process.execPath,
+              [
+                '--import', pathToFileURL(fixedPidHook).href,
+                prepareScript,
+                '--contract', contractPath,
+                '--input', `repository-test-bcr@1=${input}`,
+                '--output', output,
+              ],
+              { cwd: root },
+            ),
+            (error) => {
+              assert.match(error.stderr, /must not contain symbolic links/);
+              return true;
+            },
+            `${targetKind}-${targetState}`,
+          );
+        } else {
+          await execFileAsync(
             process.execPath,
             [
               '--import', pathToFileURL(fixedPidHook).href,
@@ -398,13 +430,8 @@ test('reference-pack ingestion rejects existing and dangling output or staging s
               '--output', output,
             ],
             { cwd: root },
-          ),
-          (error) => {
-            assert.match(error.stderr, /must not contain symbolic links/);
-            return true;
-          },
-          `${targetKind}-${targetState}`,
-        );
+          );
+        }
         assert.equal((await lstat(mutationPath)).isSymbolicLink(), true);
         if (targetState === 'existing') {
           assert.equal(
@@ -418,6 +445,52 @@ test('reference-pack ingestion rejects existing and dangling output or staging s
         await rm(workspace, { recursive: true, force: true });
       }
     }
+  }
+});
+
+test('reference-pack ingestion refuses non-empty output directories without deleting contents', async () => {
+  const workspace = await controlledWorkspace('nonempty-output');
+  try {
+    const output = resolve(workspace, 'output');
+    const sentinel = resolve(output, 'keep.txt');
+    const contract = resolve(workspace, 'contract.json');
+    await mkdir(output, { recursive: true });
+    await writeFile(sentinel, 'preserve me\n');
+    await writeFile(contract, `${JSON.stringify(repositoryFixtureContract(), null, 2)}\n`);
+
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [prepareScript, '--contract', contract, '--input', `repository-test-bcr@1=${fixturePath}`, '--output', output],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /output directory must be empty/);
+        return true;
+      },
+    );
+    assert.equal(await readFile(sentinel, 'utf8'), 'preserve me\n');
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('reference manifest writer refuses to overwrite an existing output file', async () => {
+  const workspace = await controlledWorkspace('manifest-existing');
+  try {
+    const output = resolve(workspace, 'manifest.json');
+    await writeFile(output, 'existing-content\n');
+
+    await assert.rejects(
+      execFileAsync(process.execPath, [manifestScript, '--output', output], { cwd: root }),
+      (error) => {
+        assert.match(error.stderr, /manifest output must not already exist/);
+        return true;
+      },
+    );
+    assert.equal(await readFile(output, 'utf8'), 'existing-content\n');
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
   }
 });
 

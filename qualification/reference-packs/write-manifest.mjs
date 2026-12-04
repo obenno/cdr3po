@@ -1,19 +1,45 @@
 #!/usr/bin/env node
 
 import assert from 'node:assert/strict';
-import { lstat, readFile, readlink, realpath, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { constants } from 'node:fs';
+import { link, lstat, mkdir, open, readFile, readlink, realpath, unlink } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const sourcePath = resolve(root, 'references/manifest.json');
 const output = parseArguments(process.argv.slice(2));
 
 try {
   await requireControlledMutationPath(output, 'manifest output');
-  const source = JSON.parse(await readFile(sourcePath, 'utf8'));
+  let outputExists = false;
+  try {
+    await lstat(output);
+    outputExists = true;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  assert.ok(!outputExists, `manifest output must not already exist: ${output}`);
+  const sourceBytes = await readFile(sourcePath);
+  const source = JSON.parse(UTF8_DECODER.decode(sourceBytes));
   validate(source);
-  await writeFile(output, `${canonicalJson(source)}\n`, { mode: 0o600 });
+  const parent = dirname(output);
+  await mkdir(parent, { recursive: true, mode: 0o700 });
+  const tempPath = resolve(parent, `.${basename(output)}.tmp-${process.pid}-${randomBytes(8).toString('hex')}`);
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
+  const handle = await open(tempPath, flags, 0o600);
+  try {
+    await handle.writeFile(`${canonicalJson(source)}\n`);
+  } finally {
+    await handle.close();
+  }
+  try {
+    await link(tempPath, output);
+  } finally {
+    await unlink(tempPath).catch(() => {});
+  }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
@@ -21,7 +47,11 @@ try {
 
 function validate(manifest) {
   assert.equal(manifest.schema, 'cdr3po.reference-manifest/1');
-  assert.equal(manifest.package.name, '@obenno/cdr3po');
+  assert.equal(manifest.package?.name, '@obenno/cdr3po');
+  assert.ok(
+    typeof manifest.packageVersion === 'string' && manifest.packageVersion.length > 0,
+    'manifest packageVersion must be a nonempty string',
+  );
   assert.equal(manifest.package.version, manifest.packageVersion);
   assert.equal(
     manifest.publication.status,

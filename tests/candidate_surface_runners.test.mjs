@@ -5,9 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import zlib from "node:zlib";
 
 import { annotationEnvelopeFor } from "./support/annotation_record_mutants.mjs";
 import { runConfinedQualification } from "../qualification/candidate/confined-execution.mjs";
+import { readCandidateTarFiles } from "../qualification/candidate/pack-tar.mjs";
+import { spawnQualificationProcess } from "../qualification/candidate/subprocess.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const NATIVE_CLI_RUNNER = path.join(
@@ -867,4 +870,172 @@ test("sealed Worker mutation cannot count a matching rejection from inside the W
   assert.equal(result.status, 1);
   assert.equal(result.stdout, "");
   assert.equal(result.stderr, "package qualification runner failed\n");
+});
+
+function buildTarHeader(name, size, { type = "0", magic = "ustar\0", version = "00", checksumOverride, sizeRaw } = {}) {
+  const header = Buffer.alloc(512);
+  header.write(name, 0, Math.min(name.length, 100), "utf8");
+  header.write("0000644\0", 100, 8, "ascii");
+  header.write("0000000\0", 108, 8, "ascii");
+  header.write("0000000\0", 116, 8, "ascii");
+  if (sizeRaw !== undefined) {
+    header.write(sizeRaw, 124, Math.min(sizeRaw.length, 12), "ascii");
+  } else {
+    header.write(`${size.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
+  }
+  header.write("00000000000\0", 136, 12, "ascii");
+  header.fill(0x20, 148, 156);
+  header[156] = type.charCodeAt(0);
+  header.write(magic, 257, 6, "ascii");
+  header.write(version, 263, 2, "ascii");
+  const checksum = checksumOverride ?? header.reduce((sum, byte) => sum + byte, 0);
+  header.write(`${checksum.toString(8).padStart(7, "0")}\0`, 148, 8, "ascii");
+  return header;
+}
+
+function tarBlockEntry(name, content = Buffer.alloc(0), options = {}) {
+  const bytes = Buffer.isBuffer(content) ? content : Buffer.from(content);
+  const header = buildTarHeader(name, options.declaredSize ?? bytes.length, options);
+  const pad = (512 - (bytes.length % 512)) % 512;
+  return Buffer.concat([header, bytes, Buffer.alloc(pad)]);
+}
+
+test("pack-tar enforces checksums, ustar magic, framing, directory safety, and collision rules", () => {
+  const valid = Buffer.concat([
+    tarBlockEntry("package/", Buffer.alloc(0), { type: "5" }),
+    tarBlockEntry("package/dir/", Buffer.alloc(0), { type: "5" }),
+    tarBlockEntry("package/dir/file.txt", "ok\n"),
+    Buffer.alloc(1024),
+  ]);
+  const parsed = readCandidateTarFiles(zlib.gzipSync(valid));
+  assert.deepEqual([...parsed.keys()], ["dir/file.txt"]);
+
+  assert.throws(
+    () => readCandidateTarFiles(zlib.gzipSync(Buffer.concat([tarBlockEntry("package/a.txt", "x", { checksumOverride: 1 }), Buffer.alloc(1024)]))),
+    /header checksum mismatch/,
+  );
+  assert.throws(
+    () => readCandidateTarFiles(zlib.gzipSync(Buffer.concat([tarBlockEntry("package/a.txt", "x", { magic: "badmg\0" }), Buffer.alloc(1024)]))),
+    /unsupported tar magic/,
+  );
+  assert.throws(
+    () => readCandidateTarFiles(zlib.gzipSync(Buffer.concat([tarBlockEntry("package/a.txt/", "x", { type: "0" }), Buffer.alloc(1024)]))),
+    /regular file path ends with slash/,
+  );
+  assert.throws(
+    () => readCandidateTarFiles(zlib.gzipSync(Buffer.concat([tarBlockEntry("package/dir/", "hidden", { type: "5", declaredSize: 6 }), Buffer.alloc(1024)]))),
+    /directory entry must be empty/,
+  );
+  assert.throws(
+    () => readCandidateTarFiles(zlib.gzipSync(Buffer.concat([tarBlockEntry("package/../escape/", Buffer.alloc(0), { type: "5" }), Buffer.alloc(1024)]))),
+    /path is unsafe/,
+  );
+  assert.throws(
+    () => readCandidateTarFiles(zlib.gzipSync(Buffer.concat([
+      tarBlockEntry("package/dup/", Buffer.alloc(0), { type: "5" }),
+      tarBlockEntry("package/dup", "x"),
+      Buffer.alloc(1024),
+    ]))),
+    /collides with directory/,
+  );
+  assert.throws(
+    () => readCandidateTarFiles(zlib.gzipSync(Buffer.concat([
+      tarBlockEntry("package/dup", "x"),
+      tarBlockEntry("package/dup/", Buffer.alloc(0), { type: "5" }),
+      Buffer.alloc(1024),
+    ]))),
+    /collides with file/,
+  );
+  assert.throws(
+    () => readCandidateTarFiles(zlib.gzipSync(Buffer.concat([tarBlockEntry("package/a.txt", "x", { sizeRaw: "\t0000000001\0" }), Buffer.alloc(1024)]))),
+    /invalid size field/,
+  );
+  assert.throws(
+    () => readCandidateTarFiles(zlib.gzipSync(Buffer.concat([tarBlockEntry("package/a.txt", "x"), Buffer.alloc(512)]))),
+    /end marker is incomplete/,
+  );
+  assert.throws(
+    () => readCandidateTarFiles(zlib.gzipSync(Buffer.concat([tarBlockEntry("package/a.txt", "x"), Buffer.alloc(512), tarBlockEntry("package/hidden.txt", "evil"), Buffer.alloc(1024)]))),
+    /trailing data/,
+  );
+  assert.throws(
+    () => readCandidateTarFiles(zlib.gzipSync(Buffer.concat([tarBlockEntry("package/a.txt", "x"), Buffer.alloc(1024), Buffer.from("x")]))),
+    /trailing data/,
+  );
+});
+
+test("confined qualification fd-pins shared libraries and rejects runtime library digest drift", (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-confined-libs-"));
+  t.after(() => fs.rmSync(workspace, { force: true, recursive: true }));
+  const node = fs.realpathSync(process.execPath);
+  const script = path.join(workspace, "probe.mjs");
+  const subprocess = path.join(ROOT, "qualification/candidate/subprocess.mjs");
+  const controlledFiles = path.join(ROOT, "qualification/controlled-files.mjs");
+  fs.writeFileSync(script, `import { reexecWithQualificationEnvironment } from ${JSON.stringify(subprocess)};
+reexecWithQualificationEnvironment();
+process.stdout.write("ok\\n");`);
+  const inputs = [script, subprocess, controlledFiles].map((file) => ({ path: file, ...measurement(file) }));
+
+  const first = runConfinedQualification({
+    node: { path: node, ...measurement(node) },
+    args: [script],
+    inputs,
+    tracePrefix: path.join(workspace, "trace-a"),
+    label: "library pin check",
+    timeout: 30_000,
+    maxBuffer: 1024 * 1024,
+  });
+  assert.equal(first.stdout.toString("utf8"), "ok\n");
+  assert.ok(Array.isArray(first.runtimeLibraries));
+  if (first.runtimeLibraries.length > 0) {
+    assert.ok(first.runtimeLibraries.some((lib) => lib.name.startsWith("libnode.so.")));
+    const tampered = first.runtimeLibraries.map((lib, index) =>
+      index === 0 ? { ...lib, sha256: "0".repeat(64) } : lib,
+    );
+    assert.throws(
+      () => runConfinedQualification({
+        node: { path: node, ...measurement(node) },
+        args: [script],
+        inputs,
+        runtimeLibraries: tampered,
+        tracePrefix: path.join(workspace, "trace-b"),
+        label: "library drift check",
+        timeout: 30_000,
+        maxBuffer: 1024 * 1024,
+      }),
+      /shared library identity drift/,
+    );
+  }
+});
+
+test("subprocess hardening validates stdio, normalizes pinned path checks, and rejects execArgv flags", () => {
+  const truePath = fs.realpathSync("/usr/bin/true");
+  assert.throws(
+    () => spawnQualificationProcess(truePath, [], { stdio: "pipe" }),
+    /stdio must be an array/,
+  );
+  assert.throws(
+    () => spawnQualificationProcess(truePath, [], { stdio: ["ignore", "pipe"] }),
+    /stdio must be an array/,
+  );
+  const extraStdio = spawnQualificationProcess(truePath, [], {
+    stdio: ["ignore", "pipe", "pipe", "ignore"],
+  });
+  assert.equal(extraStdio.status, 0);
+  // With path.resolve normalization, this does NOT match the private mount prefix
+  // and therefore executes via fd-pinned /proc/self/fd/3 instead of failing ENOENT.
+  const traversal = spawnQualificationProcess(
+    `/run/cdr3po-pinned/qualification/bin/../../../../${truePath.replace(/^\/+/, "")}`,
+    [],
+  );
+  assert.equal(traversal.error, undefined);
+  assert.equal(traversal.status, 0);
+
+  const reexecWithFlag = spawnSync(
+    process.execPath,
+    ["--no-warnings", NATIVE_CLI_RUNNER],
+    { encoding: "utf8", env: { LC_ALL: "C", TZ: "UTC" } },
+  );
+  assert.equal(reexecWithFlag.status, 1);
+  assert.match(reexecWithFlag.stderr, /forbids Node runtime flags in execArgv/);
 });

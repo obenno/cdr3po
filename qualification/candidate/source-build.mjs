@@ -74,7 +74,10 @@ export function attestBuildReceipt(file, source, artifacts, buildContext) {
   return { path: file, ...measurement(bytes) };
 }
 
-function verifyBuildProvenance(receipt, { toolchain, preparedRoot, archivedRoot, buildRoot, approvePath }) {
+function verifyBuildProvenance(
+  receipt,
+  { toolchain, toolchainExact, toolingRoot, preparedRoot, archivedRoot, buildRoot, approvePath },
+) {
   assert.deepEqual(receipt.process_environment, QUALIFICATION_PROCESS_ENVIRONMENT, "source build receipt environment drift");
   assert.equal(receipt.commands?.length, 3, "source build receipt command count drift");
   const [native, wasm, harness] = receipt.commands;
@@ -91,12 +94,38 @@ function verifyBuildProvenance(receipt, { toolchain, preparedRoot, archivedRoot,
   const toolingManifest = native.argv?.[3];
   assertAbsolutePath(toolingManifest, "source build receipt tooling manifest");
   assert.equal(path.basename(toolingManifest), "pixi.toml", "source build receipt tooling manifest drift");
-  const toolingEnvironment = path.join(path.dirname(toolingManifest), ".pixi/envs/default");
+  if (toolingRoot !== undefined) {
+    assert.equal(
+      toolingManifest,
+      path.join(path.resolve(toolingRoot), "pixi.toml"),
+      "source build receipt tooling manifest root drift",
+    );
+  }
+  const toolingDir = path.dirname(toolingManifest);
+  const toolingEnvironment = path.join(toolingDir, ".pixi/envs/default");
   for (const [name, relative] of Object.entries(BUILD_TOOLS)) {
     const executable = receipt.executables?.[name];
     assertMeasurement(executable, `source build receipt ${name} identity`);
     const pinnedPath = fs.realpathSync.native(path.join(toolingEnvironment, relative));
     assert.equal(executable.path, pinnedPath, `source build receipt ${name} path drift`);
+  }
+  if (toolchainExact !== undefined) {
+    for (const [receiptKey, exactKey] of [["node", "node"], ["npm_cli", "npmCli"]]) {
+      const expectedTool = toolchainExact[exactKey];
+      assertMeasurement(expectedTool, `toolchain_exact ${exactKey}`);
+      assert.deepEqual(
+        measuredFields(receipt.executables[receiptKey]),
+        measuredFields(expectedTool),
+        `source build receipt ${receiptKey} digest drift against toolchain_exact`,
+      );
+      if (typeof expectedTool.path === "string") {
+        assert.equal(
+          receipt.executables[receiptKey].path,
+          expectedTool.path,
+          `source build receipt ${receiptKey} path drift against toolchain_exact`,
+        );
+      }
+    }
   }
   const pixi = receipt.pixi_executable;
   assertMeasurement(pixi, "source build receipt Pixi identity");
@@ -144,8 +173,16 @@ function verifyBuildProvenance(receipt, { toolchain, preparedRoot, archivedRoot,
     approvePath?.(file);
     assert.deepEqual(receipt.inputs?.[name], measurement(readRegularFile(file)), `source build receipt archived ${name} drift`);
   }
-  for (const name of ["tooling_pixi_lock", "tooling_pixi_manifest"]) {
+  for (const [name, file] of [
+    ["tooling_pixi_lock", path.join(toolingDir, "pixi.lock")],
+    ["tooling_pixi_manifest", toolingManifest],
+  ]) {
     assertMeasurement(receipt.inputs?.[name], `source build receipt ${name}`);
+    assert.deepEqual(
+      receipt.inputs[name],
+      measurement(readRegularFile(file)),
+      `source build receipt ${name} drift`,
+    );
   }
   for (const name of ["native_release_build", "rust_library_harness_build", "wasm_release_build"]) {
     const diagnostic = receipt.diagnostics?.[name];
@@ -177,6 +214,7 @@ export function verifyPreparedSourceBuild(contract, preparation, preparationPath
     archivedRoot: path.join(preparedRoot, "source"),
     preparedRoot,
     toolchain: contract.toolchain,
+    toolchainExact: contract.toolchain_exact,
   });
   assert.deepEqual(receipt, preparation.build_receipt, "source build receipt identity drift");
   assert.deepEqual(measuredFields(artifacts.wasm), packedWasm, "packed WASM does not match the exact candidate-source WASM build");
