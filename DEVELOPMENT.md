@@ -15,7 +15,7 @@
 
 - Source: Full pinned offline validation passed at `1d65c8e` under umask 077, including the sandbox Node startup regression.
 - Evidence: The candidate from `9dc549c` passed formal #13: 564 queries, 90,240 field comparisons against TRUST4 v1.1.10, zero mismatches, and zero survivors in 310 adapter mutation executions. Its tarball is byte-identical to `1d65c8e`; the new receipt records Chrome's version and absolute executable path.
-- Distribution: Clean standalone npm and Bun installs, package lifecycle checks, and type checks passed. Formal #14 initially rejected the new receipt's source metadata. The final evidence envelope is still required.
+- Distribution: The `9dc549c` candidate passed formal #14: 17/17 checks across 7/7 phases, including clean npm and Bun installs, the localhost browser check, leak audits, and cleanup. Nothing was uploaded. The terminal envelope was independently verified; the repaired distribution harness was committed after the run as `93de1fd`.
 - Leak-audit inventory: Independent verification covered 4,490 entries and 12,887 fingerprints across six categories. All 41 tarball files passed the scan. Five superseded research documents are covered by their recorded whole-file digests only; they were not release inputs.
 - Browser: The localhost server permits private cache revalidation only for the four canonical default/relocated human and mouse pack routes and the known integrity fixture. All other responses, including compressed queries and errors, use `no-store`. Chrome 156 completed the scoped smoke on the unchanged #13 tarball: 15 pack responses, zero failed requests. The streaming byte limit remains in force.
 - AOCI: The source review includes governed Code index and Baseline maintenance. Its alignment is independent of qualification and publication evidence.
@@ -26,10 +26,12 @@
 - `qualification/distribution/report.mjs`: `cdr3po.distribution-qualification/1` reports checks before freeze; `cdr3po.distribution-completed-evidence/1` is the completion core. Only `cdr3po.distribution-terminal-evidence-envelope/1` can attest the final controlled result.
 - Evidence scope: `qualification-natural-v1` = 300 natural forward human/mouse IGH/IGK/IGL rows, 20 AIRR fields; ambiguity = 264 Human IGH forward-result rows only. Reverse-result, reverse-oriented, Mouse and IGK/IGL ambiguity remain unqualified. Prior candidate results do not transfer to 1.0.0.
 - Pinned linux-64 tools (`pixi.lock`, `qualification/candidate/build-native.mjs`): Pixi 0.77.1, Rust/Cargo + wasm32-unknown-unknown std 1.98.1, Node 24.22.3, npm 11.19.1, Bun 1.4.2, TypeScript 5.9.3. Browser env: Node 22.22.3, Python 3.14.4, Playwright 1.58.0; template Vite 8.3.5, recorded Chrome 156.0.8078.47.
-- Release block: research-only. Both exact reference packs are approved for public npm with the reviewed notices. The tarball passed #13; publication remains blocked pending #14 distribution qualification.
+- Release block: research-only. Both exact reference packs are approved for public npm with the reviewed notices. The #13/#14 result supports a private freeze only; publication remains blocked. Any change to release inputs or tarball bytes invalidates the freeze.
 - November decisions: [docs/dev-log/2026-11.md](docs/dev-log/2026-11.md). Exact pre-migration working-tree notes, including December evidence: [docs/dev-log/archive-2026-12-pre-aoci.md](docs/dev-log/archive-2026-12-pre-aoci.md).
 
 ## LOG
+
+2026-12-04T09:14Z DISTRIBUTION-FREEZE[AQG]: D:Freeze the exact candidate privately on the independently verified terminal envelope. | C:Release input or tarball byte changes invalidate the freeze. | F:docs/browser-example.md | V:#14 passed 17/17 checks in 7/7 phases on candidate 9dc549c; harness repair committed afterward as 93de1fd. | L:No upload; publication blocked.
 
 2026-12-04T08:19Z SUCCESSOR-INPUTS[AQG]: D:Use the independently pinned audit inventory and the Chrome-path-bound #13 successor. | C:Same tarball bytes; five unavailable historical revisions have exact-file hashes only. | F:qualification/distribution/ | V:41 package files scanned, zero matches; 564 formal rows, zero mismatches @9dc549c #13 #14 | L:Formal distribution evidence pending.
 
