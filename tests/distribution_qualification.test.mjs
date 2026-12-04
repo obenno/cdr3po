@@ -5096,6 +5096,41 @@ test('parseBunConsumerLock handles trailing commas followed by line or block com
   assert.deepEqual(parsed, { a: 1, b: ['x, // comma inside string', 2] });
 });
 
+test('auditNetworkTrace rejects npm pack by default and allows it only with allowNpmPack while still rejecting npm publish', () => {
+  const root = fs.mkdtempSync('/data/tmp/opencode/cdr3po-allow-npm-pack-');
+  try {
+    const packPrefix = path.join(root, 'pack');
+    fs.writeFileSync(`${packPrefix}.100`, [
+      'execve("/usr/bin/bwrap", ["/usr/bin/bwrap", "--", "/run/cdr3po-pinned/pack/bin/node"], 0x0) = 0',
+      'clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID) = 101',
+    ].join('\n'));
+    fs.writeFileSync(`${packPrefix}.101`, [
+      'execve("/run/cdr3po-pinned/pack/bin/node", ["/run/cdr3po-pinned/pack/bin/node", "/run/cdr3po-pinned/pack/npm-cli.js", "pack", "--json"], 0x0) = 0',
+    ].join('\n'));
+    assert.throws(
+      () => auditNetworkTrace(packPrefix),
+      /runtime process audit found 1 violation/,
+    );
+    const allowed = auditNetworkTrace(packPrefix, { allowNpmPack: true });
+    assert.equal(allowed.status, 'passed');
+
+    const publishPrefix = path.join(root, 'publish');
+    fs.writeFileSync(`${publishPrefix}.200`, [
+      'execve("/usr/bin/bwrap", ["/usr/bin/bwrap", "--", "/run/cdr3po-pinned/pack/bin/node"], 0x0) = 0',
+      'clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID) = 201',
+    ].join('\n'));
+    fs.writeFileSync(`${publishPrefix}.201`, [
+      'execve("/run/cdr3po-pinned/pack/bin/node", ["/run/cdr3po-pinned/pack/bin/node", "/run/cdr3po-pinned/pack/npm-cli.js", "publish"], 0x0) = 0',
+    ].join('\n'));
+    assert.throws(
+      () => auditNetworkTrace(publishPrefix, { allowNpmPack: true }),
+      /runtime process audit found 1 violation/,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 function writeTarOctal(buffer, offset, length, value) {
   const text = value.toString(8).padStart(length - 1, '0');
   buffer.write(text, offset, length - 1, 'ascii');

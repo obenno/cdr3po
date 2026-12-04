@@ -353,8 +353,10 @@ export function auditNetworkTrace(
     bubblewrapExec = NETWORK_CONFINEMENT_EXECUTABLES.bubblewrap,
     bootstrapReexec,
     expectedExecutableCounts,
+    allowNpmPack = false,
   } = {},
 ) {
+  assert.equal(typeof allowNpmPack, 'boolean', 'allowNpmPack must be a boolean');
   assert.ok(bubblewrapExec === NETWORK_CONFINEMENT_EXECUTABLES.bubblewrap ||
     /^\/proc\/self\/fd\/[1-9]\d*$/u.test(bubblewrapExec), 'invalid bubblewrap trace executable');
   const isBubblewrapExec = (line) => SUCCESSFUL_EXEC.test(line) && line.startsWith(`execve("${bubblewrapExec}",`);
@@ -485,6 +487,7 @@ export function auditNetworkTrace(
   const processViolations = [];
   for (const [index, execution] of executedCalls.entries()) {
     for (const rule of matchProhibitedCommandArgv(execution.argv, { execPath: execution.pathname })) {
+      if (allowNpmPack && rule === 'npm-pack') continue;
       processViolations.push({ execution: index, rule });
     }
   }

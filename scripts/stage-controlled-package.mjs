@@ -1091,6 +1091,7 @@ function confinedPackRuntime(nodeFd, npmFd, environmentRoot, nodeExecutable, npm
         audit() {
           const audit = auditNetworkTrace(`${descriptorPath(traceFd)}/${label}`, {
             readablePaths: [PACK_STAGE], writablePaths, privateRuntimePaths: [PACK_RUNTIME], bubblewrapExec: launch.confined.bubblewrapExec,
+            allowNpmPack: true,
           });
           assert.deepEqual(audit.executedArgv, [[node, ...argv]], 'candidate pack must execute only the descriptor-bound invocation');
           return audit;
