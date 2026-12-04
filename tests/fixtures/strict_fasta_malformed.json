@@ -374,6 +374,23 @@
           "limit": 380000
         }
       }
+    },
+    {
+      "id": "gap-only-sequence",
+      "input": {
+        "kind": "literal-utf8",
+        "text": ">IGHV-a*01\n....\n"
+      },
+      "expected": {
+        "schema": "cdr3po.error/1",
+        "code": "REFERENCE_FORMAT_INVALID",
+        "operation": "reference.load",
+        "message": "reference FASTA record has no sequence",
+        "details": {
+          "line": 1,
+          "field": "sequence"
+        }
+      }
     }
   ]
 }

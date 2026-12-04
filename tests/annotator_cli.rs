@@ -961,6 +961,10 @@ fn cli_split_reference_compatibility_path_accepts_legacy_untyped_headers() {
 
     assert_eq!(split["engine"], "trust4-port");
     assert_eq!(split["airr"]["sequence"], QUERY);
+    assert_eq!(split["vCall"]["id"], "legacy-v");
+    assert_eq!(split["dCall"]["id"], "legacy-d");
+    assert_eq!(split["jCall"]["id"], "legacy-j");
+    assert!(split["cCall"].is_null());
 }
 
 #[test]
@@ -1314,4 +1318,83 @@ fn default_cli_build_rejects_the_repository_test_profile() {
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr)
         .ends_with("unsupported compatibility profile repository-test-bcr\n"));
+}
+
+#[test]
+fn cli_verified_missing_reference_pack_emits_typed_error_and_double_dash_works() {
+    let directory = temporary_directory("cli-pack-io-and-double-dash");
+    let missing_pack = directory.join("missing.fa.gz");
+    let manifest = directory.join("manifest.json");
+    fs::write(&manifest, fixture_manifest_json()).expect("manifest should be written");
+
+    let output = run_annotator_output(&[
+        "--profile",
+        "repository-test-bcr",
+        "--reference-pack",
+        missing_pack.to_str().expect("UTF-8 pack path"),
+        "--manifest",
+        manifest.to_str().expect("UTF-8 manifest path"),
+        QUERY,
+    ]);
+    let error = typed_error(&output);
+    assert_eq!(error["schema"], "cdr3po.error/1");
+    assert_eq!(error["code"], "REFERENCE_FORMAT_INVALID");
+    assert_eq!(error["operation"], "reference.load");
+    assert_eq!(error["details"]["field"], "io");
+
+    let hyphen_ref = directory.join("-reference.fa");
+    fs::copy(fixture_path("trust4_port_toy.fa"), &hyphen_ref)
+        .expect("fixture reference should be copied");
+    let record = run_annotator(&[
+        "--record",
+        "--",
+        "-ACGT",
+        hyphen_ref.to_str().expect("UTF-8 path"),
+    ]);
+    assert_eq!(record["schema"], "cdr3po.annotation/2");
+    assert_eq!(record["result"]["airr"]["sequence"], "NACGT");
+
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_handles_non_utf8_paths_and_exits_1_on_non_utf8_flags_and_queries() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let directory = temporary_directory("cli-non-utf8-args");
+    let non_utf8_ref = directory.join(OsString::from_vec(b"ref-\xff.fa".to_vec()));
+    fs::copy(fixture_path("trust4_port_toy.fa"), &non_utf8_ref)
+        .expect("non-UTF-8 fixture reference should be written");
+
+    let ok_output = Command::new(env!("CARGO_BIN_EXE_cdr3po"))
+        .arg("--record")
+        .arg(QUERY)
+        .arg(&non_utf8_ref)
+        .output()
+        .expect("cdr3po should run with a non-UTF-8 file path");
+    assert_annotation_record(&ok_output);
+
+    let bad_flag_output = Command::new(env!("CARGO_BIN_EXE_cdr3po"))
+        .arg(OsString::from_vec(b"--bad-\xff".to_vec()))
+        .output()
+        .expect("cdr3po should exit cleanly on a non-UTF-8 flag");
+    assert_eq!(bad_flag_output.status.code(), Some(1));
+    let bad_flag_error = typed_error(&bad_flag_output);
+    assert_eq!(bad_flag_error["code"], "QUERY_INVALID");
+    assert_eq!(bad_flag_error["details"]["field"], "arguments");
+
+    let bad_query_output = Command::new(env!("CARGO_BIN_EXE_cdr3po"))
+        .arg("--record")
+        .arg(OsString::from_vec(b"AC\xffGT".to_vec()))
+        .arg(&non_utf8_ref)
+        .output()
+        .expect("cdr3po should exit cleanly on a non-UTF-8 query");
+    assert_eq!(bad_query_output.status.code(), Some(1));
+    let bad_query_error = typed_error(&bad_query_output);
+    assert_eq!(bad_query_error["code"], "QUERY_INVALID");
+    assert_eq!(bad_query_error["details"]["field"], "query");
+
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
 }

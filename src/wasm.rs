@@ -507,6 +507,23 @@ pub unsafe extern "C" fn cdr3po_custom_reference_binding_json(
     owned_json(result)
 }
 
+const fn annotation_validation_transport_limit() -> usize {
+    let limits = runtime_limits_v1();
+    // Worst-case valid `AnnotationRecordValidationInput` under `RUNTIME_LIMITS_V1`:
+    // - Deduplicated/tied call IDs across `result.{v,d,j,c}_call.id` and `result.airr.{v,d,j,c}_call`:
+    //   all FASTA headers combined cannot exceed `decompressed_reference_bytes`, emitted at most
+    //   twice and expanded at most 2x by JSON string escaping (`4 * decompressed_reference_bytes`).
+    // - `sequenceAlignment`, `germlineAlignment`, and CIGARs across up to 4 segments:
+    //   bounded by `4 * query_bytes + 16 * reference_record_bases`.
+    // - Query/junction/CDR strings, provenance, bindings, runtime validation, and JSON framing:
+    //   bounded by `query_transport_bytes + 32 * 1024`.
+    4 * limits.decompressed_reference_bytes
+        + 16 * limits.reference_record_bases
+        + 4 * limits.query_bytes
+        + limits.query_transport_bytes
+        + 32 * 1024
+}
+
 #[no_mangle]
 #[doc(hidden)]
 /// Revalidates an untrusted Annotation Record through the Rust-owned contract.
@@ -523,7 +540,7 @@ pub unsafe extern "C" fn cdr3po_validate_annotation_record_json(
         enforce_transport_limit(
             "annotation_json_bytes",
             input_length,
-            runtime_limits_v1().query_transport_bytes + 16 * 1024,
+            annotation_validation_transport_limit(),
             Cdr3poOperation::Annotation,
         )?;
         let input = read_utf8_bytes(
