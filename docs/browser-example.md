@@ -257,6 +257,9 @@ open. Do not rely on server-side decompression or `Content-Encoding: gzip`; the
 `.fa.gz` response body must remain the exact deterministic gzip transport that
 Rust verifies and decompresses.
 
+The tested localhost server sends `Cache-Control: private, no-cache` only for the four built-in Reference Pack routes (default and relocated paths for human and mouse) and `/failures/human-bcr@1-integrity-mutant.fa.gz`.
+All other responses use `Cache-Control: no-store`, including query files (even compressed ones), URLs with query strings, path aliases, and errors.
+
 ## CSP and module workers
 
 The controlled localhost server binds only `127.0.0.1` and sends a policy with
