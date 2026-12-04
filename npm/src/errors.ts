@@ -161,7 +161,7 @@ const WORKER_ERROR_CONTRACTS: Readonly<Partial<Record<Cdr3poErrorCode, WorkerErr
       queryInvalidDetails
     ),
     RESOURCE_LIMIT_EXCEEDED: workerErrorContract(
-      ["annotation.annotate", "reference.load"],
+      ["annotation.annotate", "reference.load", "runtime.lifecycle"],
       "runtime resource limit exceeded",
       resourceLimitDetails
     ),
@@ -409,10 +409,12 @@ function contextBuildMessage(details: Readonly<Record<string, unknown>>): string
 
 function annotationDetails(value: Readonly<Record<string, unknown>>): boolean {
   return emptyDetails(value) ||
-    (exactDetails(value, ["field"]) && isSafeField(value.field));
+    (exactDetails(value, ["field"]) && isSafeField(value.field)) ||
+    (exactDetails(value, ["bytes"]) && isNonnegativeSafeInteger(value.bytes));
 }
 
 function annotationFailedMessage(details: Readonly<Record<string, unknown>>): string {
+  if ("bytes" in details) return "WebAssembly query allocation failed";
   return "field" in details ? "annotation output is invalid" : "annotation failed";
 }
 
@@ -421,6 +423,7 @@ function assetDetails(value: Readonly<Record<string, unknown>>): boolean {
 }
 
 function initializationMessage(details: Readonly<Record<string, unknown>>): string {
+  if ("bytes" in details) return "WebAssembly input allocation failed";
   return "field" in details
     ? "annotation runtime initialization was rejected"
     : "annotation runtime could not be initialized";
@@ -429,7 +432,8 @@ function initializationMessage(details: Readonly<Record<string, unknown>>): stri
 function initializationDetails(value: Readonly<Record<string, unknown>>): boolean {
   return emptyDetails(value) ||
     assetDetails(value) ||
-    (exactDetails(value, ["field"]) && isSafeField(value.field));
+    (exactDetails(value, ["field"]) && isSafeField(value.field)) ||
+    (exactDetails(value, ["bytes"]) && isNonnegativeSafeInteger(value.bytes));
 }
 
 function workerProtocolMessage(details: Readonly<Record<string, unknown>>): string {

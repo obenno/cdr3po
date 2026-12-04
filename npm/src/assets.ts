@@ -23,17 +23,30 @@ export function defaultLocateAsset(asset: AssetId): URL {
 }
 
 export async function resolveAssetLocation(locateAsset: LocateAsset, asset: AssetId): Promise<URL> {
-  let value: AssetLocation;
+  let value: unknown;
   try {
     value = await locateAsset(asset);
-  } catch {
+  } catch (error) {
+    if (isCdr3poError(error)) throw error;
     throw assetError(asset, "asset location could not be resolved");
   }
   try {
-    return value instanceof URL ? new URL(value.href) : new URL(value, import.meta.url);
+    if (isUrlLike(value)) return new URL(value.href);
+    if (typeof value === "string" && value.trim().length > 0) {
+      return new URL(value, import.meta.url);
+    }
   } catch {
     throw assetError(asset, "asset location is not a valid URL");
   }
+  throw assetError(asset, "asset location is not a valid URL");
+}
+
+function isUrlLike(value: unknown): value is URL {
+  if (value instanceof URL) return true;
+  return typeof value === "object" &&
+    value !== null &&
+    Object.prototype.toString.call(value) === "[object URL]" &&
+    typeof (value as { readonly href?: unknown }).href === "string";
 }
 
 export async function loadAssetBytes(
@@ -46,7 +59,10 @@ export async function loadAssetBytes(
       return await readFileBytes(location, limit);
     }
     const response = await fetch(location);
-    if (!response.ok) throw new Error("not ok");
+    if (!response.ok) {
+      await cancelResponseBody(response);
+      throw new Error("not ok");
+    }
     return await readResponseBytes(response, limit);
   } catch (error) {
     if (isCdr3poError(error)) throw error;
@@ -54,18 +70,42 @@ export async function loadAssetBytes(
   }
 }
 
+interface NodeFsPromises {
+  readFile(path: URL): Promise<Uint8Array>;
+  open(path: URL, flags: "r"): Promise<{
+    read(options: {
+      buffer: Uint8Array;
+      offset: number;
+      length: number;
+      position: null;
+    }): Promise<{ bytesRead: number; buffer: Uint8Array }>;
+    close(): Promise<void>;
+  }>;
+}
+
+async function loadNodeFsPromises(): Promise<NodeFsPromises> {
+  const runtime = (
+    globalThis as { readonly process?: { readonly versions?: { readonly node?: unknown } } }
+  ).process;
+  if (typeof runtime?.versions?.node !== "string") {
+    throw new Error("file: asset loading is unavailable in browser runtimes");
+  }
+  const specifier = ["node", "fs/promises"].join(":");
+  return (await import(/* @vite-ignore */ /* webpackIgnore: true */ specifier)) as NodeFsPromises;
+}
+
 async function readFileBytes(
   location: URL,
   limit: AssetByteLimit | undefined
 ): Promise<Uint8Array> {
   if (limit === undefined) {
-    const { readFile } = await import("node:fs/promises");
+    const { readFile } = await loadNodeFsPromises();
     return new Uint8Array(await readFile(location));
   }
 
   const sentinel = limit.bytes + 1;
   if (!Number.isSafeInteger(sentinel)) throw resourceLimitError(limit, Number.MAX_SAFE_INTEGER);
-  const { open } = await import("node:fs/promises");
+  const { open } = await loadNodeFsPromises();
   const file = await open(location, "r");
   try {
     const bytes = new Uint8Array(sentinel);
@@ -96,7 +136,10 @@ async function readResponseBytes(
   const contentLength = response.headers.get("content-length");
   if (contentLength !== null) {
     const parsed = Number(contentLength);
-    if (Number.isSafeInteger(parsed)) enforceAssetLimit(limit, parsed);
+    if (Number.isSafeInteger(parsed) && parsed > limit.bytes) {
+      await cancelResponseBody(response);
+      enforceAssetLimit(limit, parsed);
+    }
   }
   if (response.body === null) return new Uint8Array(0);
 
@@ -130,6 +173,14 @@ async function readResponseBytes(
     throw error;
   } finally {
     reader.releaseLock();
+  }
+}
+
+async function cancelResponseBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel?.();
+  } catch {
+    // Best-effort cancellation; the load or resource-limit error remains authoritative.
   }
 }
 

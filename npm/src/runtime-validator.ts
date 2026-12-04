@@ -102,7 +102,12 @@ export async function createRuntimeValidator(
     exports = requireValidatorExports(instance.exports);
   } catch (error) {
     if (isCdr3poError(error)) throw error;
-    throw initializationError("WebAssembly validator could not be initialized");
+    throw new Cdr3poError({
+      code: "INITIALIZATION_FAILED",
+      operation: "runtime.initialize",
+      message: "WebAssembly validator could not be initialized",
+      details: Object.freeze({ asset: "wasm" })
+    });
   }
 
   let runtimeValidation: RuntimeValidationContract;
@@ -430,9 +435,12 @@ function isErrorEnvelope(value: unknown): value is Parameters<typeof errorFromEn
 
 function readCString(memory: WebAssembly.Memory, pointer: number): string {
   const bytes = new Uint8Array(memory.buffer);
+  if (!Number.isSafeInteger(pointer) || pointer <= 0 || pointer >= bytes.length) {
+    throw runtimeTerminatedError();
+  }
   let end = pointer;
   while (end < bytes.length && bytes[end] !== 0) end += 1;
-  if (end === bytes.length) throw runtimeTerminatedError();
+  if (end >= bytes.length) throw runtimeTerminatedError();
   try {
     return decoder.decode(bytes.subarray(pointer, end));
   } catch {
