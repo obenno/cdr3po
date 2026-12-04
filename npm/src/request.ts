@@ -102,7 +102,10 @@ function invalidRequest(field: string, message: string, value?: unknown): Cdr3po
 
 function safeDetailValue(value: unknown): unknown {
   if (value === null) return null;
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : String(value);
+  }
+  if (typeof value === "string" || typeof value === "boolean") {
     return value;
   }
   return typeof value;

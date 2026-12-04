@@ -21,11 +21,15 @@ globalThis.removeEventListener = (type, listener) => {
 };
 
 let resultPostExceptionPending = workerData.workerException === 'result-post';
+const throwOnTerminalPost = workerData.workerException === 'terminal-post';
 
 globalThis.postMessage = (message, transfer = []) => {
   if (resultPostExceptionPending && message?.type === 'result') {
     resultPostExceptionPending = false;
     throw new Error('injected unexpected worker result-post exception');
+  }
+  if (throwOnTerminalPost && (message?.type === 'error' || message?.type === 'terminated')) {
+    throw new Error('injected terminal postMessage exception');
   }
   parentPort.postMessage(message, transfer);
 };
@@ -40,7 +44,10 @@ const runtimeMutant = typeof workerData.runtimeMutant === 'string'
 const runtimeCreateCounter = workerData.runtimeCreateCounter instanceof SharedArrayBuffer
   ? new Int32Array(workerData.runtimeCreateCounter)
   : null;
-if (runtimeMutant !== null || runtimeCreateCounter !== null) {
+const allocFailMode = typeof workerData.allocFailMode === 'string'
+  ? workerData.allocFailMode
+  : null;
+if (runtimeMutant !== null || runtimeCreateCounter !== null || allocFailMode !== null) {
   const originalInstantiate = WebAssembly.instantiate;
   WebAssembly.instantiate = async (...args) => {
     const instantiated = await originalInstantiate(...args);
@@ -48,24 +55,41 @@ if (runtimeMutant !== null || runtimeCreateCounter !== null) {
     const exports = instance.exports;
     const originalAnnotate = exports.cdr3po_runtime_annotate_bound_json;
     const originalTakeBinding = exports.cdr3po_runtime_take_result_binding_json;
-    const originalValidateRecord = exports.cdr3po_validate_annotation_record_json;
     const originalFreeString = exports.cdr3po_free_string;
+    const originalAlloc = exports.cdr3po_alloc;
     const decoder = new TextDecoder('utf-8', { fatal: true });
     const encoder = new TextEncoder();
     const injectedAllocationLengths = new Map();
     let injectedBinding = null;
+    let runtimeCreated = false;
+    let failNextAnnotateAlloc = allocFailMode === 'annotate';
     const wrappedExports = Object.create(exports);
-    if (runtimeCreateCounter !== null) {
+    if (runtimeCreateCounter !== null || allocFailMode !== null) {
       for (const name of ['cdr3po_runtime_create_custom', 'cdr3po_runtime_create_verified']) {
         const originalCreate = exports[name];
         Object.defineProperty(wrappedExports, name, {
           enumerable: true,
           value(...callArgs) {
-            Atomics.add(runtimeCreateCounter, 0, 1);
-            return originalCreate(...callArgs);
+            if (runtimeCreateCounter !== null) Atomics.add(runtimeCreateCounter, 0, 1);
+            const result = originalCreate(...callArgs);
+            runtimeCreated = true;
+            return result;
           },
         });
       }
+    }
+    if (allocFailMode !== null) {
+      Object.defineProperty(wrappedExports, 'cdr3po_alloc', {
+        enumerable: true,
+        value(length) {
+          if (allocFailMode === 'init') return 0;
+          if (allocFailMode === 'annotate' && runtimeCreated && failNextAnnotateAlloc) {
+            failNextAnnotateAlloc = false;
+            return 0;
+          }
+          return originalAlloc(length);
+        },
+      });
     }
     if (runtimeMutant === null) {
       const wrapped = { exports: wrappedExports };

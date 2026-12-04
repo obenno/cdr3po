@@ -2,7 +2,8 @@ import type { AnnotationRecord, AnnotationRequest } from "./contracts.js";
 import {
   defaultLocateAsset,
   resolveAssetLocation,
-  type AssetId
+  type AssetId,
+  type LocateAsset
 } from "./assets.js";
 import type { CreateDirectAnnotatorOptions } from "./direct.js";
 import { createRuntimeValidator, type RuntimeValidator } from "./runtime-validator.js";
@@ -54,13 +55,11 @@ const STARTUP_TIMEOUT_MS = 30_000;
 export async function createWorkerAnnotator(
   options: CreateWorkerAnnotatorOptions
 ): Promise<WorkerAnnotator> {
-  validateOptions(options);
+  const { reference, maxPending, locateAsset } = snapshotWorkerOptions(options);
   const startupDeadline = Date.now() + STARTUP_TIMEOUT_MS;
-  const maxPending = validateMaxPending(options.maxPending ?? DEFAULT_MAX_PENDING);
-  const reference = workerReference(options.reference);
   let located: readonly ResolvedAssetLocation[];
   try {
-    located = await withinStartupDeadline(() => resolveAssets(options), startupDeadline);
+    located = await withinStartupDeadline(() => resolveAssets(reference, locateAsset), startupDeadline);
   } catch (error) {
     if (error instanceof Cdr3poError) throw error;
     throw startError();
@@ -226,9 +225,37 @@ export async function createWorkerAnnotator(
   worker.addEventListener("messageerror", onMessageError);
 
   function detach(): void {
-    worker.removeEventListener("message", onMessage);
-    worker.removeEventListener("error", onError);
-    worker.removeEventListener("messageerror", onMessageError);
+    try {
+      worker.removeEventListener("message", onMessage);
+    } catch {
+      // Best-effort listener cleanup during terminal/disposal transition.
+    }
+    try {
+      worker.removeEventListener("error", onError);
+    } catch {
+      // Best-effort listener cleanup during terminal/disposal transition.
+    }
+    try {
+      worker.removeEventListener("messageerror", onMessageError);
+    } catch {
+      // Best-effort listener cleanup during terminal/disposal transition.
+    }
+  }
+
+  function terminateWorkerBestEffort(): void {
+    try {
+      worker.terminate();
+    } catch {
+      // Best-effort worker termination; host cleanup and promise settlement still run.
+    }
+  }
+
+  function disposeValidatorBestEffort(): void {
+    try {
+      validator.dispose();
+    } catch {
+      // Best-effort validator disposal.
+    }
   }
 
   function terminate(error: Cdr3poError, rejectPending = true, terminateWorker = true): void {
@@ -237,12 +264,22 @@ export async function createWorkerAnnotator(
     state = "terminal";
     terminalFailure = error;
     clearTimeout(startupTimeout);
-    detach();
-    if (terminateWorker) worker.terminate();
-    validator.dispose();
-    if (wasInitializing) rejectStartup(error);
-    if (rejectPending) rejectAll(pending, error);
-    postedIds.length = 0;
+    try {
+      detach();
+      if (terminateWorker) terminateWorkerBestEffort();
+    } finally {
+      disposeValidatorBestEffort();
+      if (wasInitializing) rejectStartup(error);
+      if (rejectPending) rejectAll(pending, error);
+      postedIds.length = 0;
+    }
+  }
+
+  function checkReadyForAnnotation(): Cdr3poError | null {
+    if (state === "disposed") return disposalFailure;
+    if (state === "terminal") return terminalFailure ?? terminatedError();
+    if (state !== "ready") return startError();
+    return null;
   }
 
   try {
@@ -269,9 +306,8 @@ export async function createWorkerAnnotator(
 
   return Object.freeze({
     annotate(request: AnnotationRequest | string): Promise<AnnotationRecord> {
-      if (state === "disposed") return rejected(disposalFailure);
-      if (state === "terminal") return rejected(terminalFailure ?? terminatedError());
-      if (state !== "ready") return rejected(startError());
+      const preError = checkReadyForAnnotation();
+      if (preError !== null) return rejected(preError);
       let normalized: Required<AnnotationRequest>;
       try {
         const sequence = annotationRequestSequence(request);
@@ -280,6 +316,8 @@ export async function createWorkerAnnotator(
       } catch (error) {
         return rejected(error instanceof Cdr3poError ? error : protocolError("query validation failed"));
       }
+      const postError = checkReadyForAnnotation();
+      if (postError !== null) return rejected(postError);
       if (pending.size >= maxPending) {
         return rejected(capacityError(pending.size, maxPending));
       }
@@ -307,9 +345,9 @@ export async function createWorkerAnnotator(
       nextId += 1;
       return new Promise<AnnotationRecord>((resolve, reject) => {
         pending.set(id, { resolve, reject, request: normalized, preparedQueryBinding });
+        postedIds.push(id);
         try {
           worker.postMessage({ schema: WORKER_PROTOCOL_SCHEMA, type: "annotate", id, request: normalized });
-          postedIds.push(id);
         } catch {
           terminate(protocolError("worker request could not be serialized"));
         }
@@ -319,45 +357,120 @@ export async function createWorkerAnnotator(
       if (state === "disposed") return;
       state = "disposed";
       clearTimeout(startupTimeout);
-      detach();
-      worker.terminate();
-      validator.dispose();
-      rejectAll(pending, disposalFailure);
-      postedIds.length = 0;
+      try {
+        detach();
+        terminateWorkerBestEffort();
+      } finally {
+        disposeValidatorBestEffort();
+        rejectAll(pending, disposalFailure);
+        postedIds.length = 0;
+      }
     }
   });
 }
 
-function validateOptions(options: CreateWorkerAnnotatorOptions): void {
-  if (typeof options !== "object" || options === null || !("reference" in options)) {
+function snapshotWorkerOptions(options: unknown): {
+  readonly reference: WorkerReferenceSource;
+  readonly maxPending: number;
+  readonly locateAsset: LocateAsset;
+} {
+  if (typeof options !== "object" || options === null) {
     throw referenceRequiredError();
   }
-  const reference = options.reference as unknown;
-  if (typeof reference !== "object" || reference === null || !("kind" in reference)) {
+  let hasReference: boolean;
+  let rawReference: unknown;
+  try {
+    hasReference = "reference" in options;
+    rawReference = hasReference ? (options as { readonly reference?: unknown }).reference : undefined;
+  } catch {
     throw referenceConfigurationError();
   }
-  if (reference.kind === "profile") {
-    if (!("profile" in reference) || profileDescriptor(reference.profile as never) === undefined) {
-      throw profileError("profile", "profile" in reference ? reference.profile : undefined);
-    }
-    return;
+  if (!hasReference) {
+    throw referenceRequiredError();
   }
-  if (reference.kind !== "custom") throw referenceConfigurationError();
-  if (!("bytes" in reference) || !isBufferSource(reference.bytes)) {
+  const reference = snapshotWorkerReference(rawReference);
+  let rawMaxPending: unknown;
+  try {
+    rawMaxPending = (options as { readonly maxPending?: unknown }).maxPending;
+  } catch {
+    throw new Cdr3poError({
+      code: "INITIALIZATION_FAILED",
+      operation: "worker.start",
+      message: "worker maxPending could not be read",
+      details: Object.freeze({ field: "maxPending" })
+    });
+  }
+  const maxPending = validateMaxPending((rawMaxPending ?? DEFAULT_MAX_PENDING) as number);
+  let rawLocateAsset: unknown;
+  try {
+    rawLocateAsset = (options as { readonly locateAsset?: unknown }).locateAsset;
+  } catch {
+    throw new Cdr3poError({
+      code: "INITIALIZATION_FAILED",
+      operation: "runtime.initialize",
+      message: "direct annotator asset locator could not be read",
+      details: Object.freeze({})
+    });
+  }
+  const locateAsset = (rawLocateAsset ?? defaultLocateAsset) as LocateAsset;
+  return { reference, maxPending, locateAsset };
+}
+
+function snapshotWorkerReference(reference: unknown): WorkerReferenceSource {
+  if (typeof reference !== "object" || reference === null) {
+    throw referenceConfigurationError();
+  }
+  let hasKind: boolean;
+  let kind: unknown;
+  try {
+    hasKind = "kind" in reference;
+    kind = hasKind ? (reference as { readonly kind?: unknown }).kind : undefined;
+  } catch {
+    throw referenceConfigurationError();
+  }
+  if (!hasKind) {
+    throw referenceConfigurationError();
+  }
+  if (kind === "profile") {
+    let profile: unknown;
+    try {
+      profile = "profile" in reference ? (reference as { readonly profile?: unknown }).profile : undefined;
+    } catch {
+      throw referenceConfigurationError();
+    }
+    const descriptor = profileDescriptor(profile as never);
+    if (descriptor === undefined) {
+      throw profileError("profile", profile);
+    }
+    return Object.freeze({ kind: "profile", profile: descriptor.id });
+  }
+  if (kind !== "custom") throw referenceConfigurationError();
+  let hasBytes: boolean;
+  let rawBytes: unknown;
+  try {
+    hasBytes = "bytes" in reference;
+    rawBytes = hasBytes ? (reference as { readonly bytes?: unknown }).bytes : undefined;
+  } catch {
+    throw initializationFieldError("reference.bytes", "custom reference bytes could not be read");
+  }
+  if (!hasBytes || !isBufferSource(rawBytes)) {
     throw initializationFieldError("reference.bytes", "custom reference bytes must be a BufferSource");
   }
   try {
-    if (reference.bytes instanceof ArrayBuffer) reference.bytes.slice(0, 0);
-    else reference.bytes.buffer.slice(0, 0);
+    if (rawBytes instanceof ArrayBuffer) rawBytes.slice(0, 0);
+    else rawBytes.buffer.slice(0, 0);
   } catch {
     throw initializationFieldError("reference.bytes", "custom reference bytes must be attached");
   }
-  const encoding =
-    "encoding" in reference && reference.encoding !== undefined ? reference.encoding : "fasta";
-  if (
-    encoding !== "fasta" &&
-    encoding !== "gzip"
-  ) {
+  let rawEncoding: unknown;
+  try {
+    rawEncoding =
+      "encoding" in reference ? (reference as { readonly encoding?: unknown }).encoding : undefined;
+  } catch {
+    throw referenceConfigurationError();
+  }
+  const encoding = rawEncoding !== undefined ? rawEncoding : "fasta";
+  if (encoding !== "fasta" && encoding !== "gzip") {
     throw new Cdr3poError({
       code: "REFERENCE_FORMAT_INVALID",
       operation: "reference.load",
@@ -371,9 +484,12 @@ function validateOptions(options: CreateWorkerAnnotatorOptions): void {
     encoding === "gzip"
       ? RUNTIME_LIMITS.compressedReferenceBytes
       : RUNTIME_LIMITS.decompressedReferenceBytes;
-  if (reference.bytes.byteLength > limit) {
-    throw resourceLimitError(resource, reference.bytes.byteLength, limit);
-  }
+  const bytes = copyBufferSource(rawBytes, resource, limit);
+  return Object.freeze({
+    kind: "custom",
+    bytes: bytes.buffer,
+    encoding
+  });
 }
 
 function isBufferSource(value: unknown): value is BufferSource {
@@ -428,11 +544,13 @@ function validateMaxPending(value: number): number {
   return value;
 }
 
-async function resolveAssets(options: CreateWorkerAnnotatorOptions): Promise<readonly ResolvedAssetLocation[]> {
-  const locateAsset = options.locateAsset ?? defaultLocateAsset;
+async function resolveAssets(
+  reference: WorkerReferenceSource,
+  locateAsset: LocateAsset
+): Promise<readonly ResolvedAssetLocation[]> {
   const assets: AssetId[] = ["wasm"];
-  if (options.reference.kind === "profile") {
-    const descriptor = profileDescriptor(options.reference.profile);
+  if (reference.kind === "profile") {
+    const descriptor = profileDescriptor(reference.profile);
     if (descriptor !== undefined) assets.push(descriptor.referencePack.id);
   }
   const resolved: ResolvedAssetLocation[] = [];
@@ -441,23 +559,6 @@ async function resolveAssets(options: CreateWorkerAnnotatorOptions): Promise<rea
     resolved.push(Object.freeze({ asset, href: url.href }));
   }
   return Object.freeze(resolved);
-}
-
-function workerReference(reference: CreateDirectAnnotatorOptions["reference"]): WorkerReferenceSource {
-  if (reference.kind === "profile") return Object.freeze({ ...reference });
-  const encoding = reference.encoding ?? "fasta";
-  const resource =
-    encoding === "gzip" ? "compressed_reference_bytes" : "decompressed_reference_bytes";
-  const limit =
-    encoding === "gzip"
-      ? RUNTIME_LIMITS.compressedReferenceBytes
-      : RUNTIME_LIMITS.decompressedReferenceBytes;
-  const bytes = copyBufferSource(reference.bytes, resource, limit);
-  return Object.freeze({
-    kind: "custom",
-    bytes: bytes.buffer,
-    encoding
-  });
 }
 
 function validationReference(

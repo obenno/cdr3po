@@ -146,13 +146,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 export async function createDirectAnnotator(
   options: CreateDirectAnnotatorOptions
 ): Promise<DirectAnnotator> {
-  if (typeof options !== "object" || options === null || !("reference" in options)) {
-    throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is required");
-  }
-
-  validateReferenceSource(options.reference);
-  const reference = copyReferenceSource(options.reference);
-  const locateAsset = options.locateAsset ?? defaultLocateAsset;
+  const { reference, locateAsset } = snapshotDirectOptions(options);
   const wasmLocation = await resolveAssetLocation(locateAsset, "wasm");
   const wasmBytes = await loadAssetBytes(wasmLocation, "wasm");
 
@@ -190,13 +184,22 @@ export async function createDirectAnnotator(
   let workerBindingEnabled = false;
   let pendingBinding: import("./record-validation.js").ResultBinding | null = null;
 
+  function requireReady(): void {
+    if (state === "disposed") throw disposedError();
+    if (state === "terminated") throw runtimeTerminatedError();
+  }
+
+  function markTerminated(): void {
+    if (state !== "disposed") state = "terminated";
+  }
+
   const annotator: DirectAnnotator = {
     annotate(request: AnnotationRequest | string): AnnotationRecord {
-      if (state === "disposed") throw disposedError();
-      if (state === "terminated") throw runtimeTerminatedError();
+      requireReady();
       const sequence = annotationRequestSequence(request);
       enforceRawQueryTransportLimit(sequence);
       const normalized = normalizeAnnotationRequest(request, sequence);
+      requireReady();
       const query = encoder.encode(normalized.sequence);
       const scope = encodeScope(normalized.scope);
       pendingBinding = null;
@@ -276,12 +279,12 @@ export async function createDirectAnnotator(
             throw error;
           }
           pendingBinding = null;
-          state = "terminated";
+          markTerminated();
           handle = 0;
           terminateRuntimeInstance(exports);
           throw error;
         }
-        state = "terminated";
+        markTerminated();
         pendingBinding = null;
         handle = 0;
         terminateRuntimeInstance(exports);
@@ -322,11 +325,89 @@ export async function createDirectAnnotator(
   return Object.freeze(annotator);
 }
 
-function copyReferenceSource(reference: DirectReferenceSource): DirectReferenceSnapshot {
-  if (reference.kind === "profile") {
-    return Object.freeze({ kind: "profile", profile: reference.profile });
+function snapshotDirectOptions(options: unknown): {
+  readonly reference: DirectReferenceSnapshot;
+  readonly locateAsset: LocateAsset;
+} {
+  if (typeof options !== "object" || options === null) {
+    throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is required");
   }
-  const encoding = reference.encoding ?? "fasta";
+  let hasReference: boolean;
+  let rawReference: unknown;
+  try {
+    hasReference = "reference" in options;
+    rawReference = hasReference ? (options as { readonly reference?: unknown }).reference : undefined;
+  } catch {
+    throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is invalid");
+  }
+  if (!hasReference) {
+    throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is required");
+  }
+  const reference = snapshotReferenceSource(rawReference);
+  let rawLocateAsset: unknown;
+  try {
+    rawLocateAsset = (options as { readonly locateAsset?: unknown }).locateAsset;
+  } catch {
+    throw lifecycleError("INITIALIZATION_FAILED", "direct annotator asset locator could not be read");
+  }
+  const locateAsset = (rawLocateAsset ?? defaultLocateAsset) as LocateAsset;
+  return { reference, locateAsset };
+}
+
+function snapshotReferenceSource(reference: unknown): DirectReferenceSnapshot {
+  if (typeof reference !== "object" || reference === null) {
+    throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is invalid");
+  }
+  let hasKind: boolean;
+  let kind: unknown;
+  try {
+    hasKind = "kind" in reference;
+    kind = hasKind ? (reference as { readonly kind?: unknown }).kind : undefined;
+  } catch {
+    throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is invalid");
+  }
+  if (!hasKind) {
+    throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is invalid");
+  }
+  if (kind === "profile") {
+    let profile: unknown;
+    try {
+      profile = "profile" in reference ? (reference as { readonly profile?: unknown }).profile : undefined;
+    } catch {
+      throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is invalid");
+    }
+    if (profileDescriptor(profile as ProfileId) === undefined) throw profileUnsupportedError(profile);
+    return Object.freeze({ kind: "profile", profile: profile as ProfileId });
+  }
+  if (kind !== "custom") {
+    throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is invalid");
+  }
+  let hasBytes: boolean;
+  let rawBytes: unknown;
+  try {
+    hasBytes = "bytes" in reference;
+    rawBytes = hasBytes ? (reference as { readonly bytes?: unknown }).bytes : undefined;
+  } catch {
+    throw referenceBytesError("custom reference bytes could not be read");
+  }
+  if (!hasBytes || !isBufferSource(rawBytes)) {
+    throw referenceBytesError("custom reference bytes must be a BufferSource");
+  }
+  try {
+    if (rawBytes instanceof ArrayBuffer) rawBytes.slice(0, 0);
+    else rawBytes.buffer.slice(0, 0);
+  } catch {
+    throw referenceBytesError("custom reference bytes must be attached");
+  }
+  let rawEncoding: unknown;
+  try {
+    rawEncoding =
+      "encoding" in reference ? (reference as { readonly encoding?: unknown }).encoding : undefined;
+  } catch {
+    throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is invalid");
+  }
+  const encoding = rawEncoding !== undefined ? (rawEncoding as ReferenceEncoding) : "fasta";
+  referenceEncodingCode(encoding);
   const resource =
     encoding === "gzip" ? "compressed_reference_bytes" : "decompressed_reference_bytes";
   const limit =
@@ -335,7 +416,7 @@ function copyReferenceSource(reference: DirectReferenceSource): DirectReferenceS
       : RUNTIME_LIMITS.decompressedReferenceBytes;
   return Object.freeze({
     kind: "custom",
-    bytes: copyBufferSource(reference.bytes, resource, limit),
+    bytes: copyBufferSource(rawBytes, resource, limit),
     encoding
   });
 }
@@ -643,9 +724,17 @@ function allocationFailureError(failure: AllocationFailure, bytes: number): Cdr3
 
 function readCString(memory: WebAssembly.Memory, pointer: number): string {
   const bytes = new Uint8Array(memory.buffer);
+  if (!Number.isSafeInteger(pointer) || pointer <= 0 || pointer >= bytes.length) {
+    throw new Cdr3poError({
+      code: "RUNTIME_TERMINATED",
+      operation: "runtime.lifecycle",
+      message: "WebAssembly runtime returned an invalid result pointer",
+      details: Object.freeze({})
+    });
+  }
   let end = pointer;
   while (end < bytes.length && bytes[end] !== 0) end += 1;
-  if (end === bytes.length) {
+  if (end >= bytes.length) {
     throw new Cdr3poError({
       code: "RUNTIME_TERMINATED",
       operation: "runtime.lifecycle",
@@ -792,44 +881,6 @@ function copyBufferSource(
   } catch (error) {
     if (isCdr3poError(error)) throw error;
     throw referenceBytesError("custom reference bytes must be attached");
-  }
-}
-
-function validateReferenceSource(reference: unknown): asserts reference is DirectReferenceSource {
-  if (typeof reference !== "object" || reference === null || !("kind" in reference)) {
-    throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is invalid");
-  }
-  if (reference.kind === "profile") {
-    const profile = "profile" in reference ? reference.profile : undefined;
-    if (profileDescriptor(profile as ProfileId) === undefined) throw profileUnsupportedError(profile);
-    return;
-  }
-  if (reference.kind !== "custom") {
-    throw lifecycleError("INITIALIZATION_FAILED", "direct annotator reference configuration is invalid");
-  }
-  if (!("bytes" in reference) || !isBufferSource(reference.bytes)) {
-    throw referenceBytesError("custom reference bytes must be a BufferSource");
-  }
-  try {
-    if (reference.bytes instanceof ArrayBuffer) reference.bytes.slice(0, 0);
-    else reference.bytes.buffer.slice(0, 0);
-  } catch {
-    throw referenceBytesError("custom reference bytes must be attached");
-  }
-  const encoding =
-    "encoding" in reference && reference.encoding !== undefined
-      ? (reference.encoding as ReferenceEncoding)
-      : "fasta";
-  referenceEncodingCode(encoding);
-  const resource =
-    encoding === "gzip" ? "compressed_reference_bytes" : "decompressed_reference_bytes";
-  const limit =
-    encoding === "gzip"
-      ? RUNTIME_LIMITS.compressedReferenceBytes
-      : RUNTIME_LIMITS.decompressedReferenceBytes;
-  enforceResourceLimit(resource, reference.bytes.byteLength, limit, "reference.load");
-  if ("encoding" in reference && reference.encoding !== undefined) {
-    referenceEncodingCode(reference.encoding as ReferenceEncoding);
   }
 }
 

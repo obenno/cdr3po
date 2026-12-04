@@ -127,22 +127,31 @@ function failTerminal(
   if (terminal) return;
   terminal = true;
   initializing = false;
-  annotator?.dispose();
-  annotator = null;
-  if (send) {
-    if (responseType === "terminated") {
-      post({ schema: WORKER_PROTOCOL_SCHEMA, type: "terminated", error: error.toJSON() });
-    } else {
-      const response: WorkerErrorResponse = {
-        schema: WORKER_PROTOCOL_SCHEMA,
-        type: "error",
-        id,
-        error: error.toJSON()
-      };
-      post(response);
-    }
+  try {
+    annotator?.dispose();
+  } catch {
+    // Best-effort annotator disposal before closing worker scope.
   }
-  scope.close();
+  annotator = null;
+  try {
+    if (send) {
+      if (responseType === "terminated") {
+        post({ schema: WORKER_PROTOCOL_SCHEMA, type: "terminated", error: error.toJSON() });
+      } else {
+        const response: WorkerErrorResponse = {
+          schema: WORKER_PROTOCOL_SCHEMA,
+          type: "error",
+          id,
+          error: error.toJSON()
+        };
+        post(response);
+      }
+    }
+  } catch {
+    // Best-effort final message delivery; worker still closes.
+  } finally {
+    scope.close();
+  }
 }
 
 function post(message: WorkerHostResponse): void {

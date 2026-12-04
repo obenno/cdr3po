@@ -1985,6 +1985,289 @@ test('failed construction releases the instantiated runtime state', async () => 
   assert.equal(disposeAllCalls, 1);
 });
 
+test('Direct re-entrant dispose() inside request getters preserves disposed state', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  for (const trigger of ['sequence', 'scope']) {
+    const annotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    const request = trigger === 'sequence'
+      ? {
+          get sequence() {
+            annotator.dispose();
+            return 'ATGC';
+          },
+        }
+      : {
+          sequence: 'ATGC',
+          get scope() {
+            annotator.dispose();
+            return { kind: 'unspecified' };
+          },
+        };
+    assert.throws(
+      () => annotator.annotate(request),
+      (error) =>
+        error?.code === 'ANNOTATOR_DISPOSED' &&
+        error?.operation === 'annotator.lifecycle',
+    );
+    assert.throws(
+      () => annotator.annotate('ATGC'),
+      (error) =>
+        error?.code === 'ANNOTATOR_DISPOSED' &&
+        error?.operation === 'annotator.lifecycle',
+    );
+  }
+});
+
+test('Direct resolveAssetLocation rejects empty/non-string values, supports cross-realm URLs, and re-throws Cdr3poError', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const { Cdr3poError } = await import(rootEntry);
+
+  for (const invalid of ['', '   ', undefined, null, 123, {}]) {
+    const error = await rejectionOf(
+      createDirectAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => invalid,
+      }),
+    );
+    assert.equal(error?.code, 'ASSET_LOAD_FAILED');
+    assert.equal(error?.operation, 'asset.load');
+    assert.equal(error?.message, 'asset location is not a valid URL');
+    assert.deepEqual(error?.details, { asset: 'wasm' });
+  }
+
+  const injected = new Cdr3poError({
+    code: 'WORKER_START_FAILED',
+    operation: 'worker.start',
+    message: 'injected locator error',
+    details: {},
+  });
+  const preserved = await rejectionOf(
+    createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => {
+        throw injected;
+      },
+    }),
+  );
+  assert.equal(preserved, injected);
+
+  const crossRealmUrl = {
+    [Symbol.toStringTag]: 'URL',
+    href: wasmUrl.href,
+  };
+  assert.equal(crossRealmUrl instanceof URL, false);
+  const annotator = await createDirectAnnotator({
+    reference: { kind: 'custom', bytes: fixture },
+    locateAsset: () => crossRealmUrl,
+  });
+  try {
+    assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/2');
+  } finally {
+    annotator.dispose();
+  }
+});
+
+test('Direct reads caller options and reference properties once and converts throwing getters to Cdr3poError', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const { isCdr3poError } = await import(rootEntry);
+
+  let referenceReads = 0;
+  let locateAssetReads = 0;
+  let kindReads = 0;
+  let bytesReads = 0;
+  let encodingReads = 0;
+  const reference = {
+    get kind() {
+      kindReads += 1;
+      return kindReads === 1 ? 'custom' : 'profile';
+    },
+    get bytes() {
+      bytesReads += 1;
+      return bytesReads === 1 ? fixture : null;
+    },
+    get encoding() {
+      encodingReads += 1;
+      return encodingReads === 1 ? 'fasta' : 'invalid-second-read';
+    },
+  };
+  const annotator = await createDirectAnnotator({
+    get reference() {
+      referenceReads += 1;
+      return referenceReads === 1 ? reference : null;
+    },
+    get locateAsset() {
+      locateAssetReads += 1;
+      return locateAssetReads === 1 ? () => wasmUrl : () => { throw new Error('second read'); };
+    },
+  });
+  try {
+    assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/2');
+  } finally {
+    annotator.dispose();
+  }
+  assert.equal(referenceReads, 1);
+  assert.equal(locateAssetReads, 1);
+  assert.equal(kindReads, 1);
+  assert.equal(bytesReads, 1);
+  assert.equal(encodingReads, 1);
+
+  const throwingCases = [
+    { get reference() { throw new Error('boom'); } },
+    { reference: { kind: 'custom', bytes: fixture }, get locateAsset() { throw new Error('boom'); } },
+    { reference: { get kind() { throw new Error('boom'); } } },
+    { reference: { kind: 'profile', get profile() { throw new Error('boom'); } } },
+    { reference: { kind: 'custom', get bytes() { throw new Error('boom'); } } },
+    { reference: { kind: 'custom', bytes: fixture, get encoding() { throw new Error('boom'); } } },
+  ];
+  for (const options of throwingCases) {
+    const error = await rejectionOf(createDirectAnnotator(options));
+    assert.equal(isCdr3poError(error), true);
+    assert.equal(error.code, 'INITIALIZATION_FAILED');
+    assert.equal(error.operation, 'runtime.initialize');
+  }
+});
+
+test('Direct readCString rejects negative and out-of-bounds WASM pointers as RUNTIME_TERMINATED', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+
+  for (const badPointer of [-1, 1024 * 1024 * 64, 0x1_0000_0001]) {
+    const fake = fakeRuntimeExports(['ANNOTATION_FAILED']);
+    fake.exports.cdr3po_runtime_annotate_bound_json = () => badPointer;
+    WebAssembly.instantiate = async () => ({ instance: { exports: fake.exports } });
+    try {
+      const annotator = await createDirectAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      });
+      assert.throws(
+        () => annotator.annotate('ATGC'),
+        (error) => error?.code === 'RUNTIME_TERMINATED' && error?.operation === 'runtime.lifecycle',
+      );
+      assert.throws(
+        () => annotator.annotate('ATGC'),
+        (error) => error?.code === 'RUNTIME_TERMINATED' && error?.operation === 'runtime.lifecycle',
+      );
+      annotator.dispose();
+    } finally {
+      WebAssembly.instantiate = originalInstantiate;
+    }
+  }
+});
+
+test('Direct cancels fetch response bodies on non-OK HTTP responses and Content-Length rejections', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalFetch = globalThis.fetch;
+  const scenario = runtimeLimitCase(runtimeLimits, 'compressed-reference-bytes-over-limit');
+
+  try {
+    let nonOkCancelCalls = 0;
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 500,
+      headers: new Headers(),
+      body: {
+        async cancel() {
+          nonOkCancelCalls += 1;
+        },
+      },
+    });
+    const nonOkError = await rejectionOf(
+      createDirectAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => new URL('https://example.invalid/cdr3po.wasm'),
+      }),
+    );
+    assert.equal(nonOkError?.code, 'ASSET_LOAD_FAILED');
+    assert.equal(nonOkCancelCalls, 1);
+
+    let limitCancelCalls = 0;
+    let readerCalls = 0;
+    globalThis.fetch = async () => ({
+      ok: true,
+      headers: new Headers({ 'content-length': String(scenario.actual) }),
+      body: {
+        async cancel() {
+          limitCancelCalls += 1;
+        },
+        getReader() {
+          readerCalls += 1;
+          throw new Error('must not call getReader');
+        },
+      },
+    });
+    const limitError = await rejectionOf(
+      createDirectAnnotator({
+        reference: { kind: 'profile', profile: 'human-bcr' },
+        locateAsset: (asset) =>
+          asset === 'wasm' ? wasmUrl : new URL('https://example.invalid/human-bcr.fa.gz'),
+      }),
+    );
+    assert.deepEqual(limitError?.toJSON(), expectedRuntimeLimitError(scenario));
+    assert.equal(limitCancelCalls, 1);
+    assert.equal(readerCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Direct dist assets module contains no static node:fs/promises import and rejects file: in browser globals', async () => {
+  const assetsSource = await readFile(resolve(root, 'npm/dist/assets.js'), 'utf8');
+  assert.doesNotMatch(assetsSource, /import\s*\(\s*["']node:fs\/promises["']\s*\)/);
+
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalProcess = globalThis.process;
+  Object.defineProperty(globalThis, 'process', {
+    value: undefined,
+    configurable: true,
+    writable: true,
+  });
+  try {
+    const error = await rejectionOf(
+      createDirectAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      }),
+    );
+    assert.equal(error?.code, 'ASSET_LOAD_FAILED');
+    assert.equal(error?.operation, 'asset.load');
+    assert.deepEqual(error?.details, { asset: 'wasm' });
+  } finally {
+    Object.defineProperty(globalThis, 'process', {
+      value: originalProcess,
+      configurable: true,
+      writable: true,
+    });
+  }
+});
+
+test('Direct maps non-finite scope values to valid Cdr3poErrorEnvelope string details', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const { isCdr3poErrorEnvelope } = await import(pathToFileURL(resolve(root, 'npm/dist/errors.js')).href);
+  const annotator = await createDirectAnnotator({
+    reference: { kind: 'custom', bytes: fixture },
+    locateAsset: () => wasmUrl,
+  });
+  try {
+    for (const badValue of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      let caught;
+      try {
+        annotator.annotate({ sequence: 'ATGC', scope: { kind: badValue } });
+      } catch (error) {
+        caught = error;
+      }
+      assert.equal(caught?.code, 'QUERY_INVALID');
+      assert.equal(caught?.details?.value, String(badValue));
+      assert.equal(isCdr3poErrorEnvelope(caught.toJSON()), true);
+    }
+  } finally {
+    annotator.dispose();
+  }
+});
+
 function publicMetadataSnapshot(module) {
   return structuredClone({
     errorCodes: module.CDR3PO_ERROR_CODES,
