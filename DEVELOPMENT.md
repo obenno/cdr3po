@@ -14,7 +14,7 @@
 ## STATE
 
 - Source: Full pinned offline validation passed on the rights-integrated source at `4a8fd27` under umask 077. The source pass does not establish exact-candidate oracle parity.
-- Evidence: #13 uses a private offline workspace with no storage-approval form. Seal one 1.0.0 tarball and compare it against the frozen TRUST4 oracle. #14 tests the same bytes and workspace, pinning the leak-audit index by SHA-256. #18 schedules 155 independent cases per adapter.
+- Evidence: The sealed 1.0.0 candidate from `dd7e0c1` matched the frozen TRUST4 oracle on all 564 queries in the standalone comparison. The #13 release harness stopped at its process-count check; no formal pass or adapter mutation result is recorded for these bytes. #14 remains pending.
 - AOCI: The source review includes governed Code index and Baseline maintenance. Its alignment is independent of qualification and publication evidence.
 - Cargo, Pixi and `@obenno/cdr3po` = 1.0.0. Rust owns the native/CLI/WASM contract: `cdr3po.annotation/2` wraps the legacy `/1` projection and `cdr3po.annotation-provenance/1`; failures use `cdr3po.error/1`. JS root is inert; Direct and Worker share the Rust engine (`cdr3po.worker/1` transport).
 - `src/runtime.rs`, `references/manifest.json`, `npm/src/metadata.ts`: `trust4-standalone-port`, TRUST4 v1.1.10 @4032f90; `cdr3po.compatibility-profile/1` human-bcr and mouse-bcr revision 2; `cdr3po.reference-manifest/1` packs `human-bcr@1` and `mouse-bcr@1`. Both profiles are pending, evidence IDs null; custom references stay unqualified.
@@ -23,10 +23,12 @@
 - `qualification/distribution/report.mjs`: `cdr3po.distribution-qualification/1` reports checks before freeze; `cdr3po.distribution-completed-evidence/1` is the completion core. Only `cdr3po.distribution-terminal-evidence-envelope/1` can attest the final controlled result.
 - Evidence scope: `qualification-natural-v1` = 300 natural forward human/mouse IGH/IGK/IGL rows, 20 AIRR fields; ambiguity = 264 Human IGH forward-result rows only. Reverse-result, reverse-oriented, Mouse and IGK/IGL ambiguity remain unqualified. Prior candidate results do not transfer to 1.0.0.
 - Pinned linux-64 tools (`pixi.lock`, `qualification/candidate/build-native.mjs`): Pixi 0.77.1, Rust/Cargo + wasm32-unknown-unknown std 1.98.1, Node 24.22.3, npm 11.19.1, Bun 1.4.2, TypeScript 5.9.3. Browser env: Node 22.22.3, Python 3.14.4, Playwright 1.58.0; template Vite 8.3.5, recorded Chrome 156.0.8078.47.
-- Release block: research-only. Both exact reference packs are approved for public npm with the reviewed notices. The tarball remains `PUBLICATION_BLOCKED_PENDING_QUALIFICATION`; no exact 1.0.0 comparison or distribution result is recorded.
+- Release block: research-only. Both exact reference packs are approved for public npm with the reviewed notices. The tarball remains `PUBLICATION_BLOCKED_PENDING_QUALIFICATION` until #13 and #14 pass.
 - November decisions: [docs/dev-log/2026-11.md](docs/dev-log/2026-11.md). Exact pre-migration working-tree notes, including December evidence: [docs/dev-log/archive-2026-12-pre-aoci.md](docs/dev-log/archive-2026-12-pre-aoci.md).
 
 ## LOG
+
+2026-12-04T03:54Z EXACT-ORACLE[WQG]: D:Record standalone comparison against TRUST4 v1.1.10 for the sealed 1.0.0 candidate. | C:Only the diagnostic runner's pinned Node launch count changed from one to two; the comparator, frozen inputs and tarball were unchanged. | F:qualification/candidate/qualify.mjs | V:300 natural + 264 ambiguity rows × 20 fields × 4 interfaces × 2 runs; zero mismatches @dd7e0c1 #13 | L:Formal release harness stopped before the first comparison; #14 pending.
 
 2026-12-04T03:08Z LOCAL-QUALIFICATION[AQG]: D:Remove the project-specific dual storage sign-off from the release tests. | C:Record the actual workspace identity; check path containment, input and tarball hashes, and leaks. Pack rights and publication are separate. | F:scripts/stage-controlled-package.mjs, qualification/candidate/, qualification/distribution/, docs/reference-packs.md | V:updated #13 #14 criteria | L:Exact 1.0.0 comparison and distribution run outstanding.
 
