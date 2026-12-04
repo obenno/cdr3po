@@ -1,9 +1,12 @@
 //! Internal implementation of the `compare-trust4` diagnostic binary.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::env;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 
 use crate::runtime::{checked, DIAGNOSTIC_BATCH_SIZE_LIMIT};
 
@@ -11,7 +14,7 @@ use crate::trust4::port::{
     trust4_port_annotation_to_airr_result, trust4_port_annotation_to_calls, Trust4PortAirrResult,
     Trust4PortAnnotationResult, Trust4PortContext,
 };
-use crate::trust4::seq_set::{get_gene_type, GeneType, Overlap, SeqWrapper};
+use crate::trust4::seq_set::{GeneType, Overlap, SeqWrapper};
 use crate::{
     runtime_limits_v1, AnnotationRequest, AnnotationRuntime, Cdr3poError, Cdr3poOperation,
     JunctionAnnotation, ProfileSelection, QueryScopeEvidence, ReferenceEncoding, ReferenceInput,
@@ -67,9 +70,9 @@ enum CompareMode {
 struct CompareArgs {
     mode: CompareMode,
     engine: Engine,
-    airr_path: String,
-    reference_path: String,
-    query_path: Option<String>,
+    airr_path: PathBuf,
+    reference_path: PathBuf,
+    query_path: Option<PathBuf>,
     sequence_id: Option<String>,
 }
 
@@ -346,12 +349,12 @@ fn run() -> Result<(), Cdr3poError> {
 }
 
 fn parse_args() -> Result<CompareArgs, Cdr3poError> {
-    parse_args_from(collect_arguments(env::args())?)
+    parse_args_from(collect_arguments(env::args_os())?)
 }
 
-fn collect_arguments<I>(arguments: I) -> Result<Vec<String>, Cdr3poError>
+fn collect_arguments<I>(arguments: I) -> Result<Vec<OsString>, Cdr3poError>
 where
-    I: IntoIterator<Item = String>,
+    I: IntoIterator<Item = OsString>,
 {
     let arguments = arguments.into_iter();
     let mut collected = checked::try_vec_with_capacity(
@@ -370,11 +373,11 @@ where
     Ok(collected)
 }
 
-fn parse_args_from(mut raw_args: Vec<String>) -> Result<CompareArgs, Cdr3poError> {
+fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CompareArgs, Cdr3poError> {
     let program = raw_args
         .first()
-        .map(String::as_str)
-        .unwrap_or("compare-trust4");
+        .map(|arg| arg.to_string_lossy())
+        .unwrap_or(Cow::Borrowed("compare-trust4"));
     let mut mode = CompareMode::Diagnostic;
     let mut engine = Engine::Trust4Port;
     let mut positional = checked::try_vec_with_capacity(
@@ -382,51 +385,74 @@ fn parse_args_from(mut raw_args: Vec<String>) -> Result<CompareArgs, Cdr3poError
         "comparator_positional_arguments",
         crate::Cdr3poOperation::Annotation,
     )?;
+    let mut end_of_options = false;
     let mut index = 1usize;
 
     while index < raw_args.len() {
-        match raw_args[index].as_str() {
-            "--mode" => {
-                index += 1;
-                let Some(value) = raw_args.get(index) else {
-                    return Err(comparator_invalid("arguments", compare_usage(program)));
-                };
-                mode = parse_mode(value)?;
-            }
-            value if value.starts_with("--mode=") => {
-                let value = value
-                    .split_once('=')
-                    .map(|(_, value)| value)
-                    .unwrap_or_default();
-                mode = parse_mode(value)?;
-            }
-            "--strict" => mode = CompareMode::Singleton,
-            "--engine" => {
-                index += 1;
-                let Some(value) = raw_args.get(index) else {
-                    return Err(comparator_invalid("arguments", compare_usage(program)));
-                };
-                engine = parse_engine(value)?;
-            }
-            value if value.starts_with("--engine=") => {
-                let value = value
-                    .split_once('=')
-                    .map(|(_, value)| value)
-                    .unwrap_or_default();
-                engine = parse_engine(value)?;
-            }
-            value if value.starts_with('-') => {
-                return Err(comparator_invalid(
-                    "arguments",
-                    format!("unknown option {value}"),
-                ))
-            }
-            _ => checked::try_push(
+        if end_of_options {
+            checked::try_push(
                 &mut positional,
                 index,
                 "comparator_positional_arguments",
                 crate::Cdr3poOperation::Annotation,
-            )?,
+            )?;
+            index += 1;
+            continue;
+        }
+
+        let current = raw_args[index].as_os_str();
+        if current == OsStr::new("--") {
+            end_of_options = true;
+            index += 1;
+            continue;
+        }
+
+        if current.as_encoded_bytes().starts_with(b"-") {
+            let value = require_utf8_option(current)?;
+            match value {
+                "--mode" => {
+                    index += 1;
+                    let Some(value) = raw_args.get(index) else {
+                        return Err(comparator_invalid("arguments", compare_usage(&program)));
+                    };
+                    mode = parse_mode(require_utf8_option(value)?)?;
+                }
+                value if value.starts_with("--mode=") => {
+                    let value = value
+                        .split_once('=')
+                        .map(|(_, value)| value)
+                        .unwrap_or_default();
+                    mode = parse_mode(value)?;
+                }
+                "--strict" => mode = CompareMode::Singleton,
+                "--engine" => {
+                    index += 1;
+                    let Some(value) = raw_args.get(index) else {
+                        return Err(comparator_invalid("arguments", compare_usage(&program)));
+                    };
+                    engine = parse_engine(require_utf8_option(value)?)?;
+                }
+                value if value.starts_with("--engine=") => {
+                    let value = value
+                        .split_once('=')
+                        .map(|(_, value)| value)
+                        .unwrap_or_default();
+                    engine = parse_engine(value)?;
+                }
+                _ => {
+                    return Err(comparator_invalid(
+                        "arguments",
+                        format!("unknown option {value}"),
+                    ))
+                }
+            }
+        } else {
+            checked::try_push(
+                &mut positional,
+                index,
+                "comparator_positional_arguments",
+                crate::Cdr3poOperation::Annotation,
+            )?;
         }
         index += 1;
     }
@@ -434,25 +460,36 @@ fn parse_args_from(mut raw_args: Vec<String>) -> Result<CompareArgs, Cdr3poError
     let (airr_path, query_path, reference_path, sequence_id) = match mode {
         CompareMode::Diagnostic => {
             if positional.len() != 2 && positional.len() != 3 {
-                return Err(comparator_invalid("arguments", compare_usage(program)));
+                return Err(comparator_invalid("arguments", compare_usage(&program)));
             }
+            let sequence_id = positional
+                .get(2)
+                .map(|index| {
+                    std::mem::take(&mut raw_args[*index])
+                        .into_string()
+                        .map_err(|_| {
+                            comparator_invalid(
+                                "arguments.sequence_id",
+                                "sequence_id argument is not valid UTF-8",
+                            )
+                        })
+                })
+                .transpose()?;
             (
-                std::mem::take(&mut raw_args[positional[0]]),
+                PathBuf::from(std::mem::take(&mut raw_args[positional[0]])),
                 None,
-                std::mem::take(&mut raw_args[positional[1]]),
-                positional
-                    .get(2)
-                    .map(|index| std::mem::take(&mut raw_args[*index])),
+                PathBuf::from(std::mem::take(&mut raw_args[positional[1]])),
+                sequence_id,
             )
         }
         CompareMode::Singleton => {
             if engine != Engine::Trust4Port || positional.len() != 3 {
-                return Err(comparator_invalid("arguments", compare_usage(program)));
+                return Err(comparator_invalid("arguments", compare_usage(&program)));
             }
             (
-                std::mem::take(&mut raw_args[positional[0]]),
-                Some(std::mem::take(&mut raw_args[positional[1]])),
-                std::mem::take(&mut raw_args[positional[2]]),
+                PathBuf::from(std::mem::take(&mut raw_args[positional[0]])),
+                Some(PathBuf::from(std::mem::take(&mut raw_args[positional[1]]))),
+                PathBuf::from(std::mem::take(&mut raw_args[positional[2]])),
                 None,
             )
         }
@@ -466,6 +503,12 @@ fn parse_args_from(mut raw_args: Vec<String>) -> Result<CompareArgs, Cdr3poError
         query_path,
         sequence_id,
     })
+}
+
+fn require_utf8_option(argument: &OsStr) -> Result<&str, Cdr3poError> {
+    argument
+        .to_str()
+        .ok_or_else(|| comparator_invalid("arguments", "CLI option argument is not valid UTF-8"))
 }
 
 fn compare_usage(program: &str) -> String {
@@ -536,7 +579,7 @@ fn render_typed_error(error: Cdr3poError) -> String {
 fn run_singleton_comparison(
     rows: &[OracleRow],
     queries: &[ExpectedQuery],
-    reference_path: &str,
+    reference_path: &Path,
 ) -> Result<(), Cdr3poError> {
     validate_expected_row_order(rows, queries)
         .map_err(|message| comparator_invalid("singleton.order", message))?;
@@ -571,7 +614,7 @@ fn run_singleton_comparison(
 }
 
 fn read_text_bounded(
-    path: &str,
+    path: &Path,
     limit: usize,
     resource: &str,
     field: &str,
@@ -583,7 +626,7 @@ fn read_text_bounded(
 }
 
 fn read_bytes_bounded(
-    path: &str,
+    path: &Path,
     limit: usize,
     resource: &str,
     label: &str,
@@ -1304,7 +1347,7 @@ fn print_port_gene_candidates(
         let Some(seq) = seqs.get(seq_idx) else {
             continue;
         };
-        if get_gene_type(&seq.name) != Some(gene_type) {
+        if seq.gene_type() != Some(gene_type) {
             continue;
         }
 
@@ -1932,23 +1975,73 @@ mod tests {
     #[test]
     fn parses_singleton_command_mode() {
         let args = vec![
-            "compare-trust4".to_string(),
-            "--mode".to_string(),
-            "singleton".to_string(),
-            "oracle.tsv".to_string(),
-            "queries.fasta".to_string(),
-            "reference.fasta".to_string(),
+            OsString::from("compare-trust4"),
+            OsString::from("--mode"),
+            OsString::from("singleton"),
+            OsString::from("oracle.tsv"),
+            OsString::from("queries.fasta"),
+            OsString::from("reference.fasta"),
         ];
         let parsed = parse_args_from(args).expect("singleton arguments should parse");
         assert_eq!(parsed.mode, CompareMode::Singleton);
-        assert_eq!(parsed.query_path.as_deref(), Some("queries.fasta"));
+        assert_eq!(
+            parsed.query_path.as_deref(),
+            Some(Path::new("queries.fasta"))
+        );
         assert_eq!(parsed.sequence_id, None);
+    }
+
+    #[test]
+    fn comparator_supports_double_dash_end_of_options_separator() {
+        let args = vec![
+            OsString::from("compare-trust4"),
+            OsString::from("--"),
+            OsString::from("-oracle.tsv"),
+            OsString::from("-reference.fasta"),
+            OsString::from("-seq-1"),
+        ];
+        let parsed = parse_args_from(args).expect("arguments after `--` should parse");
+        assert_eq!(parsed.airr_path, PathBuf::from("-oracle.tsv"));
+        assert_eq!(parsed.reference_path, PathBuf::from("-reference.fasta"));
+        assert_eq!(parsed.sequence_id.as_deref(), Some("-seq-1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn comparator_handles_non_utf8_paths_and_rejects_non_utf8_flags_cleanly() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let non_utf8_airr = OsString::from_vec(b"/tmp/airr-\xff.tsv".to_vec());
+        let non_utf8_ref = OsString::from_vec(b"/tmp/ref-\xff.fa".to_vec());
+        let parsed = parse_args_from(vec![
+            OsString::from("compare-trust4"),
+            non_utf8_airr.clone(),
+            non_utf8_ref.clone(),
+        ])
+        .expect("non-UTF-8 file paths should be preserved");
+        assert_eq!(parsed.airr_path.into_os_string(), non_utf8_airr);
+        assert_eq!(parsed.reference_path.into_os_string(), non_utf8_ref);
+
+        let non_utf8_flag = OsString::from_vec(b"--mode-\xff".to_vec());
+        let error = parse_args_from(vec![OsString::from("compare-trust4"), non_utf8_flag])
+            .expect_err("non-UTF-8 flag must return a typed error");
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::AnnotationFailed);
+
+        let non_utf8_seq_id = OsString::from_vec(b"seq-\xff".to_vec());
+        let error = parse_args_from(vec![
+            OsString::from("compare-trust4"),
+            OsString::from("oracle.tsv"),
+            OsString::from("ref.fa"),
+            non_utf8_seq_id,
+        ])
+        .expect_err("non-UTF-8 sequence_id must return a typed error");
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::AnnotationFailed);
     }
 
     #[test]
     fn comparator_argument_collection_failure_is_typed_without_partial_arguments() {
         let _failure = checked::inject_allocation_failure("comparator_argument_vector", 1);
-        let error = collect_arguments(["compare-trust4".to_string()])
+        let error = collect_arguments([OsString::from("compare-trust4")])
             .expect_err("injected argument-vector allocation must fail");
 
         assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
@@ -1958,9 +2051,9 @@ mod tests {
     #[test]
     fn comparator_positional_storage_failure_is_typed_without_partial_arguments() {
         let args = vec![
-            "compare-trust4".to_string(),
-            "oracle.tsv".to_string(),
-            "reference.fasta".to_string(),
+            OsString::from("compare-trust4"),
+            OsString::from("oracle.tsv"),
+            OsString::from("reference.fasta"),
         ];
         let _failure = checked::inject_allocation_failure("comparator_positional_arguments", 1);
         let error =
@@ -1990,7 +2083,7 @@ mod tests {
             .join("trust4_port_toy.fa");
 
         let error = read_bytes_bounded(
-            path.to_str().expect("UTF-8 path"),
+            &path,
             4,
             "comparator_reference_bytes",
             "combined V/D/J/C FASTA",
@@ -2019,7 +2112,7 @@ mod tests {
             crate::runtime::checked::inject_allocation_failure("comparator_reference_bytes", 2);
 
         let error = read_bytes_bounded(
-            path.to_str().expect("UTF-8 path"),
+            &path,
             512,
             "comparator_reference_bytes",
             "combined V/D/J/C FASTA",

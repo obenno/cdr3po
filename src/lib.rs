@@ -74,6 +74,7 @@ pub(crate) struct GermlineSegment {
 pub(crate) struct GermlineDatabase {
     pub(crate) segments: Vec<GermlineSegment>,
     pub(crate) reference_annotations: HashMap<String, GermlineReferenceAnnotation>,
+    pub(crate) explicit_gene_types: bool,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -188,6 +189,21 @@ impl GermlineDatabase {
         segments: Vec<GermlineSegment>,
         reference_annotations: HashMap<String, GermlineReferenceAnnotation>,
     ) -> Result<Self, Cdr3poError> {
+        Self::build(segments, reference_annotations, false)
+    }
+
+    pub(crate) fn new_with_explicit_gene_types(
+        segments: Vec<GermlineSegment>,
+        reference_annotations: HashMap<String, GermlineReferenceAnnotation>,
+    ) -> Result<Self, Cdr3poError> {
+        Self::build(segments, reference_annotations, true)
+    }
+
+    fn build(
+        segments: Vec<GermlineSegment>,
+        reference_annotations: HashMap<String, GermlineReferenceAnnotation>,
+        explicit_gene_types: bool,
+    ) -> Result<Self, Cdr3poError> {
         if segments.is_empty() {
             return Err(Cdr3poError::context_build_failed(
                 "germline database must contain at least one segment",
@@ -211,6 +227,9 @@ impl GermlineDatabase {
                 Cdr3poOperation::ReferenceLoad,
             )?;
 
+            // TRUST4 4032f90 SeqSet.hpp:2816-2845 deduplicates by sequence via
+            // `std::map<std::string, int> existingSeq` and checks `strstr(seqs[i].name, sw.name) != NULL`;
+            // preserve exact upstream deduplication behavior for parity.
             if let Some(existing_segment) = normalized_segments
                 .iter_mut()
                 .find(|existing| existing.sequence == normalized_sequence)
@@ -253,6 +272,7 @@ impl GermlineDatabase {
         Ok(Self {
             segments: normalized_segments,
             reference_annotations,
+            explicit_gene_types,
         })
     }
 
@@ -524,7 +544,7 @@ pub(crate) fn infer_reference_annotation(
         GeneSegmentKind::V => GermlineReferenceAnnotation {
             v_cdr1: infer_imgt_v_cdr_interval(raw_sequence, 26, 37),
             v_cdr2: infer_imgt_v_cdr_interval(raw_sequence, 55, 64),
-            v_cdr3_start: infer_imgt_v_cdr3_start(raw_sequence),
+            v_cdr3_start: infer_imgt_v_cdr3_start(raw_sequence, normalized_sequence.len()),
             j_cdr3_anchor: None,
         },
         GeneSegmentKind::J => GermlineReferenceAnnotation {
@@ -580,7 +600,7 @@ fn infer_imgt_v_cdr_interval(
     }
 }
 
-fn infer_imgt_v_cdr3_start(raw_sequence: &str) -> Option<usize> {
+fn infer_imgt_v_cdr3_start(raw_sequence: &str, normalized_len: usize) -> Option<usize> {
     let imgt_cdr3_start_nt = TRUST4_IMGT_V_CDR3_START_CODON * 3;
 
     if raw_sequence.len() <= imgt_cdr3_start_nt {
@@ -593,6 +613,10 @@ fn infer_imgt_v_cdr3_start(raw_sequence: &str) -> Option<usize> {
         if *base != b'.' {
             ungapped_position += 1;
         }
+    }
+
+    if ungapped_position >= normalized_len {
+        return None;
     }
 
     Some(ungapped_position)
@@ -3626,5 +3650,31 @@ mod tests {
             .warnings
             .iter()
             .any(|warning| warning.contains("no J")));
+    }
+
+    #[test]
+    fn infer_imgt_v_cdr3_start_returns_none_when_no_ungapped_bases_follow_codon_104() {
+        let gap_only = ".".repeat(312);
+        let normalized_gap_only = normalize_germline_sequence(&gap_only);
+        assert_eq!(
+            infer_reference_annotation(GeneSegmentKind::V, &gap_only, &normalized_gap_only)
+                .v_cdr3_start,
+            None
+        );
+
+        let trailing_gap = format!("{}.", "A".repeat(309));
+        let normalized_trailing_gap = normalize_germline_sequence(&trailing_gap);
+        assert_eq!(
+            infer_reference_annotation(GeneSegmentKind::V, &trailing_gap, &normalized_trailing_gap)
+                .v_cdr3_start,
+            None
+        );
+
+        let valid = format!("{}TGT", "A".repeat(309));
+        let normalized_valid = normalize_germline_sequence(&valid);
+        assert_eq!(
+            infer_reference_annotation(GeneSegmentKind::V, &valid, &normalized_valid).v_cdr3_start,
+            Some(309)
+        );
     }
 }

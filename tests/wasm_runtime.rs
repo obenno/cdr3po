@@ -711,3 +711,48 @@ fn invalid_wire_enums_do_not_fabricate_supported_values() {
     );
     assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
 }
+
+#[test]
+fn validate_annotation_record_accepts_large_valid_runtime_limits_v1_records() {
+    let mut fasta = String::new();
+    for index in 0..220 {
+        fasta.push_str(&format!(
+            ">IGHV-dedup-{index:03}-{}*01\nATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT\n",
+            "X".repeat(80)
+        ));
+    }
+    fasta.push_str(">IGHD1-port*01\nGGGACGTT\n");
+    fasta.push_str(">IGHJ1-port*01\nTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG\n");
+
+    let created = create_custom(fasta.as_bytes());
+    let handle = created["handle"].as_u64().expect("runtime handle") as u32;
+    let record = annotate(handle, QUERY.as_bytes());
+    assert_eq!(record["schema"], "cdr3po.annotation/2");
+
+    let envelope = serde_json::json!({
+        "record": record,
+        "preparedQueryBinding": prepared_query_binding(QUERY.as_bytes()),
+        "runtimeValidation": created["validation"],
+        "scope": { "kind": "unspecified" },
+    });
+    let payload = serde_json::to_vec(&envelope).expect("validation envelope should serialize");
+    assert!(
+        payload.len() > cdr3po::runtime_limits_v1().query_transport_bytes + 16 * 1024,
+        "regression payload must exceed the former 20 KiB transport cap (was {} bytes)",
+        payload.len()
+    );
+
+    let validated = take_json(unsafe {
+        cdr3po::wasm::cdr3po_validate_annotation_record_json(payload.as_ptr(), payload.len())
+    });
+    assert_eq!(validated["schema"], "cdr3po.annotation/2");
+    assert_eq!(validated, envelope["record"]);
+
+    let oversized = take_json(unsafe {
+        cdr3po::wasm::cdr3po_validate_annotation_record_json(std::ptr::null(), 4 * 1024 * 1024)
+    });
+    assert_eq!(oversized["code"], "RESOURCE_LIMIT_EXCEEDED");
+    assert_eq!(oversized["details"]["resource"], "annotation_json_bytes");
+
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
+}

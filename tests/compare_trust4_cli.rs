@@ -284,6 +284,44 @@ fn comparator_accepts_the_exact_query_fasta_transport_boundary_before_parsing() 
     assert_ne!(error["details"]["resource"], "comparator_query_fasta_bytes");
 }
 
+#[cfg(unix)]
+#[test]
+fn comparator_handles_non_utf8_paths_exits_1_on_non_utf8_flags_and_supports_double_dash() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let directory = temporary_directory("comparator-non-utf8-and-double-dash");
+
+    let bad_flag_output = Command::new(env!("CARGO_BIN_EXE_compare-trust4"))
+        .arg(OsString::from_vec(b"--mode-\xff".to_vec()))
+        .output()
+        .expect("comparator should exit cleanly on a non-UTF-8 flag");
+    assert_eq!(bad_flag_output.status.code(), Some(1));
+    let bad_flag_error = typed_error(&bad_flag_output);
+    assert_eq!(bad_flag_error["code"], "ANNOTATION_FAILED");
+    assert_eq!(bad_flag_error["details"]["field"], "arguments");
+
+    let double_dash_output = run_comparator(&["--", "-missing.tsv", "-missing.fa"]);
+    assert_eq!(double_dash_output.status.code(), Some(1));
+    let double_dash_error = typed_error(&double_dash_output);
+    assert_eq!(double_dash_error["details"]["field"], "io");
+
+    let non_utf8_airr = directory.join(OsString::from_vec(b"airr-\xff.tsv".to_vec()));
+    fs::write(&non_utf8_airr, "not-an-airr-header\n")
+        .expect("non-UTF-8 AIRR file should be written");
+    let non_utf8_path_output = Command::new(env!("CARGO_BIN_EXE_compare-trust4"))
+        .arg(&non_utf8_airr)
+        .arg(fixture_path("trust4_port_toy.fa"))
+        .output()
+        .expect("comparator should open a non-UTF-8 path natively");
+    assert_eq!(non_utf8_path_output.status.code(), Some(1));
+    let non_utf8_path_error = typed_error(&non_utf8_path_output);
+    assert_ne!(non_utf8_path_error["details"]["field"], "io");
+    assert_ne!(non_utf8_path_error["details"]["field"], "arguments");
+
+    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+}
+
 fn airr_header() -> String {
     [
         "sequence_id",

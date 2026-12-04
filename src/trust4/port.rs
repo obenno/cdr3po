@@ -116,6 +116,12 @@ pub fn build_trust4_port_context(
                         end: cdr3_end,
                     },
                 ],
+                explicit_gene_type: database.explicit_gene_types.then_some(match segment.kind {
+                    GeneSegmentKind::V => GeneType::V,
+                    GeneSegmentKind::D => GeneType::D,
+                    GeneSegmentKind::J => GeneType::J,
+                    GeneSegmentKind::C => GeneType::C,
+                }),
             },
             "retained_context_estimated_bytes",
             Cdr3poOperation::ReferenceLoad,
@@ -703,6 +709,7 @@ mod tests {
                     end: cdr3_start.map(|start| start + 2),
                 },
             ],
+            explicit_gene_type: None,
         }
     }
 

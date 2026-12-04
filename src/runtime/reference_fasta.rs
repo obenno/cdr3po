@@ -225,7 +225,7 @@ impl<'a> StrictFastaParser<'a> {
         let Some(identifier) = current_identifier.take() else {
             return Ok(());
         };
-        if current_sequence.is_empty() {
+        if current_sequence.is_empty() || !current_sequence.iter().any(|byte| *byte != b'.') {
             return Err(format_error(
                 header_line.max(1),
                 "sequence",

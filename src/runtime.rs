@@ -1610,6 +1610,7 @@ impl AnnotationRuntime {
             loaded.total_bases,
             loaded.records,
             policy,
+            false,
         )
     }
 
@@ -1725,9 +1726,11 @@ impl AnnotationRuntime {
             parsed.total_bases,
             records,
             &RUNTIME_LIMITS_V1,
+            true,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn from_parts(
         segments: Vec<GermlineSegment>,
         reference_annotations: HashMap<String, GermlineReferenceAnnotation>,
@@ -1737,10 +1740,14 @@ impl AnnotationRuntime {
         total_bases: usize,
         records: usize,
         policy: &RuntimeLimitPolicy,
+        preserve_explicit_gene_types: bool,
     ) -> Result<Self, Cdr3poError> {
         enforce_retained_context_budget(records, total_bases, policy)?;
-        let database =
-            GermlineDatabase::new_with_reference_annotations(segments, reference_annotations)?;
+        let database = if preserve_explicit_gene_types {
+            GermlineDatabase::new_with_explicit_gene_types(segments, reference_annotations)?
+        } else {
+            GermlineDatabase::new_with_reference_annotations(segments, reference_annotations)?
+        };
         let options = AnnotationOptions::default();
         let context = build_trust4_port_context(&database, &options)?;
 
@@ -3410,7 +3417,39 @@ mod checked_retained_context_tests {
 
     #[test]
     fn manifest_duplicate_id_set_allocation_failure_is_typed() {
-        let manifest = include_bytes!("../references/manifest.json");
+        let manifest = br#"{
+  "schema": "cdr3po.reference-manifest/1",
+  "package": { "name": "@obenno/cdr3po", "version": "1.0.0" },
+  "packageVersion": "1.0.0",
+  "publication": { "status": "APPROVED_FOR_PUBLIC_NPM", "researchOnly": true },
+  "notices": ["LICENSE", "NOTICE", "README.md"],
+  "packs": [
+    {
+      "id": "human-bcr@1",
+      "profile": "human-bcr",
+      "species": { "name": "Homo sapiens", "taxon": 9606 },
+      "qualifiedLoci": ["IGH", "IGK", "IGL"],
+      "asset": "references/human-bcr@1.fa.gz",
+      "compression": { "format": "gzip", "deterministic": true },
+      "compressed": { "bytes": 100, "sha256": "9db119d92b54221e8dddc5726645946debe82bb832ed349e04c5d9fcd663ad69" },
+      "raw": { "bytes": 127, "records": 3, "sha256": "ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c" },
+      "fastaPolicy": "trust4-human-imgt-c-fasta/1",
+      "upstream": {
+        "project": "TRUST4",
+        "tag": "v1.1.10",
+        "commit": "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c",
+        "fileCommit": "3ba7cac983ca110eb06d6759085e990440886a09",
+        "path": "human_IMGT+C.fa"
+      },
+      "rightsDecision": "APPROVED_FOR_PUBLIC_NPM",
+      "rightsEvidenceIds": ["trust4-npm-rights-review-2026-12-03"],
+      "componentRights": [{ "component": "imgt-derived-vdj", "status": "APPROVED_FOR_PUBLIC_NPM" }],
+      "licenseEntries": ["cdr3po-software-mit"],
+      "qualificationCorpus": "qualification-natural-v1",
+      "researchOnly": true
+    }
+  ]
+}"#;
         let error = {
             let _failure = checked::inject_allocation_failure("reference_manifest_pack_ids", 1);
             ReferencePackManifest::from_bytes(manifest)
@@ -3614,6 +3653,68 @@ mod checked_retained_context_tests {
                 .result
                 .query_length,
             prepared_len
+        );
+    }
+
+    #[test]
+    fn split_fasta_preserves_explicit_gene_types_for_non_imgt_identifiers() {
+        let v_fasta = b">legacy-v\nATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT\n";
+        let d_fasta = b">legacy-d\nGGGACGTT\n";
+        let j_fasta = b">legacy-j\nTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG\n";
+        let runtime = AnnotationRuntime::load_strict_split_fastas(v_fasta, d_fasta, j_fasta)
+            .expect("split FASTA runtime should load");
+
+        let seq_types: Vec<(&str, Option<crate::trust4::seq_set::GeneType>)> = runtime
+            .context
+            .seqs
+            .iter()
+            .map(|seq| (seq.name.as_str(), seq.gene_type()))
+            .collect();
+        assert_eq!(
+            seq_types,
+            vec![
+                ("legacy-v", Some(crate::trust4::seq_set::GeneType::V)),
+                ("legacy-d", Some(crate::trust4::seq_set::GeneType::D)),
+                ("legacy-j", Some(crate::trust4::seq_set::GeneType::J)),
+            ]
+        );
+
+        let record = runtime
+            .annotate(AnnotationRequest {
+                sequence: "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG",
+                scope: QueryScopeEvidence::Unspecified,
+            })
+            .expect("split FASTA query should annotate");
+        let result = record.result();
+        assert_eq!(
+            result.v_call.as_ref().map(|call| call.id.as_str()),
+            Some("legacy-v")
+        );
+        assert_eq!(
+            result.d_call.as_ref().map(|call| call.id.as_str()),
+            Some("legacy-d")
+        );
+        assert_eq!(
+            result.j_call.as_ref().map(|call| call.id.as_str()),
+            Some("legacy-j")
+        );
+        assert_eq!(result.c_call, None);
+    }
+
+    #[test]
+    fn strict_fasta_rejects_gap_only_records() {
+        let error = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(b">IGHV1*01\n....\n", ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect_err("gap-only sequence must be rejected");
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ReferenceFormatInvalid);
+        assert_eq!(error.operation(), Cdr3poOperation::ReferenceLoad);
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize")["details"]["field"],
+            "sequence"
         );
     }
 }
