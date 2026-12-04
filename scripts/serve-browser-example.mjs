@@ -5,6 +5,16 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { extname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// The smoke harness stages this server as a standalone file. These routes match
+// the copies and integrity fixture created by copyInstalledPackageForBrowser.
+const revalidatedPackRoutes = new Set([
+  '/vendor/cdr3po/references/human-bcr@1.fa.gz',
+  '/vendor/cdr3po/references/mouse-bcr@1.fa.gz',
+  '/assets/cdr3po/references/human-bcr@1.fa.gz',
+  '/assets/cdr3po/references/mouse-bcr@1.fa.gz',
+  '/failures/human-bcr@1-integrity-mutant.fa.gz',
+]);
+
 export function contentTypeForPath(path) {
   switch (extname(path)) {
     case '.html':
@@ -66,12 +76,13 @@ export async function createBrowserExampleServer(rootInput) {
     );
     assert.ok((await stat(canonical)).isFile(), 'not a file');
     const body = await readFile(canonical);
+    // Match both the exact request target and its file; aliases stay no-store.
+    const revalidatePack = revalidatedPackRoutes.has(request.url) && path === canonical;
     const headers = {
       'content-type': contentTypeForPath(canonical),
       'content-length': String(body.length),
       // Chrome 156 reports aborted fetches after EOF on streamed no-store packs.
-      // Allow a private cache to store packs, but require a fresh response before reuse.
-      'cache-control': canonical.endsWith('.fa.gz') ? 'private, no-cache' : 'no-store',
+      'cache-control': revalidatePack ? 'private, no-cache' : 'no-store',
       'cross-origin-resource-policy': 'same-origin',
       'x-content-type-options': 'nosniff',
     };

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 
 import { sha256File, verifyCandidateBinding } from '../scripts/browser-validation-lib.mjs';
@@ -219,13 +219,25 @@ test('localhost server maps WebAssembly, gzip, ESM, and FASTA MIME types explici
   assert.equal(contentTypeForPath('query.fa'), 'text/plain; charset=utf-8');
 });
 
-test('localhost pack responses have exact length and require private cache revalidation', async () => {
+test('localhost revalidates only canonical example pack routes and never stores other responses', async () => {
   const workspace = resolve(controlledRoot, `cdr3po-browser-server-length-${process.pid}`);
   await rm(workspace, { recursive: true, force: true });
   await mkdir(workspace, { recursive: true, mode: 0o700 });
   const payload = Buffer.from('binary asset bytes\n');
-  await writeFile(resolve(workspace, 'asset.fa.gz'), payload);
-  await writeFile(resolve(workspace, 'query.fa'), 'query fixture');
+  const packs = [
+    'vendor/cdr3po/references/human-bcr@1.fa.gz',
+    'vendor/cdr3po/references/mouse-bcr@1.fa.gz',
+    'assets/cdr3po/references/human-bcr@1.fa.gz',
+    'assets/cdr3po/references/mouse-bcr@1.fa.gz',
+    'failures/human-bcr@1-integrity-mutant.fa.gz',
+  ];
+  const otherFiles = ['queries/query.fa.gz', 'query.fa', 'archive.gz', 'queries/human-bcr@1.fa.gz'];
+  for (const path of [...packs, ...otherFiles]) {
+    const file = resolve(workspace, path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, payload);
+  }
+  await symlink(resolve(workspace, packs[1]), resolve(workspace, 'alias.fa.gz'));
   const server = await createBrowserExampleServer(workspace);
   try {
     await new Promise((resolveListen, rejectListen) => {
@@ -235,15 +247,27 @@ test('localhost pack responses have exact length and require private cache reval
     const address = server.address();
     assert.equal(typeof address, 'object');
     const origin = `http://127.0.0.1:${address.port}`;
-    const response = await fetch(`${origin}/asset.fa.gz`);
-    assert.equal(response.headers.get('cache-control'), 'private, no-cache');
-    assert.equal(response.headers.get('content-length'), String(payload.length));
-    assert.deepEqual(Buffer.from(await response.arrayBuffer()), payload);
-    for (const path of ['query.fa', 'missing.fa.gz']) {
-      const other = await fetch(`${origin}/${path}`);
-      assert.equal(other.headers.get('cache-control'), 'no-store');
-      await other.text();
+    for (const path of packs) {
+      const response = await fetch(`${origin}/${path}`);
+      assert.equal(response.status, 200, path);
+      assert.equal(response.headers.get('cache-control'), 'private, no-cache', path);
+      assert.equal(response.headers.get('content-length'), String(payload.length), path);
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), payload, path);
     }
+    // A reviewed URL resolving to a different file is no longer a reviewed resource.
+    await rm(resolve(workspace, packs[0]));
+    await symlink(resolve(workspace, otherFiles[0]), resolve(workspace, packs[0]));
+    for (const path of [...otherFiles, 'alias.fa.gz', packs[0], `${packs[1]}?extra=1`]) {
+      const other = await fetch(`${origin}/${path}`);
+      assert.equal(other.status, 200, path);
+      assert.equal(other.headers.get('cache-control'), 'no-store', path);
+      await other.arrayBuffer();
+    }
+    await rm(resolve(workspace, packs[4]));
+    const missing = await fetch(`${origin}/${packs[4]}`);
+    assert.equal(missing.status, 404);
+    assert.equal(missing.headers.get('cache-control'), 'no-store');
+    await missing.text();
   } finally {
     await new Promise((resolveClose, rejectClose) => {
       server.close((error) => (error ? rejectClose(error) : resolveClose()));

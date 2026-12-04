@@ -17,7 +17,7 @@
 - Evidence: Formal #13 passed and is closed. The 1.0.0 candidate from `1d65c8e` is byte-identical to the earlier `dd7e0c1` tarball. All 564 queries matched TRUST4 v1.1.10 on all 20 fields across four interfaces in both runs. Both adapters rejected all 155 mutation cases. #14 must use this tarball and the formal #13 report.
 - Distribution: Clean standalone npm and Bun installs and package lifecycle and type checks passed on the same `1d65c8e` tarball. Formal #14 remains blocked: its binding verifier rejects the existing receipt because it records only the Chrome version. For future packs, production preflight requires a complete Chrome identity before claim. Full offline Pixi validation passed with this change.
 - Leak-audit inventory: The draft index covers all six categories, but some historical inputs are missing. It remains incomplete and unpinned.
-- Browser: On the unchanged #13 tarball, Chrome 156 completed two localhost runs with 15 pack responses and zero failed requests each. The example server allows private caching with revalidation for reference packs; queries and errors retain `no-store`. The package still enforces its streaming byte limit.
+- Browser: The localhost server permits private cache revalidation only for the four canonical default/relocated human and mouse pack routes and the known integrity fixture. All other responses, including compressed queries and errors, use `no-store`. Chrome 156 completed the scoped smoke on the unchanged #13 tarball: 15 pack responses, zero failed requests. The streaming byte limit remains in force.
 - AOCI: The source review includes governed Code index and Baseline maintenance. Its alignment is independent of qualification and publication evidence.
 - Cargo, Pixi and `@obenno/cdr3po` = 1.0.0. Rust owns the native/CLI/WASM contract: `cdr3po.annotation/2` wraps the legacy `/1` projection and `cdr3po.annotation-provenance/1`; failures use `cdr3po.error/1`. JS root is inert; Direct and Worker share the Rust engine (`cdr3po.worker/1` transport).
 - `src/runtime.rs`, `references/manifest.json`, `npm/src/metadata.ts`: `trust4-standalone-port`, TRUST4 v1.1.10 @4032f90; `cdr3po.compatibility-profile/1` human-bcr and mouse-bcr revision 2; `cdr3po.reference-manifest/1` packs `human-bcr@1` and `mouse-bcr@1`. Both profiles are pending, evidence IDs null; custom references stay unqualified.
@@ -31,7 +31,9 @@
 
 ## LOG
 
-2026-12-04T07:23Z BROWSER-PACK-CACHE[ABF]: D:Serve localhost packs with private cache revalidation. | C:Keep the bounded reader and zero-failed-requests assertion. | F:scripts/serve-browser-example.mjs | V:Two real Chrome 156 runs on the #13 tarball; 15 pack responses and zero failed requests each #14 | L:Formal handoff and audit still required.
+2026-12-04T07:36Z BROWSER-CACHE-SCOPE[ABB]: D:Replace the gzip suffix rule with five exact routes so compressed queries stay private. | C:Match request target and canonical file; aliases and errors use no-store. | F:scripts/serve-browser-example.mjs, tests/browser_example.test.mjs | V:Compressed-query regression red→green; 18 browser tests passed; Chrome 156 smoke on #13 tarball had zero failed requests #14 | L:Formal handoff and audit still required.
+
+2026-12-04T07:23Z BROWSER-PACK-CACHE[XBF]: D:Serve localhost packs with private cache revalidation. | C:Keep the bounded reader and zero-failed-requests assertion. | F:scripts/serve-browser-example.mjs | V:Two real Chrome 156 runs on the #13 tarball; 15 pack responses and zero failed requests each #14 | L:Formal handoff and audit still required.
 
 2026-12-04T07:23Z DIGEST-SCAN[AQB]: D:Hash each byte window once per length across all controlled fingerprints. | C:Preserve ordered findings, shared fingerprints and exact-path exceptions. | F:qualification/distribution/audits.mjs | V:Draft index scan covered all 41 packed files in under two seconds @db54931 #14 | L:Draft scan does not establish final inventory coverage.
 
