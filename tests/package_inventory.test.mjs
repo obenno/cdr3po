@@ -2212,13 +2212,12 @@ test('package inventory checker rejects reports that overlap protected paths thr
   }
 });
 
-test('package inventory checker protects every input from its derived workspace cleanup', async () => {
+test('package inventory checker protects every input from its workspace cleanup', async () => {
   for (const protectedPath of ['package', 'contract', 'report', 'tarball']) {
     const fixture = await createInventoryFixture(`workspace-${protectedPath}`);
     try {
       const tarball = resolve(fixture.root, 'candidate.tgz');
-      const inventoryWorkspace = resolve(dirname(tarball), `.inventory-${FIXED_CHILD_PID}`);
-      const fixedPidHook = resolve(fixture.root, 'fixed-pid.mjs');
+      const inventoryWorkspace = resolve(fixture.root, 'inventory-workspace');
       let packageRoot = fixture.packageRoot;
       let contractPath = fixture.contractPath;
       let report = resolve(fixture.root, 'report.json');
@@ -2226,7 +2225,6 @@ test('package inventory checker protects every input from its derived workspace 
       await mkdir(inventoryWorkspace, { recursive: true });
       const sentinel = resolve(inventoryWorkspace, 'sentinel.txt');
       await writeFile(sentinel, `${protectedPath} sentinel\n`);
-      await writeFile(fixedPidHook, `Object.defineProperty(process, 'pid', { value: ${FIXED_CHILD_PID} });\n`);
       if (protectedPath === 'package') packageRoot = inventoryWorkspace;
       if (protectedPath === 'contract') contractPath = resolve(inventoryWorkspace, 'inventory.json');
       if (protectedPath === 'report') report = resolve(inventoryWorkspace, 'report.json');
@@ -2236,12 +2234,12 @@ test('package inventory checker protects every input from its derived workspace 
         execFileAsync(
           process.execPath,
           [
-            '--import', pathToFileURL(fixedPidHook).href,
             checker,
             '--package-root', packageRoot,
             '--contract', contractPath,
             '--report', report,
             '--tarball', candidate,
+            '--workspace', inventoryWorkspace,
           ],
           { cwd: root },
         ),
@@ -2327,17 +2325,15 @@ test('destructive package workspaces reject existing and dangling symlink leaves
           const fixture = await createInventoryFixture(`leaf-${targetState}`);
           try {
             const tarball = resolve(fixture.root, 'candidate.tgz');
-            const fixedPidHook = resolve(fixture.root, 'fixed-pid.mjs');
-            mutationPath = resolve(dirname(tarball), `.inventory-${FIXED_CHILD_PID}`);
+            mutationPath = resolve(fixture.root, 'inventory-workspace-link');
             await writeFile(tarball, 'candidate sentinel\n');
-            await writeFile(fixedPidHook, `Object.defineProperty(process, 'pid', { value: ${FIXED_CHILD_PID} });\n`);
             await symlink(target, mutationPath, 'dir');
             command = [
-              '--import', pathToFileURL(fixedPidHook).href,
               checker,
               '--package-root', fixture.packageRoot,
               '--contract', fixture.contractPath,
               '--tarball', tarball,
+              '--workspace', mutationPath,
             ];
             expected = /inventory workspace must not contain symbolic links/;
             await assert.rejects(
@@ -2548,6 +2544,207 @@ test('package build rejects symlinked dist paths before cleanup or TypeScript', 
     } finally {
       await rm(workspace, { recursive: true, force: true });
     }
+  }
+});
+
+test('package build preserves existing npm/dist when cdr3po.wasm is missing', async () => {
+  const workspace = await mkdtemp('/data/tmp/opencode/cdr3po-build-missing-wasm-');
+  try {
+    const scripts = resolve(workspace, 'scripts');
+    const dist = resolve(workspace, 'npm/dist');
+    await mkdir(scripts, { recursive: true });
+    await mkdir(dist, { recursive: true });
+    await writeFile(resolve(scripts, 'build-package.mjs'), await readFile(buildPackage));
+    await writeFile(resolve(workspace, 'package.json'), '{"version":"0.1.0"}\n');
+    await writeFile(resolve(workspace, 'Cargo.toml'), '[package]\nversion = "0.1.0"\n');
+    await writeFile(resolve(workspace, 'pixi.toml'), '[workspace]\nversion = "0.1.0"\n');
+    await writeFile(resolve(dist, 'existing.js'), 'export const preserved = true;\n');
+
+    await assert.rejects(
+      execFileAsync(process.execPath, [resolve(scripts, 'build-package.mjs')], { cwd: workspace }),
+      (error) => {
+        assert.match(error.stderr, /compiled WebAssembly binary is missing/);
+        return true;
+      },
+    );
+    assert.equal(await readFile(resolve(dist, 'existing.js'), 'utf8'), 'export const preserved = true;\n');
+    assert.deepEqual(await readdir(resolve(workspace, 'npm')), ['dist']);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('package inventory checker verifies a tarball inside a 0555 sealed directory without mutating it', async () => {
+  const fixture = await createInventoryFixture('sealed-tarball');
+  const sealedDir = resolve(fixture.root, 'sealed-candidate');
+  try {
+    await mkdir(sealedDir, { mode: 0o755 });
+    const packageJsonBytes = await readFile(resolve(fixture.packageRoot, 'package.json'));
+    const payloadBytes = await readFile(resolve(fixture.packageRoot, 'payload.txt'));
+    const tarballBytes = createPackageTarball([
+      { path: 'package.json', bytes: packageJsonBytes },
+      { path: 'payload.txt', bytes: payloadBytes },
+    ]);
+    const tarballPath = resolve(sealedDir, 'obenno-inventory-fixture-1.0.0.tgz');
+    await writeFile(tarballPath, tarballBytes, { mode: 0o444 });
+    await chmod(sealedDir, 0o555);
+
+    const reportPath = resolve(fixture.root, 'reports/report.json');
+    await execFileAsync(
+      process.execPath,
+      [
+        checker,
+        '--package-root', fixture.packageRoot,
+        '--contract', fixture.contractPath,
+        '--tarball', tarballPath,
+        '--report', reportPath,
+      ],
+      { cwd: root },
+    );
+    assert.deepEqual(await readdir(sealedDir), ['obenno-inventory-fixture-1.0.0.tgz']);
+    assert.equal((await stat(dirname(reportPath))).mode & 0o777, 0o700);
+    assert.equal((await stat(reportPath)).mode & 0o777, 0o600);
+    assert.equal(JSON.parse(await readFile(reportPath, 'utf8')).schema, 'cdr3po.npm-pack-report/1');
+  } finally {
+    await chmod(sealedDir, 0o755).catch(() => {});
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('package inventory checker rejects unsafe contract.sha256 paths, unknown keys, and symlinks', async () => {
+  const fixture = await createInventoryFixture('unsafe-sha256');
+  try {
+    const baseContract = JSON.parse(await readFile(fixture.contractPath, 'utf8'));
+    const outsideFile = resolve(fixture.root, 'secret.txt');
+    await writeFile(outsideFile, 'outside secret\n');
+    const outsideDigest = sha256(Buffer.from('outside secret\n'));
+
+    for (const [label, sha256Map, expected] of [
+      ['traversal', { '../secret.txt': outsideDigest }, /unsafe inventory path/],
+      ['absolute', { [outsideFile]: outsideDigest }, /unsafe inventory path/],
+      ['backslash', { 'sub\\file.txt': outsideDigest }, /unsafe inventory path/],
+      ['unknown-key', { 'unlisted.txt': outsideDigest }, /sha256 path absent from inventory/],
+    ]) {
+      const badContract = resolve(fixture.root, `bad-${label}.json`);
+      await writeFile(badContract, JSON.stringify({ ...baseContract, sha256: sha256Map }));
+      await assert.rejects(
+        execFileAsync(
+          process.execPath,
+          [checker, '--package-root', fixture.packageRoot, '--contract', badContract],
+          { cwd: root },
+        ),
+        (error) => {
+          assert.match(error.stderr, expected);
+          return true;
+        },
+        label,
+      );
+    }
+
+    const symlinkContract = resolve(fixture.root, 'symlink-staging.json');
+    await symlink(outsideFile, resolve(fixture.packageRoot, 'staging-link.txt'));
+    await writeFile(
+      symlinkContract,
+      JSON.stringify({
+        ...baseContract,
+        stagingPaths: ['staging-link.txt'],
+        sha256: { ...baseContract.sha256, 'staging-link.txt': outsideDigest },
+      }),
+    );
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [checker, '--package-root', fixture.packageRoot, '--contract', symlinkContract],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /must not contain symbolic links/);
+        return true;
+      },
+    );
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('packed-consumer smoke rejects ..-prefixed overlapping tarball inside workspace', async () => {
+  const fixture = await mkdtemp('/data/tmp/opencode/cdr3po-dotdot-overlap-');
+  try {
+    const ws = resolve(fixture, 'ws');
+    const dotDotTarball = resolve(ws, '..candidate.tgz');
+    await mkdir(ws, { recursive: true, mode: 0o700 });
+    await writeFile(dotDotTarball, 'protected tarball sentinel\n', { mode: 0o600 });
+
+    await assert.rejects(
+      execFileAsync(process.execPath, [smokePackedConsumer, 'npm', dotDotTarball, ws], { cwd: root }),
+      (error) => {
+        assert.match(error.stderr, /consumer workspace must not overlap tarball/);
+        return true;
+      },
+    );
+    assert.equal(await readFile(dotDotTarball, 'utf8'), 'protected tarball sentinel\n');
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test('installed-consumer smoke cleans up .cdr3po-installed-consumer-mutations on failure', async () => {
+  const fixture = await mkdtemp('/data/tmp/opencode/cdr3po-installed-mutation-cleanup-');
+  try {
+    const installed = resolve(fixture, 'node_modules/@obenno/cdr3po');
+    const dist = resolve(installed, 'npm/dist');
+    const inputs = resolve(fixture, 'inputs');
+    await mkdir(dist, { recursive: true });
+    await mkdir(resolve(installed, 'references'), { recursive: true });
+    await mkdir(resolve(inputs, 'queries'), { recursive: true });
+    await writeFile(
+      resolve(installed, 'package.json'),
+      JSON.stringify({
+        name: '@obenno/cdr3po',
+        version: '1.0.0',
+        type: 'module',
+        exports: {
+          '.': './npm/dist/index.js',
+          './direct': './npm/dist/direct.js',
+          './worker': './npm/dist/worker.js',
+        },
+      }),
+    );
+    await writeFile(
+      resolve(dist, 'index.js'),
+      `export const PACKAGE_NAME = '@obenno/cdr3po';
+export const VERSION = '1.0.0';
+export const PACKAGE_METADATA = Object.freeze({ version: '1.0.0', publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION' });
+export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/1', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
+export const REFERENCE_PACKS = Object.freeze([Object.freeze({ asset: 'human-bcr@1.fa.gz' })]);
+export const RUNTIME_LIMITS = Object.freeze({ queryBytes: 1024, queryTransportBytes: 2048 });
+export const CDR3PO_ERROR_CODES = Object.freeze(['QUERY_REQUIRED']);
+export const COMPARED_FIELDS = Object.freeze(['v_call']);
+`,
+    );
+    await writeFile(
+      resolve(dist, 'direct.js'),
+      `export async function createDirectAnnotator() { throw new Error('injected direct failure'); }\n`,
+    );
+    await writeFile(resolve(dist, 'worker.js'), `export async function createWorkerAnnotator() {}\n`);
+    await writeFile(resolve(installed, 'references/human-bcr@1.fa.gz'), Buffer.from('synthetic controlled pack'));
+    await writeFile(resolve(inputs, 'fixture.fa'), '>fixture\nATGC\n');
+    await writeFile(resolve(inputs, 'worker-node-host.mjs'), 'export {};\n');
+    await writeFile(resolve(inputs, 'queries/human-igh.fa'), '>q\nATGC\n');
+    await writeFile(resolve(inputs, 'queries/mouse-igh.fa'), '>q\nATGC\n');
+    const harness = resolve(fixture, 'smoke-installed-consumer.mjs');
+    await copyFile(resolve(root, 'scripts/smoke-installed-consumer.mjs'), harness);
+
+    await assert.rejects(
+      execFileAsync(process.execPath, [harness, 'npm', fixture, inputs], { cwd: fixture }),
+      (error) => {
+        assert.equal(error.stderr, 'installed consumer checks failed: direct-checks\n');
+        return true;
+      },
+    );
+    assert.equal(await fileExists(resolve(fixture, '.cdr3po-installed-consumer-mutations')), false);
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
   }
 });
 

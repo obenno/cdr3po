@@ -511,26 +511,32 @@ export async function runBrowserValidation(options = {}) {
     console.log(JSON.stringify(evidence, null, 2));
     return evidence;
   } catch (error) {
-    if (before !== undefined) {
-      await mkdir(evidenceRoot, { recursive: true, mode: 0o700 });
-      const candidateAfterFailure = await sha256File(candidatePath).catch(() => null);
-      const failure = {
-        schema: 'cdr3po.browser-validation-failure/1',
-        status: 'failed',
-        candidate: {
-          path: resolve(candidatePath),
-          sha256Before: before.candidateSha256,
-          sha256AfterFailure: candidateAfterFailure,
-          receiptPath: before.receiptPath,
-          receiptSha256: before.receiptSha256,
-        },
-        workspace: workspaceRoot,
-        projectRoot: projectRoot ?? null,
-        error: String(error?.stack ?? error),
-      };
-      await writeFile(resolve(evidenceRoot, 'failure.json'), `${JSON.stringify(failure, null, 2)}\n`, {
-        mode: 0o600,
-      });
+    if (before !== undefined && projectRoot !== undefined) {
+      try {
+        await mkdir(evidenceRoot, { recursive: true, mode: 0o700 });
+        const candidateAfterFailure = await sha256File(candidatePath).catch(() => null);
+        const failure = {
+          schema: 'cdr3po.browser-validation-failure/1',
+          status: 'failed',
+          candidate: {
+            path: resolve(candidatePath),
+            sha256Before: before.candidateSha256,
+            sha256AfterFailure: candidateAfterFailure,
+            receiptPath: before.receiptPath,
+            receiptSha256: before.receiptSha256,
+          },
+          workspace: workspaceRoot,
+          projectRoot,
+          error: String(error?.stack ?? error),
+        };
+        await writeFile(resolve(evidenceRoot, 'failure.json'), `${JSON.stringify(failure, null, 2)}\n`, {
+          mode: 0o600,
+        });
+      } catch (recordError) {
+        console.error(
+          `failed to record browser validation failure: ${recordError instanceof Error ? recordError.message : String(recordError)}`,
+        );
+      }
     }
     throw error;
   } finally {
@@ -740,12 +746,18 @@ export async function seedBrowserNpmCache({
   assert.ok(hostCacheMetadata.isDirectory(), 'host npm cache is missing');
   const outputCache = resolve(cacheRoot, '_cacache');
   const entries = [];
+  const seenDependencies = new Set();
+  const writtenContentPaths = new Set();
+  const writtenFiles = new Set();
   for (const dependency of dependencies) {
     assert.match(
       dependency.integrity ?? '',
       /^sha512-[A-Za-z0-9+/]+={0,2}$/u,
       `browser lock integrity is invalid: ${dependency.packagePath}`,
     );
+    const dedupeKey = `${dependency.resolved}\0${dependency.integrity}`;
+    if (seenDependencies.has(dedupeKey)) continue;
+    seenDependencies.add(dedupeKey);
     const key = `make-fetch-happen:request-cache:${dependency.resolved}`;
     const sourceIndex = cacheIndexPath(hostCache, key);
     const indexEntry = await cachedIndexEntry(sourceIndex, key, dependency);
@@ -765,8 +777,13 @@ export async function seedBrowserNpmCache({
     const outputContent = resolve(outputCache, contentRelativePath);
     const indexRelativePath = relative(hostCache, sourceIndex);
     const outputIndex = resolve(outputCache, indexRelativePath);
-    await copyCacheFile(sourceContent, outputContent);
+    if (!writtenContentPaths.has(outputContent)) {
+      await writeCacheFile(outputContent, content);
+      writtenContentPaths.add(outputContent);
+      writtenFiles.add(outputContent);
+    }
     await writeCacheFile(outputIndex, indexEntry.bytes);
+    writtenFiles.add(outputIndex);
     const contentIdentity = await cacheFileIdentity(cacheRoot, outputContent);
     const indexIdentity = await cacheFileIdentity(cacheRoot, outputIndex);
     entries.push(Object.freeze({
@@ -797,7 +814,7 @@ export async function seedBrowserNpmCache({
     source: 'lock-derived-host-cache-copy',
     entries: Object.freeze(entries),
     entryCount: entries.length,
-    fileCount: entries.length * 2,
+    fileCount: writtenFiles.size,
     bytes: entries.reduce(
       (total, entry) => total + entry.index.bytes + entry.content.bytes,
       0,
@@ -864,11 +881,6 @@ function cacheContentRelativePath(integrity) {
   const digest = Buffer.from(integrity.slice('sha512-'.length), 'base64').toString('hex');
   assert.equal(digest.length, 128, 'browser cache integrity digest length drift');
   return `content-v2/sha512/${digest.slice(0, 2)}/${digest.slice(2, 4)}/${digest.slice(4)}`;
-}
-
-async function copyCacheFile(source, destination) {
-  await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
-  await cp(source, destination, { errorOnExist: true, force: false });
 }
 
 async function writeCacheFile(destination, bytes) {
@@ -958,7 +970,11 @@ async function run(
   });
   try {
     const { confined: confinement } = launch;
-    const result = await spawnBuffered(confinement.command, confinement.args, {
+    const confinementArgs = [...confinement.args];
+    confinementArgs.unshift('--kill-on-exit');
+    const separatorIndex = confinementArgs.lastIndexOf('--');
+    if (separatorIndex !== -1) confinementArgs.splice(separatorIndex, 0, '--die-with-parent');
+    const result = await spawnBuffered(confinement.command, confinementArgs, {
       cwd,
       env: executionEnvironment,
       maxBuffer: 16 * 1024 * 1024,
@@ -1099,17 +1115,19 @@ function browserChromeSupportMounts(chromePath, root) {
   );
 }
 
-async function spawnBuffered(command, args, {
+export async function spawnBuffered(command, args, {
   cwd,
   env,
   maxBuffer,
   timeout,
-  inheritedFileDescriptors,
+  inheritedFileDescriptors = [],
+  terminationGraceMs = 5_000,
 }) {
   return new Promise((resolveResult, rejectResult) => {
     const child = spawn(command, args, {
       cwd,
       env,
+      detached: true,
       stdio: ['ignore', 'pipe', 'pipe', ...inheritedFileDescriptors],
     });
     const stdout = [];
@@ -1117,32 +1135,71 @@ async function spawnBuffered(command, args, {
     let stdoutBytes = 0;
     let stderrBytes = 0;
     let settled = false;
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      finish(new Error(`${command} timed out`));
-    }, timeout);
+    let pendingError = null;
+    let killFallbackTimer = null;
+
+    function terminateChildGroup() {
+      if (child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+          return;
+        } catch (error) {
+          if (error?.code === 'ESRCH') return;
+        }
+      }
+      try {
+        child.kill('SIGKILL');
+      } catch {}
+    }
+
     function finish(error, result) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (killFallbackTimer !== null) clearTimeout(killFallbackTimer);
       if (error) rejectResult(error);
       else resolveResult(result);
     }
+
+    function abortChild(error) {
+      if (pendingError !== null || settled) return;
+      pendingError = error;
+      clearTimeout(timer);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      terminateChildGroup();
+      killFallbackTimer = setTimeout(() => {
+        finish(pendingError);
+      }, terminationGraceMs);
+      killFallbackTimer.unref?.();
+    }
+
+    const timer = setTimeout(() => {
+      abortChild(new Error(`${command} timed out`));
+    }, timeout);
+
     function collect(chunks, streamName, chunk) {
+      if (pendingError !== null || settled) return;
       const bytes = Buffer.from(chunk);
       if (streamName === 'stdout') stdoutBytes += bytes.length;
       else stderrBytes += bytes.length;
       if (stdoutBytes > maxBuffer || stderrBytes > maxBuffer) {
-        child.kill('SIGKILL');
-        finish(new Error(`${command} output exceeded the configured byte limit`));
+        abortChild(new Error(`${command} output exceeded the configured byte limit`));
         return;
       }
       chunks.push(bytes);
     }
+
     child.stdout.on('data', (chunk) => collect(stdout, 'stdout', chunk));
     child.stderr.on('data', (chunk) => collect(stderr, 'stderr', chunk));
-    child.once('error', () => finish(new Error(`${command} could not be started`)));
+    child.once('error', () => {
+      finish(pendingError ?? new Error(`${command} could not be started`));
+    });
     child.once('close', (code, signal) => {
+      if (pendingError !== null) {
+        finish(pendingError);
+        return;
+      }
       if (signal !== null) {
         finish(new Error(`${command} was terminated by ${signal}`));
         return;

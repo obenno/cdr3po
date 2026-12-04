@@ -582,11 +582,14 @@ function fail(id, detail) {
 function renderCheck(status, id, detail) {
   const item = document.createElement('li');
   item.className = `check ${status}`;
+  const badge = document.createElement('span');
+  badge.className = 'check-status';
+  badge.textContent = status === 'passed' ? 'PASS' : 'FAIL';
   const title = document.createElement('strong');
   title.textContent = id;
   const body = document.createElement('span');
   body.textContent = detail;
-  item.append(title, body);
+  item.append(badge, title, body);
   checkList.append(item);
 }
 
@@ -598,6 +601,7 @@ function renderProfile(id, provenance) {
   const summary = document.createElement('p');
   summary.textContent = `${provenance.reference.packId} · ${provenance.qualification.status} · ${provenance.qualification.reason}`;
   const pre = document.createElement('pre');
+  pre.tabIndex = 0;
   pre.textContent = JSON.stringify(provenance, null, 2);
   article.append(heading, summary, pre);
   profileCards.append(article);
@@ -611,6 +615,7 @@ function renderError(name, envelope) {
   const summary = document.createElement('p');
   summary.textContent = `${envelope.operation} · ${envelope.message}`;
   const pre = document.createElement('pre');
+  pre.tabIndex = 0;
   pre.textContent = JSON.stringify(envelope, null, 2);
   article.append(heading, summary, pre);
   errorCards.append(article);

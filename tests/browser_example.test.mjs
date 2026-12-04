@@ -5,7 +5,13 @@ import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promis
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 
-import { sha256File, verifyCandidateBinding } from '../scripts/browser-validation-lib.mjs';
+import {
+  assertDisjointPaths,
+  assertNoSymlinkComponents,
+  requireControlledReadPath,
+  sha256File,
+  verifyCandidateBinding,
+} from '../scripts/browser-validation-lib.mjs';
 import {
   copyInstalledPackageForBrowser,
   setupBrowserExample,
@@ -17,6 +23,7 @@ import {
   prepareBrowserProjectLock,
   runBrowserValidation,
   seedBrowserNpmCache,
+  spawnBuffered,
   verifyInstalledCandidateBinding,
 } from '../scripts/run-browser-example-validation.mjs';
 import {
@@ -691,6 +698,280 @@ test('standalone CLI accepts explicit controlled browser tooling and leaves pref
   } finally {
     await rm(fixtureRoot, { recursive: true, force: true });
   }
+});
+
+test('path disjointness rejects ..-prefixed children while containment accepts them', async () => {
+  const fixtureRoot = resolve(controlledRoot, `cdr3po-browser-dotdot-test-${process.pid}`);
+  const workspace = resolve(fixtureRoot, 'ws');
+  const dotDotChild = resolve(workspace, '..candidate.tgz');
+  const dotDotSibling = resolve(fixtureRoot, '..sibling.tgz');
+  await rm(fixtureRoot, { recursive: true, force: true });
+  await mkdir(workspace, { recursive: true, mode: 0o700 });
+  try {
+    await writeFile(dotDotChild, 'protected child\n', { mode: 0o600 });
+    await writeFile(dotDotSibling, 'disjoint sibling\n', { mode: 0o600 });
+
+    await requireControlledReadPath(dotDotChild, 'dot-dot child');
+    await assertNoSymlinkComponents(workspace, dotDotChild, 'dot-dot child');
+    await assertDisjointPaths(workspace, dotDotSibling, 'sibling must be disjoint');
+
+    await assert.rejects(
+      assertDisjointPaths(workspace, dotDotChild, 'must reject ..-prefixed child'),
+      /must reject \.\.-prefixed child/,
+    );
+    await assert.rejects(
+      assertDisjointPaths(dotDotChild, workspace, 'must reject parent of ..-prefixed child'),
+      /must reject parent of \.\.-prefixed child/,
+    );
+  } finally {
+    await rm(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+test('localhost server enforces GET/HEAD methods, handles HEAD without body, serves ..-prefixed files, and sets CORP on errors', async () => {
+  const workspace = resolve(controlledRoot, `cdr3po-browser-server-methods-${process.pid}`);
+  await rm(workspace, { recursive: true, force: true });
+  await mkdir(workspace, { recursive: true, mode: 0o700 });
+  const html = '<!doctype html><script type="importmap">{"imports":{}}</script>\n';
+  const dotDotPayload = Buffer.from('dot-dot asset\n');
+  await writeFile(resolve(workspace, 'index.html'), html);
+  await writeFile(resolve(workspace, '..dot-asset.txt'), dotDotPayload);
+  const server = await createBrowserExampleServer(workspace);
+  try {
+    await new Promise((resolveListen, rejectListen) => {
+      server.once('error', rejectListen);
+      server.listen(0, '127.0.0.1', resolveListen);
+    });
+    const { port } = server.address();
+    const origin = `http://127.0.0.1:${port}`;
+
+    for (const method of ['POST', 'PUT', 'DELETE']) {
+      const rejected = await fetch(`${origin}/index.html`, { method });
+      assert.equal(rejected.status, 405, method);
+      assert.equal(rejected.headers.get('allow'), 'GET, HEAD', method);
+      assert.equal(rejected.headers.get('cross-origin-resource-policy'), 'same-origin', method);
+      assert.equal(await rejected.text(), 'method not allowed', method);
+    }
+
+    const headHtml = await fetch(`${origin}/index.html`, { method: 'HEAD' });
+    assert.equal(headHtml.status, 200);
+    assert.equal(headHtml.headers.get('content-length'), String(Buffer.byteLength(html)));
+    assert.ok(headHtml.headers.get('content-security-policy')?.includes('sha256-'));
+    assert.equal(await headHtml.text(), '');
+
+    const dotDotResponse = await fetch(`${origin}/..dot-asset.txt`);
+    assert.equal(dotDotResponse.status, 200);
+    assert.deepEqual(Buffer.from(await dotDotResponse.arrayBuffer()), dotDotPayload);
+
+    const missing = await fetch(`${origin}/missing.txt`);
+    assert.equal(missing.status, 404);
+    assert.equal(missing.headers.get('cross-origin-resource-policy'), 'same-origin');
+    await missing.text();
+
+    const headMissing = await fetch(`${origin}/missing.txt`, { method: 'HEAD' });
+    assert.equal(headMissing.status, 404);
+    assert.equal(headMissing.headers.get('cross-origin-resource-policy'), 'same-origin');
+    assert.equal(await headMissing.text(), '');
+  } finally {
+    await new Promise((resolveClose, rejectClose) => {
+      server.close((error) => (error ? rejectClose(error) : resolveClose()));
+    });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('browser setup cleans up mkdtemp staging on failure and accepts dot-prefixed workspaces', async () => {
+  const fixtureRoot = resolve(controlledRoot, `cdr3po-browser-setup-staging-${process.pid}`);
+  const workspace = resolve(fixtureRoot, '.hidden-workspace');
+  const brokenExample = resolve(fixtureRoot, 'broken-example');
+  const validExample = resolve(fixtureRoot, 'valid-example');
+  await rm(fixtureRoot, { recursive: true, force: true });
+  await mkdir(brokenExample, { recursive: true, mode: 0o700 });
+  await mkdir(validExample, { recursive: true, mode: 0o700 });
+  try {
+    const { candidate, receiptPath, contractPath, inventoryPath } = await createCandidateFixture(fixtureRoot);
+    await writeFile(resolve(brokenExample, 'package.json'), '{ invalid json');
+    await writeFile(resolve(validExample, 'package.json'), '{"name":"valid","dependencies":{}}\n');
+
+    await assert.rejects(
+      setupBrowserExample({
+        candidatePath: candidate,
+        receiptPath,
+        contractPath,
+        inventoryPath,
+        workspace,
+        exampleRoot: brokenExample,
+      }),
+      /browser package manifest must be valid JSON/,
+    );
+    const afterFailureEntries = await readdir(fixtureRoot);
+    assert.ok(
+      !afterFailureEntries.some((name) => name.includes('staging')),
+      `leaked staging directory: ${afterFailureEntries.join(', ')}`,
+    );
+
+    const result = await setupBrowserExample({
+      candidatePath: candidate,
+      receiptPath,
+      contractPath,
+      inventoryPath,
+      workspace,
+      exampleRoot: validExample,
+    });
+    assert.equal(result.projectRoot, resolve(workspace, 'project'));
+    const afterSuccessEntries = await readdir(fixtureRoot);
+    assert.ok(!afterSuccessEntries.some((name) => name.includes('staging')));
+  } finally {
+    await rm(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+test('browser npm cache seed deduplicates duplicate lock entries and writes verified bytes with 0o600', async () => {
+  const workspace = resolve(controlledRoot, `cdr3po-browser-cache-dedupe-${process.pid}`);
+  const cacheRoot = resolve(workspace, 'cache');
+  const sourceCacheRoot = resolve(workspace, 'source-cache');
+  await rm(workspace, { recursive: true, force: true });
+  await mkdir(workspace, { recursive: true, mode: 0o700 });
+  try {
+    const lockPath = resolve(workspace, 'package-lock.json');
+    const resolvedTarball = 'https://registry.npmjs.org/dup/-/dup-1.0.0.tgz';
+    const content = Buffer.from('duplicate package archive bytes');
+    const contentDigest = createHash('sha512').update(content).digest('hex');
+    const integrity = `sha512-${createHash('sha512').update(content).digest('base64')}`;
+    const cacheKey = `make-fetch-happen:request-cache:${resolvedTarball}`;
+    const cacheKeyDigest = createHash('sha256').update(cacheKey).digest('hex');
+    const indexPath = resolve(
+      sourceCacheRoot,
+      `index-v5/${cacheKeyDigest.slice(0, 2)}/${cacheKeyDigest.slice(2, 4)}/${cacheKeyDigest.slice(4)}`,
+    );
+    const contentPath = resolve(
+      sourceCacheRoot,
+      `content-v2/sha512/${contentDigest.slice(0, 2)}/${contentDigest.slice(2, 4)}/${contentDigest.slice(4)}`,
+    );
+    const indexEntry = JSON.stringify({
+      key: cacheKey,
+      integrity,
+      time: 1,
+      size: content.length,
+      metadata: { time: 1, url: resolvedTarball, reqHeaders: {}, resHeaders: {}, options: { compress: true } },
+    });
+    const indexLine = `\n${createHash('sha1').update(indexEntry).digest('hex')}\t${indexEntry}`;
+    await mkdir(dirname(indexPath), { recursive: true, mode: 0o700 });
+    await mkdir(dirname(contentPath), { recursive: true, mode: 0o700 });
+    await writeFile(indexPath, indexLine, { mode: 0o644 });
+    await writeFile(contentPath, content, { mode: 0o644 });
+    await writeFile(
+      lockPath,
+      `${JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          '': { devDependencies: { dup: '1.0.0' } },
+          'node_modules/dup': { version: '1.0.0', resolved: resolvedTarball, integrity },
+          'node_modules/nested/node_modules/dup': { version: '1.0.0', resolved: resolvedTarball, integrity },
+        },
+      }, null, 2)}\n`,
+    );
+
+    const seed = await seedBrowserNpmCache({ lockPath, cacheRoot, sourceCacheRoot });
+    assert.equal(seed.entryCount, 1);
+    assert.equal(seed.fileCount, 2);
+    const { stat } = await import('node:fs/promises');
+    const seededContentPath = resolve(cacheRoot, seed.entries[0].content.path);
+    assert.equal((await stat(seededContentPath)).mode & 0o777, 0o600);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('browser build contract scans .mjs, .cjs, .svg, and .map files case-insensitively', async () => {
+  const workspace = resolve(controlledRoot, `cdr3po-browser-build-ext-test-${process.pid}`);
+  const installedRoot = resolve(workspace, 'installed');
+  const distRoot = resolve(workspace, 'dist');
+  await rm(workspace, { recursive: true, force: true });
+  try {
+    const files = {
+      'npm/dist/index.js': 'export const PACKAGE_NAME = "@obenno/cdr3po";\n',
+      'npm/dist/cdr3po.wasm': Buffer.from([0, 97, 115, 109]),
+      'references/human-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 1]),
+      'references/mouse-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 2]),
+    };
+    for (const [path, bytes] of Object.entries(files)) {
+      await mkdir(dirname(resolve(installedRoot, path)), { recursive: true });
+      await writeFile(resolve(installedRoot, path), bytes);
+      await mkdir(dirname(resolve(distRoot, 'vendor/cdr3po', path)), { recursive: true });
+      await writeFile(resolve(distRoot, 'vendor/cdr3po', path), bytes);
+    }
+    await mkdir(resolve(distRoot, 'assets/cdr3po/references'), { recursive: true });
+    await writeFile(resolve(distRoot, 'assets/cdr3po/cdr3po.wasm'), files['npm/dist/cdr3po.wasm']);
+    await writeFile(resolve(distRoot, 'assets/cdr3po/references/human-bcr@1.fa.gz'), files['references/human-bcr@1.fa.gz']);
+    await writeFile(resolve(distRoot, 'assets/cdr3po/references/mouse-bcr@1.fa.gz'), files['references/mouse-bcr@1.fa.gz']);
+    await writeFile(
+      resolve(distRoot, 'index.html'),
+      '<script type="importmap">{"imports":{"@obenno/cdr3po":"./vendor/cdr3po/npm/dist/index.js","@obenno/cdr3po/direct":"./vendor/cdr3po/npm/dist/direct.js","@obenno/cdr3po/worker":"./vendor/cdr3po/npm/dist/worker.js"}}</script><script type="module" src="./assets/app.mjs"></script>',
+    );
+
+    for (const filename of ['assets/chunk.mjs', 'assets/helper.cjs', 'assets/icon.svg', 'assets/app.js.map', 'assets/UPPER.MJS']) {
+      const target = resolve(distRoot, filename);
+      await writeFile(target, 'https://cdn.example/leak\n');
+      await assert.rejects(
+        verifyBrowserBuild({ distRoot, installedRoot }),
+        /browser build contains an external URL/,
+        filename,
+      );
+      await rm(target);
+    }
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('spawnBuffered kills process-group grandchildren and waits for close on timeout and maxBuffer overflow', async () => {
+  const workspace = resolve(controlledRoot, `cdr3po-spawn-buffered-${process.pid}`);
+  await rm(workspace, { recursive: true, force: true });
+  await mkdir(workspace, { recursive: true, mode: 0o700 });
+  try {
+    const pidFile = resolve(workspace, 'grandchild.pid');
+    await assert.rejects(
+      spawnBuffered(
+        process.execPath,
+        [
+          '-e',
+          `const { spawn } = require('node:child_process');
+           const fs = require('node:fs');
+           const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+           fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+           setInterval(() => {}, 1000);`,
+        ],
+        { cwd: workspace, env: process.env, maxBuffer: 1024 * 1024, timeout: 400 },
+      ),
+      /timed out/,
+    );
+    const grandchildPid = Number(await readFile(pidFile, 'utf8'));
+    assert.ok(Number.isSafeInteger(grandchildPid) && grandchildPid > 0);
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 50));
+    assert.throws(() => process.kill(grandchildPid, 0), { code: 'ESRCH' });
+
+    await assert.rejects(
+      spawnBuffered(
+        process.execPath,
+        ['-e', 'process.stdout.write("A".repeat(4096)); setInterval(() => {}, 1000);'],
+        { cwd: workspace, env: process.env, maxBuffer: 512, timeout: 5_000 },
+      ),
+      /output exceeded the configured byte limit/,
+    );
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('browser example CSS and DOM meet WCAG AA failure contrast and keyboard/non-color accessibility contracts', async () => {
+  const css = await readFile(resolve(import.meta.dirname, '../examples/browser/src/style.css'), 'utf8');
+  const mainJs = await readFile(resolve(import.meta.dirname, '../examples/browser/src/main.js'), 'utf8');
+  assert.match(css, /#overall-status\.failed\s*\{[^}]*background:\s*#b32634/u);
+  assert.doesNotMatch(css, /#d85b65/u);
+  assert.match(css, /:focus-visible\s*\{[^}]*outline:/u);
+  assert.match(mainJs, /pre\.tabIndex\s*=\s*0;/u);
+  assert.match(mainJs, /status === 'passed' \? 'PASS' : 'FAIL'/u);
 });
 
 async function createCandidateFixture(

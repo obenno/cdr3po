@@ -23,22 +23,26 @@ if (exactQueryRoot !== undefined) {
   await assertDisjointPaths(workspace, resolve(exactQueryRoot), 'consumer workspace must not overlap exact query root');
 }
 await rm(workspace, { recursive: true, force: true });
-await mkdir(workspace, { recursive: true });
-await writeFile(
-  resolve(workspace, 'package.json'),
-  `${JSON.stringify({ name: `cdr3po-${runtime}-smoke`, version: '1.0.0', private: true, type: 'module' }, null, 2)}\n`,
-  'utf8',
-);
-await writeFile(resolve(workspace, 'fixture.fa'), await readFile(resolve(root, 'tests/fixtures/trust4_port_toy.fa')));
-await writeFile(resolve(workspace, 'consumer.mjs'), consumerSource(), 'utf8');
-await writeFile(resolve(workspace, 'worker-harness.mjs'), workerHarnessSource(), 'utf8');
+await mkdir(workspace, { recursive: true, mode: 0o700 });
+try {
+  await writeFile(
+    resolve(workspace, 'package.json'),
+    `${JSON.stringify({ name: `cdr3po-${runtime}-smoke`, version: '1.0.0', private: true, type: 'module' }, null, 2)}\n`,
+    'utf8',
+  );
+  await writeFile(resolve(workspace, 'fixture.fa'), await readFile(resolve(root, 'tests/fixtures/trust4_port_toy.fa')));
+  await writeFile(resolve(workspace, 'consumer.mjs'), consumerSource(), 'utf8');
+  await writeFile(resolve(workspace, 'worker-harness.mjs'), workerHarnessSource(), 'utf8');
 
-if (runtime === 'npm') {
-  await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-save', tarball]);
-  await run('node', ['consumer.mjs'], consumerEnvironment());
-} else {
-  await run('bun', ['add', '--ignore-scripts', '--no-progress', '--no-save', tarball]);
-  await run('bun', ['consumer.mjs'], consumerEnvironment());
+  if (runtime === 'npm') {
+    await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-save', tarball]);
+    await run('node', ['consumer.mjs'], consumerEnvironment());
+  } else {
+    await run('bun', ['add', '--ignore-scripts', '--no-progress', '--no-save', tarball]);
+    await run('bun', ['consumer.mjs'], consumerEnvironment());
+  }
+} finally {
+  await rm(workspace, { recursive: true, force: true });
 }
 
 async function run(command, args, env = process.env) {
@@ -71,7 +75,7 @@ async function requireControlledPath(path, label) {
   for (const candidate of [lexical, canonical]) {
     const relation = relative(approvedRoot, candidate);
     assert.ok(
-      relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
+      relation !== '' && !isOutsidePath(relation),
       `${label} must be under ${approvedRoot}`,
     );
   }
@@ -112,12 +116,11 @@ async function assertDisjointPaths(first, second, message) {
 function assertDisjointIdentityPair(first, second, message) {
   const relation = relative(first, second);
   const reverse = relative(second, first);
-  assert.ok(
-    relation !== '' &&
-      !(!relation.startsWith('..') && !isAbsolute(relation)) &&
-      !(!reverse.startsWith('..') && !isAbsolute(reverse)),
-    message,
-  );
+  assert.ok(isOutsidePath(relation) && isOutsidePath(reverse), message);
+}
+
+function isOutsidePath(relation) {
+  return relation === '..' || relation.startsWith(`..${sep}`) || isAbsolute(relation);
 }
 
 async function canonicalCandidate(path) {
@@ -227,30 +230,34 @@ await withWorkerRuntime(async () => {
       return './cdr3po.wasm';
     },
   });
-  assert.deepEqual(workerAssets, ['wasm']);
-  assert.deepEqual(await worker.annotate(query), first);
-  const completionOrder = [];
-  const accepted = [
-    worker.annotate('ATGC').then((record) => {
-      completionOrder.push('ATGC');
-      return record;
-    }),
-    worker.annotate('ATGCA').then((record) => {
-      completionOrder.push('ATGCA');
-      return record;
-    }),
-  ];
-  await assert.rejects(
-    worker.annotate('ATGCAA'),
-    (error) => error?.code === 'WORKER_CAPACITY_EXCEEDED',
-  );
-  await Promise.all(accepted);
-  assert.deepEqual(completionOrder, ['ATGC', 'ATGCA']);
-  const pending = worker.annotate(query);
-  worker.dispose();
-  worker.dispose();
-  await assert.rejects(pending, (error) => error?.code === 'ANNOTATOR_DISPOSED');
-  await assert.rejects(worker.annotate(query), (error) => error?.code === 'ANNOTATOR_DISPOSED');
+  try {
+    assert.deepEqual(workerAssets, ['wasm']);
+    assert.deepEqual(await worker.annotate(query), first);
+    const completionOrder = [];
+    const accepted = [
+      worker.annotate('ATGC').then((record) => {
+        completionOrder.push('ATGC');
+        return record;
+      }),
+      worker.annotate('ATGCA').then((record) => {
+        completionOrder.push('ATGCA');
+        return record;
+      }),
+    ];
+    await assert.rejects(
+      worker.annotate('ATGCAA'),
+      (error) => error?.code === 'WORKER_CAPACITY_EXCEEDED',
+    );
+    await Promise.all(accepted);
+    assert.deepEqual(completionOrder, ['ATGC', 'ATGCA']);
+    const pending = worker.annotate(query);
+    worker.dispose();
+    worker.dispose();
+    await assert.rejects(pending, (error) => error?.code === 'ANNOTATOR_DISPOSED');
+    await assert.rejects(worker.annotate(query), (error) => error?.code === 'ANNOTATOR_DISPOSED');
+  } finally {
+    worker.dispose();
+  }
 });
 
 await withWorkerRuntime(async () => {
@@ -294,41 +301,60 @@ try {
   else globalThis.Worker = originalWorker;
 }
 
-await withInjectedWorker(
-  class {
-    #listeners = new Map();
+await withWorkerRuntime(async () => {
+  const RealWorker = globalThis.Worker;
+  await withInjectedWorker(
+    class {
+      #inner;
+      #wrappers = new Map();
 
-    addEventListener(type, listener) {
-      const listeners = this.#listeners.get(type) ?? new Set();
-      listeners.add(listener);
-      this.#listeners.set(type, listeners);
-    }
+      constructor(moduleUrl, options) {
+        this.#inner = new RealWorker(moduleUrl, options);
+      }
 
-    removeEventListener(type, listener) {
-      this.#listeners.get(type)?.delete(listener);
-    }
+      addEventListener(type, listener, options) {
+        if (type !== 'message') {
+          this.#inner.addEventListener(type, listener, options);
+          return;
+        }
+        const wrapped = (event) => {
+          const data = event?.data?.type === 'result'
+            ? { schema: 'cdr3po.worker/1', type: 'result', id: event.data.id }
+            : event?.data;
+          listener({ data });
+        };
+        this.#wrappers.set(listener, wrapped);
+        this.#inner.addEventListener(type, wrapped, options);
+      }
 
-    postMessage(message) {
-      queueMicrotask(() => {
-        const data = message.type === 'initialize'
-          ? { schema: 'cdr3po.worker/1', type: 'initialized' }
-          : { schema: 'cdr3po.worker/1', type: 'result', id: message.id };
-        for (const listener of this.#listeners.get('message') ?? []) listener({ data });
+      removeEventListener(type, listener, options) {
+        const target = type === 'message' ? (this.#wrappers.get(listener) ?? listener) : listener;
+        if (type === 'message') this.#wrappers.delete(listener);
+        this.#inner.removeEventListener(type, target, options);
+      }
+
+      postMessage(...args) {
+        this.#inner.postMessage(...args);
+      }
+
+      terminate() {
+        this.#inner.terminate();
+      }
+    },
+    async () => {
+      const terminal = await createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => './cdr3po.wasm',
       });
-    }
-
-    terminate() {}
-  },
-  async () => {
-  const terminal = await createWorkerAnnotator({
-    reference: { kind: 'custom', bytes: fixture },
-    locateAsset: () => './cdr3po.wasm',
-  });
-  await assert.rejects(terminal.annotate('ATGC'), (error) => error?.code === 'WORKER_PROTOCOL_ERROR');
-  await assert.rejects(terminal.annotate('ATGC'), (error) => error?.code === 'WORKER_PROTOCOL_ERROR');
-  terminal.dispose();
-  },
-);
+      try {
+        await assert.rejects(terminal.annotate('ATGC'), (error) => error?.code === 'WORKER_PROTOCOL_ERROR');
+        await assert.rejects(terminal.annotate('ATGC'), (error) => error?.code === 'WORKER_PROTOCOL_ERROR');
+      } finally {
+        terminal.dispose();
+      }
+    },
+  );
+});
 
 if (process.env.CDR3PO_EXACT_QUERY_ROOT !== undefined) {
   const exactProfiles = [
@@ -349,7 +375,7 @@ if (process.env.CDR3PO_EXACT_QUERY_ROOT !== undefined) {
   ];
   const installed = resolve('node_modules/@obenno/cdr3po');
   const relocated = resolve('relocated');
-  await mkdir(relocated, { recursive: true });
+  await mkdir(relocated, { recursive: true, mode: 0o700 });
   await copyFile(resolve(installed, 'npm/dist/cdr3po.wasm'), resolve(relocated, 'cdr3po.wasm'));
   for (const profile of exactProfiles) {
     await copyFile(
@@ -371,23 +397,25 @@ if (process.env.CDR3PO_EXACT_QUERY_ROOT !== undefined) {
     });
     assert.deepEqual(located, ['wasm', profile.pack]);
     await withWorkerRuntime(async () => {
-      const direct = await createDirectAnnotator({
-        reference: { kind: 'profile', profile: profile.profile },
-      });
-      const defaultWorker = await createWorkerAnnotator({
-        reference: { kind: 'profile', profile: profile.profile },
-      });
-      const workerLocated = [];
-      const relocatedWorker = await createWorkerAnnotator({
-        reference: { kind: 'profile', profile: profile.profile },
-        locateAsset(asset) {
-          workerLocated.push(asset);
-          return asset === 'wasm'
-            ? pathToFileURL(resolve(installed, 'npm/dist/cdr3po.wasm'))
-            : pathToFileURL(resolve(installed, 'references', asset + '.fa.gz'));
-        },
-      });
+      let direct;
+      let defaultWorker;
+      let relocatedWorker;
       try {
+        direct = await createDirectAnnotator({
+          reference: { kind: 'profile', profile: profile.profile },
+        });
+        defaultWorker = await createWorkerAnnotator({
+          reference: { kind: 'profile', profile: profile.profile },
+        });
+        const workerLocated = [];
+        relocatedWorker = await createWorkerAnnotator({
+          reference: { kind: 'profile', profile: profile.profile },
+          locateAsset(asset) {
+            workerLocated.push(asset);
+            const filename = asset === 'wasm' ? 'cdr3po.wasm' : asset + '.fa.gz';
+            return pathToFileURL(resolve(relocated, filename));
+          },
+        });
         const request = {
           sequence: query,
           scope: { kind: 'known', organism: profile.organism, locus: 'IGH' },
@@ -397,9 +425,9 @@ if (process.env.CDR3PO_EXACT_QUERY_ROOT !== undefined) {
         assert.deepEqual(await relocatedWorker.annotate(request), directRecord);
         assert.deepEqual(workerLocated, ['wasm', profile.pack]);
       } finally {
-        relocatedWorker.dispose();
-        defaultWorker.dispose();
-        direct.dispose();
+        relocatedWorker?.dispose();
+        defaultWorker?.dispose();
+        direct?.dispose();
       }
     });
   }

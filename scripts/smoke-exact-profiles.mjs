@@ -72,23 +72,25 @@ try {
     });
     assert.deepEqual(seen, ['wasm', profile.pack]);
     await withBrowserWorker(workspace, async () => {
-      const direct = await createDirectAnnotator({
-        reference: { kind: 'profile', profile: profile.profile },
-      });
-      const defaultWorker = await createWorkerAnnotator({
-        reference: { kind: 'profile', profile: profile.profile },
-      });
-      const workerSeen = [];
-      const relocatedWorker = await createWorkerAnnotator({
-        reference: { kind: 'profile', profile: profile.profile },
-        locateAsset(asset) {
-          workerSeen.push(asset);
-          return asset === 'wasm'
-            ? pathToFileURL(resolve(packageRoot, 'npm/dist/cdr3po.wasm'))
-            : pathToFileURL(resolve(packageRoot, `references/${asset}.fa.gz`));
-        },
-      });
+      let direct;
+      let defaultWorker;
+      let relocatedWorker;
       try {
+        direct = await createDirectAnnotator({
+          reference: { kind: 'profile', profile: profile.profile },
+        });
+        defaultWorker = await createWorkerAnnotator({
+          reference: { kind: 'profile', profile: profile.profile },
+        });
+        const workerSeen = [];
+        relocatedWorker = await createWorkerAnnotator({
+          reference: { kind: 'profile', profile: profile.profile },
+          locateAsset(asset) {
+            workerSeen.push(asset);
+            const filename = asset === 'wasm' ? 'cdr3po.wasm' : `${asset}.fa.gz`;
+            return pathToFileURL(resolve(relocated, filename));
+          },
+        });
         const request = {
           sequence: query,
           scope: { kind: 'known', organism: profile.organism, locus: 'IGH' },
@@ -98,9 +100,9 @@ try {
         assert.deepEqual(await relocatedWorker.annotate(request), directRecord);
         assert.deepEqual(workerSeen, ['wasm', profile.pack]);
       } finally {
-        relocatedWorker.dispose();
-        defaultWorker.dispose();
-        direct.dispose();
+        relocatedWorker?.dispose();
+        defaultWorker?.dispose();
+        direct?.dispose();
       }
     });
   }
@@ -238,7 +240,7 @@ async function requireControlledPath(path, label) {
   for (const candidate of [lexical, canonical]) {
     const relation = relative(approvedRoot, candidate);
     assert.ok(
-      relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
+      relation !== '' && !isOutsidePath(relation),
       `${label} must be under ${approvedRoot}`,
     );
   }
@@ -279,12 +281,11 @@ async function assertDisjointPaths(first, second, message) {
 function assertDisjointIdentityPair(first, second, message) {
   const relation = relative(first, second);
   const reverse = relative(second, first);
-  assert.ok(
-    relation !== '' &&
-      !(!relation.startsWith('..') && !isAbsolute(relation)) &&
-      !(!reverse.startsWith('..') && !isAbsolute(reverse)),
-    message,
-  );
+  assert.ok(isOutsidePath(relation) && isOutsidePath(reverse), message);
+}
+
+function isOutsidePath(relation) {
+  return relation === '..' || relation.startsWith(`..${sep}`) || isAbsolute(relation);
 }
 
 async function canonicalCandidate(path) {

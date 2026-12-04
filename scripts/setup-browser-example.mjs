@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, relative, resolve, sep } from 'node:path';
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -142,47 +142,76 @@ export async function setupBrowserExample({
 }) {
   const workspaceRoot = resolve(workspace);
   const projectRoot = resolve(workspaceRoot, 'project');
-  const stagingRoot = resolve(dirname(workspaceRoot), `.${basename(workspaceRoot)}.staging-${process.pid}`);
   await requireControlledMutationPath(workspaceRoot, 'browser workspace');
-  await requireControlledMutationPath(stagingRoot, 'browser staging workspace');
   for (const protectedPath of [candidatePath, receiptPath, contractPath, inventoryPath, exampleRoot]) {
     await assertDisjointPaths(workspaceRoot, protectedPath, 'browser workspace must not overlap an input');
-    await assertDisjointPaths(
-      stagingRoot,
-      protectedPath,
-      'browser staging workspace must not overlap an input',
-    );
   }
-  await assertDisjointPaths(workspaceRoot, stagingRoot, 'browser workspace and staging workspace must be disjoint');
 
   const contract = await readBrowserJson(contractPath, 'browser candidate contract');
   const binding = await verifyCandidateBinding({ candidatePath, receiptPath, contract });
-  await rm(stagingRoot, { recursive: true, force: true });
-  await mkdir(resolve(stagingRoot, 'project'), { recursive: true, mode: 0o700 });
-  await cp(exampleRoot, resolve(stagingRoot, 'project'), {
-    recursive: true,
-    filter(source) {
-      const path = relative(exampleRoot, source);
-      return (
-        path !== 'node_modules' &&
-        path !== 'dist' &&
-        path !== 'public' &&
-        path !== 'scripts' &&
-        path !== '.browser-validation'
+  const workspaceParent = dirname(workspaceRoot);
+  await mkdir(workspaceParent, { recursive: true, mode: 0o700 });
+  const stagingRoot = await mkdtemp(resolve(workspaceParent, 'cdr3po-browser-staging-'));
+  try {
+    await requireControlledMutationPath(stagingRoot, 'browser staging workspace');
+    for (const protectedPath of [candidatePath, receiptPath, contractPath, inventoryPath, exampleRoot]) {
+      await assertDisjointPaths(
+        stagingRoot,
+        protectedPath,
+        'browser staging workspace must not overlap an input',
       );
-    },
-  });
+    }
+    await assertDisjointPaths(workspaceRoot, stagingRoot, 'browser workspace and staging workspace must be disjoint');
+    await mkdir(resolve(stagingRoot, 'project'), { recursive: true, mode: 0o700 });
+    await cp(exampleRoot, resolve(stagingRoot, 'project'), {
+      recursive: true,
+      filter(source) {
+        const path = relative(exampleRoot, source);
+        return (
+          path !== 'node_modules' &&
+          path !== 'dist' &&
+          path !== 'public' &&
+          path !== 'scripts' &&
+          path !== '.browser-validation'
+        );
+      },
+    });
 
-  const stagingPackageJsonPath = resolve(stagingRoot, 'project/package.json');
-  const packageJson = await readBrowserJson(stagingPackageJsonPath, 'browser package manifest');
-  packageJson.dependencies = { '@obenno/cdr3po': `file:${resolve(candidatePath)}` };
-  await writeFile(stagingPackageJsonPath, `${JSON.stringify(packageJson, null, 2)}\n`, {
-    mode: 0o600,
-  });
-  await verifyCandidateBinding({ candidatePath, receiptPath, contract });
+    const stagingPackageJsonPath = resolve(stagingRoot, 'project/package.json');
+    const packageJson = await readBrowserJson(stagingPackageJsonPath, 'browser package manifest');
+    packageJson.dependencies = { '@obenno/cdr3po': `file:${resolve(candidatePath)}` };
+    await writeFile(stagingPackageJsonPath, `${JSON.stringify(packageJson, null, 2)}\n`, {
+      mode: 0o600,
+    });
+    await verifyCandidateBinding({ candidatePath, receiptPath, contract });
 
-  await rm(workspaceRoot, { recursive: true, force: true });
-  await rename(stagingRoot, workspaceRoot);
+    const existing = await lstat(workspaceRoot).then(
+      () => true,
+      (error) => {
+        if (error?.code === 'ENOENT') return false;
+        throw error;
+      },
+    );
+    let backupRoot;
+    if (existing) {
+      backupRoot = `${stagingRoot}.previous`;
+      await rename(workspaceRoot, backupRoot);
+    }
+    try {
+      await rename(stagingRoot, workspaceRoot);
+    } catch (renameError) {
+      if (backupRoot !== undefined) {
+        await rename(backupRoot, workspaceRoot).catch(() => {});
+      }
+      throw renameError;
+    }
+    if (backupRoot !== undefined) {
+      await rm(backupRoot, { recursive: true, force: true });
+    }
+  } catch (error) {
+    await rm(stagingRoot, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
   await verifyCandidateBinding({ candidatePath, receiptPath, contract });
 
   return Object.freeze({ projectRoot, binding });
