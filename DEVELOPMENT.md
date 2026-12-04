@@ -13,8 +13,8 @@
 
 ## STATE
 
-- Source: Full pinned offline validation passed on the rights-integrated source at `4a8fd27` under umask 077. The source pass does not establish exact-candidate oracle parity.
-- Evidence: The sealed 1.0.0 candidate from `dd7e0c1` matched the frozen TRUST4 oracle on all 564 queries in the standalone comparison. The #13 harness now checks Node’s startup re-exec by PID. Formal comparison and adapter mutation results for these bytes remain pending, as does #14.
+- Source: Full pinned offline validation passed at `1d65c8e` under umask 077, including the sandbox Node startup regression.
+- Evidence: Formal #13 passed on the 1.0.0 candidate from `1d65c8e`, byte-identical to the earlier `dd7e0c1` tarball. All 564 queries matched TRUST4 v1.1.10 on all 20 fields across four interfaces in both runs. Both adapters rejected all 155 mutation cases. #14 must use this tarball and the formal #13 report.
 - AOCI: The source review includes governed Code index and Baseline maintenance. Its alignment is independent of qualification and publication evidence.
 - Cargo, Pixi and `@obenno/cdr3po` = 1.0.0. Rust owns the native/CLI/WASM contract: `cdr3po.annotation/2` wraps the legacy `/1` projection and `cdr3po.annotation-provenance/1`; failures use `cdr3po.error/1`. JS root is inert; Direct and Worker share the Rust engine (`cdr3po.worker/1` transport).
 - `src/runtime.rs`, `references/manifest.json`, `npm/src/metadata.ts`: `trust4-standalone-port`, TRUST4 v1.1.10 @4032f90; `cdr3po.compatibility-profile/1` human-bcr and mouse-bcr revision 2; `cdr3po.reference-manifest/1` packs `human-bcr@1` and `mouse-bcr@1`. Both profiles are pending, evidence IDs null; custom references stay unqualified.
@@ -23,10 +23,12 @@
 - `qualification/distribution/report.mjs`: `cdr3po.distribution-qualification/1` reports checks before freeze; `cdr3po.distribution-completed-evidence/1` is the completion core. Only `cdr3po.distribution-terminal-evidence-envelope/1` can attest the final controlled result.
 - Evidence scope: `qualification-natural-v1` = 300 natural forward human/mouse IGH/IGK/IGL rows, 20 AIRR fields; ambiguity = 264 Human IGH forward-result rows only. Reverse-result, reverse-oriented, Mouse and IGK/IGL ambiguity remain unqualified. Prior candidate results do not transfer to 1.0.0.
 - Pinned linux-64 tools (`pixi.lock`, `qualification/candidate/build-native.mjs`): Pixi 0.77.1, Rust/Cargo + wasm32-unknown-unknown std 1.98.1, Node 24.22.3, npm 11.19.1, Bun 1.4.2, TypeScript 5.9.3. Browser env: Node 22.22.3, Python 3.14.4, Playwright 1.58.0; template Vite 8.3.5, recorded Chrome 156.0.8078.47.
-- Release block: research-only. Both exact reference packs are approved for public npm with the reviewed notices. The tarball remains `PUBLICATION_BLOCKED_PENDING_QUALIFICATION` until #13 and #14 pass.
+- Release block: research-only. Both exact reference packs are approved for public npm with the reviewed notices. The tarball passed #13; publication remains blocked pending #14 distribution qualification.
 - November decisions: [docs/dev-log/2026-11.md](docs/dev-log/2026-11.md). Exact pre-migration working-tree notes, including December evidence: [docs/dev-log/archive-2026-12-pre-aoci.md](docs/dev-log/archive-2026-12-pre-aoci.md).
 
 ## LOG
+
+2026-12-04T04:29Z FORMAL-CANDIDATE-PASS[AQG]: D:Accept the sealed 1.0.0 candidate from the formal #13 run. | C:The tarball matches the earlier standalone comparison byte for byte. | F:qualification/candidate/qualify.mjs | V:564 queries, 90,240 field comparisons, zero mismatches; 310 adapter mutation executions, zero survivors @1d65c8e #13 | L:#14 clean npm, Bun, and localhost browser checks on unchanged bytes.
 
 2026-12-04T04:15Z PINNED-NODE-BOOTSTRAP[AQB]: D:Require the pinned Node startup re-exec in bubblewrap’s direct child to remove PWD. | C:One exec per subsequent child PID; exact Node/native counts and redacted traces. | F:qualification/{candidate/confined-execution,distribution/network-confinement}.mjs | V:real sandbox regression red→green; PID/count rejection tests and redacted trace replay passed #13 | L:Full verification and formal qualification pending.
 
