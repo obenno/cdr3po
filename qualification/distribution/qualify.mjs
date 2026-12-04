@@ -2236,7 +2236,7 @@ export function validateNetworkConfinementEvidence(value, label, allowInjectedTe
   }
 }
 
-function assertBrowserTraceRetention(browserReport, stagingRoot, evidenceRoot) {
+export function assertBrowserTraceRetention(browserReport, stagingRoot, evidenceRoot) {
   for (const command of browserReport.commandResults) {
     const retained = command.networkConfinement?.retainedTraces;
     if (command.networkConfinement?.mode === 'injected-test-process-runner') continue;
@@ -2251,7 +2251,8 @@ function assertBrowserTraceRetention(browserReport, stagingRoot, evidenceRoot) {
       `${command.label} retained a staging-only trace root`,
     );
     for (const trace of retained.files) {
-      const physicalPath = trace.physicalPath ?? trace.path;
+      assert.ok(isWithinOrEqual(retained.root, trace.path), `${command.label} trace outside retained root`);
+      const physicalPath = portableIdentity(trace, stagingRoot, evidenceRoot).path;
       assert.ok(fs.existsSync(physicalPath), `${command.label} retained trace is missing`);
       assert.deepEqual(
         measurement(physicalPath),
@@ -2333,6 +2334,14 @@ function plannedCommandManifest({ binding, options }) {
   const browserWorkspace = path.join(stagingRoot, 'work', 'browser');
   const browserProject = path.join(browserWorkspace, 'project');
   const browserToolingRoot = path.join(browserWorkspace, 'tooling');
+  const playwrightRoot = path.join(BROWSER_ENVIRONMENT_ROOT, 'lib/python3.14/site-packages/playwright');
+  const browserIdentity = {
+    chrome: browserCandidateContract(binding).toolchain.chromePath,
+    node: fs.realpathSync.native(BROWSER_EXECUTABLES.node),
+    npmCli: fs.realpathSync.native(BROWSER_EXECUTABLES.npmCli),
+    playwright: fs.realpathSync.native(playwrightRoot),
+    python: fs.realpathSync.native(BROWSER_EXECUTABLES.python),
+  };
   const toolchainRoot = path.join(stagingRoot, 'work', 'toolchains');
   return Object.freeze({
     schema: 'cdr3po.distribution-command-manifest/1',
@@ -2412,8 +2421,8 @@ function plannedCommandManifest({ binding, options }) {
       ),
       commandPlan(
         [
-          BROWSER_EXECUTABLES.node,
-          BROWSER_EXECUTABLES.npmCli,
+          browserIdentity.node,
+          browserIdentity.npmCli,
           'ci',
           '--ignore-scripts',
           '--no-audit',
@@ -2431,14 +2440,14 @@ function plannedCommandManifest({ binding, options }) {
         },
       ),
       commandPlan(
-        [BROWSER_EXECUTABLES.node, path.join(browserProject, 'node_modules/vite/bin/vite.js'), 'build'],
+        [browserIdentity.node, path.join(browserProject, 'node_modules/vite/bin/vite.js'), 'build'],
         browserProject,
         { environment: PROCESS_ENVIRONMENT },
       ),
       Object.freeze({
         ...commandPlan(
           [
-            BROWSER_EXECUTABLES.node,
+            browserIdentity.node,
             path.join(browserToolingRoot, 'browser_example_smoke.mjs'),
             path.join(browserProject, 'dist'),
             path.join(browserWorkspace, 'browser-evidence'),
@@ -2448,14 +2457,12 @@ function plannedCommandManifest({ binding, options }) {
         bindAddress: '127.0.0.1',
         environment: Object.freeze({
           ...PROCESS_ENVIRONMENT,
-          BROWSER_NODE_PATH: BROWSER_EXECUTABLES.node,
-          BROWSER_NPM_CLI_PATH: BROWSER_EXECUTABLES.npmCli,
-          BROWSER_PYTHON_PATH: BROWSER_EXECUTABLES.python,
-          CHROME_PATH: browserCandidateContract(binding).toolchain.chromePath,
-          PLAYWRIGHT_PACKAGE_ROOT: path.join(
-            BROWSER_ENVIRONMENT_ROOT,
-            'lib/python3.14/site-packages/playwright',
-          ),
+          BROWSER_NODE_PATH: browserIdentity.node,
+          BROWSER_NPM_CLI_PATH: browserIdentity.npmCli,
+          BROWSER_PYTHON_PATH: browserIdentity.python,
+          BROWSER_TOOLCHAIN_IDENTITY_JSON: JSON.stringify(browserIdentity),
+          CHROME_PATH: browserIdentity.chrome,
+          PLAYWRIGHT_PACKAGE_ROOT: playwrightRoot,
           PYTHONDONTWRITEBYTECODE: '1',
           TMPDIR: '/data/tmp/opencode/cdr3po-browser',
         }),

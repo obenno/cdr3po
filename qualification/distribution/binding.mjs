@@ -7,6 +7,7 @@ import { PACKED_WASM_PATH, verifyPreparedSourceBuild } from "../candidate/source
 import { browserChromeIdentity, parseActualPackOutput } from "../candidate/pack-provenance.mjs";
 import { MAX_CANDIDATE_TAR_BYTES, readCandidateTarFiles } from "../candidate/pack-tar.mjs";
 import { readSealedPackInput, verifyApprovedPackedWasm, verifyPackProcessOutput, verifySealedPackClaim } from "../candidate/sealed-pack.mjs";
+import { QUALIFICATION_PROCESS_ENVIRONMENT } from "../candidate/subprocess.mjs";
 import { assertWorkspacePaths, identifyWorkspace } from "./storage-control.mjs";
 import {
   assertDisjointPaths,
@@ -417,6 +418,15 @@ export function verifyFinalCandidateBinding({
     "preparation receipt tooling binding drift",
   );
   validateGitIdentity(preparation.tooling.git, "preparation receipt Git identity");
+  const source = {
+    commit: contract.source.commit,
+    git: { ...preparation.tooling.git, environment: QUALIFICATION_PROCESS_ENVIRONMENT },
+    repository: contract.source.repository,
+    tree: contract.source.tree,
+    untrackedFiles: contract.source.untracked_files,
+    workingTreeClean: contract.source.working_tree_clean,
+  };
+  assert.deepEqual(receipt.source, source, "candidate receipt source attestation drift");
   assert.equal(preparation.package?.name, FINAL_PACKAGE, "preparation receipt package name drift");
   assert.equal(preparation.package?.version, FINAL_VERSION, "preparation receipt package version drift");
   assert.equal(preparation.package?.files, stage.paths.length, "preparation receipt package file count drift");
@@ -681,13 +691,7 @@ export function verifyFinalCandidateBinding({
       entryCount: packRecord.entryCount,
       unpackedSize: packRecord.unpackedSize,
     },
-    source: {
-      repository: receipt.source.repository,
-      commit: receipt.source.commit,
-      tree: receipt.source.tree,
-      workingTreeClean: true,
-      untrackedFiles: 0,
-    },
+    source,
     policy: {
       researchOnly: true,
       useLimitation: USE_LIMITATION,

@@ -170,7 +170,8 @@ export function networkConfinementCommand(
     command: NETWORK_CONFINEMENT_EXECUTABLES.strace,
     args: Object.freeze([
       '-ff',
-      '-qq',
+      // Retain strace's exit status even for threads that made no selected syscalls.
+      '-q',
       '-f',
       '-s',
       redactExecArguments ? '0' : '65535',
@@ -399,12 +400,14 @@ export function auditNetworkTrace(
   const monitoredReads = normalizeMonitoredFileReads(monitoredFileReads);
   const monitoredReadCounts = new Map(monitoredReads.map((entry) => [entry.id, 0]));
   for (const trace of traces) {
-    const { file, contents, lines, processId, bubblewrapTrace } = trace;
+    const { file, lines, processId, bubblewrapTrace } = trace;
+    // A terminal status alone does not establish runtime or descendant activity.
+    const hasActivity = lines.some((line) => line.length > 0 && !line.startsWith('+++ '));
     let runtimeStarted = inheritedRuntimeProcessIds.has(processId);
-    let runtimeEvidence = runtimeStarted && contents.length > 0;
+    let runtimeEvidence = runtimeStarted && hasActivity;
     if (bubblewrapTrace) bubblewrapTraceCount += 1;
-    if (contents.length > 0) nonemptyTraceFileCount += 1;
-    if (!bubblewrapTrace && contents.length > 0) nonemptyDescendantTraceCount += 1;
+    if (hasActivity) nonemptyTraceFileCount += 1;
+    if (!bubblewrapTrace && hasActivity) nonemptyDescendantTraceCount += 1;
     if (processId !== undefined) processIds.add(processId);
     for (const line of lines) {
       const processSyscall = PROCESS_SYSCALL.test(line);

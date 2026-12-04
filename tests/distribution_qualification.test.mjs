@@ -7,6 +7,8 @@ import path from 'node:path';
 import test from 'node:test';
 import zlib from 'node:zlib';
 
+import { verifyCandidateBinding } from '../scripts/browser-validation-lib.mjs';
+
 import {
   HISTORICAL_CANDIDATE_SHA256,
   INVALID_HISTORICAL_CANDIDATE_SHA256,
@@ -55,6 +57,7 @@ import {
   validateTerminalEvidenceEnvelope,
 } from '../qualification/distribution/report.mjs';
 import {
+  assertBrowserTraceRetention,
   distributionExecutionContract,
   distributionQualificationOptions,
   markInjectedTestRunner,
@@ -159,7 +162,7 @@ test('candidate tar inspection requires the same termination and trailing-data c
   assert.throws(() => inspectCandidateTarball(zlib.gzipSync(Buffer.concat([entry, Buffer.alloc(1024), Buffer.from('trailing')]))), /trailing data/);
 });
 
-test('final-candidate binding accepts exact final #13 evidence and derives browser inputs', () => {
+test('final-candidate binding accepts exact final #13 evidence and derives browser inputs', async () => {
   const fixture = createFinalCandidateFixture();
   try {
     const binding = verifyFinalCandidateBinding(fixture);
@@ -188,8 +191,31 @@ test('final-candidate binding accepts exact final #13 evidence and derives brows
         prepare: JSON.parse(fs.readFileSync(fixture.qualificationContractPath, 'utf8')).toolchain.preparation_script,
       },
     );
-    assert.deepEqual(browserCandidateContract(binding).source, binding.source);
+    const contract = browserCandidateContract(binding);
+    const browserBinding = await verifyCandidateBinding({
+      candidatePath: fixture.candidatePath,
+      receiptPath: fixture.candidateReceiptPath,
+      contract,
+    });
+    assert.deepEqual(contract.source, browserBinding.receipt.source);
     assert.deepEqual(browserInstalledInventory(binding).paths, binding.inventory.paths);
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('final-candidate binding rejects a preparation Git digest that differs from the sealed source proof', () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const contract = JSON.parse(fs.readFileSync(fixture.qualificationContractPath, 'utf8'));
+    const preparation = JSON.parse(fs.readFileSync(fixture.preparationReceiptPath, 'utf8'));
+    const wrongDigest = sha256Bytes(Buffer.from('different Git executable'));
+    contract.toolchain.git.sha256 = wrongDigest;
+    preparation.tooling.git.sha256 = wrongDigest;
+    writeCanonicalJson(fixture.qualificationContractPath, contract);
+    writeCanonicalJson(fixture.preparationReceiptPath, preparation);
+    refreshBindingInputIdentities(fixture);
+    assert.throws(() => verifyFinalCandidateBinding(fixture), /candidate receipt source attestation drift/);
   } finally {
     removeFinalCandidateFixture(fixture.root);
   }
@@ -1099,6 +1125,9 @@ test('network trace audit requires runtime descendant evidence and rejects forbi
     assert.equal(passed.nonemptyDescendantTraceCount, 1);
     assert.equal(passed.runtimeExecCount, 1);
 
+    fs.writeFileSync(`${prefix}.101`, '+++ exited with 0 +++\n');
+    assert.throws(() => auditNetworkTrace(prefix), /no nonempty descendant process evidence/);
+
     fs.writeFileSync(
       `${prefix}.101`,
       [
@@ -1731,6 +1760,16 @@ test('retained trace identities can target final evidence paths before promotion
     assert.ok(retained.files[0].path.startsWith(`${evidenceRoot}${path.sep}`));
     assert.equal(fs.existsSync(retained.files[0].path), false);
     assert.equal(fs.existsSync(retained.files[0].physicalPath), true);
+    const { path: recordedPath, bytes, sha256 } = retained.files[0];
+    const report = { commandResults: [{ label: 'browser install', networkConfinement: {
+      retainedTraces: { ...retained, files: [{ path: recordedPath, bytes, sha256 }] },
+    } }] };
+    assertBrowserTraceRetention(report, stagingRoot, evidenceRoot);
+    const staged = retained.files[0].physicalPath;
+    const original = fs.readFileSync(staged);
+    fs.writeFileSync(staged, Buffer.alloc(original.length));
+    assert.throws(() => assertBrowserTraceRetention(report, stagingRoot, evidenceRoot), /retained trace identity drift/);
+    fs.writeFileSync(staged, original);
     fs.renameSync(stagingRoot, evidenceRoot);
     assert.deepEqual(measurement(retained.files[0].path), {
       bytes: retained.files[0].bytes,
@@ -3556,6 +3595,8 @@ async function successfulBrowserStub({
   const validationPath = path.join(workspace, 'browser-validation-evidence.json');
   const browserNode = distributionExecutionContract(path.join(workspace, 'evidence')).browser.node;
   const browserNpmCli = distributionExecutionContract(path.join(workspace, 'evidence')).browser.npmCli;
+  const python = fs.realpathSync.native(distributionExecutionContract(path.join(workspace, 'evidence')).browser.python);
+  const playwright = path.resolve('.pixi/envs/browser-example-validate/lib/python3.14/site-packages/playwright');
   const viteCli = path.join(projectRoot, 'node_modules/vite/bin/vite.js');
   const browserProcessEnvironment = {
     LC_ALL: 'C',
@@ -3641,11 +3682,13 @@ async function successfulBrowserStub({
           ...browserProcessEnvironment,
           BROWSER_NODE_PATH: browserNode,
           BROWSER_NPM_CLI_PATH: browserNpmCli,
-          BROWSER_PYTHON_PATH: distributionExecutionContract(path.join(workspace, 'evidence')).browser.python,
+          BROWSER_PYTHON_PATH: python,
+          BROWSER_TOOLCHAIN_IDENTITY_JSON: JSON.stringify({
+            chrome: contract.toolchain.chromePath, node: browserNode, npmCli: browserNpmCli,
+            playwright: fs.realpathSync.native(playwright), python,
+          }),
           CHROME_PATH: contract.toolchain.chromePath,
-          PLAYWRIGHT_PACKAGE_ROOT: path.resolve(
-            '.pixi/envs/browser-example-validate/lib/python3.14/site-packages/playwright',
-          ),
+          PLAYWRIGHT_PACKAGE_ROOT: playwright,
           PYTHONDONTWRITEBYTECODE: '1',
           TMPDIR: '/data/tmp/opencode/cdr3po-browser',
         },
@@ -3826,8 +3869,16 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
   const qualificationReportPath = path.join(root, 'qualification-report.json');
   const qualificationSummaryPath = path.join(root, 'SUMMARY.md');
   const adapterMutationEvidencePath = path.join(root, 'adapter-mutation-matrix.json');
+  const gitExecutable = path.join(root, 'git');
+  fs.writeFileSync(gitExecutable, 'fixture git executable\n');
+  const gitIdentity = {
+    path: gitExecutable,
+    ...measurement(gitExecutable),
+    version: 'git version 2.47.3',
+  };
   const source = {
     repository: 'obenno/cdr3po',
+    git: { ...gitIdentity, environment: { LC_ALL: 'C', TZ: 'UTC' } },
     commit: fixtureIdentity,
     tree: crypto.createHash('sha1').update(`tree:${fixtureIdentity}`).digest('hex'),
     workingTreeClean: true,
@@ -4138,7 +4189,6 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
   };
   const preparationScript = path.join(root, 'prepare.mjs');
   const qualificationBuilder = path.join(root, 'build-native.mjs');
-  const gitExecutable = path.join(root, 'git');
   const nativeCli = path.join(root, 'build/bin/cdr3po');
   const rustHarness = path.join(root, 'build/bin/rust-library-runner');
   const rustRlib = path.join(root, 'build/lib/libcdr3po.rlib');
@@ -4147,12 +4197,6 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
   const buildReceiptPath = path.join(root, 'build/build-receipt.json');
   fs.writeFileSync(preparationScript, 'fixture preparation script\n');
   fs.writeFileSync(qualificationBuilder, 'fixture qualification builder\n');
-  fs.writeFileSync(gitExecutable, 'fixture git executable\n');
-  const gitIdentity = {
-    path: gitExecutable,
-    ...measurement(gitExecutable),
-    version: 'git version 2.47.3',
-  };
   for (const [file, value] of [
     [nativeCli, 'fixture native CLI\n'],
     [rustHarness, 'fixture Rust library runner\n'],
