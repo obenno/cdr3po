@@ -8,13 +8,14 @@ Gate still prohibits external distribution, including hosted previews.
 
 ## Distribution Qualification
 
-**Current result: private freeze only.** The `1.0.0` candidate from `9dc549c`
-passed 17/17 checks across 7/7 phases of formal #14, including clean npm and Bun
-installs, the localhost browser check, leak audits, and cleanup. Nothing was
-uploaded. The repaired distribution harness was committed after the run as `93de1fd`.
+**Current result: private freeze only.** The `1.0.0` candidate from `be31de8`
+passed formal #13 (564 rows, 90,240 TRUST4 v1.1.10 field comparisons, zero
+mismatches; 310 adapter mutation executions, zero survivors) and formal #14
+(clean npm and Bun installs, localhost Chrome 156 browser check, leak audits,
+and immutable freeze). Nothing was uploaded.
 
-- Candidate tarball SHA-256: `ce37dfa421db48199e2a071e0cf6f1b925ce85834589520c7e5a17639507ffe2`
-- Independently verified terminal envelope SHA-256: `baf48d49e3b35347be30d8970180425af199e43032b2b3b62000e566778ba78b`
+- Candidate tarball SHA-256: `db24baf2e42d7f67060615604d483886dfbda8e3c1c6899cb4c017c8465b6004`
+- Verified terminal envelope SHA-256: `ab0c75f5cacc1ba863712b57d1ead7b8aacfecf03c23f2899b210c5ad24c7995`
 
 Publication remains blocked. Any change to release inputs or tarball bytes invalidates this result.
 

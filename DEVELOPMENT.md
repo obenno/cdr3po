@@ -13,9 +13,9 @@
 
 ## STATE
 
-- Source: Full pinned offline validation passed on `dev` after merging all five code-review hardening branches (`b33cbc9`, `d19b6da`, `aa4b61c`, `f03fc24`, `324537e`): 284 Rust, 616 Direct/Worker, 75 candidate qualification, 81 distribution, 78 reference-pack, 25 browser, 22 preparation, 18 surface-runner, 16 corpus, 16 oracle, 15 ambiguity-oracle, 14 WASM lifecycle, 6 native-build, 8 arch tests; native/WASM parity, 39-file inventory, and browser Worker smoke passed (0 failed, 0 skipped).
-- Evidence: Prior `9dc549c` private #13/#14 freeze is invalidated by post-freeze source/packaging/harness fixes; fresh staging, packing, and #13/#14 re-qualification are required before a new freeze.
-- AOCI: Needs re-alignment after the post-freeze code-review hardening merges.
+- Source: Full pinned offline validation passed on `dev` after merging all five code-review hardening branches (`b33cbc9`, `d19b6da`, `aa4b61c`, `f03fc24`, `324537e`) plus `be31de8` (`allowNpmPack`): 1,274/1,274 tests, 0 failed, 0 skipped; native/WASM parity, 39-file inventory, and browser Worker smoke passed.
+- Evidence: The `1.0.0` candidate from `be31de8` passed formal #13 (564 rows, 90,240 TRUST4 v1.1.10 comparisons, zero mismatches; 310 adapter mutation executions, zero survivors) and formal #14 (clean npm/Bun installs, localhost Chrome 156 browser check, 41-file & terminal leak audits, immutable freeze with bound `pre-freeze-checks.json.sha256`). Nothing uploaded; publication remains blocked.
+- AOCI: Needs re-alignment in an AOCI MCP-enabled session (CLI cannot modify Volumes v1 formal cognition).
 - Cargo, Pixi and `@obenno/cdr3po` = 1.0.0. Rust owns the native/CLI/WASM contract: `cdr3po.annotation/2` wraps the legacy `/1` projection and `cdr3po.annotation-provenance/1`; failures use `cdr3po.error/1`. JS root is inert; Direct and Worker share the Rust engine (`cdr3po.worker/1` transport).
 - `src/runtime.rs`, `references/manifest.json`, `npm/src/metadata.ts`: `trust4-standalone-port`, TRUST4 v1.1.10 @4032f90; `cdr3po.compatibility-profile/1` human-bcr and mouse-bcr revision 2; `cdr3po.reference-manifest/1` packs `human-bcr@1` and `mouse-bcr@1`. Both profiles are pending, evidence IDs null; custom references stay unqualified.
 - `iupac-query-preparation/1` runs once in Rust. `runtime-limits/1`: 4,096 raw UTF-8 bytes before transport/allocation, 1,024 prepared bytes, one query per public call; Worker pending capacity is separate. Scope comes from the caller, never a best hit.
@@ -27,6 +27,8 @@
 - November decisions: [docs/dev-log/2026-11.md](docs/dev-log/2026-11.md). Exact pre-migration working-tree notes, including December evidence: [docs/dev-log/archive-2026-12-pre-aoci.md](docs/dev-log/archive-2026-12-pre-aoci.md).
 
 ## LOG
+
+2026-12-04T16:23Z DISTRIBUTION-FREEZE-V2[AQG]: D:Privately freeze hardened 1.0.0 candidate after #13 and #14 pass on unchanged tarball bytes. | C:Tarball db24baf2 and envelope ab0c75f5 bind all terminal sidecars incl. pre-freeze-checks.json.sha256; release-input drift invalidates freeze. | F:docs/browser-example.md, DEVELOPMENT.md, qualification/distribution/network-confinement.mjs, scripts/stage-controlled-package.mjs | V:#13 564 rows/90,240 comps/310 mutants 0 err; #14 npm+Bun+Chrome 156+leak audits PASS @be31de8 #13 #14 | L:No upload; publication blocked; AOCI MCP re-align pending.
 
 2026-12-04T15:49Z CODE-REVIEW-HARDENING[AMB]: D:Merge five review-fix branches (Rust/WASM, npm Direct/Worker, browser/scripts, candidate/oracle, distribution/docs) keeping TRUST4 v1.1.10 parity. | C:Checked J-rescue, single pack-tar, fd-pinned libnode, bound pre-freeze sidecar, locale-free hashes, Cargo include; NOTICE/LICENSES intact. | F:src/, npm/src/, scripts/, qualification/, Cargo.toml | V:offline validate 1,274/1,274 @1b6dc4a | L:Re-align AOCI and re-run #13/#14. | P:TRUST4 v1.1.10 @4032f90
 
