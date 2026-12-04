@@ -76,6 +76,7 @@ The current source-alignment baseline is TRUST4 `v1.1.10` at commit `4032f90b82b
 Use the pinned Pixi environment:
 
 ```bash
+pixi run fmt
 pixi run check
 pixi run test
 pixi run build
@@ -87,15 +88,18 @@ pixi run package-types
 pixi run package-test
 pixi run package-inventory
 pixi run worker-browser-smoke
+pixi run browser-example-test
 pixi run reference-pack-test
 pixi run architecture-contract-test
 pixi run runtime-architecture-test
 pixi run corpus-replay-test
 pixi run oracle-replay-test
+pixi run ambiguity-oracle-replay-test
 pixi run candidate-native-build-test
 pixi run candidate-preparation-test
 pixi run candidate-qualification-test
 pixi run candidate-surface-runners-test
+pixi run distribution-qualification-test
 # or run every pinned gate:
 pixi run validate
 ```

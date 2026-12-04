@@ -34,6 +34,7 @@ import {
   parseBunConsumerLock,
   publicDeclarationExports,
   verifyBunConsumerLock,
+  verifyInstalledInventory,
   verifyNpmConsumerLock,
 } from '../qualification/distribution/consumer.mjs';
 import {
@@ -2336,6 +2337,7 @@ test('terminal evidence envelope binds completion, freeze, leak audits, and chec
       'final-artifact-manifest.json',
       'freeze-record.json',
       'post-freeze-attestation.json',
+      'pre-freeze-checks.json',
       'SUMMARY.md',
       'audits/generated-evidence-leak-audit-completed-evidence.json',
       'audits/generated-evidence-leak-audit-final.json',
@@ -2384,6 +2386,7 @@ test('terminal evidence envelope binds completion, freeze, leak audits, and chec
     fs.unlinkSync(freezeChecksum);
     fs.renameSync(checksumAlias, freezeChecksum);
 
+    const freezeChecksumOriginal = fs.readFileSync(freezeChecksum);
     fs.appendFileSync(freezeChecksum, 'drift\n');
     assert.throws(
       () => validateTerminalEvidenceEnvelope(envelope, root),
@@ -2414,6 +2417,39 @@ test('terminal evidence envelope binds completion, freeze, leak audits, and chec
     assert.throws(
       () => validateTerminalEvidenceEnvelope(drifted, root),
       /terminal checksum sidecar content drift: freeze-record\.json\.sha256/,
+    );
+    fs.writeFileSync(freezeChecksum, freezeChecksumOriginal);
+
+    const preFreezeChecksum = path.join(root, 'pre-freeze-checks.json.sha256');
+    const preFreezeOriginal = fs.readFileSync(preFreezeChecksum);
+    fs.appendFileSync(preFreezeChecksum, 'drift\n');
+    assert.throws(
+      () => validateTerminalEvidenceEnvelope(envelope, root),
+      /terminal checksum sidecar pre-freeze-checks\.json identity drift/,
+    );
+    fs.writeFileSync(preFreezeChecksum, preFreezeOriginal);
+    const missingPreFreeze = { ...sidecars };
+    delete missingPreFreeze['pre-freeze-checks.json'];
+    assert.throws(
+      () => buildTerminalEvidenceEnvelope({
+        root,
+        candidateSha256: 'a'.repeat(64),
+        createdAt: '2026-12-01T12:00:00.000Z',
+        completionCore: identity('completed-evidence.json'),
+        freeze: {
+          evidenceInventory: identity('evidence-inventory.json'),
+          finalArtifactManifest: identity('final-artifact-manifest.json'),
+          freezeRecord: identity('freeze-record.json'),
+          postFreezeAttestation: identity('post-freeze-attestation.json'),
+        },
+        terminalLeakAudits: {
+          completedEvidence: identity('audits/generated-evidence-leak-audit-completed-evidence.json'),
+          finalArtifacts: identity('audits/generated-evidence-leak-audit-final.json'),
+          finalManifest: identity('audits/generated-evidence-leak-audit-manifest.json'),
+        },
+        checksumSidecars: missingPreFreeze,
+      }),
+      /terminal checksum-sidecar identity set drift/,
     );
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
@@ -2955,6 +2991,7 @@ test('distribution post-promotion verification uses final evidence paths', async
             'evidence-inventory.json',
             'freeze-record.json',
             'post-freeze-attestation.json',
+            'pre-freeze-checks.json',
             'completed-evidence.json',
             'terminal-evidence-envelope.json',
           ]) {
@@ -2993,6 +3030,39 @@ test('distribution post-promotion verification uses final evidence paths', async
             serializedTerminalEvidence.checksumSidecars['freeze-record.json'].sha256,
             measurement(path.join(run.evidenceRoot, 'freeze-record.json.sha256')).sha256,
           );
+          assert.equal(
+            serializedTerminalEvidence.checksumSidecars['pre-freeze-checks.json'].sha256,
+            measurement(path.join(run.evidenceRoot, 'pre-freeze-checks.json.sha256')).sha256,
+          );
+          assert.equal(
+            serializedReport.metadataAndRightsAudit.cargo.manifest.path,
+            '<repository>/Cargo.toml',
+          );
+          const preflightNoUpload = JSON.parse(
+            fs.readFileSync(path.join(run.evidenceRoot, 'audits/preflight-no-upload-audit.json'), 'utf8'),
+          );
+          assert.ok(
+            preflightNoUpload.configurations.every((entry) => entry.path.startsWith('<repository>/')),
+            'preflight no-upload audit should redact repository paths',
+          );
+          for (const requiredGate of [
+            'qualification/controlled-files.mjs',
+            'qualification/distribution/stored-candidate.mjs',
+            'qualification/candidate/sealed-pack.mjs',
+            'qualification/candidate/pack-provenance.mjs',
+            'qualification/candidate/source-build.mjs',
+            'qualification/candidate/subprocess.mjs',
+            'scripts/browser-validation-lib.mjs',
+            'scripts/browser-build-contract.mjs',
+            'scripts/setup-browser-example.mjs',
+            'scripts/serve-browser-example.mjs',
+            'tests/browser_example_playwright.py',
+          ]) {
+            assert.ok(
+              serializedReport.toolchains.gateSources[requiredGate]?.sha256?.length === 64,
+              `gateSources is missing ${requiredGate}`,
+            );
+          }
           assert.equal(
             serializedFreeze.reattestations.path,
             path.join(run.evidenceRoot, 'candidate-reattestations.json'),
@@ -3593,8 +3663,8 @@ async function successfulBrowserStub({
   fs.writeFileSync(path.join(workspace, 'vite-build.log'), 'fixture build\n');
   fs.writeFileSync(path.join(workspace, 'browser-smoke.log'), 'fixture smoke\n');
   const validationPath = path.join(workspace, 'browser-validation-evidence.json');
-  const browserNode = distributionExecutionContract(path.join(workspace, 'evidence')).browser.node;
-  const browserNpmCli = distributionExecutionContract(path.join(workspace, 'evidence')).browser.npmCli;
+  const browserNode = fs.realpathSync.native(distributionExecutionContract(path.join(workspace, 'evidence')).browser.node);
+  const browserNpmCli = fs.realpathSync.native(distributionExecutionContract(path.join(workspace, 'evidence')).browser.npmCli);
   const python = fs.realpathSync.native(distributionExecutionContract(path.join(workspace, 'evidence')).browser.python);
   const playwright = path.resolve('.pixi/envs/browser-example-validate/lib/python3.14/site-packages/playwright');
   const viteCli = path.join(projectRoot, 'node_modules/vite/bin/vite.js');
@@ -4798,6 +4868,227 @@ function writeTarString(buffer, offset, length, value) {
   assert.ok(bytes.length <= length, `tar value too long: ${value}`);
   bytes.copy(buffer, offset);
 }
+
+test('network trace audit catches absolute-path, spoofed-argv0, flag-inserted, bun/npm/upload execs, and execveat/C-escapes', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-network-exec-'));
+  try {
+    const prefix = path.join(root, 'trace');
+    const writeLauncher = () => fs.writeFileSync(
+      `${prefix}.100`,
+      'execve("/usr/bin/bwrap", ["bwrap"], 0x0) = 0\nclone(child_stack=NULL, flags=SIGCHLD) = 101\n',
+    );
+    writeLauncher();
+
+    const prohibitedLines = [
+      'execve("/usr/bin/git", ["/usr/bin/git", "push"], 0x0) = 0',
+      'execve("/usr/bin/git", ["git", "-C", "/tmp/repo", "push"], 0x0) = 0',
+      'execve("/usr/bin/git", ["innocent", "push"], 0x0) = 0',
+      'execve("/usr/bin/rsync", ["/usr/bin/rsync", "-a", "a", "b"], 0x0) = 0',
+      'execve("/usr/bin/bun", ["/usr/bin/bun", "publish"], 0x0) = 0',
+      'execve("/usr/bin/bun", ["bun", "--cwd", "/tmp", "pm", "pack"], 0x0) = 0',
+      'execve("/usr/bin/npm", ["npm", "--registry", "https://example.com", "publish"], 0x0) = 0',
+      'execve("/usr/bin/npm", ["npm", "--prefix", "/tmp", "pack"], 0x0) = 0',
+      'execve("/usr/bin/curl", ["/usr/bin/curl", "--upload-file", "x.tgz", "https://example.com"], 0x0) = 0',
+      'execve("/usr/bin/wget", ["/usr/bin/wget", "--post-file=x.tgz", "https://example.com"], 0x0) = 0',
+      'execveat(AT_FDCWD, "/usr/bin/git", ["git", "push"], 0x0, 0) = 0',
+    ];
+    for (const line of prohibitedLines) {
+      fs.writeFileSync(`${prefix}.101`, `${line}\n`);
+      assert.throws(() => auditNetworkTrace(prefix), /runtime process audit found 1 violation/, line);
+    }
+
+    // Paths containing '[' and strace C escapes (\xNN, octal, \a, \v) parse cleanly.
+    fs.writeFileSync(
+      `${prefix}.101`,
+      [
+        'execve("/tmp/dir[1]/tool", ["tool", "a\\x1b\\377\\a\\v\\"\\\\"], 0x0) = 0',
+        'execveat(AT_FDCWD, "/bin/true", ["true", "ok"], 0x0, 0) = 0',
+        'execve("/usr/bin/npm", ["npm", "pack", "--dry-run"], 0x0) = 0',
+      ].join('\n'),
+    );
+    const parsed = auditNetworkTrace(prefix);
+    assert.equal(parsed.runtimeExecCount, 3);
+    assert.equal(parsed.executedArgv[0][0], 'tool');
+    assert.equal(parsed.executedArgv[0][1].includes('\x1b'), true);
+    assert.equal(parsed.executedArgv[0][1].includes('\x07'), true);
+    assert.equal(parsed.executedArgv[0][1].includes('\x0b'), true);
+    assert.deepEqual(parsed.executedArgv[1], ['true', 'ok']);
+
+    // Redacted execveat parses cleanly when expectedExecutableCounts is active.
+    fs.writeFileSync(
+      `${prefix}.101`,
+      'execveat(AT_FDCWD, "/run/cdr3po-pinned/node", [...], 0x0, 0) = 0\n',
+    );
+    const redacted = auditNetworkTrace(prefix, {
+      expectedExecutableCounts: { '/run/cdr3po-pinned/node': 1 },
+    });
+    assert.deepEqual(redacted.executedArgv, [['/run/cdr3po-pinned/node']]);
+
+    // Shared no-upload command audit also catches leading flags, bun publish, and bun pm pack.
+    for (const argv of [
+      ['/usr/bin/bun', 'publish'],
+      ['/usr/bin/bun', '--cwd', '/tmp', 'pm', 'pack'],
+      ['/usr/bin/npm', '--registry', 'https://example.com', 'publish'],
+      ['/usr/bin/git', '-C', '/tmp/repo', 'push'],
+      ['/usr/bin/curl', '-T', 'candidate.tgz', 'https://example.com'],
+      ['/usr/bin/wget', '--body-file', 'candidate.tgz', 'https://example.com'],
+    ]) {
+      assert.throws(
+        () => auditNoUpload({
+          commands: [{ argv, cwd: root, environment: { LC_ALL: 'C', TZ: 'UTC' } }],
+          schema: 'cdr3po.distribution-command-manifest/1',
+        }),
+        /no-upload audit found 1 violation/,
+      );
+    }
+    assert.equal(
+      auditNoUpload({
+        commands: [{ argv: ['/usr/bin/npm', 'pack', '--dry-run'], cwd: root, environment: { LC_ALL: 'C', TZ: 'UTC' } }],
+        schema: 'cdr3po.distribution-command-manifest/1',
+      }).status,
+      'passed',
+    );
+
+    // Bubblewrap args do not hardcode developer home directory.
+    const tracePrefix = createNetworkTracePrefix(root);
+    try {
+      const plan = networkConfinementCommand('/bin/true', [], { tracePrefix });
+      assert.equal(plan.args.includes('/home/xzx'), false);
+    } finally {
+      removeNetworkTraceFiles(tracePrefix);
+    }
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('network trace monitored file reads catch O_RDWR, openat2, and relative/dirfd opens', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-network-open-'));
+  const referencePath = path.join(root, 'installed/references/human-bcr@1.fa.gz');
+  const monitoredFileReads = [{ id: 'references/human-bcr@1.fa.gz', path: referencePath }];
+  try {
+    const prefix = path.join(root, 'trace');
+    fs.writeFileSync(
+      `${prefix}.100`,
+      'execve("/usr/bin/bwrap", ["bwrap"], 0x0) = 0\nclone(child_stack=NULL, flags=SIGCHLD) = 101\n',
+    );
+
+    const countedLines = [
+      `openat(AT_FDCWD, ${JSON.stringify(referencePath)}, O_RDWR|O_CLOEXEC) = 3`,
+      `openat2(AT_FDCWD, ${JSON.stringify(referencePath)}, {flags=O_RDWR|O_CLOEXEC, mode=0, resolve=0}, 24) = 3`,
+      'openat(AT_FDCWD, "./references/human-bcr@1.fa.gz", O_RDONLY|O_CLOEXEC) = 3',
+      'openat(5, "human-bcr@1.fa.gz", O_RDONLY) = 6',
+    ];
+    for (const openLine of countedLines) {
+      fs.writeFileSync(`${prefix}.101`, `execve("/bin/true", ["true"], 0x0) = 0\n${openLine}\n`);
+      const audit = auditNetworkTrace(prefix, { monitoredFileReads });
+      assert.equal(audit.monitoredFileReads.total, 1, openLine);
+    }
+
+    const uncountedLines = [
+      `openat(AT_FDCWD, ${JSON.stringify(referencePath)}, O_WRONLY|O_CREAT) = 3`,
+      `openat2(AT_FDCWD, ${JSON.stringify(referencePath)}, {flags=O_WRONLY|O_CLOEXEC, mode=0, resolve=0}, 24) = 3`,
+      'openat(5</other/dir>, "human-bcr@1.fa.gz", O_RDONLY) = 6',
+    ];
+    for (const openLine of uncountedLines) {
+      fs.writeFileSync(`${prefix}.101`, `execve("/bin/true", ["true"], 0x0) = 0\n${openLine}\n`);
+      const audit = auditNetworkTrace(prefix, { monitoredFileReads });
+      assert.equal(audit.monitoredFileReads.total, 0, openLine);
+    }
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('runDistributionQualification rejects unknown dependencies and any dependency override outside test mode', async () => {
+  await assert.rejects(
+    () => qualifyDistribution({}, { unknownHook: () => {} }),
+    /unsupported distribution qualification dependency override: unknownHook/,
+  );
+
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const script = [
+    "import { runDistributionQualification } from './qualification/distribution/qualify.mjs';",
+    'for (const dep of [{ verifyPublishedEvidence: () => {} }, { auditGeneratedEvidence: () => {} }, { now: () => new Date() }]) {',
+    '  let failed = false;',
+    '  try { await runDistributionQualification({}, dep); } catch (error) {',
+    '    if (!/dependency overrides are test-only/.test(String(error))) throw error;',
+    '    failed = true;',
+    '  }',
+    '  if (!failed) throw new Error("expected dependency override rejection");',
+    '}',
+  ].join('\n');
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: process.cwd(),
+    env,
+    encoding: 'utf8',
+  });
+  assert.equal(child.status, 0, child.stderr || child.stdout);
+});
+
+test('evidence inventory and generated leak audit use deterministic locale-independent sorting and no-follow reads', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-locale-sort-'));
+  const symlinkRoot = `${root}-symlink`;
+  try {
+    fs.mkdirSync(path.join(root, 'audits'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'SUMMARY.md'), 'summary\n');
+    fs.writeFileSync(path.join(root, 'audits/a.json'), '{}\n');
+    fs.writeFileSync(path.join(root, 'z.txt'), 'z\n');
+
+    const inventory = buildEvidenceInventory(root);
+    assert.deepEqual(
+      inventory.files.map((entry) => entry.path),
+      ['SUMMARY.md', 'audits/a.json', 'z.txt'],
+    );
+    const leakAudit = auditGeneratedEvidence({ root });
+    assert.equal(leakAudit.aggregateSha256, inventory.aggregateSha256);
+
+    fs.symlinkSync(root, symlinkRoot, 'dir');
+    assert.throws(() => buildEvidenceInventory(symlinkRoot), /ELOOP|ENOTDIR|symbolic link/u);
+    assert.throws(
+      () => verifyInstalledInventory(symlinkRoot, { candidate: {}, inventory: { paths: [] } }),
+      /must not be a symlink/,
+    );
+  } finally {
+    fs.rmSync(symlinkRoot, { force: true });
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('auditCandidateLeaks rejects unapproved .fa.gz nested archives and symlinked candidate tarballs', () => {
+  const fixture = createFinalCandidateFixture();
+  const symlinkTar = path.join(fixture.root, 'candidate-link.tgz');
+  try {
+    const extraGzip = { ...fixture.packageFiles, 'queries.fa.gz': zlib.gzipSync(Buffer.from('>q1\nACGT\n')) };
+    writeTarGzip(fixture.candidatePath, fixture.packageRoot, Object.keys(extraGzip), extraGzip);
+    assert.throws(
+      () => auditCandidateLeaks({ candidatePath: fixture.candidatePath }),
+      /candidate leak audit found 1 prohibited match/,
+    );
+
+    fs.symlinkSync(fixture.candidatePath, symlinkTar);
+    assert.throws(
+      () => auditCandidateLeaks({ candidatePath: symlinkTar }),
+      /ELOOP|symbolic link/u,
+    );
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('parseBunConsumerLock handles trailing commas followed by line or block comments', () => {
+  const parsed = parseBunConsumerLock([
+    '{',
+    '  "a": 1, // trailing line comment',
+    '  "b": [',
+    '    "x, // comma inside string",',
+    '    2, /* trailing block comment */',
+    '  ], // trailing array comment',
+    '}',
+  ].join('\n'));
+  assert.deepEqual(parsed, { a: 1, b: ['x, // comma inside string', 2] });
+});
 
 function writeTarOctal(buffer, offset, length, value) {
   const text = value.toString(8).padStart(length - 1, '0');

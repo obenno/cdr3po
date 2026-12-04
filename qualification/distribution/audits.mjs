@@ -10,6 +10,7 @@ import {
   inspectCandidateTarball,
 } from './binding.mjs';
 import { descriptorPath, identityForBytes, openDirectoryPath, openRegularFilePath, readBoundedFileDescriptor } from '../controlled-files.mjs';
+import { MAX_CANDIDATE_TAR_BYTES } from '../candidate/pack-tar.mjs';
 
 const PROHIBITED_PATH =
   /(^|\/)(?:\.git|\.github|node_modules|coverage|target|qualification|corpus|oracle|downloads?|source-download|rights-research|legal-research|research-capture|private|cache|tmp|temp)(?:\/|$)/iu;
@@ -19,22 +20,58 @@ const SOURCE_MAP_REFERENCE = /(?:sourceMappingURL\s*=|data:application\/json|dat
 const NESTED_ARCHIVE = /\.(?:tgz|tar|zip|7z|rar|gz|bz2|xz)$/iu;
 
 const PROHIBITED_COMMAND_PATTERNS = Object.freeze([
-  /\bnpm\s+(?:publish|stage\s+publish|dist-tag)\b/iu,
-  /\b(?:git\s+push|git\s+lfs\s+push|gh\s+release|gh\s+(?:issue|pr)\s+.*(?:attach|upload))\b/iu,
-  /\b(?:docker|podman|oras|skopeo|helm)\s+(?:push|publish)\b/iu,
-  /\b(?:aws\s+s3|gsutil|rclone|scp|sftp|rsync)\b/iu,
-  /\b(?:vercel|netlify|wrangler|firebase|surge)\s+(?:deploy|publish)\b/iu,
-  /\b(?:curl|wget)\b[^\n]*(?:--upload-file|-T\s|--data-binary\s*@)/iu,
-  /\bnpm\s+pack\b(?![^\n]*--dry-run)/iu,
-]);
-
-const NETWORK_BOOTSTRAP_COMMAND_PATTERNS = Object.freeze([
-  /\bnpm\s+(?:ci|install|i|add)\b/iu,
-  /\bbun\s+(?:install|add)\b/iu,
-  /\b(?:npx|bunx)\b/iu,
+  /\b(?:npm|npm-cli\.js|npm-cli\.cjs)\s+(?:-\S+\s+)*(?:publish|stage\s+publish|dist-tag)\b/iu,
+  /\bbun(?:\.exe)?\s+(?:-\S+\s+)*(?:publish|pm\s+(?:pack|publish))\b/iu,
+  /\b(?:git(?:\.exe)?\s+(?:-\S+\s+)*(?:push|lfs\s+push)|gh\s+(?:-\S+\s+)*(?:release|(?:issue|pr)\s+.*(?:attach|upload)))\b/iu,
+  /\b(?:docker|podman|oras|skopeo|helm)\s+(?:-\S+\s+)*(?:push|publish)\b/iu,
+  /\b(?:aws\s+(?:-\S+\s+)*s3(?:api)?|gsutil|rclone|scp|sftp|rsync)\b/iu,
+  /\b(?:vercel|netlify|wrangler|firebase|surge)\s+(?:-\S+\s+)*(?:deploy|publish)\b/iu,
+  /\b(?:curl|wget)\b[^\n]*(?:--upload-file(?:=|\s)|-T(?:\s|\S)|--data-binary(?:=|\s+)@|--data(?:=|\s+)@|-d(?:\s+)@|-F(?:\s|\S)|--form(?:=|\s)|--post-file(?:=|\s)|--body-file(?:=|\s))/iu,
+  /\b(?:npm|npm-cli\.js|npm-cli\.cjs)\s+(?:-\S+\s+)*pack\b(?![^\n]*--dry-run(?:\b|=true\b))/iu,
 ]);
 
 const NPM_CLI_BASENAMES = new Set(['npm', 'npm-cli.js', 'npm-cli.cjs']);
+const NPM_KNOWN_SUBCOMMANDS = new Set([
+  'add', 'ci', 'dist-tag', 'i', 'install', 'pack', 'publish', 'run', 'stage', 'test', 'version',
+]);
+const NPM_BOOLEAN_FLAGS = new Set([
+  '--all', '--dry-run', '--force', '--global', '--help', '--ignore-scripts',
+  '--include-workspace-root', '--json', '--long', '--offline', '--online', '--parseable',
+  '--quiet', '--silent', '--verbose', '--version', '--workspaces', '--yes',
+  '-d', '-dd', '-ddd', '-f', '-g', '-h', '-l', '-p', '-q', '-s', '-v', '-y',
+]);
+const NPM_VALUE_FLAGS = new Set([
+  '--access', '--auth-type', '--cache', '--cafile', '--https-proxy', '--location',
+  '--loglevel', '--noproxy', '--otp', '--pack-destination', '--prefix', '--proxy',
+  '--registry', '--scope', '--script-shell', '--tag', '--userconfig', '--workspace',
+  '-C', '-L', '-w',
+]);
+const BUN_VALUE_FLAGS = new Set([
+  '--backend', '--conditions', '--config', '--cwd', '--define', '--env-file',
+  '--extension-order', '--loader', '--main-fields', '--origin', '--port', '--preload',
+  '--registry', '--tsconfig-override', '-c', '-d', '-r',
+]);
+const GIT_VALUE_FLAGS = new Set([
+  '--config-env', '--exec-path', '--git-dir', '--list-cmds', '--namespace',
+  '--super-prefix', '--work-tree', '-C', '-c',
+]);
+const GH_VALUE_FLAGS = new Set(['--hostname', '--repo', '-R']);
+const CONTAINER_VALUE_FLAGS = new Set([
+  '--config', '--context', '--host', '--kube-context', '--kubeconfig', '--log-level',
+  '--namespace', '--registry-config', '--repository-cache', '--repository-config',
+  '--tlscacert', '--tlscert', '--tlskey', '-H', '-c', '-l', '-n',
+]);
+const AWS_VALUE_FLAGS = new Set([
+  '--ca-bundle', '--cli-connect-timeout', '--cli-read-timeout', '--color',
+  '--endpoint-url', '--output', '--profile', '--region',
+]);
+const HOSTING_VALUE_FLAGS = new Set([
+  '--auth', '--config', '--cwd', '--env', '--project', '--scope', '--site', '--token',
+  '-P', '-S', '-c', '-e', '-t',
+]);
+const REMOTE_TRANSFER_EXECUTABLES = new Set(['gsutil', 'rclone', 'scp', 'sftp', 'rsync']);
+const CONTAINER_EXECUTABLES = new Set(['docker', 'podman', 'oras', 'skopeo', 'helm']);
+const HOSTING_EXECUTABLES = new Set(['vercel', 'netlify', 'wrangler', 'firebase', 'surge']);
 const REQUIRED_DIGEST_CATEGORIES = [
   'references', 'corpus', 'oracle-inputs', 'oracle-outputs', 'upstream-downloads', 'rights-captures',
 ];
@@ -43,7 +80,13 @@ const APPROVED_REFERENCE_PATHS = new Set([
 ]);
 
 export function auditCandidateLeaks({ candidatePath, controlledDigestIndexPath, controlledDigestIndex } = {}) {
-  const candidate = fs.readFileSync(candidatePath);
+  const descriptor = openRegularFilePath(candidatePath);
+  let candidate;
+  try {
+    candidate = readBoundedFileDescriptor(descriptor, MAX_CANDIDATE_TAR_BYTES, 'candidate tarball');
+  } finally {
+    fs.closeSync(descriptor);
+  }
   const inventory = inspectCandidateTarball(candidate);
   const digestIndexRecord = controlledDigestIndex ?? (controlledDigestIndexPath
     ? readControlledDigestIndex(controlledDigestIndexPath)
@@ -57,7 +100,7 @@ export function auditCandidateLeaks({ candidatePath, controlledDigestIndexPath, 
     if (PROHIBITED_PATH.test(relative)) matches.push({ path: relative, rule: 'prohibited-path' });
     if (PROHIBITED_EXTENSION.test(relative)) matches.push({ path: relative, rule: 'prohibited-extension' });
     if (PROHIBITED_FILENAME.test(relative)) matches.push({ path: relative, rule: 'prohibited-filename' });
-    if (NESTED_ARCHIVE.test(relative) && !relative.endsWith('.fa.gz')) {
+    if (NESTED_ARCHIVE.test(relative) && !APPROVED_REFERENCE_PATHS.has(relative)) {
       matches.push({ path: relative, rule: 'nested-archive' });
     }
     if (isTextCandidate(relative, bytes)) {
@@ -130,7 +173,7 @@ export function auditGeneratedEvidence({
     fs.closeSync(rootFd);
   }
   assert.ok(matches.length === 0, `generated evidence leak audit found ${matches.length} prohibited match(es)`);
-  files.sort((left, right) => left.path.localeCompare(right.path));
+  files.sort((left, right) => compareCodeUnits(left.path, right.path));
   return Object.freeze({
     schema: 'cdr3po.generated-evidence-leak-audit/1',
     status: 'passed',
@@ -340,12 +383,10 @@ export function auditNoUpload(
       `command ${index} environment is malformed`,
     );
     const effectiveArgv = effectiveCommandArgv(command.argv);
-    const rendered = effectiveArgv.join(' ');
-    for (const pattern of PROHIBITED_COMMAND_PATTERNS) {
-      if (pattern.test(rendered)) violations.push({ command: index, rule: pattern.source });
+    for (const rule of matchProhibitedCommandArgv(effectiveArgv)) {
+      violations.push({ command: index, rule });
     }
-    for (const pattern of NETWORK_BOOTSTRAP_COMMAND_PATTERNS) {
-      if (!pattern.test(rendered)) continue;
+    if (isNetworkBootstrapCommand(effectiveArgv)) {
       const authorized = command.argv.includes('--offline') ||
         (networkBootstrapAuthorization?.status === 'APPROVED' &&
           networkBootstrapAuthorization.commandIndexes?.includes(index));
@@ -398,8 +439,9 @@ export function auditNoUpload(
   });
 }
 
-function effectiveCommandArgv(argv) {
-  const executable = path.basename(argv[0]).toLowerCase();
+export function effectiveCommandArgv(argv) {
+  if (!Array.isArray(argv) || argv.length === 0) return [];
+  const executable = path.basename(argv[0] ?? '').toLowerCase();
   if (
     argv.length >= 3 &&
     /^(?:node|node\.exe)$/u.test(executable) &&
@@ -408,7 +450,182 @@ function effectiveCommandArgv(argv) {
     return ['npm', ...argv.slice(2)];
   }
   if (NPM_CLI_BASENAMES.has(executable)) return ['npm', ...argv.slice(1)];
-  return [...argv];
+  if (/^(?:bun|bun\.exe)$/u.test(executable)) return ['bun', ...argv.slice(1)];
+  if (/^(?:git|git\.exe)$/u.test(executable)) return ['git', ...argv.slice(1)];
+  return [executable, ...argv.slice(1)];
+}
+
+export function matchProhibitedCommandArgv(argvInput, { execPath } = {}) {
+  const candidates = [];
+  if (Array.isArray(argvInput) && argvInput.length > 0) {
+    candidates.push(effectiveCommandArgv(argvInput));
+    if (typeof execPath === 'string' && execPath.length > 0) {
+      const execEffective = effectiveCommandArgv([execPath, ...argvInput.slice(1)]);
+      if (execEffective[0] !== candidates[0][0]) candidates.push(execEffective);
+    }
+  } else if (typeof execPath === 'string' && execPath.length > 0) {
+    candidates.push(effectiveCommandArgv([execPath]));
+  }
+  const rules = new Set();
+  for (const effective of candidates) {
+    for (const rule of prohibitedRulesForEffectiveArgv(effective)) rules.add(rule);
+  }
+  return [...rules];
+}
+
+function prohibitedRulesForEffectiveArgv(effective) {
+  if (effective.length === 0) return [];
+  const command = effective[0];
+  const args = effective.slice(1);
+  const rules = [];
+  if (command === 'npm') {
+    const positionals = firstPositionalTokens(args, NPM_VALUE_FLAGS, { npmStyle: true });
+    const sub = positionals[0]?.toLowerCase();
+    const next = positionals[1]?.toLowerCase();
+    if (sub === 'publish' || (sub === 'stage' && next === 'publish')) rules.push('npm-publish');
+    else if (sub === 'dist-tag') rules.push('npm-dist-tag');
+    else if (sub === 'pack' && !hasNpmDryRun(args)) rules.push('npm-pack');
+  } else if (command === 'bun') {
+    const positionals = firstPositionalTokens(args, BUN_VALUE_FLAGS);
+    const sub = positionals[0]?.toLowerCase();
+    const next = positionals[1]?.toLowerCase();
+    if (sub === 'publish' || (sub === 'pm' && next === 'publish')) rules.push('bun-publish');
+    else if (sub === 'pm' && next === 'pack') rules.push('bun-pm-pack');
+  } else if (command === 'git') {
+    const positionals = firstPositionalTokens(args, GIT_VALUE_FLAGS);
+    const sub = positionals[0]?.toLowerCase();
+    const next = positionals[1]?.toLowerCase();
+    if (sub === 'push') rules.push('git-push');
+    else if (sub === 'lfs' && next === 'push') rules.push('git-lfs-push');
+  } else if (command === 'gh') {
+    const positionals = firstPositionalTokens(args, GH_VALUE_FLAGS);
+    const sub = positionals[0]?.toLowerCase();
+    if (sub === 'release' || sub === 'issue' || sub === 'pr') rules.push(`gh-${sub}`);
+  } else if (CONTAINER_EXECUTABLES.has(command)) {
+    const positionals = firstPositionalTokens(args, CONTAINER_VALUE_FLAGS);
+    const sub = positionals[0]?.toLowerCase();
+    if (sub === 'push' || sub === 'publish') rules.push('container-publish');
+  } else if (command === 'aws') {
+    const positionals = firstPositionalTokens(args, AWS_VALUE_FLAGS);
+    const sub = positionals[0]?.toLowerCase();
+    if (sub === 's3' || sub === 's3api') rules.push('aws-s3');
+  } else if (REMOTE_TRANSFER_EXECUTABLES.has(command)) {
+    rules.push('remote-transfer');
+  } else if (HOSTING_EXECUTABLES.has(command)) {
+    const positionals = firstPositionalTokens(args, HOSTING_VALUE_FLAGS);
+    const sub = positionals[0]?.toLowerCase();
+    if (sub === 'deploy' || sub === 'publish') rules.push('hosting-deploy');
+  } else if (command === 'curl' || command === 'wget') {
+    if (hasHttpUploadArgs(command, args)) rules.push(`${command}-upload`);
+  }
+  return rules;
+}
+
+function isNetworkBootstrapCommand(effective) {
+  if (effective.length === 0) return false;
+  const command = effective[0];
+  const args = effective.slice(1);
+  if (command === 'npx' || command === 'bunx') return true;
+  if (command === 'npm') {
+    const sub = firstPositionalTokens(args, NPM_VALUE_FLAGS, { npmStyle: true })[0]?.toLowerCase();
+    return sub === 'ci' || sub === 'install' || sub === 'i' || sub === 'add';
+  }
+  if (command === 'bun') {
+    const sub = firstPositionalTokens(args, BUN_VALUE_FLAGS)[0]?.toLowerCase();
+    return sub === 'install' || sub === 'i' || sub === 'add';
+  }
+  return false;
+}
+
+function firstPositionalTokens(args, valueFlags, { npmStyle = false } = {}) {
+  const positionals = [];
+  let index = 0;
+  while (index < args.length) {
+    const token = args[index];
+    if (token === '--') {
+      index += 1;
+      while (index < args.length) {
+        positionals.push(args[index]);
+        index += 1;
+      }
+      break;
+    }
+    if (token.startsWith('-') && token.length > 1) {
+      const equals = token.indexOf('=');
+      const flag = equals >= 0 ? token.slice(0, equals) : token;
+      index += 1;
+      if (equals < 0) {
+        if (valueFlags.has(flag)) {
+          if (index < args.length) index += 1;
+        } else if (
+          npmStyle &&
+          flag.startsWith('--') &&
+          !flag.startsWith('--no-') &&
+          !NPM_BOOLEAN_FLAGS.has(flag) &&
+          index < args.length &&
+          !args[index].startsWith('-') &&
+          !NPM_KNOWN_SUBCOMMANDS.has(args[index].toLowerCase())
+        ) {
+          index += 1;
+        }
+      }
+      continue;
+    }
+    positionals.push(token);
+    index += 1;
+  }
+  return positionals;
+}
+
+function hasNpmDryRun(args) {
+  return args.some((token) => token === '--dry-run' || token === '--dry-run=true');
+}
+
+function hasHttpUploadArgs(command, args) {
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index];
+    const next = args[index + 1] ?? '';
+    if (token === '--upload-file' || token.startsWith('--upload-file=')) return true;
+    if (token === '-T' || (token.startsWith('-T') && token.length > 2)) return true;
+    if (
+      (token === '--data-binary' || token === '--data' || token === '-d' || token === '--data-urlencode') &&
+      next.startsWith('@')
+    ) {
+      return true;
+    }
+    if (
+      token.startsWith('--data-binary=@') ||
+      token.startsWith('--data=@') ||
+      token.startsWith('--data-urlencode=@') ||
+      (token.startsWith('-d@') && token.length > 3)
+    ) {
+      return true;
+    }
+    if (command === 'curl') {
+      if (token === '-F' || (token.startsWith('-F') && token.length > 2) || token === '--form' || token.startsWith('--form=')) {
+        return true;
+      }
+    }
+    if (command === 'wget') {
+      if (
+        token === '--post-file' || token.startsWith('--post-file=') ||
+        token === '--body-file' || token.startsWith('--body-file=')
+      ) {
+        return true;
+      }
+      if (
+        (token === '--method' && /^(?:PUT|POST)$/iu.test(next)) ||
+        /^--method=(?:PUT|POST)$/iu.test(token)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function compareCodeUnits(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 export function readControlledDigestIndex(file, reviewedIdentity) {

@@ -10,13 +10,19 @@ import {
   FINAL_HANDOFF_POLICY,
   PUBLICATION_STATUS,
   canonicalJson,
-  measurement,
 } from './binding.mjs';
 import {
   NETWORK_CONFINEMENT_EXECUTABLES,
   NETWORK_CONFINEMENT_EXECUTABLE_IDENTITIES,
 } from './network-confinement.mjs';
-import { identityForBytes, openRegularFilePath, readBoundedFileDescriptor } from '../controlled-files.mjs';
+import {
+  descriptorPath,
+  freezeDirectory,
+  identityForBytes,
+  openDirectoryPath,
+  openRegularFilePath,
+  readBoundedFileDescriptor,
+} from '../controlled-files.mjs';
 import { assertWorkspacePaths, identifyWorkspace } from './storage-control.mjs';
 
 export const DISTRIBUTION_REPORT_SCHEMA = 'cdr3po.distribution-qualification/1';
@@ -46,11 +52,13 @@ const TERMINAL_CHECKSUM_SIDECAR_TARGETS = Object.freeze([
   'final-artifact-manifest.json',
   'freeze-record.json',
   'post-freeze-attestation.json',
+  'pre-freeze-checks.json',
   'SUMMARY.md',
   'audits/generated-evidence-leak-audit-completed-evidence.json',
   'audits/generated-evidence-leak-audit-final.json',
   'audits/generated-evidence-leak-audit-manifest.json',
 ]);
+const MAX_EVIDENCE_FILE_BYTES = 64 * 1024 * 1024;
 
 const COMPONENT_CLOSURE = 'APPROVED_FOR_PUBLIC_NPM';
 const LOCAL_FREEZE_STATUS = 'FROZEN_LOCAL_WORKSPACE_PUBLICATION_BLOCKED';
@@ -658,10 +666,10 @@ export function validateDistributionReport(report) {
 export function distributionSummary(report) {
   validateDistributionReport(report);
   const toolchains = Object.entries(report.toolchains)
-    .sort(([left], [right]) => left.localeCompare(right))
+    .sort(([left], [right]) => compareCodeUnits(left, right))
     .flatMap(([name, identity]) => {
       if (name !== 'networkConfinement') return [`- ${name}: \`${identity.version ?? identity}\``];
-      return Object.entries(identity).sort(([left], [right]) => left.localeCompare(right)).map(
+      return Object.entries(identity).sort(([left], [right]) => compareCodeUnits(left, right)).map(
         ([tool, value]) =>
           `- network confinement ${tool}: \`${value.version}\`, \`${value.path}\`, SHA-256 \`${value.sha256}\``,
       );
@@ -795,18 +803,18 @@ export function buildEvidenceInventory(
   const publishedRoot = path.resolve(recordedRoot);
   const excluded = new Set(exclude.map((file) => path.resolve(file)));
   const files = [];
-  function visit(directory) {
-    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-      const absolute = path.join(directory, entry.name);
-      if (excluded.has(absolute)) continue;
-      assert.ok(!entry.isSymbolicLink(), `distribution evidence contains a symlink: ${absolute}`);
-      if (entry.isDirectory()) visit(absolute);
-      else if (entry.isFile()) files.push({ path: path.relative(root, absolute).split(path.sep).join('/'), ...measurement(absolute) });
-      else assert.fail(`distribution evidence contains an unsupported entry: ${absolute}`);
-    }
+  const rootFd = openDirectoryPath(root);
+  try {
+    visitEvidenceInventory(rootFd, root, root, excluded, files);
+    assert.equal(
+      fs.readlinkSync(descriptorPath(rootFd)),
+      root,
+      'distribution evidence root changed during inventory',
+    );
+  } finally {
+    fs.closeSync(rootFd);
   }
-  visit(root);
-  files.sort((left, right) => left.path.localeCompare(right.path));
+  files.sort((left, right) => compareCodeUnits(left.path, right.path));
   const aggregate = Buffer.from(files.map((entry) => `${entry.path}\0${entry.bytes}\0${entry.sha256}\n`).join(''));
   const inventory = {
     schema: 'cdr3po.distribution-evidence-inventory/1',
@@ -817,6 +825,39 @@ export function buildEvidenceInventory(
   };
   validateEvidenceInventory(inventory, publishedRoot);
   return Object.freeze(inventory);
+}
+
+function visitEvidenceInventory(directoryFd, directory, root, excluded, files) {
+  for (const entry of fs.readdirSync(descriptorPath(directoryFd), { withFileTypes: true })) {
+    const absolute = path.join(directory, entry.name);
+    if (excluded.has(absolute)) continue;
+    assert.ok(!entry.isSymbolicLink(), `distribution evidence contains a symlink: ${absolute}`);
+    assert.ok(
+      entry.isDirectory() || entry.isFile(),
+      `distribution evidence contains an unsupported entry: ${absolute}`,
+    );
+    const flags = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW |
+      (entry.isDirectory() ? fs.constants.O_DIRECTORY : fs.constants.O_NONBLOCK);
+    const childFd = fs.openSync(path.join(descriptorPath(directoryFd), entry.name), flags);
+    try {
+      assert.equal(
+        fs.readlinkSync(descriptorPath(childFd)),
+        absolute,
+        `distribution evidence path changed during inventory: ${absolute}`,
+      );
+      if (entry.isDirectory()) {
+        visitEvidenceInventory(childFd, absolute, root, excluded, files);
+      } else {
+        const bytes = readBoundedFileDescriptor(childFd, MAX_EVIDENCE_FILE_BYTES, 'distribution evidence');
+        files.push({
+          path: path.relative(root, absolute).split(path.sep).join('/'),
+          ...identityForBytes(bytes),
+        });
+      }
+    } finally {
+      fs.closeSync(childFd);
+    }
+  }
 }
 
 export function validateEvidenceInventory(inventory, expectedRoot) {
@@ -838,7 +879,7 @@ export function validateEvidenceInventory(inventory, expectedRoot) {
   const paths = inventory.files.map((entry) => entry.path);
   assert.deepEqual(
     paths,
-    [...paths].sort((left, right) => left.localeCompare(right)),
+    [...paths].sort(compareCodeUnits),
     'distribution evidence inventory paths are not sorted',
   );
   assert.equal(new Set(paths).size, paths.length, 'distribution evidence inventory paths are duplicated');
@@ -1063,7 +1104,7 @@ export function buildFinalArtifactManifest({
     createdAt,
     artifacts: Object.freeze(Object.fromEntries(
       Object.entries(artifacts)
-        .sort(([left], [right]) => left.localeCompare(right))
+        .sort(([left], [right]) => compareCodeUnits(left, right))
         .map(([name, identity]) => [name, Object.freeze({ ...identity })]),
     )),
   };
@@ -1104,7 +1145,7 @@ export function validateFinalArtifactManifest(manifest, root = manifest?.root) {
   ];
   assert.deepEqual(
     entries.map(([name]) => name),
-    [...requiredArtifacts].sort((left, right) => left.localeCompare(right)),
+    [...requiredArtifacts].sort(compareCodeUnits),
     'final artifact manifest set drift',
   );
   const seenPaths = new Set();
@@ -1258,7 +1299,7 @@ export function buildCompletedEvidenceIdentity({
     createdAt,
     artifacts: Object.freeze(Object.fromEntries(
       Object.entries(artifacts)
-        .sort(([left], [right]) => left.localeCompare(right))
+        .sort(([left], [right]) => compareCodeUnits(left, right))
         .map(([name, value]) => [name, Object.freeze({ ...value })]),
     )),
   };
@@ -1301,7 +1342,7 @@ export function validateCompletedEvidenceIdentity(
   const entries = Object.entries(identity.artifacts ?? {});
   assert.deepEqual(
     entries.map(([name]) => name),
-    [...required].sort((left, right) => left.localeCompare(right)),
+    [...required].sort(compareCodeUnits),
     'completed evidence artifact set drift',
   );
   for (const [name, artifact] of entries) {
@@ -1357,17 +1398,17 @@ export function buildTerminalEvidenceEnvelope({
     completionCore: Object.freeze({ ...completionCore }),
     freeze: Object.freeze(Object.fromEntries(
       Object.entries(freeze)
-        .sort(([left], [right]) => left.localeCompare(right))
+        .sort(([left], [right]) => compareCodeUnits(left, right))
         .map(([name, value]) => [name, Object.freeze({ ...value })]),
     )),
     terminalLeakAudits: Object.freeze(Object.fromEntries(
       Object.entries(terminalLeakAudits)
-        .sort(([left], [right]) => left.localeCompare(right))
+        .sort(([left], [right]) => compareCodeUnits(left, right))
         .map(([name, value]) => [name, Object.freeze({ ...value })]),
     )),
     checksumSidecars: Object.freeze(Object.fromEntries(
       Object.entries(checksumSidecars)
-        .sort(([left], [right]) => left.localeCompare(right))
+        .sort(([left], [right]) => compareCodeUnits(left, right))
         .map(([name, value]) => [name, Object.freeze({ ...value })]),
     )),
   };
@@ -1418,8 +1459,8 @@ export function validateTerminalEvidenceEnvelope(
     postFreezeAttestation: path.join(envelope.root, 'post-freeze-attestation.json'),
   };
   assert.deepEqual(
-    Object.keys(envelope.freeze ?? {}).sort((left, right) => left.localeCompare(right)),
-    Object.keys(requiredFreeze).sort((left, right) => left.localeCompare(right)),
+    Object.keys(envelope.freeze ?? {}).sort(compareCodeUnits),
+    Object.keys(requiredFreeze).sort(compareCodeUnits),
     'terminal freeze identity set drift',
   );
   for (const [name, expectedPath] of Object.entries(requiredFreeze)) {
@@ -1434,8 +1475,8 @@ export function validateTerminalEvidenceEnvelope(
     finalManifest: path.join(envelope.root, 'audits/generated-evidence-leak-audit-manifest.json'),
   };
   assert.deepEqual(
-    Object.keys(envelope.terminalLeakAudits ?? {}).sort((left, right) => left.localeCompare(right)),
-    Object.keys(requiredAudits).sort((left, right) => left.localeCompare(right)),
+    Object.keys(envelope.terminalLeakAudits ?? {}).sort(compareCodeUnits),
+    Object.keys(requiredAudits).sort(compareCodeUnits),
     'terminal leak-audit identity set drift',
   );
   for (const [name, expectedPath] of Object.entries(requiredAudits)) {
@@ -1451,8 +1492,8 @@ export function validateTerminalEvidenceEnvelope(
     path.join(envelope.root, `${relative}.sha256`),
   ]));
   assert.deepEqual(
-    Object.keys(envelope.checksumSidecars ?? {}).sort((left, right) => left.localeCompare(right)),
-    Object.keys(requiredSidecars).sort((left, right) => left.localeCompare(right)),
+    Object.keys(envelope.checksumSidecars ?? {}).sort(compareCodeUnits),
+    Object.keys(requiredSidecars).sort(compareCodeUnits),
     'terminal checksum-sidecar identity set drift',
   );
   for (const [name, expectedPath] of Object.entries(requiredSidecars)) {
@@ -1543,54 +1584,16 @@ export function writeCanonicalFile(file, value, mode = 0o600) {
 
 export function makeImmutableTree(rootInput) {
   const root = path.resolve(rootInput);
-  const rootFd = openTreeDirectory(root, 'freeze tree root');
+  const rootFd = openDirectoryPath(root);
   try {
-    assertDescriptorPath(rootFd, root, 'freeze tree root changed during traversal');
-    chmodTreeFromDirectoryDescriptor(rootFd, root, { directories: 0o555, files: 0o444 });
+    freezeDirectory(rootFd);
   } finally {
     fs.closeSync(rootFd);
   }
 }
 
-function chmodTreeFromDirectoryDescriptor(directoryFd, displayPath, modes) {
-  const anchoredDirectory = `/proc/self/fd/${directoryFd}`;
-  const entries = fs.readdirSync(anchoredDirectory, { withFileTypes: true });
-  for (const entry of entries) {
-    const anchoredChild = path.join(anchoredDirectory, entry.name);
-    const displayedChild = path.join(displayPath, entry.name);
-    if (entry.isDirectory()) {
-      const childFd = openTreeDirectory(anchoredChild, `freeze tree directory: ${displayedChild}`);
-      try {
-        chmodTreeFromDirectoryDescriptor(childFd, displayedChild, modes);
-      } finally {
-        fs.closeSync(childFd);
-      }
-      continue;
-    }
-    assert.ok(!entry.isSymbolicLink(), `freeze tree contains a symlink: ${displayedChild}`);
-    assert.ok(entry.isFile(), `freeze tree contains an unsupported entry: ${displayedChild}`);
-    const fileFd = fs.openSync(anchoredChild, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-    try {
-      assert.ok(fs.fstatSync(fileFd).isFile(), `freeze tree contains an unsupported entry: ${displayedChild}`);
-      fs.fchmodSync(fileFd, modes.files);
-    } finally {
-      fs.closeSync(fileFd);
-    }
-  }
-  fs.fchmodSync(directoryFd, modes.directories);
-}
-
-function openTreeDirectory(directory, label) {
-  const fd = fs.openSync(
-    directory,
-    fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
-  );
-  assert.ok(fs.fstatSync(fd).isDirectory(), `${label} must be a directory`);
-  return fd;
-}
-
-function assertDescriptorPath(fd, expectedPath, message) {
-  assert.equal(fs.readlinkSync(`/proc/self/fd/${fd}`), path.resolve(expectedPath), message);
+function compareCodeUnits(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function invalidationContract({

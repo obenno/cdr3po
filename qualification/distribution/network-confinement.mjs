@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import { decodeUtf8 } from '../candidate/subprocess.mjs';
 import { identityForBytes, openRegularFilePath, readBoundedFileDescriptor } from '../controlled-files.mjs';
+import { matchProhibitedCommandArgv } from './audits.mjs';
 
 const NETWORK_SYSCALL = /^(?:socket|socketpair|bind|listen|accept|accept4|connect|sendto|sendmsg|sendmmsg|recvfrom|recvmsg|recvmmsg|getsockname|getpeername|shutdown)\(/u;
 const SUCCESSFUL_FILE_OPEN = /^(?:open|openat|openat2)\(.*\) = (?:0|[1-9]\d*)$/u;
@@ -18,14 +19,6 @@ const IPV4_ADDRESS = /sin_addr=inet_addr\("([^"]+)"\)/u;
 const IPV6_ADDRESS = /sin6_addr=inet_pton\([^,]+,\s*"([^"]+)"\)/u;
 const UNIX_PATH = /sun_path="([^"]+)"/u;
 const LOOPBACK_IPV4 = /^127(?:\.\d{1,3}){3}$/u;
-const PROHIBITED_EXEC_PATTERNS = Object.freeze([
-  /^(?:npm|npm-cli\.js|npm-cli\.cjs)\s+(?:publish|stage\s+publish|dist-tag)(?:\s|$)/iu,
-  /^git\s+(?:push|lfs\s+push)(?:\s|$)/iu,
-  /^gh\s+(?:release|issue|pr)(?:\s|$)/iu,
-  /^(?:docker|podman|oras|skopeo|helm)\s+(?:push|publish)(?:\s|$)/iu,
-  /^(?:aws\s+s3|gsutil|rclone|scp|sftp|rsync)(?:\s|$)/iu,
-  /^(?:vercel|netlify|wrangler|firebase|surge)\s+(?:deploy|publish)(?:\s|$)/iu,
-]);
 export const NETWORK_CONFINEMENT_EXECUTABLES = Object.freeze({
   bubblewrap: '/usr/bin/bwrap',
   strace: '/usr/bin/strace',
@@ -107,7 +100,7 @@ export function networkConfinementCommand(
   }
   const readOnlyBinds = [...accessiblePaths]
     .filter((candidate) => fs.existsSync(candidate))
-    .sort((left, right) => left.localeCompare(right))
+    .sort(compareCodeUnits)
     .filter((candidate, index, candidates) =>
       !candidates.some((parent, parentIndex) =>
         parentIndex !== index && isContainedPath(parent, candidate)),
@@ -203,8 +196,6 @@ export function networkConfinementCommand(
       '--dir',
       '/home',
       '--dir',
-      '/home/xzx',
-      '--dir',
       '/data',
       '--dir',
       '/data/tmp',
@@ -288,7 +279,7 @@ function pinnedRuntimeDirectories(destinations) {
   }
   return Object.freeze([...directories].sort((left, right) => {
     const depth = left.split(path.sep).length - right.split(path.sep).length;
-    return depth === 0 ? left.localeCompare(right) : depth;
+    return depth === 0 ? compareCodeUnits(left, right) : depth;
   }));
 }
 
@@ -397,6 +388,7 @@ export function auditNetworkTrace(
   const families = new Set();
   const processIds = new Set();
   const executedArgv = [];
+  const executedCalls = [];
   const monitoredReads = normalizeMonitoredFileReads(monitoredFileReads);
   const monitoredReadCounts = new Map(monitoredReads.map((entry) => [entry.id, 0]));
   for (const trace of traces) {
@@ -414,11 +406,12 @@ export function auditNetworkTrace(
       if (processSyscall) processSyscallCount += 1;
       if (isRuntimeExec(line)) {
         // With strace -s 0, executable paths remain visible but argument strings do not.
-        const argv = expectedExecutableCounts === undefined
-          ? execArgv(line)
-          : redactedExecPath(line);
-        assert.ok(argv !== undefined, `runtime exec argv is malformed: ${path.basename(file)}`);
-        executedArgv.push(argv);
+        const execution = expectedExecutableCounts === undefined
+          ? parseExecCall(line)
+          : parseRedactedExecCall(line);
+        assert.ok(execution !== undefined, `runtime exec argv is malformed: ${path.basename(file)}`);
+        executedArgv.push(execution.argv);
+        executedCalls.push(execution);
         runtimeStarted = true;
         runtimeEvidence = true;
         runtimeExecCount += 1;
@@ -490,10 +483,9 @@ export function auditNetworkTrace(
       'private runtime executable path or count drift');
   }
   const processViolations = [];
-  for (const [index, argv] of executedArgv.entries()) {
-    const rendered = effectiveExecArgv(argv).join(' ');
-    for (const pattern of PROHIBITED_EXEC_PATTERNS) {
-      if (pattern.test(rendered)) processViolations.push({ execution: index, rule: pattern.source });
+  for (const [index, execution] of executedCalls.entries()) {
+    for (const rule of matchProhibitedCommandArgv(execution.argv, { execPath: execution.pathname })) {
+      processViolations.push({ execution: index, rule });
     }
   }
   assert.deepEqual(
@@ -665,41 +657,171 @@ function normalizeMonitoredFileReads(entries) {
 }
 
 function fileOpenMatches(line, monitoredPath) {
-  const normalizedPath = JSON.stringify(monitoredPath);
-  if (!line.includes(normalizedPath)) return false;
-  const flags = fileOpenFlags(line);
-  return flags !== undefined && !/(?:^|\|)(?:O_WRONLY|O_RDWR)(?:\||$)/u.test(flags);
+  const parsed = parseSyscallArgs(line);
+  if (parsed === undefined) return false;
+  let dirfdArg;
+  let pathArg;
+  let flagsArg;
+  if (parsed.name === 'open') {
+    [pathArg, flagsArg] = parsed.args;
+  } else if (parsed.name === 'openat' || parsed.name === 'openat2') {
+    [dirfdArg, pathArg, flagsArg] = parsed.args;
+  } else {
+    return false;
+  }
+  const openedPath = parseStraceString(pathArg);
+  if (openedPath === undefined) return false;
+  const flags = normalizeOpenFlags(parsed.name, flagsArg);
+  if (flags === undefined || /(?:^|\|)O_WRONLY(?:\||$)/u.test(flags)) return false;
+  return openedPathMatchesMonitored(openedPath, dirfdArg, monitoredPath);
 }
 
-function fileOpenFlags(line) {
+function normalizeOpenFlags(syscallName, flagsArg) {
+  if (typeof flagsArg !== 'string' || flagsArg.length === 0) return undefined;
+  const trimmed = flagsArg.trim();
+  if (syscallName === 'openat2' || trimmed.startsWith('{')) {
+    return /\bflags=([^,}]+)/u.exec(trimmed)?.[1]?.trim();
+  }
+  return trimmed;
+}
+
+function openedPathMatchesMonitored(openedPath, dirfdArg, monitoredPath) {
+  if (openedPath.length === 0) return false;
+  if (path.isAbsolute(openedPath)) {
+    return path.resolve(openedPath) === monitoredPath;
+  }
+  const dirfdPath = extractDirfdPath(dirfdArg);
+  if (dirfdPath !== undefined) {
+    return path.resolve(dirfdPath, openedPath) === monitoredPath;
+  }
+  const normalized = path.posix.normalize(openedPath);
+  const suffix = normalized.replace(/^(?:\.\.\/|\.?\/)+/u, '');
+  if (suffix.length === 0 || suffix === '.' || suffix === '..') return false;
+  return (
+    monitoredPath.endsWith(`/${suffix}`) ||
+    path.posix.basename(suffix) === path.posix.basename(monitoredPath)
+  );
+}
+
+function extractDirfdPath(dirfdArg) {
+  if (typeof dirfdArg !== 'string') return undefined;
+  const match = /^\d+<([^>]+)>$/u.exec(dirfdArg.trim());
+  if (!match) return undefined;
+  const target = match[1];
+  return path.isAbsolute(target) ? target : undefined;
+}
+
+function parseSyscallArgs(line) {
+  const openParen = line.indexOf('(');
   const closingResult = line.lastIndexOf(') = ');
-  if (closingResult < 0) return undefined;
-  const argumentsText = line.slice(line.indexOf('(') + 1, closingResult);
+  if (openParen <= 0 || closingResult <= openParen) return undefined;
+  const name = line.slice(0, openParen);
+  const argsText = line.slice(openParen + 1, closingResult);
+  const args = splitTopLevelComma(argsText);
+  return args === undefined ? undefined : { name, args };
+}
+
+function splitTopLevelComma(text) {
   let inString = false;
   let escaped = false;
+  let inComment = false;
   let bracketDepth = 0;
   const parts = [];
   let start = 0;
-  for (let index = 0; index < argumentsText.length; index += 1) {
-    const character = argumentsText[index];
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    const next = text[index + 1];
+    if (inComment) {
+      if (character === '*' && next === '/') {
+        inComment = false;
+        index += 1;
+      }
+      continue;
+    }
     if (inString) {
       if (escaped) escaped = false;
       else if (character === '\\') escaped = true;
       else if (character === '"') inString = false;
       continue;
     }
+    if (character === '/' && next === '*') {
+      inComment = true;
+      index += 1;
+      continue;
+    }
     if (character === '"') inString = true;
     else if ('([{'.includes(character)) bracketDepth += 1;
-    else if (')]}'.includes(character)) bracketDepth -= 1;
-    else if (character === ',' && bracketDepth === 0) {
-      parts.push(argumentsText.slice(start, index).trim());
+    else if (')]}'.includes(character)) {
+      bracketDepth -= 1;
+      if (bracketDepth < 0) return undefined;
+    } else if (character === ',' && bracketDepth === 0) {
+      parts.push(text.slice(start, index).trim());
       start = index + 1;
     }
   }
-  parts.push(argumentsText.slice(start).trim());
-  if (line.startsWith('open(')) return parts[1];
-  if (line.startsWith('openat(') || line.startsWith('openat2(')) return parts[2];
-  return undefined;
+  if (inString || inComment || bracketDepth !== 0) return undefined;
+  parts.push(text.slice(start).trim());
+  return parts;
+}
+
+function parseStraceString(token) {
+  if (typeof token !== 'string') return undefined;
+  const trimmed = token.trim();
+  if (trimmed.length < 2 || trimmed[0] !== '"' || trimmed[trimmed.length - 1] !== '"') return undefined;
+  const bytes = [];
+  for (let index = 1; index < trimmed.length - 1; index += 1) {
+    const character = trimmed[index];
+    if (character === '"') return undefined;
+    if (character !== '\\') {
+      const code = character.charCodeAt(0);
+      if (code < 0x80) bytes.push(code);
+      else bytes.push(...Buffer.from(character, 'utf8'));
+      continue;
+    }
+    index += 1;
+    if (index >= trimmed.length - 1) return undefined;
+    const escape = trimmed[index];
+    if (escape === 'n') bytes.push(0x0a);
+    else if (escape === 'r') bytes.push(0x0d);
+    else if (escape === 't') bytes.push(0x09);
+    else if (escape === 'f') bytes.push(0x0c);
+    else if (escape === 'v') bytes.push(0x0b);
+    else if (escape === 'a') bytes.push(0x07);
+    else if (escape === 'b') bytes.push(0x08);
+    else if (escape === '"') bytes.push(0x22);
+    else if (escape === "'") bytes.push(0x27);
+    else if (escape === '\\') bytes.push(0x5c);
+    else if (escape === 'x') {
+      const hex = /^[0-9a-fA-F]{1,2}/u.exec(trimmed.slice(index + 1, trimmed.length - 1))?.[0];
+      if (!hex) return undefined;
+      bytes.push(Number.parseInt(hex, 16));
+      index += hex.length;
+    } else if (escape >= '0' && escape <= '7') {
+      const octal = /^[0-7]{1,3}/u.exec(trimmed.slice(index, trimmed.length - 1))?.[0];
+      bytes.push(Number.parseInt(octal, 8) & 0xff);
+      index += octal.length - 1;
+    } else {
+      bytes.push(...Buffer.from(escape, 'utf8'));
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function parseStraceStringArray(token) {
+  if (typeof token !== 'string') return undefined;
+  const trimmed = token.trim();
+  if (trimmed.length < 2 || trimmed[0] !== '[' || trimmed[trimmed.length - 1] !== ']') return undefined;
+  const inner = trimmed.slice(1, -1).trim();
+  if (inner === '') return [];
+  const elements = splitTopLevelComma(inner);
+  if (elements === undefined) return undefined;
+  const values = [];
+  for (const element of elements) {
+    const parsed = parseStraceString(element);
+    if (parsed === undefined) return undefined;
+    values.push(parsed);
+  }
+  return values;
 }
 
 export function removeNetworkTraceFiles(tracePrefix) {
@@ -717,59 +839,56 @@ export function removeNetworkTraceFiles(tracePrefix) {
   }
 }
 
-function execArgv(line) {
+function parseExecCall(line) {
   if (!SUCCESSFUL_EXEC.test(line)) return undefined;
-  const start = line.indexOf('[');
-  if (start < 0) return undefined;
-  let inString = false;
-  let escaped = false;
-  let end = -1;
-  for (let index = start + 1; index < line.length; index += 1) {
-    const character = line[index];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (character === '\\' && inString) {
-      escaped = true;
-      continue;
-    }
-    if (character === '"') {
-      inString = !inString;
-      continue;
-    }
-    if (character === ']' && !inString) {
-      end = index;
-      break;
-    }
-  }
-  if (end < 0) return undefined;
-  try {
-    const argv = JSON.parse(line.slice(start, end + 1));
-    return Array.isArray(argv) && argv.every((value) => typeof value === 'string')
-      ? argv
-      : undefined;
-  } catch {
+  const parsed = parseSyscallArgs(line);
+  if (parsed === undefined) return undefined;
+  let dirfdArg;
+  let pathArg;
+  let argvArg;
+  if (parsed.name === 'execve') {
+    [pathArg, argvArg] = parsed.args;
+  } else if (parsed.name === 'execveat') {
+    [dirfdArg, pathArg, argvArg] = parsed.args;
+  } else {
     return undefined;
   }
+  const rawPathname = parseStraceString(pathArg);
+  if (rawPathname === undefined) return undefined;
+  const pathname = rawPathname === '' ? (extractDirfdPath(dirfdArg) ?? '') : rawPathname;
+  const argv = parseStraceStringArray(argvArg);
+  if (argv === undefined) return undefined;
+  return { pathname, argv };
+}
+
+function parseRedactedExecCall(line) {
+  if (!SUCCESSFUL_EXEC.test(line)) return undefined;
+  const parsed = parseSyscallArgs(line);
+  if (parsed === undefined) return undefined;
+  let dirfdArg;
+  let pathArg;
+  let argvArg;
+  if (parsed.name === 'execve') {
+    [pathArg, argvArg] = parsed.args;
+  } else if (parsed.name === 'execveat') {
+    [dirfdArg, pathArg, argvArg] = parsed.args;
+  } else {
+    return undefined;
+  }
+  if (argvArg !== '[...]') return undefined;
+  const rawPathname = parseStraceString(pathArg);
+  if (rawPathname === undefined) return undefined;
+  const pathname = rawPathname === '' ? (extractDirfdPath(dirfdArg) ?? '') : rawPathname;
+  if (pathname.length === 0 || pathname.includes('\0')) return undefined;
+  return { pathname, argv: [pathname] };
 }
 
 function redactedExecPath(line) {
-  const file = /^execve\("([a-zA-Z0-9_./-]+)", \[\.\.\.\], /u.exec(line)?.[1];
-  return file === undefined ? undefined : [file];
+  return parseRedactedExecCall(line)?.argv;
 }
 
-function effectiveExecArgv(argv) {
-  const executable = path.basename(argv[0] ?? '').toLowerCase();
-  if (
-    argv.length >= 3 &&
-    /^(?:node|node\.exe)$/u.test(executable) &&
-    /^(?:npm|npm-cli\.js|npm-cli\.cjs)$/u.test(path.basename(argv[1]).toLowerCase())
-  ) {
-    return ['npm', ...argv.slice(2)];
-  }
-  if (/^(?:npm|npm-cli\.js|npm-cli\.cjs)$/u.test(executable)) return ['npm', ...argv.slice(1)];
-  return [...argv];
+function compareCodeUnits(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function isContainedPath(root, candidate) {

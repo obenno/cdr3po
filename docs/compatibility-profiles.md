@@ -68,13 +68,13 @@ The typed Rust policy value serializes and deserializes only as
 `iupac-query-preparation-v1` is not a compatibility alias and is rejected.
 
 The revision-2 descriptors remain `pending` and Annotation Provenance remains
-unqualified in package bytes. One replacement controlled report is authoritative
-only for the exact immutable `0.2.0` candidate to which it binds the 264-row
-ambiguity conformance suite and fresh 300-row `ACGT` regression. Earlier ticket
-#19 candidate SHA-256
+unqualified in package bytes. Any controlled qualification report is
+authoritative only for the exact immutable candidate tarball to which it binds
+the 264-row ambiguity conformance suite and fresh 300-row `ACGT` regression
+(currently the `1.0.0` release line; see `docs/browser-example.md` for the
+recorded private freeze status). Earlier `0.2.0` ticket #19 candidate SHA-256
 `42490fd14c79a425d02201984471b65746963f4214af69e72a5f1920e622fa5a`
-and its dependent evidence remain immutable historical evidence but cannot
-qualify the corrected policy-serialization contract.
+and its dependent evidence remain immutable historical evidence only.
 
 The accepted ambiguity scope is Human IGH with `forward-result` oracle output.
 Two controlled searches checked 1,200 original/reverse-complement inputs and

@@ -104,8 +104,17 @@ export function verifyBunConsumerLock(lockInput, binding, projectRootInput) {
 
 export function verifyInstalledInventory(installedRootInput, binding, { recordedRoot } = {}) {
   const installedRoot = path.resolve(installedRootInput);
-  const metadata = fs.statSync(installedRoot);
+  const metadata = fs.lstatSync(installedRoot);
+  assert.equal(metadata.isSymbolicLink(), false, 'installed package root must not be a symlink');
   assert.ok(metadata.isDirectory(), 'installed package root must be a directory');
+  const scopeRoot = path.dirname(installedRoot);
+  if (path.basename(scopeRoot).startsWith('@')) {
+    assert.equal(
+      fs.lstatSync(scopeRoot).isSymbolicLink(),
+      false,
+      'installed package scope directory must not be a symlink',
+    );
+  }
   const actualPaths = listRegularFiles(installedRoot);
   assert.deepEqual(actualPaths, binding.inventory.paths, 'installed package inventory drift');
   const files = {};
@@ -456,6 +465,10 @@ function readConsumerPackageJson(projectRoot) {
 }
 
 function stripJsonCommentsAndTrailingCommas(text) {
+  return stripJsonTrailingCommas(stripJsonComments(text));
+}
+
+function stripJsonComments(text) {
   let output = '';
   let inString = false;
   let escaped = false;
@@ -502,6 +515,31 @@ function stripJsonCommentsAndTrailingCommas(text) {
       index += 1;
       continue;
     }
+    output += character;
+  }
+  assert.equal(inString, false, 'Bun consumer lock contains an unterminated string');
+  assert.equal(blockComment, false, 'Bun consumer lock contains an unterminated comment');
+  return output;
+}
+
+function stripJsonTrailingCommas(text) {
+  let output = '';
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (inString) {
+      output += character;
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === '"') inString = false;
+      continue;
+    }
+    if (character === '"') {
+      inString = true;
+      output += character;
+      continue;
+    }
     if (character === ',') {
       let lookahead = index + 1;
       while (/\s/u.test(text[lookahead] ?? '')) lookahead += 1;
@@ -509,8 +547,6 @@ function stripJsonCommentsAndTrailingCommas(text) {
     }
     output += character;
   }
-  assert.equal(inString, false, 'Bun consumer lock contains an unterminated string');
-  assert.equal(blockComment, false, 'Bun consumer lock contains an unterminated comment');
   return output;
 }
 
