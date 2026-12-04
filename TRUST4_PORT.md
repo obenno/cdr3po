@@ -83,11 +83,13 @@ compare_trust4::prototype_comparable_result / print_prototype_diagnostics
 -> best_d_call
 ```
 
-The typed Rust library, active CLI, low-level WASM adapter, strict singleton
-comparator, and default diagnostic comparison path now enter the overlap-first
-TRUST4 annotation-step port through the retained Annotation Runtime. Diagnostic
-batch tie-breaking remains private comparator evidence behavior rather than a
-consumer annotation mode. A high-level browser package is still future work.
+The typed Rust library, active CLI, low-level WASM adapter, ESM `@obenno/cdr3po`
+Direct and Worker Annotator package adapters (with the tracked localhost browser
+example in `examples/browser/`), strict singleton comparator, and default
+diagnostic comparison path now enter the overlap-first TRUST4 annotation-step
+port through the retained Annotation Runtime. Diagnostic batch tie-breaking
+remains private comparator evidence behavior rather than a consumer annotation
+mode.
 
 | Step | TRUST4 functions | Active Rust functions | Port status |
 | --- | --- | --- | --- |

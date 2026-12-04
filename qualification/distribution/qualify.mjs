@@ -111,6 +111,17 @@ const NO_UPLOAD_CONFIGURATION_FILES = Object.freeze([
 ]);
 const CARGO_MANIFEST_PATH = path.join(REPOSITORY_ROOT, 'Cargo.toml');
 const INJECTED_TEST_RUNNER_MARKER = Symbol('cdr3po.injected-test-runner');
+const ALLOWED_TEST_DEPENDENCY_KEYS = Object.freeze(new Set([
+  'auditGeneratedEvidence',
+  'commandNow',
+  'fixtureClaimRoot',
+  'makeImmutableTree',
+  'now',
+  'promoteEvidence',
+  'runBrowser',
+  'runProcess',
+  'verifyPublishedEvidence',
+]));
 
 export function markInjectedTestRunner(runner) {
   assert.equal(process.env.NODE_TEST_CONTEXT, 'child-v8', 'injected process runners are test-only');
@@ -197,6 +208,24 @@ export function distributionExecutionContract(evidenceRootInput) {
 }
 
 export async function runDistributionQualification(optionsInput, dependencies = {}) {
+  assert.ok(
+    dependencies !== null && typeof dependencies === 'object' && !Array.isArray(dependencies),
+    'distribution qualification dependencies must be an object',
+  );
+  const dependencyKeys = Object.keys(dependencies);
+  if (dependencyKeys.length > 0) {
+    assert.equal(
+      process.env.NODE_TEST_CONTEXT,
+      'child-v8',
+      'distribution qualification dependency overrides are test-only',
+    );
+    for (const key of dependencyKeys) {
+      assert.ok(
+        ALLOWED_TEST_DEPENDENCY_KEYS.has(key),
+        `unsupported distribution qualification dependency override: ${key}`,
+      );
+    }
+  }
   const options = typeof optionsInput === 'object' && !Array.isArray(optionsInput)
     ? validateDistributionOptions(optionsInput)
     : distributionQualificationOptions(optionsInput);
@@ -325,7 +354,7 @@ export async function runDistributionQualification(optionsInput, dependencies = 
     );
     writeCanonicalFile(
       path.join(auditsRoot, 'preflight-no-upload-audit.json'),
-      portableEvidenceValue(preflightNoUploadAudit, evidenceRoot, stagingRoot),
+      portableEvidenceValue(preflightNoUploadAudit, evidenceRoot, stagingRoot, { externalPaths: true }),
     );
 
     attest('inventory-before');
@@ -467,7 +496,12 @@ export async function runDistributionQualification(optionsInput, dependencies = 
     attest('browser-after');
 
     attest('audits-before');
-    const metadataAndRightsAudit = auditMetadataAndRights(binding, CARGO_MANIFEST_PATH);
+    const metadataAndRightsAudit = portableEvidenceValue(
+      auditMetadataAndRights(binding, CARGO_MANIFEST_PATH),
+      evidenceRoot,
+      stagingRoot,
+      { externalPaths: true },
+    );
     writeCanonicalFile(path.join(auditsRoot, 'metadata-rights-audit.json'), metadataAndRightsAudit);
     const phaseCommandManifest = commandManifestFor(commands);
     assertExecutedCommandsPlanned(
@@ -839,6 +873,7 @@ export async function runDistributionQualification(optionsInput, dependencies = 
           finalManifestPath,
           freezePath,
           postFreezePath,
+          preFreezeChecksPath,
           summaryPath,
           completedEvidenceLeakAuditPath,
           finalGeneratedEvidenceLeakAuditPath,
@@ -1933,7 +1968,12 @@ function collectToolchains(
     [
       'pixi.lock',
       'pixi.toml',
+      'qualification/candidate/pack-provenance.mjs',
       'qualification/candidate/pack-tar.mjs',
+      'qualification/candidate/sealed-pack.mjs',
+      'qualification/candidate/source-build.mjs',
+      'qualification/candidate/subprocess.mjs',
+      'qualification/controlled-files.mjs',
       'qualification/distribution/audits.mjs',
       'qualification/distribution/binding.mjs',
       'qualification/distribution/consumer.mjs',
@@ -1941,9 +1981,15 @@ function collectToolchains(
       'qualification/distribution/qualify.mjs',
       'qualification/distribution/report.mjs',
       'qualification/distribution/storage-control.mjs',
-      'scripts/run-browser-example-validation.mjs',
-      'scripts/smoke-installed-consumer.mjs',
+      'qualification/distribution/stored-candidate.mjs',
       'qualification/distribution/worker-node-host.mjs',
+      'scripts/browser-build-contract.mjs',
+      'scripts/browser-validation-lib.mjs',
+      'scripts/run-browser-example-validation.mjs',
+      'scripts/serve-browser-example.mjs',
+      'scripts/setup-browser-example.mjs',
+      'scripts/smoke-installed-consumer.mjs',
+      'tests/browser_example_playwright.py',
       'tests/browser_example_smoke.mjs',
     ].map((relative) => [relative, measurement(path.join(REPOSITORY_ROOT, relative))]),
   ));
@@ -1962,10 +2008,10 @@ function openPinnedToolchainSubjects(subjects, label) {
         canonicalPath,
         fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
       );
+      descriptors.push(descriptor);
       const metadata = fs.fstatSync(descriptor);
       assert.ok(metadata.isFile(), `${label} ${role} must be a regular file`);
       const bytes = fs.readFileSync(descriptor);
-      descriptors.push(descriptor);
       identities[role] = Object.freeze({
         path: canonicalPath,
         bytes: bytes.length,
@@ -2013,9 +2059,9 @@ function openDistributionExecutables() {
         canonicalPath,
         fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
       );
+      descriptors.push(descriptor);
       const metadata = fs.fstatSync(descriptor);
       assert.ok(metadata.isFile(), `pinned distribution ${name} executable must be a regular file`);
-      descriptors.push(descriptor);
       opened[name] = Object.freeze({
         descriptor,
         environmentRoot: fs.realpathSync.native(DEFAULT_ENVIRONMENT_ROOT),
@@ -2583,7 +2629,7 @@ function componentRightsSnapshot(manifest) {
           entry.status,
         ]),
       )
-      .sort(([left], [right]) => left.localeCompare(right)),
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
   ));
 }
 
@@ -2787,6 +2833,7 @@ function verifyPublishedEvidence({
   const inventoryPath = path.join(evidenceRoot, 'evidence-inventory.json');
   const freezePath = path.join(evidenceRoot, 'freeze-record.json');
   const postFreezePath = path.join(evidenceRoot, 'post-freeze-attestation.json');
+  const preFreezeChecksPath = path.join(evidenceRoot, 'pre-freeze-checks.json');
   const bindingPath = path.join(evidenceRoot, 'candidate-binding.json');
   const reattestationsPath = path.join(evidenceRoot, 'candidate-reattestations.json');
   const finalManifestPath = path.join(evidenceRoot, 'final-artifact-manifest.json');
@@ -2817,6 +2864,7 @@ function verifyPublishedEvidence({
   verifyChecksumSidecar(inventoryPath);
   verifyChecksumSidecar(freezePath);
   verifyChecksumSidecar(postFreezePath);
+  verifyChecksumSidecar(preFreezeChecksPath);
   verifyChecksumSidecar(reattestationsPath);
   verifyChecksumSidecar(path.join(evidenceRoot, 'audits/generated-evidence-leak-audit-final.json'));
   verifyChecksumSidecar(finalManifestPath);
