@@ -13,12 +13,9 @@
 
 ## STATE
 
-- Source: Full pinned offline validation passed at `1d65c8e` under umask 077, including the sandbox Node startup regression.
-- Evidence: The candidate from `9dc549c` passed formal #13: 564 queries, 90,240 field comparisons against TRUST4 v1.1.10, zero mismatches, and zero survivors in 310 adapter mutation executions. Its tarball is byte-identical to `1d65c8e`; the new receipt records Chrome's version and absolute executable path.
-- Distribution: The `9dc549c` candidate passed formal #14: 17/17 checks across 7/7 phases, including clean npm and Bun installs, the localhost browser check, leak audits, and cleanup. Nothing was uploaded. The terminal envelope was independently verified; the repaired distribution harness was committed after the run as `93de1fd`.
-- Leak-audit inventory: Independent verification covered 4,490 entries and 12,887 fingerprints across six categories. All 41 tarball files passed the scan. Five superseded research documents are covered by their recorded whole-file digests only; they were not release inputs.
-- Browser: The localhost server permits private cache revalidation only for the four canonical default/relocated human and mouse pack routes and the known integrity fixture. All other responses, including compressed queries and errors, use `no-store`. Chrome 156 completed the scoped smoke on the unchanged #13 tarball: 15 pack responses, zero failed requests. The streaming byte limit remains in force.
-- AOCI: The source review includes governed Code index and Baseline maintenance. Its alignment is independent of qualification and publication evidence.
+- Source: Full pinned offline validation passed on `dev` after merging all five code-review hardening branches (`b33cbc9`, `d19b6da`, `aa4b61c`, `f03fc24`, `324537e`): 284 Rust, 616 Direct/Worker, 75 candidate qualification, 81 distribution, 78 reference-pack, 25 browser, 22 preparation, 18 surface-runner, 16 corpus, 16 oracle, 15 ambiguity-oracle, 14 WASM lifecycle, 6 native-build, 8 arch tests; native/WASM parity, 39-file inventory, and browser Worker smoke passed (0 failed, 0 skipped).
+- Evidence: Prior `9dc549c` private #13/#14 freeze is invalidated by post-freeze source/packaging/harness fixes; fresh staging, packing, and #13/#14 re-qualification are required before a new freeze.
+- AOCI: Needs re-alignment after the post-freeze code-review hardening merges.
 - Cargo, Pixi and `@obenno/cdr3po` = 1.0.0. Rust owns the native/CLI/WASM contract: `cdr3po.annotation/2` wraps the legacy `/1` projection and `cdr3po.annotation-provenance/1`; failures use `cdr3po.error/1`. JS root is inert; Direct and Worker share the Rust engine (`cdr3po.worker/1` transport).
 - `src/runtime.rs`, `references/manifest.json`, `npm/src/metadata.ts`: `trust4-standalone-port`, TRUST4 v1.1.10 @4032f90; `cdr3po.compatibility-profile/1` human-bcr and mouse-bcr revision 2; `cdr3po.reference-manifest/1` packs `human-bcr@1` and `mouse-bcr@1`. Both profiles are pending, evidence IDs null; custom references stay unqualified.
 - `iupac-query-preparation/1` runs once in Rust. `runtime-limits/1`: 4,096 raw UTF-8 bytes before transport/allocation, 1,024 prepared bytes, one query per public call; Worker pending capacity is separate. Scope comes from the caller, never a best hit.
@@ -31,7 +28,9 @@
 
 ## LOG
 
-2026-12-04T09:14Z DISTRIBUTION-FREEZE[AQG]: D:Freeze the exact candidate privately on the independently verified terminal envelope. | C:Release input or tarball byte changes invalidate the freeze. | F:docs/browser-example.md | V:#14 passed 17/17 checks in 7/7 phases on candidate 9dc549c; harness repair committed afterward as 93de1fd. | L:No upload; publication blocked.
+2026-12-04T15:49Z CODE-REVIEW-HARDENING[AMB]: D:Merge five review-fix branches (Rust/WASM, npm Direct/Worker, browser/scripts, candidate/oracle, distribution/docs) keeping TRUST4 v1.1.10 parity. | C:Checked J-rescue, single pack-tar, fd-pinned libnode, bound pre-freeze sidecar, locale-free hashes, Cargo include; NOTICE/LICENSES intact. | F:src/, npm/src/, scripts/, qualification/, Cargo.toml | V:offline validate 1,274/1,274 @1b6dc4a | L:Re-align AOCI and re-run #13/#14. | P:TRUST4 v1.1.10 @4032f90
+
+2026-12-04T09:14Z DISTRIBUTION-FREEZE[XQG]: D:Freeze the exact candidate privately on the independently verified terminal envelope. | C:Release input or tarball byte changes invalidate the freeze. | F:docs/browser-example.md | V:#14 passed 17/17 checks in 7/7 phases on candidate 9dc549c; harness repair committed afterward as 93de1fd. | L:No upload; publication blocked.
 
 2026-12-04T08:19Z SUCCESSOR-INPUTS[AQG]: D:Use the independently pinned audit inventory and the Chrome-path-bound #13 successor. | C:Same tarball bytes; five unavailable historical revisions have exact-file hashes only. | F:qualification/distribution/ | V:41 package files scanned, zero matches; 564 formal rows, zero mismatches @9dc549c #13 #14 | L:Formal distribution evidence pending.
 
