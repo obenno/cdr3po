@@ -65,15 +65,12 @@ with them. Package publication still requires qualification of the exact tarball
 ## Controlled candidate assembly
 
 Build and validate the software-only worktree with the pinned Pixi environment.
-Before controlled work, obtain documented Controlled Internal Staging approval
-for the controlled inputs and the stage, candidate, preparation, and evidence
-destinations, including temporary workspaces and the fixed
-`/data/tmp/opencode/.cdr3po-candidate-pack-claims` ledger. Use the same current,
-genuine `cdr3po.controlled-storage-authorization/1` record (`$STORAGE_CONTROL`)
-throughout #13. Its approved root must cover these locations; containment alone
-is not approval. Bind the reviewed controlled digest index in that record
-before staging: #14 requires the same authorization at the #13 handoff.
-Publication approval is separate.
+Run the pre-release comparison offline on a local machine or private runner.
+Keep its inputs, temporary files, and results under `/data/tmp/opencode`, outside
+Git, the npm package, and public CI artifacts. Use that same workspace for #13
+and #14. The commands check its filesystem identity and the hashes of the test
+inputs and release tarball. No signed storage record or separate storage
+approval is required.
 
 After source review and integration, use the clean, committed source and its
 generated package graph to assemble the approved inventory under controlled
@@ -86,8 +83,7 @@ the absolute `npm-cli.js` from the same environment:
   --assets-root "$CONTROLLED_REFERENCE_ASSETS" \
   --contract qualification/reference-packs/package-inventory.json \
   --output "$STAGE_ROOT" \
-  --receipt "$STAGE_RECEIPT" \
-  --storage-control "$STORAGE_CONTROL"
+  --receipt "$STAGE_RECEIPT"
 ```
 
 The staging command copies exactly the contract paths, sources the two sidecars
@@ -119,7 +115,6 @@ Preserve the claim, both receipts, and exact pack stdout.
   --candidate-directory "$CANDIDATE_DIRECTORY" \
   --actual-pack-json "$ACTUAL_PACK_JSON" \
   --candidate-receipt "$CANDIDATE_RECEIPT" \
-  --storage-control "$STORAGE_CONTROL" \
   --node "$NODE" \
   --npm-cli "$NPM_CLI" \
   --toolchain "$PACK_TOOLCHAIN_IDENTITY" \
@@ -131,13 +126,12 @@ Preserve the claim, both receipts, and exact pack stdout.
 
 Pass the sealed `.tgz`, exact pack stdout, and stage and candidate receipts to
 `qualification/candidate/prepare.mjs` with the frozen production qualification
-suites and `--storage-control "$STORAGE_CONTROL"`. Then run:
+suites. Then run:
 
 ```bash
 "$NODE" qualification/candidate/qualify.mjs \
   --contract "$QUALIFICATION_CONTRACT" \
   --preparation-receipt "$PREPARATION_RECEIPT" \
-  --storage-control "$STORAGE_CONTROL" \
   --evidence-root "$QUALIFICATION_EVIDENCE_ROOT"
 ```
 

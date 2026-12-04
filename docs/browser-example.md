@@ -21,10 +21,9 @@ After #13 is accepted, run from the reviewed checkout with the pinned Pixi
 environments and offline dependency caches already provisioned. Supply the
 eight #13 handoff files at their original bound paths, with the preparation
 tree, mutation evidence, and pack claim retained. Keep the handoff files
-single-link and read-only (`0444`). Use the same
-`cdr3po.controlled-storage-authorization/1` record used by #13; it must cover
-the inputs, claim ledger, and new controlled outputs and bind the reviewed
-digest index. The query root contains the hash-pinned
+single-link and read-only (`0444`) in the same local workspace used by #13.
+Pass the expected SHA-256 of the digest index from the test input inventory;
+the leak audit checks the index against that value. The query root contains the hash-pinned
 `human-igh.fa` and `mouse-igh.fa` inputs; the evidence root must be new and
 disjoint.
 
@@ -36,8 +35,8 @@ pixi run --offline --locked --no-install distribution-qualification \
   --preparation-receipt "$PREPARATION_RECEIPT" \
   --qualification-report "$QUALIFICATION_REPORT" \
   --qualification-summary "$QUALIFICATION_SUMMARY" \
-  --storage-control "$STORAGE_CONTROL" \
   --controlled-digest-index "$CONTROLLED_DIGEST_INDEX" \
+  --controlled-digest-index-sha256 "$CONTROLLED_DIGEST_INDEX_SHA256" \
   --query-root "$QUERY_ROOT" --evidence-root "$DISTRIBUTION_EVIDENCE_ROOT"
 ```
 

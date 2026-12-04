@@ -123,7 +123,7 @@ test('controlled package staging copies only approved files and rejects sidecar 
     await writeFile(
       resolve(sourceRoot, 'package.json'),
       `${JSON.stringify({
-        name: '@obenno/stage-fixture',
+        name: '@obenno/staging-workspace-test',
         version: '1.0.0',
         license: 'SEE LICENSE IN LICENSES.md',
         cdr3po: {
@@ -139,7 +139,7 @@ test('controlled package staging copies only approved files and rejects sidecar 
       `${JSON.stringify({
         schema: 'cdr3po.package-inventory/1',
         package: {
-          name: '@obenno/stage-fixture',
+          name: '@obenno/staging-workspace-test',
           version: '1.0.0',
           license: 'SEE LICENSE IN LICENSES.md',
           researchOnly: true,
@@ -186,6 +186,12 @@ test('controlled package staging copies only approved files and rejects sidecar 
     const stageReceipt = JSON.parse(await readFile(receipt, 'utf8'));
     assert.equal((await lstat(receipt)).mode & 0o777, 0o444);
     assert.equal(stageReceipt.schema, 'cdr3po.controlled-package-stage/1');
+    const workspaceRoot = '/data/tmp/opencode';
+    const { dev, ino } = await stat(workspaceRoot, { bigint: true });
+    assert.deepEqual(stageReceipt.workspace, {
+      schema: 'cdr3po.local-qualification-workspace/1', root: workspaceRoot,
+      rootIdentity: { device: String(dev), inode: String(ino) },
+    });
     assert.deepEqual(stageReceipt.paths, ['package.json', 'payload.txt', 'references/test.fa.gz']);
     assert.deepEqual(stageReceipt.stagingPaths, ['staging-helper.txt']);
     assert.deepEqual(stageReceipt.source, {
@@ -309,10 +315,10 @@ test('controlled package staging copies only approved files and rejects sidecar 
   }
 });
 
-test('production package staging requires storage authorization before reading controlled assets', async () => {
+test('production package staging rejects assets outside the workspace before creating outputs', async () => {
   const workspace = await mkdtemp('/data/tmp/opencode/cdr3po-production-stage-');
   try {
-    const assetsRoot = resolve(workspace, 'unopened-assets');
+    const assetsRoot = resolve(root, 'unopened-assets');
     const output = resolve(workspace, 'stage');
     const receipt = resolve(workspace, 'stage-receipt.json');
     await assert.rejects(
@@ -325,7 +331,7 @@ test('production package staging requires storage authorization before reading c
         '--receipt', receipt,
       ], { cwd: root }),
       (error) => {
-        assert.match(error.stderr, /missing required option --storage-control/);
+        assert.match(error.stderr, /controlled assets root must be under \/data\/tmp\/opencode/);
         return true;
       },
     );
@@ -471,13 +477,13 @@ test('controlled candidate pack preflight validates inputs and plans a scripts-d
   }
 });
 
-test('production pack preflight requires storage authorization before opening the stage', async () => {
-  const fixture = await createCandidatePackFixture('no-storage-authorization');
+test('production pack preflight rejects a fixture stage missing its workspace binding', async () => {
+  const fixture = await createCandidatePackFixture('missing-workspace-binding');
   try {
     const args = candidatePackArguments(fixture, fixture.stageReceipt.source, ['--preflight']);
     args.splice(args.indexOf('--fixture'), 1);
     await assert.rejects(execFileAsync(process.execPath, [stageControlledPackage, ...args], { cwd: root }),
-      /missing required option --storage-control/);
+      /stage workspace binding drift/);
     await assertCandidateOutputsAbsent(fixture);
     assert.equal(await fileExists(fixture.invocationLog), false);
   } finally {

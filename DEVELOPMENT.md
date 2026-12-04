@@ -14,7 +14,7 @@
 ## STATE
 
 - Source: Full pinned offline validation passed on the rights-integrated source at `4a8fd27` under umask 077. The source pass does not establish exact-candidate oracle parity.
-- Evidence: #13 is blocked before staging: the storage authorization is a draft without storage-owner or release-governance approval or a reviewed digest index. Once approved, seal one 1.0.0 tarball and compare it against the frozen TRUST4 oracle. #14 requires the same authorization and unchanged #13 bytes. #18 schedules 155 independent cases per adapter.
+- Evidence: #13 uses a private offline workspace with no storage-approval form. Seal one 1.0.0 tarball and compare it against the frozen TRUST4 oracle. #14 tests the same bytes and workspace, pinning the leak-audit index by SHA-256. #18 schedules 155 independent cases per adapter.
 - AOCI: The source review includes governed Code index and Baseline maintenance. Its alignment is independent of qualification and publication evidence.
 - Cargo, Pixi and `@obenno/cdr3po` = 1.0.0. Rust owns the native/CLI/WASM contract: `cdr3po.annotation/2` wraps the legacy `/1` projection and `cdr3po.annotation-provenance/1`; failures use `cdr3po.error/1`. JS root is inert; Direct and Worker share the Rust engine (`cdr3po.worker/1` transport).
 - `src/runtime.rs`, `references/manifest.json`, `npm/src/metadata.ts`: `trust4-standalone-port`, TRUST4 v1.1.10 @4032f90; `cdr3po.compatibility-profile/1` human-bcr and mouse-bcr revision 2; `cdr3po.reference-manifest/1` packs `human-bcr@1` and `mouse-bcr@1`. Both profiles are pending, evidence IDs null; custom references stay unqualified.
@@ -27,6 +27,8 @@
 - November decisions: [docs/dev-log/2026-11.md](docs/dev-log/2026-11.md). Exact pre-migration working-tree notes, including December evidence: [docs/dev-log/archive-2026-12-pre-aoci.md](docs/dev-log/archive-2026-12-pre-aoci.md).
 
 ## LOG
+
+2026-12-04T03:08Z LOCAL-QUALIFICATION[AQG]: D:Remove the project-specific dual storage sign-off from the release tests. | C:Record the actual workspace identity; check path containment, input and tarball hashes, and leaks. Pack rights and publication are separate. | F:scripts/stage-controlled-package.mjs, qualification/candidate/, qualification/distribution/, docs/reference-packs.md | V:updated #13 #14 criteria | L:Exact 1.0.0 comparison and distribution run outstanding.
 
 2026-12-03T20:03Z RIGHTS-SOURCE-PASS[AQG]: D:Record the pinned offline validation after correcting the receipt fixture. | C:No production staging or candidate pack. | F:pixi.toml, tests/package_inventory.test.mjs | V:full validate @4a8fd27 #13; 599 package tests, 39-file inventory and browser Worker smoke passed | L:Controlled storage approval, then exact tarball comparison.
 

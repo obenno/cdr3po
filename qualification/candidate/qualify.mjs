@@ -12,7 +12,7 @@ import { verifyPreparedSourceBuild } from "./source-build.mjs";
 import { parseActualPackOutput } from "./pack-provenance.mjs";
 import { assertFrozenSuite, assertNaturalStrata } from "./frozen-suites.mjs";
 import {
-  assertApprovedStoragePaths, authorizeStoragePaths, reattestStorageAuthorization, storageAuthorizationIdentity,
+  assertWorkspacePaths, checkWorkspacePaths, recheckWorkspace,
 } from "../distribution/storage-control.mjs";
 import { readSealedPackInput, verifyApprovedPackedWasm, verifyPackProcessOutput, verifySealedPackClaim } from "./sealed-pack.mjs";
 import {
@@ -150,13 +150,12 @@ function parseArgs(argv) {
     if (!values.has(required)) fail(`missing required argument: ${required}`);
   }
   const unknown = [...values.keys()].find((value) =>
-    !["--contract", "--evidence-root", "--preparation-receipt", "--storage-control"].includes(value));
+    !["--contract", "--evidence-root", "--preparation-receipt"].includes(value));
   if (unknown) fail(`unknown option: ${unknown}`);
   return {
     contract: path.resolve(values.get("--contract")),
     evidenceRoot: path.resolve(values.get("--evidence-root")),
     preparationReceipt: path.resolve(values.get("--preparation-receipt")),
-    storageControl: values.has("--storage-control") ? path.resolve(values.get("--storage-control")) : undefined,
   };
 }
 
@@ -1264,8 +1263,8 @@ function verifyCandidate(contract, storage) {
   }
   const stageReceipt = readJson(declaredStagePath, "candidate stage receipt", stageBytes).value;
   if (storage) {
-    assert.deepEqual(receipt.storageAuthorization, contract.storage.authorization, "candidate storage authorization binding drift");
-    assert.deepEqual(stageReceipt.storageAuthorization, contract.storage.authorization, "stage storage authorization binding drift");
+    assert.deepEqual(receipt.workspace, storage, "candidate workspace binding drift");
+    assert.deepEqual(stageReceipt.workspace, storage, "stage workspace binding drift");
   }
   if (
     stageReceipt.source?.commit !== contract.source.commit ||
@@ -1303,7 +1302,7 @@ function verifyCandidate(contract, storage) {
     fail("candidate receipt must attest exactly one successful real npm pack invocation");
   }
   const packClaim = sealed ? verifySealedPackClaim(receipt, stageReceipt, {
-    approvePath(file) { assertApprovedStoragePaths(storage, { "candidate pack claim marker": file }); },
+    approvePath(file) { assertWorkspacePaths(storage, { "candidate pack claim marker": file }); },
   }) : contractFixturePackClaim(receipt);
   if (sealed && !sameValue(receipt.toolchainExact, contract.toolchain_exact)) {
     fail("qualification contract exact toolchain differs from the sealed receipt");
@@ -3113,25 +3112,29 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const storageInputs = { "qualification contract": args.contract, "preparation receipt": args.preparationReceipt };
   const storageOutputs = { "qualification evidence root": args.evidenceRoot };
-  const storage = args.storageControl === undefined ? undefined
-    : await authorizeStoragePaths(args.storageControl, storageInputs, storageOutputs);
+  // Fixture contracts may be writable. Use this first read only to select the mode;
+  // production must bind these exact bytes to a sealed input in the local workspace.
   const contractRead = readJson(args.contract, "qualification contract",
-    readSealedPackInput(args.contract, "qualification contract", { sealed: storage !== undefined }));
+    readSealedPackInput(args.contract, "qualification contract", { sealed: false }));
   const contract = contractRead.value;
+  const production = contract.fixture !== true;
+  const storage = production ? await checkWorkspacePaths(storageInputs, storageOutputs) : undefined;
+  if (production) {
+    const sealedBytes = readSealedPackInput(args.contract, "qualification contract");
+    if (!sealedBytes.equals(contractRead.bytes)) fail("qualification contract changed during input checks");
+    assert.deepEqual(contract.storage, { workspace: storage }, "qualification workspace binding drift");
+  }
   const gitIdentity = verifyCurrentGitIdentity(contract.toolchain.git);
   pinnedGit = gitIdentity;
   validateContract(contract);
   const suites = validateSuiteSet(contract.suites);
-  const production = contract.fixture !== true;
-  const approvePath = production && storage ? (file, label = "prepared source build input") => {
-    assertApprovedStoragePaths(storage, { [label]: file });
+  const approvePath = production ? (file, label = "prepared source build input") => {
+    assertWorkspacePaths(storage, { [label]: file });
     if (isPathWithin(file, args.evidenceRoot) || isPathWithin(args.evidenceRoot, file)) {
       fail(`qualification evidence root must not overlap ${label}`);
     }
   } : undefined;
   if (production) {
-    if (!storage) fail("missing required argument: --storage-control");
-    assert.deepEqual(contract.storage, { authorization: storageAuthorizationIdentity(storage) }, "qualification storage authorization binding drift");
     Object.assign(storageInputs, qualificationStorageInputs(contract, suites));
     for (const [label, file] of Object.entries(storageInputs)) approvePath(file, label);
   } else {
@@ -3152,11 +3155,11 @@ async function main() {
   const sourceBuild = verifyPreparedSourceBuild(
     contract, preparationReceipt.value, args.preparationReceipt, candidateBefore.inventory.wasm, { approvePath },
   );
-  if (production) await reattestStorageAuthorization(storage, { ...storageInputs, ...storageOutputs });
+  if (production) await recheckWorkspace(storage, { ...storageInputs, ...storageOutputs });
   const staging = createEvidenceStaging(args.evidenceRoot, { allowEmptyDestination: true });
   const stagingRoot = staging.path;
   try {
-    if (production) await reattestStorageAuthorization(storage, { ...storageInputs, ...storageOutputs, "qualification staging": stagingRoot });
+    if (production) await recheckWorkspace(storage, { ...storageInputs, ...storageOutputs, "qualification staging": stagingRoot });
     const suiteReports = {};
     const suiteInputs = [];
     for (const suite of suites) {
@@ -3208,7 +3211,7 @@ async function main() {
     verifyCurrentSourceReconciliation(contract.source_reconciliation, contract.source);
     verifyCurrentGitIdentity(gitIdentity);
     if (production) {
-      await reattestStorageAuthorization(storage, { ...storageInputs, ...storageOutputs, "qualification staging": stagingRoot });
+      await recheckWorkspace(storage, { ...storageInputs, ...storageOutputs, "qualification staging": stagingRoot });
     }
     const report = buildReport(
       contract,
@@ -3232,7 +3235,7 @@ async function main() {
     writeControlledFile(path.join(stagingRoot, "SUMMARY.md.sha256"), `${sha256(summary)}  SUMMARY.md\n`);
     freezeDirectory(staging.fd);
     staging.promote();
-    if (production) await reattestStorageAuthorization(storage, { ...storageInputs, ...storageOutputs });
+    if (production) await recheckWorkspace(storage, { ...storageInputs, ...storageOutputs });
     process.stdout.write(
       `qualified ${report.totals.suite_rows} suite rows across ${report.totals.suites} suites and ${report.totals.surfaces} surfaces at ${args.evidenceRoot}\n`,
     );

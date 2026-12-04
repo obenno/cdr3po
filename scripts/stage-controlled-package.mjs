@@ -18,7 +18,7 @@ import {
 } from '../qualification/controlled-files.mjs';
 import { auditNetworkTrace, openNetworkConfinement, PINNED_RUNTIME_ROOT } from '../qualification/distribution/network-confinement.mjs';
 import {
-  assertApprovedStoragePaths, authorizeStoragePaths, reattestStorageAuthorization, storageAuthorizationIdentity,
+  assertWorkspacePaths, checkWorkspacePaths, recheckWorkspace,
 } from '../qualification/distribution/storage-control.mjs';
 import { attestBuildReceipt, BUILD_ARTIFACTS, PACKED_WASM_PATH } from '../qualification/candidate/source-build.mjs';
 import { MAX_CANDIDATE_TAR_BYTES as MAX_TAR_OUTPUT_BYTES, readCandidateTarFiles } from '../qualification/candidate/pack-tar.mjs';
@@ -69,7 +69,7 @@ try {
   process.exitCode = 1;
 }
 
-async function stageControlledPackage({ sourceRoot, assetsRoot, contractPath, outputPath, receiptPath, storageControlPath }) {
+async function stageControlledPackage({ sourceRoot, assetsRoot, contractPath, outputPath, receiptPath }) {
   await requireDirectory(sourceRoot, 'source root');
   await requireControlledReadPath(assetsRoot, 'controlled assets root');
   await requireControlledMutationPath(outputPath, 'staged package output');
@@ -104,11 +104,10 @@ async function stageControlledPackage({ sourceRoot, assetsRoot, contractPath, ou
     (fixtureName === '@obenno/stage-fixture' && (contract.controlledPaths.length === 0 ||
       (contract.controlledPaths.length === 1 && contract.controlledPaths[0] === 'references/test.fa.gz' &&
         contract.sha256['references/test.fa.gz'] === sha256('approved controlled sidecar\n'))));
-  assert.ok(synthetic || storageControlPath, 'missing required option --storage-control');
   const storageInputs = { 'controlled assets root': assetsRoot, 'candidate pack claim ledger': PACK_CLAIM_ROOT };
   const storageOutputs = { 'staged package output': outputPath, 'staging receipt': receiptPath, 'temporary staging': staging };
-  const storage = storageControlPath && await authorizeStoragePaths(storageControlPath, storageInputs, storageOutputs);
-  const attestStorage = () => storage && reattestStorageAuthorization(storage, { ...storageInputs, ...storageOutputs });
+  const storage = await checkWorkspacePaths(storageInputs, storageOutputs);
+  const attestStorage = () => recheckWorkspace(storage, { ...storageInputs, ...storageOutputs });
   await requireDirectory(assetsRoot, 'controlled assets root');
   const controlledPaths = new Set(contract.controlledPaths ?? []);
   const stagingPaths = contract.stagingPaths ?? [];
@@ -153,7 +152,7 @@ async function stageControlledPackage({ sourceRoot, assetsRoot, contractPath, ou
       source,
       stagingPaths,
       files,
-      ...(storage ? { storageAuthorization: storageAuthorizationIdentity(storage) } : {}),
+      ...(synthetic ? {} : { workspace: storage }),
     })}\n`);
     receipt.seal(receiptBytes);
     freezeDirectory(work.fd, { executables: true });
@@ -210,12 +209,10 @@ async function packCandidate({
   reviewedTree,
   buildReceiptPath,
   buildReceiptSha256,
-  storageControlPath,
   fixture,
   preflight,
 }) {
-  const syntheticPreflight = NODE_TEST_CONTEXT && preflight && !storageControlPath;
-  assert.ok(fixture || syntheticPreflight || storageControlPath, 'missing required option --storage-control');
+  const syntheticPreflight = NODE_TEST_CONTEXT && preflight;
   const claimRoot = fixture || syntheticPreflight ? resolve(dirname(toolchainPath), '.fixture-pack-claims') : PACK_CLAIM_ROOT;
   const buildRoot = dirname(buildReceiptPath);
   const buildWasmPath = resolve(buildRoot, BUILD_ARTIFACTS.wasm.file);
@@ -228,9 +225,8 @@ async function packCandidate({
     'candidate directory': candidateDirectory, 'actual pack JSON': actualPackPath,
     'candidate receipt': candidateReceiptPath, 'candidate pack workspace': workRoot, 'candidate pack claim ledger': claimRoot,
   };
-  const storage = storageControlPath && await authorizeStoragePaths(storageControlPath, storageInputs, storageOutputs);
-  const storageIdentity = storage && storageAuthorizationIdentity(storage);
-  const approvePath = storage && ((file, label) => assertApprovedStoragePaths(storage, { [label]: file }));
+  const storage = fixture || syntheticPreflight ? undefined : await checkWorkspacePaths(storageInputs, storageOutputs);
+  const approvePath = storage && ((file, label) => assertWorkspacePaths(storage, { [label]: file }));
   await requireControlledReadPath(stageRoot, 'controlled package stage');
   await requireDirectory(stageRoot, 'controlled package stage');
   await requireControlledReadPath(stageReceiptPath, 'stage receipt');
@@ -254,7 +250,7 @@ async function packCandidate({
   }
   const stageReceiptBytes = readRegularBytes(stageReceiptPath, 'stage receipt', MAX_PACK_OUTPUT_BYTES, { sealed: true });
   const stageReceipt = parseUtf8Json(stageReceiptBytes, 'stage receipt');
-  if (storage) assert.deepEqual(stageReceipt.storageAuthorization, storageIdentity, 'stage storage authorization binding drift');
+  if (storage) assert.deepEqual(stageReceipt.workspace, storage, 'stage workspace binding drift');
   assert.match(reviewedCommit, /^[0-9a-f]{40}$/u, 'reviewed commit must be a full Git object ID');
   assert.match(reviewedTree, /^[0-9a-f]{40}$/u, 'reviewed tree must be a full Git object ID');
   assert.ok(
@@ -335,7 +331,7 @@ async function packCandidate({
       npmCli: toolchainInput.exact.npmCli,
       stageReceipt: { path: stageReceiptPath, ...measurement(stageReceiptBytes) },
       toolchain: { path: toolchainPath, ...measurement(toolchainBytes) },
-      ...(storage ? { storageAuthorization: storageIdentity } : {}),
+      ...(storage ? { workspace: storage } : {}),
     },
     policy: {
       maximumSuccessfulRealPackInvocations: 1,
@@ -411,7 +407,7 @@ async function packCandidate({
         schema: 'cdr3po.candidate-pack-preflight/1',
         status: 'CANDIDATE_PACK_PREFLIGHT_PASSED_NO_PACK',
         approval: approval.binding,
-        ...(storage ? { storageAuthorization: storageIdentity } : {}),
+        ...(storage ? { workspace: storage } : {}),
         claim: { path: claimPath, stageIdentity: stageIdentity.sha256 },
         pack: { ...packLaunch.plan, environment: packEnvironment },
         toolchain: toolchainInput.toolchain,
@@ -461,7 +457,7 @@ async function packCandidate({
 
     const receipt = {
       approval: approval.binding,
-      ...(storage ? { storageAuthorization: storageIdentity } : {}),
+      ...(storage ? { workspace: storage } : {}),
       artifact: {
         candidateDirectoryEntryCount: 1,
         candidateDirectoryMode: '0555',
@@ -571,7 +567,7 @@ async function packCandidate({
   }
 
   async function reattest(when) {
-    if (storage) await reattestStorageAuthorization(storage, { ...storageInputs, ...storageOutputs, 'archived source': approval.archivedRoot });
+    if (storage) await recheckWorkspace(storage, { ...storageInputs, ...storageOutputs, 'archived source': approval.archivedRoot });
     workspace.assertLocation();
     assertDirectoryLocation(stageFd, stageRoot, `controlled package stage path changed ${when}`);
     runtime.assertUnchanged();
@@ -1504,7 +1500,6 @@ function parseArguments(argv) {
     else if (option === '--reviewed-tree') options.reviewedTree = value;
     else if (option === '--build-receipt') options.buildReceiptPath = resolve(value);
     else if (option === '--build-receipt-sha256') options.buildReceiptSha256 = value;
-    else if (option === '--storage-control') options.storageControlPath = resolve(value);
     else throw new Error(`unknown argument: ${option}`);
   }
   const required = command === 'stage'

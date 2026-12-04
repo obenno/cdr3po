@@ -17,6 +17,7 @@ import {
   NETWORK_CONFINEMENT_EXECUTABLE_IDENTITIES,
 } from './network-confinement.mjs';
 import { identityForBytes, openRegularFilePath, readBoundedFileDescriptor } from '../controlled-files.mjs';
+import { assertWorkspacePaths, identifyWorkspace } from './storage-control.mjs';
 
 export const DISTRIBUTION_REPORT_SCHEMA = 'cdr3po.distribution-qualification/1';
 export const DISTRIBUTION_REPORT_STATUS =
@@ -52,11 +53,32 @@ const TERMINAL_CHECKSUM_SIDECAR_TARGETS = Object.freeze([
 ]);
 
 const COMPONENT_CLOSURE = 'APPROVED_FOR_PUBLIC_NPM';
+const LOCAL_FREEZE_STATUS = 'FROZEN_LOCAL_WORKSPACE_PUBLICATION_BLOCKED';
+const PUBLICATION_LIMITS = Object.freeze({
+  externalDistributionAuthorized: false,
+  publicationAuthorized: false,
+  publicationStatus: PUBLICATION_STATUS,
+  redistributionAuthorized: false,
+});
+const REPORT_AUTHORIZATION = Object.freeze({
+  ...PUBLICATION_LIMITS,
+  componentRightsClosure: true,
+  writtenRedistributionClarification: false,
+});
+const INVALIDATION_RULE =
+  'Any candidate byte, final #13 qualification input, #14 toolchain/lock/browser/audit rule, generated #14 evidence, or workspace path, device or inode change invalidates the dependent record and requires the applicable complete successor rerun; accepted historical evidence is never overwritten.';
+
+function measuredWorkspace(identity) {
+  assert.equal(typeof identity?.root, 'string', 'qualification workspace root is missing');
+  const measured = identifyWorkspace(identity.root);
+  assert.deepEqual(identity, measured, 'qualification workspace shape or root identity changed');
+  return measured;
+}
 
 export function buildDistributionReport({
   binding,
   bindingRecord,
-  storageControl,
+  storageControl: workspace,
   storageFreeze,
   commands,
   commandReadAudit,
@@ -79,10 +101,11 @@ export function buildDistributionReport({
   assert.equal(consumers.npm?.status, 'passed', 'npm consumer did not pass');
   assert.equal(consumers.bun?.status, 'passed', 'Bun consumer did not pass');
   assert.equal(browser?.status, 'passed', 'browser qualification did not pass');
-  assert.equal(storageControl.status, 'APPROVED', 'storage authorization is not approved');
+  const measured = measuredWorkspace(workspace);
+  assert.deepEqual(measured, binding.workspace, 'distribution candidate workspace binding drift');
   assert.equal(
     storageFreeze?.status,
-    'FROZEN_CONTROLLED_INTERNAL_STAGING_PUBLICATION_BLOCKED',
+    LOCAL_FREEZE_STATUS,
     'distribution storage-freeze result is missing',
   );
   validateNetworkConfinementToolchains(toolchains);
@@ -115,14 +138,7 @@ export function buildDistributionReport({
     'distribution candidate re-attestation phases drift',
   );
   const report = {
-    authorization: {
-      componentRightsClosure: true,
-      externalDistributionAuthorized: false,
-      publicationAuthorized: false,
-      publicationStatus: PUBLICATION_STATUS,
-      redistributionAuthorized: false,
-      writtenRedistributionClarification: false,
-    },
+    authorization: REPORT_AUTHORIZATION,
     browser,
     candidate: binding.candidate,
     candidateBinding: bindingRecord,
@@ -134,7 +150,7 @@ export function buildDistributionReport({
     inventory,
     invalidation: invalidationContract({
       binding,
-      storageControl,
+      workspace: measured,
       toolchains,
       commands,
       commandReadAudit,
@@ -185,14 +201,7 @@ export function buildDistributionReport({
     source: binding.source,
     startedAt,
     status: DISTRIBUTION_REPORT_STATUS,
-    storageAuthorization: {
-      approvalIds: storageControl.approvalIds,
-      authorizedUsers: storageControl.authorizedUsers,
-      authorizedUsersDigest: storageControl.authorizedUsersDigest,
-      control: { path: storageControl.path, bytes: storageControl.bytes, sha256: storageControl.sha256 },
-      root: storageControl.root,
-      storageId: storageControl.storageId,
-    },
+    workspace: measured,
     storageFreeze,
     reattestations: phaseChecks,
     toolchains,
@@ -210,7 +219,16 @@ export function buildDistributionReport({
 
 export function validateDistributionReport(report) {
   assert.equal(report?.schema, DISTRIBUTION_REPORT_SCHEMA, 'distribution report schema drift');
+  assert.deepEqual(Object.keys(report).sort(), [
+    'authorization', 'browser', 'candidate', 'candidateBinding', 'candidateToolchain', 'checksCompletedAt',
+    'commandReadAudit', 'commands', 'consumers', 'generatedEvidenceLeakAudit', 'invalidation', 'inventory',
+    'leakAudit', 'limitations', 'lineage', 'metadataAndRightsAudit', 'noUploadAudit', 'packEvidence', 'policy',
+    'priorQualification', 'reattestations', 'schema', 'source', 'startedAt', 'status', 'storageFreeze',
+    'toolchains', 'totals', 'workspace',
+  ], 'distribution report keys drift');
   assert.equal(report.status, DISTRIBUTION_REPORT_STATUS, 'distribution report status drift');
+  measuredWorkspace(report.workspace);
+  assert.deepEqual(report.storageFreeze?.workspace, report.workspace, 'distribution freeze workspace drift');
   assert.equal(report.candidate?.package, '@obenno/cdr3po', 'distribution candidate package drift');
   assert.equal(report.candidate?.version, '1.0.0', 'distribution candidate version drift');
   assert.match(report.candidate?.sha256 ?? '', /^[0-9a-f]{64}$/u, 'distribution candidate digest drift');
@@ -284,7 +302,7 @@ export function validateDistributionReport(report) {
   }
   assert.equal(npmCacheSeedPaths.size, report.browser.npmCacheSeed.fileCount, 'browser npm cache seed path count drift');
   assert.equal(npmCacheSeedBytes, report.browser.npmCacheSeed.bytes, 'browser npm cache seed aggregate size drift');
-  for (const name of [
+  const requiredNodes = [
     'browser',
     'browserInputs',
     'browserLock',
@@ -312,13 +330,15 @@ export function validateDistributionReport(report) {
     'noUploadAudit',
     'postFreezeAttestationSchema',
     'sourceAndLineage',
-    'storageAuthorization',
+    'workspace',
     'toolchains',
     'terminalEvidence',
     'terminalEvidenceSchema',
-  ]) {
+  ];
+  for (const name of requiredNodes) {
     assert.ok(report.invalidation.nodes?.[name], `distribution invalidation node is missing: ${name}`);
   }
+  assert.equal(Object.keys(report.invalidation.nodes).length, requiredNodes.length, 'unexpected distribution invalidation node');
   for (const name of [
     'browser',
     'browserInputs',
@@ -372,7 +392,7 @@ export function validateDistributionReport(report) {
   validateDistributionExecutableToolchains(report.toolchains);
   assert.ok(Array.isArray(report.commands) && report.commands.length > 0, 'distribution command evidence is missing');
   assert.equal(
-    report.commandReadAudit?.schema,
+      report.commandReadAudit?.schema,
     'cdr3po.distribution-command-read-audit/1',
     'distribution command-read audit schema drift',
   );
@@ -387,7 +407,7 @@ export function validateDistributionReport(report) {
     assert.ok(Array.isArray(command.argv) && command.argv.length > 0, `command ${index} argv is missing`);
     assert.ok(typeof command.cwd === 'string' && path.isAbsolute(command.cwd), `command ${index} cwd drift`);
     assertContainedOrEqual(
-      report.storageAuthorization.root,
+      report.workspace.root,
       command.cwd,
       `command ${index} working directory`,
     );
@@ -455,7 +475,7 @@ export function validateDistributionReport(report) {
         `command ${index} retained trace schema drift`,
       );
       assertContained(
-        report.storageAuthorization.root,
+        report.workspace.root,
         command.networkConfinement.retainedTraces.root,
         `command ${index} retained trace root`,
       );
@@ -465,7 +485,7 @@ export function validateDistributionReport(report) {
       );
       for (const trace of command.networkConfinement.retainedTraces.files) {
         assertContained(
-          report.storageAuthorization.root,
+          report.workspace.root,
           trace.path,
           `command ${index} retained trace path`,
         );
@@ -488,29 +508,27 @@ export function validateDistributionReport(report) {
   }
   for (const [index, command] of (report.browser.commandResults ?? []).entries()) {
     assertContainedOrEqual(
-      report.storageAuthorization.root,
+      report.workspace.root,
       command.cwd,
       `browser command ${index} working directory`,
     );
     if (command.networkConfinement?.mode === 'injected-test-process-runner') continue;
     assertContained(
-      report.storageAuthorization.root,
+      report.workspace.root,
       command.networkConfinement.retainedTraces.root,
       `browser command ${index} retained trace root`,
     );
     for (const trace of command.networkConfinement?.retainedTraces?.files ?? []) {
       assertContained(
-        report.storageAuthorization.root,
+        report.workspace.root,
         trace.path,
         `browser command ${index} retained trace path`,
       );
     }
   }
-  assert.equal(report.storageAuthorization?.control?.sha256.length, 64, 'storage authorization digest drift');
-  assert.ok(report.storageAuthorization?.approvalIds?.length >= 2, 'storage approvals are missing');
   assert.equal(
     report.storageFreeze?.status,
-    'FROZEN_CONTROLLED_INTERNAL_STAGING_PUBLICATION_BLOCKED',
+    LOCAL_FREEZE_STATUS,
     'distribution storage-freeze status drift',
   );
   assert.equal(
@@ -518,6 +536,10 @@ export function validateDistributionReport(report) {
     STORAGE_FREEZE_PLAN_SCHEMA,
     'distribution storage-freeze schema drift',
   );
+  assert.deepEqual(Object.keys(report.storageFreeze).sort(), [
+    'candidate', 'evidenceInventory', 'freezeRecord', 'postFreezeAttestation', 'postFreezeAttestationPath',
+    'recordPath', 'schema', 'status', 'workspace',
+  ], 'distribution freeze plan keys drift');
   assert.equal(
     report.storageFreeze?.candidate?.sourcePath,
     report.candidate?.path,
@@ -531,33 +553,21 @@ export function validateDistributionReport(report) {
   assert.equal(
     report.storageFreeze?.candidate?.storedPath,
     path.join(
-      report.storageAuthorization.root,
+      report.workspace.root,
       'candidate',
       report.candidate.sha256,
       report.candidate.filename,
     ),
     'distribution freeze candidate destination drift',
   );
-  assertContained(
-    report.storageAuthorization.root,
-    report.storageFreeze?.evidenceInventory?.root,
-    'distribution freeze evidence root',
-  );
-  assertContained(
-    report.storageAuthorization.root,
-    report.storageFreeze?.recordPath,
-    'distribution freeze record path',
-  );
-  assertContained(
-    report.storageAuthorization.root,
-    report.storageFreeze?.postFreezeAttestationPath,
-    'distribution post-freeze attestation path',
-  );
-  assertContained(
-    report.storageAuthorization.root,
-    report.storageFreeze?.candidate?.storedPath,
-    'distribution freeze candidate path',
-  );
+  assertWorkspacePaths(report.workspace, {
+    'distribution candidate source path': report.candidate.path,
+    'distribution candidate binding path': report.candidateBinding.path,
+    'distribution freeze evidence root': report.storageFreeze.evidenceInventory.root,
+    'distribution freeze record path': report.storageFreeze.recordPath,
+    'distribution post-freeze attestation path': report.storageFreeze.postFreezeAttestationPath,
+    'distribution freeze candidate path': report.storageFreeze.candidate.storedPath,
+  });
   for (const [name, identity, expectedPath] of [
     [
       'freeze record',
@@ -575,12 +585,7 @@ export function validateDistributionReport(report) {
     assert.ok(Number.isSafeInteger(identity.bytes) && identity.bytes > 0, `distribution ${name} size drift`);
     assert.match(identity.sha256 ?? '', /^[0-9a-f]{64}$/u, `distribution ${name} digest drift`);
   }
-  assert.equal(report.authorization?.publicationAuthorized, false);
-  assert.equal(report.authorization?.redistributionAuthorized, false);
-  assert.equal(report.authorization?.externalDistributionAuthorized, false);
-  assert.equal(report.authorization?.writtenRedistributionClarification, false);
-  assert.equal(report.authorization?.componentRightsClosure, true);
-  assert.equal(report.authorization?.publicationStatus, PUBLICATION_STATUS);
+  assert.deepEqual(report.authorization, REPORT_AUTHORIZATION, 'distribution publication or component-rights limits drift');
   assert.equal(report.policy?.publicationStatus, PUBLICATION_STATUS);
   assert.equal(report.policy?.acceptedPackRightsEvidence, true);
   assert.equal(
@@ -605,10 +610,6 @@ export function validateDistributionReport(report) {
   assert.equal(
     report.invalidation?.nodes?.final13?.sha256,
     report.priorQualification.report.sha256,
-  );
-  assert.equal(
-    report.invalidation?.nodes?.storageAuthorization?.sha256,
-    report.storageAuthorization.control.sha256,
   );
   assert.ok(
     report.invalidation?.nodes?.gates?.files &&
@@ -657,15 +658,15 @@ export function validateDistributionReport(report) {
 export function distributionSummary(report) {
   validateDistributionReport(report);
   const toolchains = Object.entries(report.toolchains)
+    .sort(([left], [right]) => left.localeCompare(right))
     .flatMap(([name, identity]) => {
       if (name !== 'networkConfinement') return [`- ${name}: \`${identity.version ?? identity}\``];
-      return Object.entries(identity).map(
+      return Object.entries(identity).sort(([left], [right]) => left.localeCompare(right)).map(
         ([tool, value]) =>
           `- network confinement ${tool}: \`${value.version}\`, \`${value.path}\`, SHA-256 \`${value.sha256}\``,
       );
     })
     .join('\n');
-  const approvals = report.storageAuthorization.approvalIds.map((value) => `\`${value}\``).join(', ');
   return `# cdr3po Distribution Qualification
 
 Status: **${report.status}**
@@ -693,7 +694,7 @@ Status: **${report.status}**
 - generated evidence leak audit: **passed**
 - metadata and rights-status audit: **passed**
 - no-upload audit: **passed**
-- controlled-storage authorization: **passed**
+- local workspace root, device and inode: **verified**
 - ${SUMMARY_FREEZE_PENDING}
 
 This summary records checks before the evidence tree is frozen. ${SUMMARY_COMPLETION_AUTHORITY}
@@ -702,11 +703,11 @@ This summary records checks before the evidence tree is frozen. ${SUMMARY_COMPLE
 
 ${toolchains}
 
-## Controlled storage
+## Local qualification workspace
 
-- Storage ID: \`${report.storageAuthorization.storageId}\`
-- Approval IDs: ${approvals}
-- Authorized users digest: \`${report.storageAuthorization.authorizedUsersDigest}\`
+- Workspace root: \`${report.workspace.root}\`
+- Root device: \`${report.workspace.rootIdentity.device}\`
+- Root inode: \`${report.workspace.rootIdentity.inode}\`
 - Candidate storage path: \`${report.storageFreeze.candidate.storedPath}\`
 - Freeze record: \`${report.storageFreeze.recordPath}\`
 - Freeze record SHA-256: \`${report.storageFreeze.freezeRecord.sha256}\`
@@ -728,7 +729,7 @@ ${toolchains}
 
 ${report.invalidation.rule}
 
-A candidate-byte change requires a new final #13 candidate, complete final #13 qualification, complete Distribution Qualification rerun, and successor freeze record. A #14-only tooling or environment change requires one coherent complete #14 rerun. A storage-control change requires successor storage approval and freeze attestation.
+A candidate-byte change requires a new final #13 candidate, complete final #13 qualification, complete Distribution Qualification rerun, and successor freeze record. A #14-only tooling or environment change requires one coherent complete #14 rerun. A changed workspace root requires a new measurement and successor evidence for the affected checks and freeze.
 
 ## Limitations
 
@@ -741,7 +742,7 @@ export function validateDistributionSummary(report, summary) {
     '## Exact candidate and predecessor',
     '## Phase results',
     '## Toolchains',
-    '## Controlled storage',
+    '## Local qualification workspace',
     '## Publication and component-rights state',
     '## Invalidation',
     '## Limitations',
@@ -764,14 +765,14 @@ export function validateDistributionSummary(report, summary) {
     report.lineage.accepted_sources.iupac_query_preparation.commit,
     report.lineage.accepted_sources.iupac_query_preparation.tree,
     report.lineage.handoff.policy,
-    report.storageAuthorization.storageId,
-    report.storageAuthorization.authorizedUsersDigest,
+    `Workspace root: \`${report.workspace.root}\``,
+    `Root device: \`${report.workspace.rootIdentity.device}\``,
+    `Root inode: \`${report.workspace.rootIdentity.inode}\``,
     report.storageFreeze.candidate.storedPath,
     report.storageFreeze.recordPath,
     report.storageFreeze.freezeRecord.sha256,
     report.storageFreeze.postFreezeAttestationPath,
     report.storageFreeze.postFreezeAttestation.sha256,
-    ...report.storageAuthorization.approvalIds,
     PUBLICATION_STATUS,
     COMPONENT_CLOSURE,
     SUMMARY_FREEZE_PENDING,
@@ -782,6 +783,7 @@ export function validateDistributionSummary(report, summary) {
   ]) {
     assert.ok(summary.includes(String(required)), `distribution summary is missing ${required}`);
   }
+  assert.equal(summary, distributionSummary(report), 'distribution summary differs from the measured report');
   return summary;
 }
 
@@ -873,7 +875,7 @@ export function validateEvidenceInventory(inventory, expectedRoot) {
 export function buildFreezeRecord({
   binding,
   evidenceInventory,
-  storageControl,
+  storageControl: workspace,
   storedCandidate,
   postFreeze,
   finalBindingAttestation,
@@ -886,12 +888,7 @@ export function buildFreezeRecord({
   validateNetworkConfinementToolchains(toolchains);
   validateDistributionExecutableToolchains(toolchains);
   const record = {
-    authorization: {
-      externalDistributionAuthorized: false,
-      publicationAuthorized: false,
-      publicationStatus: PUBLICATION_STATUS,
-      redistributionAuthorized: false,
-    },
+    authorization: PUBLICATION_LIMITS,
     candidate: {
       source: binding.candidate,
       stored: storedCandidate,
@@ -911,22 +908,11 @@ export function buildFreezeRecord({
       acceptedPackRightsEvidence: true,
     },
     frozenAt,
-    invalidation: { status: 'valid', successor: null, rule: invalidationContract().rule },
+    invalidation: { status: 'valid', successor: null, rule: INVALIDATION_RULE },
     modes: { candidate: '0444', directories: '0555', evidenceFiles: '0444' },
     schema: FREEZE_RECORD_SCHEMA,
-    status: 'FROZEN_CONTROLLED_INTERNAL_STAGING_PUBLICATION_BLOCKED',
-    storage: {
-      approvalIds: storageControl.approvalIds,
-      authorizedUsers: storageControl.authorizedUsers,
-      authorizedUsersDigest: storageControl.authorizedUsersDigest,
-      backup: storageControl.control.backup,
-      cleanup: storageControl.control.cleanup,
-      control: { path: storageControl.path, bytes: storageControl.bytes, sha256: storageControl.sha256 },
-      logging: storageControl.control.logging,
-      retention: storageControl.control.retention,
-      root: storageControl.root,
-      storageId: storageControl.storageId,
-    },
+    status: LOCAL_FREEZE_STATUS,
+    workspace: measuredWorkspace(workspace),
     toolchains,
     postFreeze,
     finalBindingAttestation,
@@ -939,7 +925,14 @@ export function buildFreezeRecord({
 
 export function validateFreezeRecord(record, binding) {
   assert.equal(record?.schema, FREEZE_RECORD_SCHEMA, 'freeze record schema drift');
-  assert.equal(record.status, 'FROZEN_CONTROLLED_INTERNAL_STAGING_PUBLICATION_BLOCKED');
+  assert.deepEqual(Object.keys(record).sort(), [
+    'authorization', 'candidate', 'distributionQualification', 'evidenceInventory', 'final13',
+    'finalBindingAttestation', 'finalReportAttestation', 'frozenAt', 'invalidation', 'modes', 'policy',
+    'postFreeze', 'reattestations', 'schema', 'status', 'toolchains', 'workspace',
+  ], 'freeze record keys drift');
+  assert.equal(record.status, LOCAL_FREEZE_STATUS);
+  measuredWorkspace(record.workspace);
+  assert.deepEqual(record.workspace, binding.workspace, 'freeze candidate workspace binding drift');
   assert.deepEqual(record.candidate?.source, binding.candidate, 'freeze source candidate binding drift');
   assert.equal(record.candidate?.stored?.filename, binding.candidate.filename, 'freeze stored candidate filename drift');
   assert.equal(record.candidate?.stored?.bytes, binding.candidate.bytes, 'freeze stored candidate size drift');
@@ -959,10 +952,7 @@ export function validateFreezeRecord(record, binding) {
   assert.equal(record.modes?.candidate, '0444', 'freeze candidate mode contract drift');
   assert.equal(record.modes?.directories, '0555', 'freeze directory mode contract drift');
   assert.equal(record.modes?.evidenceFiles, '0444', 'freeze evidence-file mode contract drift');
-  assert.equal(record.authorization?.publicationAuthorized, false);
-  assert.equal(record.authorization?.redistributionAuthorized, false);
-  assert.equal(record.authorization?.externalDistributionAuthorized, false);
-  assert.equal(record.authorization?.publicationStatus, PUBLICATION_STATUS);
+  assert.deepEqual(record.authorization, PUBLICATION_LIMITS, 'freeze publication limits drift');
   assert.equal(record.policy?.acceptedPackRightsEvidence, true);
   assert.equal(record.policy?.componentRights?.['human-bcr@1:imgt-derived-vdj'], COMPONENT_CLOSURE);
   assert.equal(record.policy?.componentRights?.['mouse-bcr@1:imgt-derived-vdj'], COMPONENT_CLOSURE);
@@ -970,19 +960,24 @@ export function validateFreezeRecord(record, binding) {
   assert.equal(record.policy?.componentRights?.['mouse-bcr@1:mouse-c'], COMPONENT_CLOSURE);
   assert.equal(record.invalidation?.status, 'valid');
   assert.equal(record.invalidation?.successor, null);
-  assert.equal(record.storage?.authorizedUsersDigest.length, 64);
-  assert.ok(record.storage?.approvalIds?.length >= 2);
-  assert.ok(path.isAbsolute(record.storage?.root), 'freeze storage root must be absolute');
+  assert.equal(record.invalidation?.rule, INVALIDATION_RULE, 'freeze invalidation rule drift');
   validateNetworkConfinementToolchains(record.toolchains);
   validateDistributionExecutableToolchains(record.toolchains);
   validateEvidenceInventory(record.evidenceInventory);
-  assertContained(record.storage.root, record.evidenceInventory.root, 'freeze evidence root');
+  assertWorkspacePaths(record.workspace, {
+    'freeze source candidate path': record.candidate.source.path,
+    'freeze evidence root': record.evidenceInventory.root,
+    'freeze pre-freeze checks path': preFreezeChecks.path,
+    'freeze re-attestation path': record.reattestations?.path,
+    'freeze stored candidate path': record.candidate.stored.path,
+  });
   assertContained(
     record.evidenceInventory.root,
     record.reattestations?.path,
     'freeze re-attestation path',
   );
-  assertContained(record.storage.root, record.candidate?.stored?.path, 'freeze stored candidate path');
+  assert.equal(record.candidate.stored.path, path.join(record.workspace.root, 'candidate',
+    binding.candidate.sha256, binding.candidate.filename), 'freeze stored candidate destination drift');
   assert.equal(record.postFreeze?.candidateSha256, binding.candidate.sha256, 'freeze post-copy candidate drift');
   assert.equal(
     record.postFreeze?.evidenceInventoryAggregateSha256,
@@ -1151,6 +1146,7 @@ export function buildPostFreezeAttestation({
 }) {
   const attestation = {
     schema: POST_FREEZE_ATTESTATION_SCHEMA,
+    workspace: measuredWorkspace(binding.workspace),
     status: 'passed',
     attestedAt,
     candidate: {
@@ -1175,6 +1171,17 @@ export function buildPostFreezeAttestation({
 
 export function validatePostFreezeAttestation(attestation, binding) {
   assert.equal(attestation?.schema, POST_FREEZE_ATTESTATION_SCHEMA, 'post-freeze attestation schema drift');
+  assert.deepEqual(Object.keys(attestation).sort(), [
+    'attestedAt', 'bindingAttestation', 'candidate', 'distributionQualification', 'evidenceInventory',
+    'freezeRecord', 'schema', 'status', 'workspace',
+  ], 'post-freeze attestation keys drift');
+  measuredWorkspace(attestation.workspace);
+  assert.deepEqual(attestation.workspace, binding.workspace, 'post-freeze candidate workspace binding drift');
+  assertWorkspacePaths(attestation.workspace, {
+    'post-freeze stored candidate path': attestation.candidate.storedPath,
+    'post-freeze record path': attestation.freezeRecord.path,
+    'post-freeze evidence root': attestation.evidenceInventory.root,
+  });
   assert.equal(attestation.status, 'passed', 'post-freeze attestation status drift');
   assert.equal(attestation.candidate?.sourceSha256, binding.candidate.sha256, 'post-freeze source candidate drift');
   assert.equal(attestation.candidate?.storedSha256, binding.candidate.sha256, 'post-freeze stored candidate drift');
@@ -1199,14 +1206,24 @@ export function validatePostFreezeAttestation(attestation, binding) {
 
 export function storageFreezePlan({
   binding,
+  storageControl = binding.workspace,
   evidenceInventory,
   storedCandidate,
   freezeRecord,
   postFreezeAttestation,
 }) {
+  const workspace = measuredWorkspace(storageControl);
+  assert.deepEqual(workspace, binding.workspace, 'freeze plan candidate workspace binding drift');
+  assertWorkspacePaths(workspace, {
+    'freeze evidence root': evidenceInventory.root,
+    'freeze stored candidate path': storedCandidate.path,
+    'freeze record path': freezeRecord.path,
+    'post-freeze attestation path': postFreezeAttestation.path,
+  });
   return Object.freeze({
     schema: STORAGE_FREEZE_PLAN_SCHEMA,
-    status: 'FROZEN_CONTROLLED_INTERNAL_STAGING_PUBLICATION_BLOCKED',
+    status: LOCAL_FREEZE_STATUS,
+    workspace,
     candidate: Object.freeze({
       sourcePath: binding.candidate.path,
       storedPath: storedCandidate.path,
@@ -1502,7 +1519,11 @@ function readTerminalFile(file, limit) {
   }
 }
 
-export function distributionFreezePlan({ binding, evidenceRoot, storageControl }) {
+export function distributionFreezePlan({ binding, evidenceRoot, storageControl = binding.workspace }) {
+  const workspace = measuredWorkspace(storageControl);
+  assert.deepEqual(workspace, binding.workspace, 'freeze plan candidate workspace binding drift');
+  const candidateStoredPath = path.join(workspace.root, 'candidate', binding.candidate.sha256, binding.candidate.filename);
+  assertWorkspacePaths(workspace, { evidenceRoot, candidateStoredPath });
   return Object.freeze({
     schema: FREEZE_RECORD_SCHEMA,
     status: 'planned',
@@ -1510,14 +1531,8 @@ export function distributionFreezePlan({ binding, evidenceRoot, storageControl }
     recordPath: path.resolve(evidenceRoot, 'freeze-record.json'),
     candidatePath: binding.candidate.path,
     candidateSha256: binding.candidate.sha256,
-    candidateStoredPath: path.resolve(
-      storageControl.root,
-      'candidate',
-      binding.candidate.sha256,
-      binding.candidate.filename,
-    ),
-    storageId: storageControl.storageId,
-    approvalIds: storageControl.approvalIds,
+    candidateStoredPath,
+    workspace,
   });
 }
 
@@ -1580,7 +1595,7 @@ function assertDescriptorPath(fd, expectedPath, message) {
 
 function invalidationContract({
   binding,
-  storageControl,
+  workspace,
   toolchains,
   commands,
   commandReadAudit,
@@ -1591,7 +1606,7 @@ function invalidationContract({
   metadataAndRightsAudit,
   noUploadAudit,
   generatedEvidenceLeakAudit,
-} = {}) {
+}) {
   const nodes = Object.freeze({
     browser: contractNode(browser),
     browserInputs: contractNode(browser?.liveInputs),
@@ -1636,7 +1651,7 @@ function invalidationContract({
       queryPreparationPolicy: binding?.policy?.queryPreparationPolicy,
       runtimeLimitPolicy: binding?.policy?.runtimeLimitPolicy,
     }),
-    storageAuthorization: Object.freeze({ sha256: storageControl?.sha256 ?? null }),
+    workspace: contractNode(workspace),
     toolchains: contractNode(toolchains),
   });
   return Object.freeze({
@@ -1672,15 +1687,15 @@ function invalidationContract({
       Object.freeze(['completedEvidenceSchema', 'completedEvidence']),
       Object.freeze(['completedEvidence', 'terminalEvidence']),
       Object.freeze(['terminalEvidenceSchema', 'terminalEvidence']),
-      Object.freeze(['storageAuthorization', 'freeze']),
+      Object.freeze(['workspace', 'distributionEvidence']),
+      Object.freeze(['workspace', 'freeze']),
       Object.freeze(['distributionEvidence', 'freeze']),
       Object.freeze(['freezeRecordSchema', 'freeze']),
       Object.freeze(['postFreezeAttestationSchema', 'freeze']),
     ]),
     nodes,
     schema: 'cdr3po.distribution-invalidation-graph/1',
-    rule:
-      'Any candidate byte, final #13 qualification input, #14 toolchain/lock/browser/audit rule, generated #14 evidence, or storage-control change invalidates the dependent record and requires the applicable complete successor rerun; accepted historical evidence is never overwritten.',
+    rule: INVALIDATION_RULE,
     successor: null,
   });
 }
@@ -1689,7 +1704,7 @@ function validateInvalidationGraph(report) {
   const graph = report.invalidation;
   assert.equal(graph.currentStatus, 'valid', 'distribution invalidation status drift');
   assert.equal(graph.successor, null, 'distribution invalidation successor drift');
-  assert.ok(typeof graph.rule === 'string' && graph.rule.length > 0, 'distribution invalidation rule is missing');
+  assert.equal(graph.rule, INVALIDATION_RULE, 'distribution invalidation rule drift');
   const nodeNames = new Set(Object.keys(graph.nodes));
   const edgeKeys = new Set();
   const adjacency = new Map([...nodeNames].map((name) => [name, []]));
@@ -1717,11 +1732,9 @@ function validateInvalidationGraph(report) {
   for (const node of nodeNames) visit(node);
   assert.equal(graph.nodes.candidate.sha256, report.candidate.sha256, 'distribution invalidation candidate binding drift');
   assert.equal(graph.nodes.final13.sha256, report.priorQualification.report.sha256, 'distribution invalidation final #13 binding drift');
-  assert.equal(
-    graph.nodes.storageAuthorization.sha256,
-    report.storageAuthorization.control.sha256,
-    'distribution invalidation storage binding drift',
-  );
+  for (const dependent of ['distributionEvidence', 'freeze']) {
+    assert.ok(adjacency.get('workspace').includes(dependent), `workspace invalidation edge to ${dependent} is missing`);
+  }
   for (const [name, value] of Object.entries({
     browser: report.browser,
     browserInputs: report.browser.liveInputs,
@@ -1754,6 +1767,7 @@ function validateInvalidationGraph(report) {
       runtimeLimitPolicy: report.metadataAndRightsAudit.policies.runtimeLimits,
     },
     toolchains: report.toolchains,
+    workspace: report.workspace,
   })) {
     assert.equal(
       graph.nodes[name].sha256,
@@ -1786,7 +1800,7 @@ function assertContained(rootInput, candidateInput, label) {
   const relation = path.relative(root, candidate);
   assert.ok(
     relation !== '' && !relation.startsWith('..') && !path.isAbsolute(relation),
-    `${label} must be below approved storage root`,
+    `${label} must be below its recorded root`,
   );
 }
 

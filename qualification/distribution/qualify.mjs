@@ -55,7 +55,7 @@ import {
   validateTerminalEvidenceEnvelope,
   writeCanonicalFile,
 } from './report.mjs';
-import { assertApprovedStoragePaths, assertNoSymlinkComponents, storageAuthorizationIdentity, verifyStorageControl } from './storage-control.mjs';
+import { assertNoSymlinkComponents, assertWorkspacePaths, identifyWorkspace, recheckWorkspace } from './storage-control.mjs';
 import {
   auditNetworkTrace,
   createNetworkTracePrefix,
@@ -119,37 +119,40 @@ export function markInjectedTestRunner(runner) {
   return runner;
 }
 
+const DISTRIBUTION_OPTIONS = Object.freeze([
+  'candidate', 'candidate_receipt', 'stage_receipt', 'actual_pack_json',
+  'qualification_contract', 'preparation_receipt', 'qualification_report', 'qualification_summary',
+  'evidence_root', 'query_root', 'controlled_digest_index', 'controlled_digest_index_sha256',
+]);
+
 export function distributionQualificationOptions(argv) {
-  const options = {};
+  const options = Object.create(null);
   for (let index = 0; index < argv.length; index += 2) {
     const option = argv[index];
+    const key = DISTRIBUTION_OPTIONS.find((name) => option === `--${name.replaceAll('_', '-')}`);
+    assert.ok(key, `unsupported distribution option: ${option}`);
     const value = argv[index + 1];
-    assert.ok(option?.startsWith('--') && value !== undefined && !value.startsWith('--'), `malformed argument near ${option}`);
-    const key = option.slice(2).replaceAll('-', '_');
-    assert.equal(options[key], undefined, `duplicate option ${option}`);
+    assert.ok(value !== undefined && !value.startsWith('--'), `malformed argument near ${option}`);
+    assert.ok(!Object.hasOwn(options, key), `duplicate option ${option}`);
     options[key] = value;
   }
-  const required = [
-    'candidate',
-    'candidate_receipt',
-    'stage_receipt',
-    'actual_pack_json',
-    'qualification_contract',
-    'preparation_receipt',
-    'qualification_report',
-    'qualification_summary',
-    'evidence_root',
-    'storage_control',
-    'query_root',
-    'controlled_digest_index',
-  ];
-  for (const name of required) assert.ok(options[name], `--${name.replaceAll('_', '-')} is required`);
-  assert.deepEqual(
-    Object.keys(options).sort(),
-    [...required].sort(),
-    `unsupported distribution option: ${Object.keys(options).find((name) => !required.includes(name)) ?? 'unknown'}`,
-  );
-  return Object.freeze(Object.fromEntries(Object.entries(options).map(([name, value]) => [name, path.resolve(value)])));
+  return validateDistributionOptions(options);
+}
+
+function validateDistributionOptions(options) {
+  for (const name of Object.keys(options)) {
+    assert.ok(DISTRIBUTION_OPTIONS.includes(name), `unsupported distribution option: --${name.replaceAll('_', '-')}`);
+  }
+  return Object.freeze(Object.fromEntries(DISTRIBUTION_OPTIONS.map((name) => {
+    const flag = `--${name.replaceAll('_', '-')}`;
+    const value = options[name];
+    assert.ok(Object.hasOwn(options, name) && typeof value === 'string' && value.length > 0, `${flag} is required`);
+    if (name === 'controlled_digest_index_sha256') {
+      assert.match(value, /^[0-9a-f]{64}$/u, `${flag} must be a canonical lowercase SHA-256 digest`);
+      return [name, value];
+    }
+    return [name, path.resolve(value)];
+  })));
 }
 
 export function distributionExecutionContract(evidenceRootInput) {
@@ -195,7 +198,7 @@ export function distributionExecutionContract(evidenceRootInput) {
 
 export async function runDistributionQualification(optionsInput, dependencies = {}) {
   const options = typeof optionsInput === 'object' && !Array.isArray(optionsInput)
-    ? optionsInput
+    ? validateDistributionOptions(optionsInput)
     : distributionQualificationOptions(optionsInput);
   const runProcess = dependencies.runProcess ?? defaultRunProcess;
   const runBrowser = dependencies.runBrowser ?? loadBrowserRunner;
@@ -216,12 +219,11 @@ export async function runDistributionQualification(optionsInput, dependencies = 
   const workRoot = path.resolve(stagingRoot, 'work');
   const inputs = {
     ...bindingInputPaths(options),
-    'storage control': options.storage_control,
     'controlled digest index': options.controlled_digest_index,
     'human query': path.join(options.query_root, 'human-igh.fa'),
     'mouse query': path.join(options.query_root, 'mouse-igh.fa'),
   };
-  const approvedPaths = {
+  const workspacePaths = {
     ...inputs,
     'controlled query root': options.query_root,
     'distribution evidence root': evidenceRoot,
@@ -229,8 +231,8 @@ export async function runDistributionQualification(optionsInput, dependencies = 
     'distribution work root': workRoot,
     'distribution full-tree audit root': fullTreeAuditRoot,
   };
-  const checkedStorage = await verifyStorageControl(options.storage_control, { evidenceRoot, now: now() });
-  assertApprovedStoragePaths(checkedStorage, approvedPaths);
+  const workspace = identifyWorkspace(fixtureClaimRoot === undefined ? undefined : path.dirname(fixtureClaimRoot));
+  assertWorkspacePaths(workspace, workspacePaths);
   await preflightControlledInputs(
     inputs,
     [
@@ -255,19 +257,19 @@ export async function runDistributionQualification(optionsInput, dependencies = 
   const startedAt = now().toISOString();
   const commands = [];
   const checks = [];
-  let storageControl = checkedStorage;
   let storageRootFd;
   let candidateFreeze;
   let staging;
   let auditStaging;
   try {
-    storageRootFd = openDirectoryPath(storageControl.root);
-    assertStorageRootIdentity(storageControl, storageRootFd);
-    assertApprovedStoragePaths(storageControl, approvedPaths);
-    assert.ok(storageControl.control.controlledDigestIndex, 'storage authorization must bind the reviewed controlled digest index');
-    const controlledDigestIndex = readControlledDigestIndex(
-      options.controlled_digest_index, storageControl.control.controlledDigestIndex,
-    );
+    storageRootFd = openDirectoryPath(workspace.root);
+    assertStorageRootIdentity(workspace, storageRootFd);
+    assertWorkspacePaths(workspace, workspacePaths);
+    // Only the SHA-256 is a release input; the reader compares it with the bytes it parses.
+    const controlledDigestIndex = readControlledDigestIndex(options.controlled_digest_index, {
+      bytes: fs.lstatSync(options.controlled_digest_index).size,
+      sha256: options.controlled_digest_index_sha256,
+    });
     const verifyDigestIndex = (phase) => {
       const fd = openRegularFilePath(options.controlled_digest_index);
       try {
@@ -279,18 +281,19 @@ export async function runDistributionQualification(optionsInput, dependencies = 
       }
     };
     const attest = (phase) => {
-      assertStorageRootIdentity(storageControl, storageRootFd);
-      assertApprovedStoragePaths(storageControl, approvedPaths);
+      assertStorageRootIdentity(workspace, storageRootFd);
+      assertWorkspacePaths(workspace, workspacePaths);
       staging?.assertStaged();
-      return reattest(options, checks, phase, storageControl, fixtureClaimRoot);
+      return reattest(options, checks, phase, workspace, fixtureClaimRoot);
     };
     const binding = attest('preflight');
-    const storedPath = storedCandidatePath(storageControl, binding.candidate);
-    for (const [label, input] of Object.entries(approvedPaths)) {
+    const storedPath = storedCandidatePath(workspace, binding.candidate);
+    for (const [label, input] of Object.entries(workspacePaths)) {
       await assertDisjointPaths(path.dirname(storedPath), input, `stored candidate workspace overlaps ${label}`);
     }
+    workspacePaths['stored candidate destination'] = storedPath;
     assert.ok(!fs.existsSync(path.dirname(storedPath)), 'stored candidate destination must not already exist');
-    assertStorageRootIdentity(storageControl, storageRootFd);
+    assertStorageRootIdentity(workspace, storageRootFd);
     staging = createEvidenceStaging(evidenceRoot, { stagingPath: stagingRoot });
     fs.mkdirSync(workRoot, { recursive: true, mode: 0o700 });
     const publishedBinding = serializableCandidateBinding(binding);
@@ -549,7 +552,7 @@ export async function runDistributionQualification(optionsInput, dependencies = 
     );
     const terminalEvidenceEnvelopePath = path.join(stagingRoot, 'terminal-evidence-envelope.json');
     attest('freeze-before');
-    storageControl = await reverifyStorageControl(options, storageControl, evidenceRoot, now());
+    await recheckWorkspace(workspace, workspacePaths);
     removeDistributionWorkspace(staging);
     assertBrowserInputAttestationsArePathless(browserReport);
     const evidenceInventoryPath = path.join(stagingRoot, 'evidence-inventory.json');
@@ -557,8 +560,7 @@ export async function runDistributionQualification(optionsInput, dependencies = 
     const postFreezePath = path.join(stagingRoot, 'post-freeze-attestation.json');
     const freezeBinding = attest('freeze-record-before');
     const reattestationsPath = path.join(stagingRoot, 'candidate-reattestations.json');
-    candidateFreeze = freezeStoredCandidate(storageControl, storageRootFd, binding.candidate,
-      storedCandidatePath(storageControl, binding.candidate));
+    candidateFreeze = freezeStoredCandidate(workspace, storageRootFd, binding.candidate, storedPath);
     const storedCandidate = candidateFreeze.identity;
     const postFreezeBinding = attest('post-freeze-before-report');
     attest('report-finalization-before');
@@ -575,13 +577,7 @@ export async function runDistributionQualification(optionsInput, dependencies = 
       status: 'passed',
       candidateSha256: binding.candidate.sha256,
       candidateBinding: bindingRecord,
-      storageAuthorization: Object.freeze({
-        path: storageControl.path,
-        bytes: storageControl.bytes,
-        sha256: storageControl.sha256,
-        storageId: storageControl.storageId,
-        approvalIds: storageControl.approvalIds,
-      }),
+      workspace,
       evidence: Object.freeze({
         browser: evidenceContractIdentity(browserReport),
         commandReadAudit: evidenceContractIdentity(commandReadAudit),
@@ -612,7 +608,7 @@ export async function runDistributionQualification(optionsInput, dependencies = 
     const freezeRecord = buildFreezeRecord({
       binding: freezeBinding,
       evidenceInventory,
-      storageControl,
+      storageControl: workspace,
       storedCandidate,
       postFreeze: {
         candidateSha256: storedCandidate.sha256,
@@ -661,7 +657,7 @@ export async function runDistributionQualification(optionsInput, dependencies = 
     const report = buildDistributionReport({
       binding,
       bindingRecord,
-      storageControl,
+      storageControl: workspace,
       storageFreeze,
       commands: recordedCommands,
       commandReadAudit,
@@ -714,7 +710,7 @@ export async function runDistributionQualification(optionsInput, dependencies = 
     );
     writeCanonicalFile(finalGeneratedEvidenceLeakAuditPath, finalGeneratedEvidenceLeakAudit);
     writeChecksumSidecar(finalGeneratedEvidenceLeakAuditPath);
-    storageControl = await reverifyStorageControl(options, storageControl, evidenceRoot, now());
+    await recheckWorkspace(workspace, workspacePaths);
     const finalArtifactPaths = Object.freeze({
       binding: bindingPath,
       evidenceInventory: evidenceInventoryPath,
@@ -860,7 +856,7 @@ export async function runDistributionQualification(optionsInput, dependencies = 
     );
     const reportRelation = path.relative(stagingRoot, reportPath);
     const summaryRelation = path.relative(stagingRoot, summaryPath);
-    assertStorageRootIdentity(storageControl, storageRootFd);
+    assertStorageRootIdentity(workspace, storageRootFd);
     staging.assertStaged();
     if (dependencies.makeImmutableTree) dependencies.makeImmutableTree(stagingRoot);
     freezeDirectory(staging.fd);
@@ -894,11 +890,10 @@ export async function runDistributionQualification(optionsInput, dependencies = 
     freezeDirectory(auditStaging.fd);
     const retainedScanIdentity = measurement(stagedScanPath);
     verifyDigestIndex('before publication');
-    storageControl = await reverifyStorageControl(options, storageControl, evidenceRoot, now());
-    assertStorageRootIdentity(storageControl, storageRootFd);
-    assertApprovedStoragePaths(storageControl, approvedPaths);
+    await recheckWorkspace(workspace, workspacePaths);
+    assertStorageRootIdentity(workspace, storageRootFd);
     candidateFreeze.verify();
-    if (promoteEvidence) promoteEvidence(stagingRoot, evidenceRoot, storageControl, storageRootFd);
+    if (promoteEvidence) promoteEvidence(stagingRoot, evidenceRoot, workspace, storageRootFd);
     else staging.promote();
     staging.assertPublished();
     const publishedReportIdentity = Object.freeze({
@@ -910,7 +905,7 @@ export async function runDistributionQualification(optionsInput, dependencies = 
       path: path.resolve(evidenceRoot, summaryRelation),
     });
     verifyPublished({
-      binding: verifyDistributionBinding(options, storageControl, fixtureClaimRoot),
+      binding: verifyDistributionBinding(options, workspace, fixtureClaimRoot),
       publishedBinding,
       evidenceRoot,
       reportIdentity: publishedReportIdentity,
@@ -1593,6 +1588,7 @@ function serializableCandidateBinding(binding) {
   return Object.freeze({
     schema: binding.schema,
     status: binding.status,
+    workspace: binding.workspace,
     candidate: binding.candidate,
     source: binding.source,
     lineage: binding.lineage,
@@ -2536,8 +2532,8 @@ function installedExportImportCommandPlans(consumerRoot, binding, runtime) {
   });
 }
 
-function reattest(options, checks, phase, storage, fixtureClaimRoot) {
-  const binding = verifyDistributionBinding(options, storage, fixtureClaimRoot);
+function reattest(options, checks, phase, workspace, fixtureClaimRoot) {
+  const binding = verifyDistributionBinding(options, workspace, fixtureClaimRoot);
   checks.push(Object.freeze({
     phase,
     status: 'passed',
@@ -2562,12 +2558,11 @@ function reattest(options, checks, phase, storage, fixtureClaimRoot) {
   return binding;
 }
 
-function verifyDistributionBinding(options, storage, fixtureClaimRoot) {
-  assertApprovedStoragePaths(storage, bindingInputPaths(options));
+function verifyDistributionBinding(options, workspace, fixtureClaimRoot) {
+  assertWorkspacePaths(workspace, bindingInputPaths(options));
   return verifyFinalCandidateBinding({
     ...bindingArguments(options),
-    approvePath(file) { assertApprovedStoragePaths(storage, { 'candidate handoff input': file }); },
-    expectedStorageAuthorization: storageAuthorizationIdentity(storage),
+    expectedWorkspace: workspace,
     fixtureClaimRoot,
   });
 }
@@ -2609,12 +2604,6 @@ function bindingInputPaths(options) {
     'qualification report': options.qualification_report,
     'qualification summary': options.qualification_summary,
   };
-}
-
-async function reverifyStorageControl(options, expected, evidenceRoot, now) {
-  const current = await verifyStorageControl(options.storage_control, { evidenceRoot, now });
-  assert.deepEqual(current, expected, 'storage authorization drift during qualification');
-  return current;
 }
 
 function copiedConsumerFile(source, destination, evidenceRoot, stagingRoot, binding) {
@@ -2755,23 +2744,23 @@ function candidateExportPath(value, subpath, label) {
   return relative;
 }
 
-function assertStorageRootIdentity(storageControl, storageRootFd) {
+function assertStorageRootIdentity(workspace, storageRootFd) {
   assert.equal(
     fs.readlinkSync(`/proc/self/fd/${storageRootFd}`),
-    storageControl.root,
-    'approved storage root pathname changed during qualification',
+    workspace.root,
+    'qualification workspace root pathname changed',
   );
-  const metadata = fs.fstatSync(storageRootFd);
+  const metadata = fs.fstatSync(storageRootFd, { bigint: true });
   assert.deepEqual(
     { device: metadata.dev.toString(), inode: metadata.ino.toString() },
-    storageControl.rootIdentity,
-    'approved storage root identity changed during qualification',
+    workspace.rootIdentity,
+    'qualification workspace root identity changed',
   );
-  const pathnameMetadata = fs.statSync(storageControl.root);
+  const pathnameMetadata = fs.lstatSync(workspace.root, { bigint: true });
   assert.deepEqual(
     { device: pathnameMetadata.dev.toString(), inode: pathnameMetadata.ino.toString() },
-    storageControl.rootIdentity,
-    'approved storage root pathname now resolves to different storage',
+    workspace.rootIdentity,
+    'qualification workspace root pathname now resolves to a different directory',
   );
 }
 
@@ -2830,6 +2819,7 @@ function verifyPublishedEvidence({
   verifyChecksumSidecar(terminalEvidenceEnvelopePath);
   const publishedReport = readCanonicalJson(reportPath, 'published distribution report');
   validateDistributionReport(publishedReport);
+  assert.deepEqual(publishedReport.workspace, binding.workspace, 'published report workspace binding drift');
   const publishedSummary = decodeUtf8(fs.readFileSync(summaryPath), 'published distribution summary');
   validateDistributionSummary(publishedReport, publishedSummary);
   const publishedEvidenceInventory = readCanonicalJson(
@@ -2849,6 +2839,7 @@ function verifyPublishedEvidence({
   validateReattestations(publishedReattestations, publishedReport);
   const publishedFreezeRecord = readCanonicalJson(freezePath, 'published freeze record');
   assert.deepEqual(publishedFreezeRecord, freezeRecord, 'published freeze record contract drift');
+  assert.deepEqual(publishedFreezeRecord.workspace, binding.workspace, 'published freeze workspace binding drift');
   assert.equal(publishedFreezeRecord.evidenceInventory.root, evidenceRoot, 'freeze inventory root drift');
   assert.equal(
     publishedFreezeRecord.reattestations.path,

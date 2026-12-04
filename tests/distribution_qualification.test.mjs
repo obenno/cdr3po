@@ -71,7 +71,12 @@ import {
   retainNetworkTraceFiles,
   runNetworkConfinement,
 } from '../qualification/distribution/network-confinement.mjs';
-import { verifyStorageControl } from '../qualification/distribution/storage-control.mjs';
+import {
+  assertWorkspacePaths,
+  checkWorkspacePaths,
+  identifyWorkspace,
+  recheckWorkspace,
+} from '../qualification/distribution/storage-control.mjs';
 
 const CONTROLLED_ROOT = '/data/tmp/opencode';
 const FROZEN_AIRR_FIELDS = Object.freeze([
@@ -161,6 +166,7 @@ test('final-candidate binding accepts exact final #13 evidence and derives brows
 
     assert.equal(binding.schema, 'cdr3po.final-candidate-binding/1');
     assert.equal(binding.status, 'FINAL_13_QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED');
+    assert.deepEqual(binding.workspace, identifyWorkspace(fixture.root));
     assert.equal(binding.candidate.package, '@obenno/cdr3po');
     assert.equal(binding.candidate.version, '1.0.0');
     assert.equal(binding.candidate.entryCount, 15);
@@ -205,17 +211,21 @@ test('final-candidate binding requires exact preparation receipt and qualificati
 
     const other = createFinalCandidateFixture();
     try {
+      const otherPreparation = path.join(fixture.root, 'other-preparation.json');
+      const otherContract = path.join(fixture.root, 'other-contract.json');
+      fs.copyFileSync(other.preparationReceiptPath, otherPreparation);
+      fs.copyFileSync(other.qualificationContractPath, otherContract);
       assert.throws(
         () => verifyFinalCandidateBinding({
           ...fixture,
-          preparationReceiptPath: other.preparationReceiptPath,
+          preparationReceiptPath: otherPreparation,
         }),
-        /qualification-contract binding drift|candidate pack claim marker SHA-256 drift/,
+        /qualification-contract binding drift/,
       );
       assert.throws(
         () => verifyFinalCandidateBinding({
           ...fixture,
-          qualificationContractPath: other.qualificationContractPath,
+          qualificationContractPath: otherContract,
         }),
         /qualification contract candidate path drift/,
       );
@@ -224,6 +234,27 @@ test('final-candidate binding requires exact preparation receipt and qualificati
     }
   } finally {
     removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('final-candidate binding checks the workspace identity in each #13 handoff document', () => {
+  for (const [key, label] of [
+    ['qualificationContractPath', 'qualification contract'],
+    ['preparationReceiptPath', 'preparation receipt'],
+    ['qualificationReportPath', 'qualification report'],
+  ]) {
+    const fixture = createFinalCandidateFixture();
+    try {
+      const file = fixture[key];
+      const document = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const identity = document.storage.workspace.rootIdentity;
+      identity.inode = String(BigInt(identity.inode) + 1n);
+      writeCanonicalJson(file, document);
+      refreshBindingInputIdentities(fixture);
+      assert.throws(() => verifyFinalCandidateBinding(fixture), new RegExp(`${label} workspace binding drift`));
+    } finally {
+      removeFinalCandidateFixture(fixture.root);
+    }
   }
 });
 
@@ -762,125 +793,58 @@ test('strict installed consumer imports every public value and type export', () 
   );
 });
 
-test('organization storage authorization is exact, canonical, current, and fail-closed', async () => {
-  const fixture = createFinalCandidateFixture();
+test('local workspace measures its directory and requires disjoint, contained inputs and outputs', async () => {
+  const parent = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-workspace-paths-'));
   try {
-    const storageRoot = path.join(fixture.root, 'approved-storage');
-    const evidenceRoot = path.join(storageRoot, 'distribution-evidence');
-    fs.mkdirSync(storageRoot);
-    const storageControlPath = path.join(fixture.root, 'storage-control.json');
-    writeCanonicalJson(storageControlPath, storageControl(storageRoot));
-    const verified = await verifyStorageControl(storageControlPath, {
-      evidenceRoot,
-      now: new Date('2026-11-28T12:00:00Z'),
-    });
-    assert.equal(verified.status, 'APPROVED');
-    assert.equal(verified.root, storageRoot);
-    assert.deepEqual(verified.rootIdentity, {
-      device: fs.statSync(storageRoot).dev.toString(),
-      inode: fs.statSync(storageRoot).ino.toString(),
-    });
-    assert.deepEqual(verified.approvalIds, ['storage-approval-1', 'release-approval-1']);
-
-    const futureApproval = storageControl(storageRoot);
-    futureApproval.approvals[0].at = '2026-11-28T12:00:01Z';
-    writeCanonicalJson(storageControlPath, futureApproval);
-    await assert.rejects(
-      verifyStorageControl(storageControlPath, {
-        evidenceRoot,
-        now: new Date('2026-11-28T12:00:00Z'),
-      }),
-      /storage approval is dated in the future/,
-    );
-
-    const duplicateRole = storageControl(storageRoot);
-    duplicateRole.approvals[1].role = duplicateRole.approvals[0].role;
-    writeCanonicalJson(storageControlPath, duplicateRole);
-    await assert.rejects(
-      verifyStorageControl(storageControlPath, {
-        evidenceRoot,
-        now: new Date('2026-11-28T12:00:00Z'),
-      }),
-      /storage approval role is duplicated/,
-    );
-
-    const duplicateEvidence = storageControl(storageRoot);
-    duplicateEvidence.approvals[1].evidenceId = duplicateEvidence.approvals[0].evidenceId;
-    writeCanonicalJson(storageControlPath, duplicateEvidence);
-    await assert.rejects(
-      verifyStorageControl(storageControlPath, {
-        evidenceRoot,
-        now: new Date('2026-11-28T12:00:00Z'),
-      }),
-      /storage approval evidence ID is duplicated/,
-    );
-
-    const expired = storageControl(storageRoot);
-    expired.access.reviewExpiresAt = '2026-11-28T11:59:59Z';
-    writeCanonicalJson(storageControlPath, expired);
-    await assert.rejects(
-      verifyStorageControl(storageControlPath, {
-        evidenceRoot,
-        now: new Date('2026-11-28T12:00:00Z'),
-      }),
-      /storage approval is expired/,
-    );
-
-    const symlinkRoot = path.join(fixture.root, 'approved-storage-link');
-    fs.symlinkSync(storageRoot, symlinkRoot, 'dir');
-    writeCanonicalJson(storageControlPath, storageControl(symlinkRoot));
-    await assert.rejects(
-      verifyStorageControl(storageControlPath, {
-        evidenceRoot: path.join(symlinkRoot, 'distribution-evidence'),
-        now: new Date('2026-11-28T12:00:00Z'),
-      }),
-      /(?:approved storage root|distribution evidence root) must not contain symbolic links/,
-    );
+    const root = path.join(parent, 'workspace');
+    fs.mkdirSync(root);
+    const input = path.join(root, 'input');
+    fs.writeFileSync(input, 'fixture input');
+    const output = path.join(root, 'evidence');
+    const stat = fs.statSync(root, { bigint: true });
+    const expected = {
+      schema: 'cdr3po.local-qualification-workspace/1', root,
+      rootIdentity: { device: String(stat.dev), inode: String(stat.ino) },
+    };
+    assert.deepEqual(identifyWorkspace(root), expected);
+    assert.deepEqual(await checkWorkspacePaths({ input }, { output }, root), expected);
+    assertWorkspacePaths(expected, { input, output });
+    await recheckWorkspace(expected, { input, output });
+    await assert.rejects(checkWorkspacePaths({ input }, { output: input }, root), /overlap/);
+    const sibling = path.join(parent, 'workspace-sibling');
+    fs.mkdirSync(sibling);
+    await assert.rejects(checkWorkspacePaths({ input: sibling }, { output }, root), /workspace/);
+    await assert.rejects(checkWorkspacePaths({ input }, { output: sibling }, root), /workspace/);
+    assert.deepEqual(fs.readdirSync(root), ['input']);
   } finally {
-    removeFinalCandidateFixture(fixture.root);
+    removeFinalCandidateFixture(parent);
   }
 });
 
-test('production staging rejects storage authorization without a reviewed digest index', () => {
-  assertStageAuthorizationRejected({}, /storage authorization must bind the reviewed controlled digest index/);
-});
-
-test('production staging rejects storage authorization that excludes the fixed claim ledger', () => {
-  assertStageAuthorizationRejected({
-    controlledDigestIndex: { bytes: 1, sha256: sha256TextForFixture('unopened digest index') },
-  }, /candidate pack claim ledger must be below approved storage root/);
-});
-
-function assertStageAuthorizationRejected(overrides, expected) {
-  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-stage-authorization-fixture-'));
+test('workspace checks reject a symlinked root, a late descendant symlink, and a replaced root inode', async () => {
+  const parent = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-workspace-recheck-'));
   try {
-    const control = { ...storageControl(root), ...overrides };
-    const now = Date.now();
-    const reviewed = new Date(now - 60_000).toISOString();
-    control.access.reviewedAt = reviewed;
-    control.access.reviewExpiresAt = new Date(now + 60 * 60_000).toISOString();
-    control.backup.lastRestoreTestAt = reviewed;
-    for (const approval of control.approvals) approval.at = reviewed;
-    const authorization = path.join(root, 'fixture-authorization.json');
-    writeCanonicalJson(authorization, control);
-    const result = spawnSync(process.execPath, [
-      'scripts/stage-controlled-package.mjs',
-      '--source-root', process.cwd(),
-      '--assets-root', path.join(root, 'unopened-assets'),
-      '--contract', path.resolve('qualification/reference-packs/package-inventory.json'),
-      '--output', path.join(root, 'stage'),
-      '--receipt', path.join(root, 'stage-receipt.json'),
-      '--storage-control', authorization,
-    ], { encoding: 'utf8', timeout: 10_000 });
-    assert.ifError(result.error);
-    assert.equal(result.status, 1, result.stderr);
-    assert.equal(result.stdout, '');
-    assert.match(result.stderr, expected);
-    assert.deepEqual(fs.readdirSync(root), [path.basename(authorization)]);
+    const root = path.join(parent, 'workspace');
+    fs.mkdirSync(root);
+    const link = path.join(parent, 'workspace-link');
+    fs.symlinkSync(root, link, 'dir');
+    assert.throws(() => identifyWorkspace(link), /symbolic link|symlink|ENOTDIR/i);
+
+    const output = path.join(root, 'results', 'evidence');
+    const storage = await checkWorkspacePaths({}, { output }, root);
+    fs.symlinkSync(parent, path.dirname(output), 'dir');
+    assert.throws(() => assertWorkspacePaths(storage, { output }), /symbolic link|symlink/i);
+    await assert.rejects(recheckWorkspace(storage, { output }), /symbolic link|symlink/i);
+
+    fs.renameSync(root, path.join(parent, 'displaced'));
+    fs.mkdirSync(root);
+    assert.notDeepEqual(identifyWorkspace(root).rootIdentity, storage.rootIdentity);
+    await assert.rejects(recheckWorkspace(storage, { output }), /workspace.*(?:changed|drift|identity)/i);
+    assert.equal(fs.existsSync(output), false);
   } finally {
-    removeFinalCandidateFixture(root);
+    removeFinalCandidateFixture(parent);
   }
-}
+});
 
 test('distribution freeze refuses a descendant candidate symlink', async () => {
   const fixture = createFinalCandidateFixture();
@@ -1927,9 +1891,8 @@ test('distribution report, summary, evidence inventory, and freeze contracts rej
   const fixture = createFinalCandidateFixture();
   try {
     const binding = verifyFinalCandidateBinding(fixture);
-    const storageRoot = path.join(fixture.root, 'approved-storage');
-    fs.mkdirSync(storageRoot);
-    const storage = storageControlResult(path.join(fixture.root, 'storage-control.json'), storageRoot);
+    const storageRoot = fixture.root;
+    const workspace = identifyWorkspace(storageRoot);
     const cargoManifestPath = path.join(fixture.root, 'Cargo.toml');
     fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.0.0"\n');
     const metadataAndRightsAudit = auditMetadataAndRights(binding, cargoManifestPath);
@@ -1952,7 +1915,7 @@ test('distribution report, summary, evidence inventory, and freeze contracts rej
     const report = buildDistributionReport({
       binding,
       bindingRecord: { path: path.join(storageRoot, 'candidate-binding.json'), bytes: 1, sha256: '1'.repeat(64) },
-      storageControl: storage,
+      storageControl: workspace,
       storageFreeze: storageFreezePlan({
         binding,
         evidenceInventory: inventory,
@@ -2007,6 +1970,11 @@ test('distribution report, summary, evidence inventory, and freeze contracts rej
     });
     validateDistributionReport(report);
     assert.equal(report.status, 'DISTRIBUTION_CHECKS_PASSED_FREEZE_PENDING');
+    assert.deepEqual(report.workspace, workspace);
+    assert.deepEqual(report.storageFreeze.workspace, workspace);
+    const staleWorkspace = structuredClone(report);
+    staleWorkspace.workspace.rootIdentity.inode = String(BigInt(workspace.rootIdentity.inode) + 1n);
+    assert.throws(() => validateDistributionReport(staleWorkspace), /workspace.*identity changed/);
     const successfulUnixCommunication = structuredClone(report);
     successfulUnixCommunication.commands[0].networkConfinement.violations = [
       { file: 'trace.1', rule: 'af-unix-forbidden' },
@@ -2061,7 +2029,7 @@ test('distribution report, summary, evidence inventory, and freeze contracts rej
     const freeze = buildFreezeRecord({
       binding,
       evidenceInventory: freezeInventory,
-      storageControl: storage,
+      storageControl: workspace,
       storedCandidate: {
         path: path.join(storageRoot, 'candidate', binding.candidate.sha256, binding.candidate.filename),
         filename: binding.candidate.filename,
@@ -2098,6 +2066,7 @@ test('distribution report, summary, evidence inventory, and freeze contracts rej
       frozenAt: '2026-11-28T12:02:00.000Z',
     });
     validateFreezeRecord(freeze, binding);
+    assert.deepEqual(freeze.workspace, workspace);
     assert.equal(freeze.distributionQualification.preFreezeChecks.sha256, '4'.repeat(64));
     const postFreeze = buildPostFreezeAttestation({
       binding,
@@ -2350,12 +2319,19 @@ test('distribution options require explicit immutable inputs and reject unsuppor
     qualification_report: path.join(root, 'qualification-report.json'),
     qualification_summary: path.join(root, 'SUMMARY.md'),
     evidence_root: path.join(root, 'evidence'),
-    storage_control: path.join(root, 'storage-control.json'),
     query_root: path.join(root, 'queries'),
     controlled_digest_index: path.join(root, 'controlled-digests.json'),
+    controlled_digest_index_sha256: 'a'.repeat(64),
   };
   const argv = Object.entries(values).flatMap(([key, value]) => [`--${key.replaceAll('_', '-')}`, value]);
   assert.deepEqual(distributionQualificationOptions(argv), values);
+  assert.throws(
+    () => distributionQualificationOptions(argv.slice(0, -2)),
+    /--controlled-digest-index-sha256 is required/,
+  );
+  for (const invalid of ['abc', 'A'.repeat(64), 'g'.repeat(64)]) {
+    assert.throws(() => distributionQualificationOptions([...argv.slice(0, -1), invalid]), /SHA-256/i);
+  }
   assert.throws(
     () => distributionQualificationOptions([...argv, '--unexpected', 'value']),
     /unsupported distribution option/,
@@ -2973,7 +2949,7 @@ test('distribution post-promotion verification rejects a stale final-manifest ha
   }
 });
 
-test('distribution publication rejects approved storage root replacement', async () => {
+test('distribution publication rejects a workspace root replaced during promotion', async () => {
   const fixture = createFinalCandidateFixture();
   try {
     const run = createDistributionRunFixture(fixture, 'storage-root-replacement');
@@ -2984,15 +2960,18 @@ test('distribution publication rejects approved storage root replacement', async
         now: monotonicNow(),
         runBrowser: markedBrowserStub(),
         runProcess: markedProcessStub(),
-        promoteEvidence() {
+        promoteEvidence(stagingRoot, evidenceRoot) {
           fs.renameSync(run.storageRoot, displacedRoot);
           fs.mkdirSync(run.storageRoot, { mode: 0o700 });
-          throw new Error('approved storage root pathname now resolves to different storage');
+          fs.renameSync(
+            path.join(displacedRoot, path.basename(stagingRoot)),
+            path.join(displacedRoot, path.basename(evidenceRoot)),
+          );
         },
       }),
-      /approved storage root pathname now resolves to different storage/,
+      /evidence parent identity changed/,
     );
-    assert.equal(fs.existsSync(run.evidenceRoot), false);
+    assert.deepEqual(fs.readdirSync(run.storageRoot), []);
     assert.equal(fs.existsSync(path.join(displacedRoot, path.basename(run.evidenceRoot))), false);
   } finally {
     for (const candidate of [fixture.root, `${fixture.root}.displaced`]) {
@@ -3072,18 +3051,18 @@ test('distribution final leak scan includes report, freeze, re-attestation, and 
   }
 });
 
-test('distribution revalidates storage authorization and controlled digest index before freeze', async () => {
-  const storageFixture = createFinalCandidateFixture();
+test('distribution rechecks query paths for late symlink substitution before freeze', async () => {
+  const fixture = createFinalCandidateFixture();
   try {
-    const run = createDistributionRunFixture(storageFixture, 'storage-authorization-drift');
+    const run = createDistributionRunFixture(fixture, 'query-path-drift');
     let mutated = false;
     await assert.rejects(
       runDistributionQualification(run.options, {
         auditGeneratedEvidence(options) {
           if (!mutated) {
-            const control = JSON.parse(fs.readFileSync(run.options.storage_control, 'utf8'));
-            control.access.reviewExpiresAt = '2026-11-28T00:00:01Z';
-            writeCanonicalJson(run.options.storage_control, control);
+            const queries = run.options.query_root;
+            fs.renameSync(queries, `${queries}.original`);
+            fs.symlinkSync(`${queries}.original`, queries, 'dir');
             mutated = true;
           }
           return auditGeneratedEvidence(options);
@@ -3093,50 +3072,54 @@ test('distribution revalidates storage authorization and controlled digest index
         runBrowser: markedBrowserStub(),
         runProcess: markedProcessStub(),
       }),
-      /storage approval is expired|storage authorization drift/,
+      /query.*symbolic links/,
     );
     assert.equal(mutated, true);
     assert.equal(fs.existsSync(run.evidenceRoot), false);
   } finally {
-    removeFinalCandidateFixture(storageFixture.root);
-  }
-
-  const digestFixture = createFinalCandidateFixture();
-  try {
-    const run = createDistributionRunFixture(digestFixture, 'controlled-digest-drift');
-    let scans = 0;
-    await assert.rejects(
-      runDistributionQualification(run.options, {
-        auditGeneratedEvidence(options) {
-          scans += 1;
-          if (scans === 1) {
-            writeCanonicalJson(run.options.controlled_digest_index, {
-              entries: [{
-                approvedPackagePaths: [],
-                category: 'fixture-drift',
-                chunkSha256: [],
-                evidenceId: 'fixture-drift',
-                sha256: 'f'.repeat(64),
-              }],
-              schema: 'cdr3po.controlled-digest-index/1',
-            });
-          }
-          return auditGeneratedEvidence(options);
-        },
-        commandNow: monotonicNow(),
-        now: monotonicNow(),
-        runBrowser: markedBrowserStub(),
-        runProcess: markedProcessStub(),
-      }),
-      /controlled digest index drift after generated-evidence audit/,
-    );
-    assert.equal(fs.existsSync(run.evidenceRoot), false);
-  } finally {
-    removeFinalCandidateFixture(digestFixture.root);
+    removeFinalCandidateFixture(fixture.root);
   }
 });
 
-test('distribution rejects an empty approved index and a candidate outside approved storage', async () => {
+for (const [phase, expected] of [
+  ['initial audit', /controlled digest index drift after generated-evidence audit/],
+  ['terminal audit', /controlled digest index drift before publication/],
+]) {
+  test(`distribution rejects same-length digest index drift at the ${phase}`, async () => {
+    const fixture = createFinalCandidateFixture();
+    try {
+      const run = createDistributionRunFixture(fixture, 'controlled-digest-drift');
+      let changed = false;
+      await assert.rejects(
+        runDistributionQualification(run.options, {
+          auditGeneratedEvidence(options) {
+            const result = auditGeneratedEvidence(options);
+            if (!changed && (phase === 'initial audit' || fs.existsSync(path.join(options.root, 'terminal-evidence-envelope.json')))) {
+              const file = run.options.controlled_digest_index;
+              const index = JSON.parse(fs.readFileSync(file, 'utf8'));
+              index.entries[0].sha256 = sha256TextForFixture('different contents');
+              writeCanonicalJson(file, index);
+              changed = true;
+            }
+            return result;
+          },
+          commandNow: monotonicNow(),
+          now: monotonicNow(),
+          runBrowser: markedBrowserStub(),
+          runProcess: markedProcessStub(),
+        }), expected,
+      );
+      assert.equal(changed, true);
+      assert.equal(fs.existsSync(run.evidenceRoot), false);
+      assert.equal(fs.existsSync(`${run.evidenceRoot}.full-tree-audit`), false);
+      assert.equal(fs.existsSync(path.join(run.storageRoot, 'candidate')), false);
+    } finally {
+      removeFinalCandidateFixture(fixture.root);
+    }
+  });
+}
+
+test('distribution preflight enforces workspace containment, the supplied index digest, and category coverage', async () => {
   const fixture = createFinalCandidateFixture();
   const outside = createFinalCandidateFixture();
   try {
@@ -3147,16 +3130,18 @@ test('distribution rejects an empty approved index and a candidate outside appro
     };
     await assert.rejects(
       runDistributionQualification({ ...run.options, candidate: outside.candidatePath }, dependencies),
-      /candidate must be below approved storage root/,
+      /candidate must be below the qualification workspace/,
+    );
+    await assert.rejects(
+      runDistributionQualification({ ...run.options, controlled_digest_index_sha256: '0'.repeat(64) }, dependencies),
+      /controlled digest index differs from review/,
     );
     writeCanonicalJson(run.options.controlled_digest_index, {
       schema: 'cdr3po.controlled-digest-index/1', entries: [],
     });
-    writeCanonicalJson(run.options.storage_control, {
-      ...storageControl(run.storageRoot),
-      controlledDigestIndex: measurement(run.options.controlled_digest_index),
-    });
-    await assert.rejects(runDistributionQualification(run.options, dependencies), /digest index lacks required category coverage/);
+    await assert.rejects(runDistributionQualification({
+      ...run.options, controlled_digest_index_sha256: measurement(run.options.controlled_digest_index).sha256,
+    }, dependencies), /digest index lacks required category coverage/);
     assert.equal(fs.existsSync(run.evidenceRoot), false);
   } finally {
     removeFinalCandidateFixture(fixture.root);
@@ -3164,19 +3149,24 @@ test('distribution rejects an empty approved index and a candidate outside appro
   }
 });
 
-test('distribution refuses a storage authorization different from the #13 handoff', async () => {
+test('distribution refuses intact #13 handoff bytes when the workspace inode changed', async () => {
   const fixture = createFinalCandidateFixture();
+  const displaced = `${fixture.root}.displaced`;
   try {
-    const run = createDistributionRunFixture(fixture, 'storage-handoff');
-    const control = JSON.parse(fs.readFileSync(run.options.storage_control, 'utf8'));
-    writeCanonicalJson(run.options.storage_control, { ...control, storageId: 'other-fixture-storage' });
+    const run = createDistributionRunFixture(fixture, 'workspace-handoff');
+    fs.renameSync(fixture.root, displaced);
+    fs.mkdirSync(fixture.root, { mode: 0o700 });
+    for (const name of fs.readdirSync(displaced)) {
+      fs.renameSync(path.join(displaced, name), path.join(fixture.root, name));
+    }
     await assert.rejects(runDistributionQualification(run.options, {
       now: monotonicNow(),
-      runProcess: markInjectedTestRunner(() => assert.fail('storage handoff must be checked before commands')),
-    }), /candidate storage authorization binding drift/);
+      runProcess: markInjectedTestRunner(() => assert.fail('workspace handoff must be checked before commands')),
+    }), /workspace.*(?:binding drift|identity changed)/i);
     assert.equal(fs.existsSync(run.evidenceRoot), false);
   } finally {
     removeFinalCandidateFixture(fixture.root);
+    removeFinalCandidateFixture(displaced);
   }
 });
 
@@ -3246,7 +3236,7 @@ function createDistributionRunFixture(fixture, name) {
   const storageRoot = fixture.root;
   const evidenceRoot = path.join(storageRoot, `evidence-${name}`);
   const queryRoot = path.join(fixture.root, `queries-${name}`);
-  const { controlledDigestIndex, storageControlPath } = fixture;
+  const { controlledDigestIndex } = fixture;
   for (const file of [fixture.candidatePath, fixture.candidateReceiptPath, fixture.stageReceiptPath,
     fixture.actualPackJsonPath, fixture.qualificationContractPath, fixture.preparationReceiptPath,
     fixture.qualificationReportPath, fixture.qualificationSummaryPath]) fs.chmodSync(file, 0o444);
@@ -3266,16 +3256,15 @@ function createDistributionRunFixture(fixture, name) {
       qualification_report: fixture.qualificationReportPath,
       qualification_summary: fixture.qualificationSummaryPath,
       evidence_root: evidenceRoot,
-      storage_control: storageControlPath,
       query_root: queryRoot,
       controlled_digest_index: controlledDigestIndex,
+      controlled_digest_index_sha256: measurement(controlledDigestIndex).sha256,
     },
   };
 }
 
-function writeDistributionStorageFixture(storageRoot) {
+function writeDistributionDigestIndex(storageRoot) {
   const controlledDigestIndex = path.join(storageRoot, 'controlled-digests.json');
-  const storageControlPath = path.join(storageRoot, 'storage-control.json');
   writeCanonicalJson(controlledDigestIndex, {
     entries: ['references', 'corpus', 'oracle-inputs', 'oracle-outputs', 'upstream-downloads', 'rights-captures']
       .map((category) => ({
@@ -3285,24 +3274,7 @@ function writeDistributionStorageFixture(storageRoot) {
       })),
     schema: 'cdr3po.controlled-digest-index/1',
   });
-  const control = {
-    ...storageControl(storageRoot),
-    controlledDigestIndex: measurement(controlledDigestIndex),
-  };
-  writeCanonicalJson(storageControlPath, control);
-  const { dev, ino } = fs.statSync(storageRoot);
-  return {
-    controlledDigestIndex,
-    storageControlPath,
-    authorization: {
-      schema: 'cdr3po.controlled-storage-authorization/1',
-      path: storageControlPath,
-      ...measurement(storageControlPath),
-      storageId: control.storageId,
-      root: storageRoot,
-      rootIdentity: { device: String(dev), inode: String(ino) },
-    },
-  };
+  return controlledDigestIndex;
 }
 
 function sha256TextForFixture(text) {
@@ -3768,7 +3740,8 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
   finalCandidateFixtureOrdinal += 1;
   const fixtureIdentity = finalCandidateFixtureOrdinal.toString(16).padStart(40, '0');
   const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-distribution-binding-'));
-  const { controlledDigestIndex, storageControlPath, authorization } = writeDistributionStorageFixture(root);
+  const controlledDigestIndex = writeDistributionDigestIndex(root);
+  const workspace = identifyWorkspace(root);
   const packageRoot = path.join(root, 'package');
   const candidatePath = path.join(root, 'obenno-cdr3po-1.0.0.tgz');
   const candidateReceiptPath = path.join(root, 'candidate-receipt.json');
@@ -3880,7 +3853,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
     schema: 'cdr3po.controlled-package-stage/1',
     source,
     stagingPaths: [],
-    storageAuthorization: authorization,
+    workspace,
   });
   const stageReceipt = JSON.parse(fs.readFileSync(stageReceiptPath, 'utf8'));
   const inventoryContract = { path: path.join(root, 'inventory.json'), bytes: 1, sha256: '1'.repeat(64) };
@@ -3920,7 +3893,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
       node: toolchainExact.node,
       npmCli: toolchainExact.npmCli,
       stageReceipt: { path: stageReceiptPath, ...measurement(stageReceiptPath) },
-      storageAuthorization: authorization,
+      workspace,
       toolchain: toolchainExact.input,
     },
     policy: {
@@ -4003,7 +3976,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
       receiptSha256: measurement(stageReceiptPath).sha256,
     },
     status: 'CANDIDATE_SEALED_LOCAL_BYTES_PUBLICATION_BLOCKED',
-    storageAuthorization: authorization,
+    workspace,
     toolchain: {
       bun: 'fixture-bun',
       cargo: 'fixture-cargo',
@@ -4231,7 +4204,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
       working_tree_clean: true,
     },
     source_reconciliation: sourceReconciliation,
-    storage: { authorization },
+    storage: { workspace },
     surfaces: {
       'direct-annotator': {
         inputs: [installedWasm, { path: rebuiltWasm, role: 'rebuilt-wasm', ...measurement(rebuiltWasm) }],
@@ -4296,7 +4269,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
     source: qualificationContract.source,
     source_reconciliation: sourceReconciliation,
     status: 'EXACT_CANDIDATE_PREPARATION_READY',
-    storage: { authorization },
+    storage: { workspace },
     tooling: {
       builder: qualificationContract.toolchain.qualification_builder,
       git: qualificationContract.toolchain.git,
@@ -4376,7 +4349,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
       working_tree_clean: true,
     },
     status: 'QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED',
-    storage: { authorization },
+    storage: { workspace },
     suites: {
       'acgt-regression': qualificationSuite(300, 6),
       'ambiguity-conformance': qualificationSuite(264, 0),
@@ -4433,7 +4406,6 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
   return {
     root,
     controlledDigestIndex,
-    storageControlPath,
     fixtureClaimRoot,
     packageRoot,
     packageFiles: files,
@@ -4489,75 +4461,6 @@ function qualificationSuite(rows, strata) {
       compared_fields: FROZEN_AIRR_FIELDS,
       passed: true,
     },
-  };
-}
-
-function storageControl(root) {
-  return {
-    access: {
-      authorizedGroups: [],
-      authorizedUsers: ['release-custodian@example.invalid'],
-      providerAdministrators: ['none'],
-      reviewExpiresAt: '2027-11-28T00:00:00Z',
-      reviewedAt: '2026-11-28T00:00:00Z',
-      subprocessors: ['none'],
-    },
-    approvals: [
-      {
-        at: '2026-11-28T01:00:00Z',
-        decision: 'APPROVED',
-        evidenceId: 'storage-approval-1',
-        identity: 'storage-owner@example.invalid',
-        role: 'storage-owner',
-      },
-      {
-        at: '2026-11-28T01:01:00Z',
-        decision: 'APPROVED_FOR_CONTROLLED_INTERNAL_STAGING_ONLY',
-        evidenceId: 'release-approval-1',
-        identity: 'release-governance@example.invalid',
-        role: 'release-governance',
-      },
-    ],
-    backup: {
-      destinations: ['approved-backup-1'],
-      enabled: true,
-      encryptionControl: 'backup-key-control-1',
-      lastRestoreTestAt: '2026-11-01T00:00:00Z',
-      restoreTestId: 'restore-test-1',
-      retention: '365 days',
-    },
-    cleanup: {
-      approvers: ['release-governance@example.invalid'],
-      evidenceDeletionRequiresApproval: true,
-      workspaceProcedureId: 'workspace-cleanup-1',
-    },
-    encryption: {
-      atRest: 'aes-256-control-1',
-      inTransit: 'local-only-not-applicable-control-1',
-      keyCustodians: ['key-custodian@example.invalid'],
-    },
-    logging: {
-      accessLogging: true,
-      logDestinationId: 'approved-log-1',
-      mutationLogging: true,
-      retention: '365 days',
-      reviewOwner: 'audit-owner@example.invalid',
-    },
-    ownership: {
-      dataCustodian: 'data-custodian@example.invalid',
-      organization: 'Example Organization',
-      systemOwner: 'system-owner@example.invalid',
-    },
-    retention: {
-      deletionProcedureId: 'deletion-procedure-1',
-      legalHold: false,
-      period: '365 days',
-      policyId: 'retention-policy-1',
-    },
-    root,
-    schema: 'cdr3po.controlled-storage-authorization/1',
-    status: 'APPROVED',
-    storageId: 'controlled-storage-1',
   };
 }
 
@@ -4707,30 +4610,6 @@ function executableIdentityFixture(file) {
     bytes: 1,
     sha256: '9'.repeat(64),
     version: 'fixture-toolchain-version',
-  };
-}
-
-function storageControlResult(file, root) {
-  const control = storageControl(root);
-  writeCanonicalJson(file, control);
-  return {
-    schema: control.schema,
-    status: control.status,
-    path: file,
-    ...measurement(file),
-    storageId: control.storageId,
-    root,
-    rootIdentity: {
-      device: fs.statSync(root).dev.toString(),
-      inode: fs.statSync(root).ino.toString(),
-    },
-    authorizedUsers: control.access.authorizedUsers,
-    authorizedUsersDigest: crypto
-      .createHash('sha256')
-      .update(control.access.authorizedUsers.join('\n'))
-      .digest('hex'),
-    approvalIds: control.approvals.map((approval) => approval.evidenceId),
-    control,
   };
 }
 

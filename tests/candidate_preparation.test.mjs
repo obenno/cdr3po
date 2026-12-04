@@ -1042,30 +1042,22 @@ test("preparation rejects ambiguity evidence whose reverse-result search reports
   assert.equal(fs.existsSync(output), false);
 });
 
-test("production preparation requires storage approval before reading candidate inputs", () => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-production-evidence-"));
-  const output = fs.mkdtempSync("/data/tmp/opencode/cdr3po-candidate-production-output-");
-  fs.rmdirSync(output);
+test("production preparation rejects candidate inputs outside the workspace before reading them", () => {
+  const workspace = fs.mkdtempSync("/data/tmp/opencode/cdr3po-candidate-production-input-");
+  const output = path.join(workspace, "prepared");
   try {
     const fixture = createFixture(workspace);
-    const evidence = JSON.parse(fs.readFileSync(fixture.ambiguityOracle, "utf8"));
-    evidence.schema = "cdr3po.trust4-ambiguity-oracle-fixture-evidence/1";
-    evidence.status = "SYNTHETIC_FIXTURE_EVIDENCE";
-    writeJson(fixture.ambiguityOracle, evidence);
     const args = dualSuitePrepareArgs(fixture, output);
     args.splice(args.indexOf("--fixture"), 3);
+    args[args.indexOf("--candidate") + 1] = path.join(ROOT, "outside-workspace.tgz");
 
     const result = spawnSync(process.execPath, args, { cwd: ROOT, encoding: "utf8" });
 
     assert.equal(result.status, 1, result.stdout);
-    assert.match(
-      result.stderr,
-      /missing required argument: --storage-control/,
-    );
+    assert.match(result.stderr, /candidate must be below the qualification workspace/);
     assert.equal(fs.existsSync(output), false);
   } finally {
     fs.rmSync(workspace, { force: true, recursive: true });
-    fs.rmSync(output, { force: true, recursive: true });
   }
 });
 

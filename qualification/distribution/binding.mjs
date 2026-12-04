@@ -7,6 +7,7 @@ import { PACKED_WASM_PATH, verifyPreparedSourceBuild } from "../candidate/source
 import { parseActualPackOutput } from "../candidate/pack-provenance.mjs";
 import { MAX_CANDIDATE_TAR_BYTES, readCandidateTarFiles } from "../candidate/pack-tar.mjs";
 import { readSealedPackInput, verifyApprovedPackedWasm, verifyPackProcessOutput, verifySealedPackClaim } from "../candidate/sealed-pack.mjs";
+import { assertWorkspacePaths, identifyWorkspace } from "./storage-control.mjs";
 import {
   assertDisjointPaths,
   requireControlledMutationPath,
@@ -158,10 +159,21 @@ export function verifyFinalCandidateBinding({
   preparationReceiptPath,
   qualificationReportPath,
   qualificationSummaryPath,
-  approvePath,
-  expectedStorageAuthorization,
+  approvePath: checkPath,
+  expectedWorkspace,
   fixtureClaimRoot,
 }) {
+  if (fixtureClaimRoot !== undefined) {
+    assert.equal(process.env.NODE_TEST_CONTEXT, "child-v8", "synthetic claim root is test-only");
+  }
+  const workspace = identifyWorkspace(fixtureClaimRoot === undefined ? undefined : path.dirname(fixtureClaimRoot));
+  if (expectedWorkspace !== undefined) {
+    assert.deepEqual(workspace, expectedWorkspace, "candidate qualification workspace identity changed");
+  }
+  const approvePath = (file) => {
+    assertWorkspacePaths(workspace, { "candidate handoff input": file });
+    checkPath?.(file);
+  };
   const candidate = path.resolve(candidatePath);
   const candidateReceipt = path.resolve(candidateReceiptPath);
   const stageReceipt = path.resolve(stageReceiptPath);
@@ -177,11 +189,12 @@ export function verifyFinalCandidateBinding({
   const requiredSeals = new Map([[candidateReceipt, "candidate receipt"], [actualPackJson, "raw actual npm pack JSON"]]);
   const handoffFiles = new Set([candidate, stageReceipt, qualificationContract, preparationReceipt,
     qualificationReport, qualificationSummary]);
+  const requireHandoffSeals = fixtureClaimRoot === undefined || expectedWorkspace !== undefined || checkPath !== undefined;
   const read = (file) => {
-    approvePath?.(file);
+    approvePath(file);
     if (!snapshots.has(file)) {
       snapshots.set(file, readSealedPackInput(file, requiredSeals.get(file) ?? "candidate handoff input", {
-        sealed: requiredSeals.has(file) || (approvePath !== undefined && handoffFiles.has(file)),
+        sealed: requiredSeals.has(file) || (requireHandoffSeals && handoffFiles.has(file)),
         limit: MAX_CANDIDATE_TAR_BYTES,
       }));
     }
@@ -268,13 +281,9 @@ export function verifyFinalCandidateBinding({
     stage.paths.length + stage.stagingPaths.length,
     "stage paths overlap",
   );
-  const authorization = receipt.storageAuthorization;
-  validateMeasurement(authorization, "candidate storage authorization identity");
-  if (expectedStorageAuthorization !== undefined) {
-    assert.deepEqual(authorization, expectedStorageAuthorization, "candidate storage authorization binding drift");
-  }
-  assert.deepEqual(stage.storageAuthorization, authorization, "stage storage authorization binding drift");
-  const storage = { authorization };
+  assert.deepEqual(receipt.workspace, workspace, "candidate workspace binding drift");
+  assert.deepEqual(stage.workspace, workspace, "stage workspace binding drift");
+  const storage = { workspace };
   assert.deepEqual(receipt.source, stage.source, "candidate/stage source provenance drift");
   const packClaim = verifySealedPackClaim(receipt, stage, { approvePath, fixtureClaimRoot });
   assert.equal(receipt.source?.workingTreeClean, true, "candidate source is not clean");
@@ -333,7 +342,7 @@ export function verifyFinalCandidateBinding({
     measure(actualPackJson),
     "qualification contract actual-pack identity drift",
   );
-  assert.deepEqual(contract.storage, storage, "qualification contract storage authorization binding drift");
+  assert.deepEqual(contract.storage, storage, "qualification contract workspace binding drift");
   assert.equal(contract.candidate?.size, artifact.bytes, "qualification contract candidate size drift");
   assert.equal(contract.candidate?.sha256, artifact.sha256, "qualification contract candidate SHA-256 drift");
   assert.deepEqual(contract.source, {
@@ -380,7 +389,7 @@ export function verifyFinalCandidateBinding({
     { path: qualificationContract, ...measure(qualificationContract) },
     "preparation receipt qualification-contract binding drift",
   );
-  assert.deepEqual(preparation.storage, storage, "preparation receipt storage authorization binding drift");
+  assert.deepEqual(preparation.storage, storage, "preparation receipt workspace binding drift");
   for (const [name, expected] of Object.entries({
     actual_pack: { path: actualPackJson, ...measure(actualPackJson) },
     artifact: { path: candidate, bytes: artifact.bytes, sha256: artifact.sha256 },
@@ -488,7 +497,7 @@ export function verifyFinalCandidateBinding({
   assert.equal(report.schema, "cdr3po.candidate-qualification-evidence/1", "qualification report schema drift");
   assert.equal(report.status, "QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED", "qualification report status drift");
   assert.equal(report.fixture, false, "synthetic qualification report is forbidden");
-  assert.deepEqual(report.storage, storage, "qualification report storage authorization binding drift");
+  assert.deepEqual(report.storage, storage, "qualification report workspace binding drift");
   assert.deepEqual(report.build_receipt, buildReceipt, "qualification report source build receipt drift");
   assert.equal(report.candidate?.artifact?.package, FINAL_PACKAGE, "qualification package drift");
   assert.equal(report.candidate?.artifact?.version, FINAL_VERSION, "qualification version drift");
@@ -662,6 +671,7 @@ export function verifyFinalCandidateBinding({
   return Object.freeze({
     schema: "cdr3po.final-candidate-binding/1",
     status: "FINAL_13_QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED",
+    workspace,
     candidate: {
       path: candidate,
       filename: path.basename(candidate),

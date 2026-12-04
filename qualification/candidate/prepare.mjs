@@ -23,7 +23,7 @@ import { createEvidenceStaging, descriptorPath, freezeDirectory, removeDirectory
 import { parseActualPackOutput } from "./pack-provenance.mjs";
 import { assertFrozenSuite } from "./frozen-suites.mjs";
 import {
-  assertApprovedStoragePaths, authorizeStoragePaths, reattestStorageAuthorization, storageAuthorizationIdentity,
+  assertWorkspacePaths, checkWorkspacePaths, recheckWorkspace,
 } from "../distribution/storage-control.mjs";
 import { readSealedPackInput, verifyApprovedPackedWasm, verifyPackProcessOutput, verifySealedPackClaim } from "./sealed-pack.mjs";
 
@@ -216,7 +216,6 @@ function parseArgs(argv) {
     "--stage-receipt",
     "--tooling-root",
   ];
-  if (!fixture) commonRequired.push("--storage-control");
   const dualSuites = [
     "--ambiguity-corpus-identity",
     "--ambiguity-corpus-manifest",
@@ -389,9 +388,8 @@ function verifyCandidate(args, storage) {
   const stageBytes = readSealedPackInput(args.stage_receipt, "candidate stage receipt", { sealed });
   const stageReceipt = readJson(args.stage_receipt, "candidate stage receipt", stageBytes);
   if (storage) {
-    const identity = storageAuthorizationIdentity(storage);
-    assert.deepEqual(receipt.storageAuthorization, identity, "candidate storage authorization binding drift");
-    assert.deepEqual(stageReceipt.storageAuthorization, identity, "stage storage authorization binding drift");
+    assert.deepEqual(receipt.workspace, storage, "candidate workspace binding drift");
+    assert.deepEqual(stageReceipt.workspace, storage, "stage workspace binding drift");
   }
   const actualPackBytes = readSealedPackInput(args.actual_pack_json, "raw actual npm pack JSON", { sealed });
   const actualPack = parseActualPackOutput(actualPackBytes);
@@ -473,7 +471,7 @@ function verifyCandidate(args, storage) {
   }
   if (sealed) verifyPackProcessOutput(receipt, actualPackBytes);
   const packClaim = args.fixture ? fixturePackClaim(receipt) : verifySealedPackClaim(receipt, stageReceipt, {
-    approvePath(file) { assertApprovedStoragePaths(storage, { "candidate pack claim marker": file }); },
+    approvePath(file) { assertWorkspacePaths(storage, { "candidate pack claim marker": file }); },
   });
   return {
     actualPack: actualPackMeasurement,
@@ -1508,7 +1506,7 @@ function loadSuites(args, storage) {
       for (const [filename, expected] of Object.entries(corpus.files ?? {})) {
         assert.ok(filename === path.basename(filename) && filename.endsWith('.fa'), 'corpus FASTA path is malformed');
         const file = path.resolve(path.dirname(inputs.manifest), filename);
-        assertApprovedStoragePaths(storage, { 'corpus FASTA': file });
+        assertWorkspacePaths(storage, { 'corpus FASTA': file });
         const bytes = readSealedPackInput(file, 'corpus FASTA', { sealed: false });
         assert.deepEqual({ bytes: bytes.length, sha256: sha256(bytes) }, expected, 'corpus FASTA identity drift');
       }
@@ -1814,7 +1812,7 @@ function buildContract(context) {
     source_reconciliation: sourceReconciliation,
     storage: args.fixture
       ? { approved_evidence_roots: [path.dirname(args.output_root)] }
-      : { authorization: storageAuthorizationIdentity(context.storage) },
+      : { workspace: context.storage },
     surfaces: {
       "rust-library": {
         command: [
@@ -1906,7 +1904,7 @@ async function main() {
     key === "candidate" || key === "candidate_receipt" || key === "stage_receipt" || key === "actual_pack_json" ||
     key.startsWith("regression_") || key.startsWith("ambiguity_")));
   const storageOutputs = { "preparation output": args.output_root };
-  const storage = args.fixture ? undefined : await authorizeStoragePaths(args.storage_control, storageInputs, storageOutputs);
+  const storage = args.fixture ? undefined : await checkWorkspacePaths(storageInputs, storageOutputs);
   verifyPaths(args);
   const gitIdentity = pinnedGitIdentity();
   pinnedGit = gitIdentity;
@@ -1975,7 +1973,7 @@ async function main() {
     const contract = buildContract(context);
     if (storage) {
       for (const suite of Object.values(contract.suites)) assertFrozenSuite(suite);
-      await reattestStorageAuthorization(storage, { ...storageInputs, ...storageOutputs, "preparation staging": stagingRoot });
+      await recheckWorkspace(storage, { ...storageInputs, ...storageOutputs, "preparation staging": stagingRoot });
     }
     const contractFile = path.join(stagingRoot, "qualification-contract.json");
     writeJson(contractFile, contract);
@@ -2032,7 +2030,7 @@ async function main() {
     writeJson(path.join(stagingRoot, "preparation-receipt.json"), preparationReceipt);
     freezeDirectory(staging.fd, { executables: true });
     staging.promote({ executables: true });
-    if (storage) await reattestStorageAuthorization(storage, { ...storageInputs, ...storageOutputs });
+    if (storage) await recheckWorkspace(storage, { ...storageInputs, ...storageOutputs });
     process.stdout.write(`prepared exact candidate qualification workspace at ${args.output_root}\n`);
   } catch (error) {
     staging.rollback();

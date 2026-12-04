@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { artifactIdentity } from './binding.mjs';
-import { assertApprovedStoragePaths } from './storage-control.mjs';
+import { assertWorkspacePaths } from './storage-control.mjs';
 import { readSealedPackInput } from '../candidate/sealed-pack.mjs';
 import { createEvidenceStaging, descriptorPath, freezeDirectory, sameFile } from '../controlled-files.mjs';
 
@@ -11,7 +11,7 @@ export function storedCandidatePath(storage, candidate) {
   assert.match(candidate.sha256, /^[0-9a-f]{64}$/u, 'candidate digest is malformed');
   assert.equal(path.basename(candidate.filename), candidate.filename, 'candidate filename must be a basename');
   const destination = path.join(storage.root, 'candidate', candidate.sha256, candidate.filename);
-  assertApprovedStoragePaths(storage, { 'controlled candidate destination': destination });
+  assertWorkspacePaths(storage, { 'controlled candidate destination': destination });
   return destination;
 }
 

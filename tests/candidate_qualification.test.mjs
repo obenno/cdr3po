@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { openDirectoryPath, removeDirectoryContents } from "../qualification/controlled-files.mjs";
+import { identifyWorkspace } from "../qualification/distribution/storage-control.mjs";
 import { annotationRecordMutants } from "./support/annotation_record_mutants.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -1500,35 +1501,35 @@ test("qualifies ambiguity-conformance and ACGT-regression suites independently",
   }
 });
 
-test("qualification rejects synthetic ambiguity evidence when the contract is not fixture mode", () => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-evidence-mode-"));
-  const fixture = buildDualSuiteFixture(workspace);
+test("production qualification requires a sealed contract bound to the current workspace", (t) => {
+  const workspace = fs.mkdtempSync("/data/tmp/opencode/cdr3po-candidate-evidence-mode-");
+  t.after(() => fs.rmSync(workspace, { force: true, recursive: true }));
+  const contract = path.join(workspace, "contract.json");
   const output = path.join(workspace, "evidence");
-  const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
-  delete contract.fixture;
-  contract.lineage.mode = "production";
-  writeCanonicalJson(fixture.contract, contract);
-  refreshFixturePreparationReceipt(fixture);
-
-  const result = runQualification(fixture.contract, output);
-
-  assert.equal(result.status, 1, result.stdout);
-  assert.match(
-    result.stderr,
-    /(?:synthetic ambiguity oracle evidence requires fixture qualification mode|qualification ACGT corpus must contain exactly 300 rows)/,
-  );
+  const identity = identifyWorkspace();
+  writeCanonicalJson(contract, { storage: { workspace: { ...identity, rootIdentity: { device: "0", inode: "0" } } } });
+  fs.chmodSync(contract, 0o644);
+  const writable = runQualification(contract, output);
+  assert.equal(writable.status, 1, writable.stdout);
+  assert.match(writable.stderr, /qualification contract mode drift/);
+  fs.chmodSync(contract, 0o444);
+  const mismatched = runQualification(contract, output);
+  assert.equal(mismatched.status, 1, mismatched.stdout);
+  assert.match(mismatched.stderr, /qualification workspace binding drift/);
   assert.equal(fs.existsSync(output), false);
 });
 
-test("qualification rejects noncanonical production suite cardinalities", () => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-production-cardinality-"));
+test("qualification rejects noncanonical production suite cardinalities", (t) => {
+  const workspace = fs.mkdtempSync("/data/tmp/opencode/cdr3po-candidate-production-cardinality-");
+  t.after(() => fs.rmSync(workspace, { force: true, recursive: true }));
   const fixture = buildDualSuiteFixture(workspace);
   const output = path.join(workspace, "evidence");
   const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
   delete contract.fixture;
   contract.lineage.mode = "production";
+  contract.storage = { workspace: identifyWorkspace() };
   writeCanonicalJson(fixture.contract, contract);
-  refreshFixturePreparationReceipt(fixture);
+  fs.chmodSync(fixture.contract, 0o444);
 
   const result = runQualification(fixture.contract, output);
 
@@ -1538,19 +1539,21 @@ test("qualification rejects noncanonical production suite cardinalities", () => 
 });
 
 test("production qualification rejects self-declared 300-row strata and replacement oracle measurements", () => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-unfrozen-"));
+  const workspace = fs.mkdtempSync("/data/tmp/opencode/cdr3po-candidate-unfrozen-");
   try {
     const fixture = buildDualSuiteFixture(workspace);
     const output = path.join(workspace, "evidence");
     const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
     delete contract.fixture;
     contract.lineage.mode = "production";
+    contract.storage = { workspace: identifyWorkspace() };
     const regression = contract.suites["acgt-regression"];
     regression.corpus.records = 300;
     regression.corpus.strata = { "human-IGH": 300 };
     const check = (message) => {
+      fs.chmodSync(fixture.contract, 0o600);
       writeCanonicalJson(fixture.contract, contract);
-      refreshFixturePreparationReceipt(fixture);
+      fs.chmodSync(fixture.contract, 0o444);
       const result = runQualification(fixture.contract, output);
       assert.equal(result.status, 1);
       assert.match(result.stderr, message);
