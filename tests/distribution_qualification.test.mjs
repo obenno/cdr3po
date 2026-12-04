@@ -661,6 +661,54 @@ test('candidate leak audit finds controlled chunks at arbitrary byte offsets', (
   }
 });
 
+test('leak audits keep ordered findings for overlapping, repeated, and shared fingerprints', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-leak-order-'));
+  try {
+    const approved = 'references/human-bcr@1.fa.gz';
+    const copy = 'copy.bin';
+    const original = '121212!';
+    const chunk = (text) => ({ bytes: text.length, sha256: sha256Bytes(text) });
+    const reference = {
+      evidenceId: 'ref', category: 'references', sha256: sha256Bytes(original), approvedPackagePaths: [approved],
+      chunkSha256: ['12!', '121', '121', original].map(chunk),
+    };
+    const other = {
+      evidenceId: 'other', category: 'corpus', sha256: sha256Bytes(original), approvedPackagePaths: [],
+      chunkSha256: ['2121', '121'].map(chunk),
+    };
+    const controlledDigestIndexPath = path.join(root, 'digests.json');
+    writeCanonicalJson(controlledDigestIndexPath, { schema: 'cdr3po.controlled-digest-index/1', entries: [reference, other] });
+    const candidatePath = path.join(root, 'fixture.tgz');
+    const exact = (path, { evidenceId, category }) => ({ path, rule: 'controlled-exact-digest', evidenceId, category });
+    const fragment = (path, { evidenceId, category }, offset, bytes) =>
+      ({ path, rule: 'controlled-chunk-digest', evidenceId, category, offset, bytes });
+    const refChunks = (file) => [fragment(file, reference, 4, 3), fragment(file, reference, 0, 3),
+      fragment(file, reference, 0, 3), fragment(file, reference, 0, 7)];
+    const otherChunks = (file) => [fragment(file, other, 1, 4), fragment(file, other, 0, 3)];
+    const checkPackage = (files, expected) => {
+      writeTarGzip(candidatePath, root, Object.keys(files), files);
+      assert.throws(() => auditCandidateLeaks({ candidatePath, controlledDigestIndexPath }), (error) => {
+        assert.deepEqual(error.actual, expected);
+        return true;
+      });
+    };
+    checkPackage({ [approved]: original, [copy]: original }, [
+      exact(copy, reference), ...refChunks(copy), exact(copy, other), ...otherChunks(copy),
+      exact(approved, other), ...otherChunks(approved),
+    ]);
+    checkPackage({ [approved]: original + '?' }, [...refChunks(approved), ...otherChunks(approved)]);
+
+    const evidence = path.join(root, 'evidence');
+    fs.mkdirSync(path.dirname(path.join(evidence, approved)), { recursive: true });
+    fs.writeFileSync(path.join(evidence, approved), original);
+    fs.writeFileSync(path.join(evidence, copy), original);
+    assert.throws(() => auditGeneratedEvidence({ root: evidence, controlledDigestIndexPath }),
+      /generated evidence leak audit found 16 prohibited match\(es\)/u);
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
 test('generated evidence leak audit scans produced artifacts against controlled digests', () => {
   const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-generated-evidence-'));
   try {

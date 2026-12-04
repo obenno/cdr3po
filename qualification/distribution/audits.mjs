@@ -48,10 +48,7 @@ export function auditCandidateLeaks({ candidatePath, controlledDigestIndexPath, 
   const digestIndexRecord = controlledDigestIndex ?? (controlledDigestIndexPath
     ? readControlledDigestIndex(controlledDigestIndexPath)
     : null);
-  const digestIndex = digestIndexRecord?.value ?? {
-    schema: 'cdr3po.controlled-digest-index/1',
-    entries: [],
-  };
+  const digestIndex = prepareDigestScan(digestIndexRecord?.value ?? { entries: [] });
   const matches = [];
   let scannedBytes = 0;
   for (const relative of inventory.paths) {
@@ -71,34 +68,7 @@ export function auditCandidateLeaks({ candidatePath, controlledDigestIndexPath, 
         matches.push({ path: relative, rule: 'credential-pattern' });
       }
     }
-    const fileSha256 = sha256(bytes);
-    for (const entry of digestIndex.entries) {
-      if (entry.sha256 === fileSha256 && entry.approvedPackagePaths.includes(relative)) continue;
-      if (entry.sha256 === fileSha256) {
-        matches.push({
-          path: relative,
-          rule: 'controlled-exact-digest',
-          evidenceId: entry.evidenceId,
-          category: entry.category,
-        });
-      }
-      for (const chunk of entry.chunkSha256) {
-        const chunkSize = chunk.bytes;
-        for (let offset = 0; offset + chunkSize <= bytes.length; offset += 1) {
-          if (sha256(bytes.subarray(offset, offset + chunkSize)) === chunk.sha256) {
-            matches.push({
-              path: relative,
-              rule: 'controlled-chunk-digest',
-              evidenceId: entry.evidenceId,
-              category: entry.category,
-              offset,
-              bytes: chunkSize,
-            });
-            break;
-          }
-        }
-      }
-    }
+    scanControlledDigests(digestIndex, bytes, sha256(bytes), relative, matches, { packageFile: true });
   }
   assert.deepEqual(matches, [], `candidate leak audit found ${matches.length} prohibited match(es)`);
   return Object.freeze({
@@ -134,10 +104,7 @@ export function auditGeneratedEvidence({
   const digestIndexRecord = controlledDigestIndex ?? (controlledDigestIndexPath
     ? readControlledDigestIndex(controlledDigestIndexPath)
     : null);
-  const digestIndex = digestIndexRecord?.value ?? {
-    schema: 'cdr3po.controlled-digest-index/1',
-    entries: [],
-  };
+  const digestIndex = prepareDigestScan(digestIndexRecord?.value ?? { entries: [] });
   const excluded = new Set(excludedPaths.map((entry) => path.resolve(entry)));
   const excludedFileSet = new Set(excludedFiles.map((entry) => path.resolve(entry)));
   const files = [];
@@ -156,27 +123,7 @@ export function auditGeneratedEvidence({
           matches.push({ path: relative, rule: 'credential-pattern' });
         }
       }
-      for (const entry of digestIndex.entries) {
-        if (entry.sha256 === fileSha256) {
-          matches.push({
-            path: relative,
-            rule: 'controlled-exact-digest',
-            evidenceId: entry.evidenceId,
-            category: entry.category,
-          });
-        }
-        for (const chunk of entry.chunkSha256) {
-          if (containsChunkDigest(bytes, chunk)) {
-            matches.push({
-              path: relative,
-              rule: 'controlled-chunk-digest',
-              evidenceId: entry.evidenceId,
-              category: entry.category,
-              bytes: chunk.bytes,
-            });
-          }
-        }
-      }
+      scanControlledDigests(digestIndex, bytes, fileSha256, relative, matches, { packageFile: false });
     });
     assert.equal(fs.readlinkSync(descriptorPath(rootFd)), evidenceRoot, 'generated evidence root changed during audit');
   } finally {
@@ -533,11 +480,50 @@ function visitEvidence(fd, directory, excluded, excludedFiles, visitFile) {
   }
 }
 
-function containsChunkDigest(bytes, chunk) {
-  for (let offset = 0; offset + chunk.bytes <= bytes.length; offset += 1) {
-    if (sha256(bytes.subarray(offset, offset + chunk.bytes)) === chunk.sha256) return true;
+function prepareDigestScan({ entries }) {
+  const exact = new Map();
+  const byLength = new Map();
+  let order = 0;
+  function add(index, digest, entry) {
+    if (!index.has(digest)) index.set(digest, []);
+    index.get(digest).push({ entry, order: order++ });
   }
-  return false;
+  for (const entry of entries) {
+    add(exact, entry.sha256, entry);
+    for (const chunk of entry.chunkSha256) {
+      if (!byLength.has(chunk.bytes)) byLength.set(chunk.bytes, new Map());
+      add(byLength.get(chunk.bytes), chunk.sha256, entry);
+    }
+  }
+  return { exact, byLength };
+}
+
+function scanControlledDigests(index, bytes, fileSha256, relative, matches, { packageFile }) {
+  const findings = [];
+  function record(owners, rule, details) {
+    for (const { entry, order } of owners) {
+      if (packageFile && entry.sha256 === fileSha256 && entry.approvedPackagePaths.includes(relative)) continue;
+      const match = { path: relative, rule, evidenceId: entry.evidenceId, category: entry.category, ...details };
+      findings.push({ order, match });
+    }
+  }
+  const exact = index.exact.get(fileSha256);
+  if (exact) record(exact, 'controlled-exact-digest');
+  for (const [size, digests] of index.byLength) {
+    const seen = new Set();
+    const last = bytes.length - size;
+    for (let offset = 0; offset <= last; offset += 1) {
+      const digest = last === 0 ? fileSha256 : sha256(bytes.subarray(offset, offset + size));
+      const owners = digests.get(digest);
+      if (!owners || seen.has(digest)) continue;
+      record(owners, 'controlled-chunk-digest', packageFile ? { offset, bytes: size } : { bytes: size });
+      seen.add(digest);
+      if (seen.size === digests.size) break;
+    }
+  }
+  // Discovery is window-first; reports are entry-first, exact then chunks in declaration order.
+  findings.sort((left, right) => left.order - right.order);
+  for (const { match } of findings) matches.push(match);
 }
 
 function isTextCandidate(relative, bytes) {
