@@ -359,6 +359,7 @@ export function auditNetworkTrace(
     privateRuntimePaths = [],
     monitoredFileReads = [],
     bubblewrapExec = NETWORK_CONFINEMENT_EXECUTABLES.bubblewrap,
+    bootstrapReexec,
     expectedExecutableCounts,
   } = {},
 ) {
@@ -461,6 +462,9 @@ export function auditNetworkTrace(
     if (runtimeEvidence) runtimeTraceCount += 1;
   }
   assert.equal(bubblewrapTraceCount, 1, `network trace does not contain exactly one bubblewrap process: ${prefix}`);
+  if (bootstrapReexec !== undefined) {
+    auditBootstrapReexec(traces, bootstrapReexec, isRuntimeExec, inheritedRuntimeProcessIds);
+  }
   assert.ok(nonemptyTraceFileCount > 0, `network trace contains no process evidence: ${prefix}`);
   assert.ok(processSyscallCount > 0, `network trace contains no process syscall evidence: ${prefix}`);
   assert.ok(processIds.size >= 2, `network trace contains no descendant process trace evidence: ${prefix}`);
@@ -580,6 +584,26 @@ export function retainNetworkTraceFiles(
     root: recordedRoot,
     files: Object.freeze(identities),
   });
+}
+
+function auditBootstrapReexec(traces, executable, isRuntimeExec, inheritedRuntimeProcessIds) {
+  const launcher = traces.find((trace) => trace.bubblewrapTrace);
+  const children = launcher.lines.filter((line) => PROCESS_CREATION_SYSCALL.test(line))
+    .map(successfulChildProcessId).filter((pid) => pid !== undefined);
+  assert.equal(children.length, 1, 'expected one bubblewrap child for runtime bootstrap');
+  const main = traces.find((trace) => trace.processId === children[0]);
+  const execs = main?.lines.filter(isRuntimeExec);
+  assert.deepEqual(execs?.map(redactedExecPath), [[executable], [executable]], 'pinned bootstrap re-exec drift');
+  // Node can start threads before execve, but independent children belong to the qualified run.
+  const bootstrapEnd = main.lines.lastIndexOf(execs[1]);
+  assert.ok(!main.lines.slice(0, bootstrapEnd).some((line) => PROCESS_CREATION_SYSCALL.test(line) &&
+    successfulChildProcessId(line) !== undefined && !/\bCLONE_THREAD\b/u.test(line)), 'child launched before bootstrap re-exec');
+  for (const trace of traces) {
+    if (trace === main) continue;
+    const count = trace.lines.filter(isRuntimeExec).length;
+    if (count > 0) assert.ok(count === 1 && inheritedRuntimeProcessIds.has(trace.processId),
+      'expected one runtime exec per distinct child PID');
+  }
 }
 
 function runtimeDescendantProcessIds(traces, isRuntimeExec) {

@@ -202,19 +202,23 @@ test("production surface launch traces private executables without recording que
   t.after(() => fs.rmSync(workspace, { force: true, recursive: true }));
   const node = fs.realpathSync(process.execPath);
   const script = path.join(workspace, "synthetic-runner.mjs");
+  const subprocess = path.join(ROOT, "qualification/candidate/subprocess.mjs");
+  const controlledFiles = path.join(ROOT, "qualification/controlled-files.mjs");
   const program = fs.realpathSync("/usr/bin/true");
   const sentinel = "synthetic-controlled-query-sentinel";
   const tracePrefix = path.join(workspace, "trace");
   fs.writeFileSync(script, `import { spawnSync } from 'node:child_process';
+import { reexecWithQualificationEnvironment } from ${JSON.stringify(subprocess)};
+reexecWithQualificationEnvironment();
 const result = spawnSync(process.argv[2], [process.argv[3]]);
 if (result.status !== 0) process.exit(1);
-process.stdout.write(JSON.stringify({ runner: process.execPath, invoked: process.argv[2] }));`);
+process.stdout.write(JSON.stringify({ runner: process.execPath, invoked: process.argv[2], env: process.env }));`);
 
   const result = runConfinedQualification({
     node: { path: node, ...measurement(node) },
     native: { path: program, ...measurement(program), executions: 1 },
     args: [script, program, sentinel],
-    inputs: [{ path: script, ...measurement(script) }],
+    inputs: [script, subprocess, controlledFiles].map((file) => ({ path: file, ...measurement(file) })),
     tracePrefix,
     label: "synthetic surface",
     timeout: 30_000,
@@ -224,8 +228,9 @@ process.stdout.write(JSON.stringify({ runner: process.execPath, invoked: process
   assert.deepEqual(JSON.parse(result.stdout), {
     runner: "/run/cdr3po-pinned/qualification/bin/node",
     invoked: "/run/cdr3po-pinned/qualification/bin/native",
+    env: { LC_ALL: "C", TZ: "UTC" },
   });
-  assert.equal(result.audit.runtimeExecCount, 2);
+  assert.equal(result.audit.runtimeExecCount, 3);
   assert.deepEqual(result.audit.violations, []);
   const traces = fs.readdirSync(workspace).filter((name) => name.startsWith("trace."));
   assert.ok(traces.length >= 2);

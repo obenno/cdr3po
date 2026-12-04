@@ -1008,6 +1008,32 @@ test('immutable evidence verification rejects a directory swapped for a symlink'
   }
 });
 
+test('bootstrap re-exec is confined to the main PID; child Node and native counts stay exact', (t) => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-bootstrap-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const node = '/run/cdr3po-pinned/qualification/bin/node';
+  const native = '/run/cdr3po-pinned/qualification/bin/native';
+  const exec = (file) => `execve("${file}", [...], 0x0) = 0`;
+  const fork = (pid) => `fork() = ${pid}`;
+  function audit(main, ...children) {
+    const prefix = path.join(fs.mkdtempSync(path.join(root, 'run-')), 'trace');
+    const trace = (pid, lines) => fs.writeFileSync(`${prefix}.${pid}`, lines.join('\n'));
+    trace(100, [exec('/usr/bin/bwrap'), fork(101)]);
+    trace(101, [...main.map(exec), ...children.map((_, i) => fork(102 + i))]);
+    children.forEach((executables, i) => trace(102 + i, executables.map(exec)));
+    return auditNetworkTrace(prefix, {
+      bootstrapReexec: node, expectedExecutableCounts: { [node]: 4, [native]: 1 },
+    });
+  }
+
+  const startup = [node, node];
+  assert.equal(audit(startup, [node], [node], [native]).runtimeExecCount, 5);
+  assert.throws(() => audit(startup, [node], [node]), /executable path or count drift/);
+  assert.throws(() => audit(startup, [node], [node], [node], [native]), /executable path or count drift/);
+  assert.throws(() => audit(startup, [node, node], [native]), /distinct child PID/);
+  assert.throws(() => audit([node], [node, node], [node], [native]), /bootstrap re-exec drift/);
+});
+
 test('network trace audit requires runtime descendant evidence and rejects forbidden sockets', () => {
   const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-network-trace-'));
   try {

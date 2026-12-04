@@ -12,7 +12,8 @@ const NATIVE = path.join(RUNTIME_ROOT, "bin/native");
 
 export function runConfinedQualification({ node, native, nodeExecutions = 1, args, inputs, tracePrefix, label, timeout, maxBuffer }) {
   const descriptors = [];
-  const expectedExecutableCounts = { [NODE]: nodeExecutions };
+  // Bubblewrap adds PWD; the top-level runner execs itself once to restore the exact environment.
+  const expectedExecutableCounts = { [NODE]: nodeExecutions + 1 };
   const inheritedFileBinds = [];
   const pin = (expected, destination) => {
     const fd = openRegularFilePath(expected.path);
@@ -56,6 +57,7 @@ export function runConfinedQualification({ node, native, nodeExecutions = 1, arg
     }
     const audit = auditNetworkTrace(tracePrefix, {
       bubblewrapExec: confined.bubblewrapExec,
+      bootstrapReexec: NODE,
       expectedExecutableCounts,
       privateRuntimePaths: [RUNTIME_ROOT],
       readablePaths,
