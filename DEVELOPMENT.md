@@ -14,9 +14,9 @@
 ## STATE
 
 - Source: Full pinned offline validation passed at `1d65c8e` under umask 077, including the sandbox Node startup regression.
-- Evidence: Formal #13 passed and is closed. The 1.0.0 candidate from `1d65c8e` is byte-identical to the earlier `dd7e0c1` tarball. All 564 queries matched TRUST4 v1.1.10 on all 20 fields across four interfaces in both runs. Both adapters rejected all 155 mutation cases. #14 must use this tarball and the formal #13 report.
-- Distribution: Clean standalone npm and Bun installs and package lifecycle and type checks passed on the same `1d65c8e` tarball. Formal #14 remains blocked: its binding verifier rejects the existing receipt because it records only the Chrome version. For future packs, production preflight requires a complete Chrome identity before claim. Full offline Pixi validation passed with this change.
-- Leak-audit inventory: The draft index covers all six categories, but some historical inputs are missing. It remains incomplete and unpinned.
+- Evidence: The candidate from `9dc549c` passed formal #13: 564 queries, 90,240 field comparisons against TRUST4 v1.1.10, zero mismatches, and zero survivors in 310 adapter mutation executions. Its tarball is byte-identical to `1d65c8e`; the new receipt records Chrome's version and absolute executable path.
+- Distribution: Clean standalone npm and Bun installs, package lifecycle checks, and type checks passed. Formal #14 initially rejected the new receipt's source metadata. The final evidence envelope is still required.
+- Leak-audit inventory: Independent verification covered 4,490 entries and 12,887 fingerprints across six categories. All 41 tarball files passed the scan. Five superseded research documents are covered by their recorded whole-file digests only; they were not release inputs.
 - Browser: The localhost server permits private cache revalidation only for the four canonical default/relocated human and mouse pack routes and the known integrity fixture. All other responses, including compressed queries and errors, use `no-store`. Chrome 156 completed the scoped smoke on the unchanged #13 tarball: 15 pack responses, zero failed requests. The streaming byte limit remains in force.
 - AOCI: The source review includes governed Code index and Baseline maintenance. Its alignment is independent of qualification and publication evidence.
 - Cargo, Pixi and `@obenno/cdr3po` = 1.0.0. Rust owns the native/CLI/WASM contract: `cdr3po.annotation/2` wraps the legacy `/1` projection and `cdr3po.annotation-provenance/1`; failures use `cdr3po.error/1`. JS root is inert; Direct and Worker share the Rust engine (`cdr3po.worker/1` transport).
@@ -30,6 +30,8 @@
 - November decisions: [docs/dev-log/2026-11.md](docs/dev-log/2026-11.md). Exact pre-migration working-tree notes, including December evidence: [docs/dev-log/archive-2026-12-pre-aoci.md](docs/dev-log/archive-2026-12-pre-aoci.md).
 
 ## LOG
+
+2026-12-04T08:19Z SUCCESSOR-INPUTS[AQG]: D:Use the independently pinned audit inventory and the Chrome-path-bound #13 successor. | C:Same tarball bytes; five unavailable historical revisions have exact-file hashes only. | F:qualification/distribution/ | V:41 package files scanned, zero matches; 564 formal rows, zero mismatches @9dc549c #13 #14 | L:Formal distribution evidence pending.
 
 2026-12-04T07:36Z BROWSER-CACHE-SCOPE[ABB]: D:Replace the gzip suffix rule with five exact routes so compressed queries stay private. | C:Match request target and canonical file; aliases and errors use no-store. | F:scripts/serve-browser-example.mjs, tests/browser_example.test.mjs | V:Compressed-query regression red→green; 18 browser tests passed; Chrome 156 smoke on #13 tarball had zero failed requests #14 | L:Formal handoff and audit still required.
 
