@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { PACKED_WASM_PATH, verifyPreparedSourceBuild } from "../candidate/source-build.mjs";
-import { parseActualPackOutput } from "../candidate/pack-provenance.mjs";
+import { browserChromeIdentity, parseActualPackOutput } from "../candidate/pack-provenance.mjs";
 import { MAX_CANDIDATE_TAR_BYTES, readCandidateTarFiles } from "../candidate/pack-tar.mjs";
 import { readSealedPackInput, verifyApprovedPackedWasm, verifyPackProcessOutput, verifySealedPackClaim } from "../candidate/sealed-pack.mjs";
 import { assertWorkspacePaths, identifyWorkspace } from "./storage-control.mjs";
@@ -791,13 +791,6 @@ function canonical(value) {
 
 function sha256(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
-}
-
-function browserChromeIdentity(identity) {
-  const match = /^(Google Chrome \d+(?:\.\d+){3})\s+(\/\S+)$/u.exec(identity);
-  assert.ok(match, "candidate Chrome identity must include an absolute executable path");
-  assert.ok(path.isAbsolute(match[2]), "candidate Chrome executable path must be absolute");
-  return Object.freeze({ version: match[1], path: match[2] });
 }
 
 function verifyProductionLineage(lineage, source, reconciliation) {

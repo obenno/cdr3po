@@ -477,6 +477,32 @@ test('controlled candidate pack preflight validates inputs and plans a scripts-d
   }
 });
 
+test('candidate pack requires a Chrome version and absolute executable path before claiming the stage', async () => {
+  const fixture = await createCandidatePackFixture('chrome-identity');
+  try {
+    const validInput = await readFile(fixture.toolchainPath);
+    const input = JSON.parse(validInput);
+    input.toolchain.chrome = 'Google Chrome 156.0.8078.47';
+    await writeFile(fixture.toolchainPath, JSON.stringify(input));
+    for (const args of [['--preflight'], []]) {
+      await assert.rejects(runCandidatePack(fixture, fixture.stageReceipt.source, args),
+        /candidate Chrome identity must include an absolute executable path/);
+      assert.equal(await fileExists(fixture.claimPath), false);
+      assert.equal(await fileExists(fixture.invocationLog), false);
+      await assertCandidateOutputsAbsent(fixture);
+    }
+
+    await writeFile(fixture.toolchainPath, validInput);
+    const { stdout } = await runCandidatePack(fixture, fixture.stageReceipt.source, ['--preflight']);
+    const report = JSON.parse(stdout);
+    assert.equal(report.status, 'CANDIDATE_PACK_PREFLIGHT_PASSED_NO_PACK');
+    assert.equal(report.toolchain.chrome, 'Google Chrome 156.0.8078.47 /opt/google/chrome/chrome');
+    assert.equal(await fileExists(fixture.claimPath), false);
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
 test('production pack preflight rejects a fixture stage missing its workspace binding', async () => {
   const fixture = await createCandidatePackFixture('missing-workspace-binding');
   try {

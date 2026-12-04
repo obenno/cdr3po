@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict';
+import { isAbsolute } from 'node:path';
 import { identityForBytes } from '../controlled-files.mjs';
 import { decodeUtf8 } from './subprocess.mjs';
 
 export const COMMITTED_PACK_INVENTORY = 'qualification/reference-packs/package-inventory.json';
+
+export function browserChromeIdentity(identity) {
+  const match = /^(Google Chrome \d+(?:\.\d+){3})\s+(\/\S+)$/u.exec(identity);
+  assert.ok(match, 'candidate Chrome identity must include an absolute executable path');
+  assert.ok(isAbsolute(match[2]), 'candidate Chrome executable path must be absolute');
+  return Object.freeze({ version: match[1], path: match[2] });
+}
 
 export function candidatePackStageIdentity(stageReceipt, contractSha256) {
   const { package: packageIdentity, source, files, paths, stagingPaths } = stageReceipt;

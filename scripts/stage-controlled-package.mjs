@@ -23,6 +23,7 @@ import {
 import { attestBuildReceipt, BUILD_ARTIFACTS, PACKED_WASM_PATH } from '../qualification/candidate/source-build.mjs';
 import { MAX_CANDIDATE_TAR_BYTES as MAX_TAR_OUTPUT_BYTES, readCandidateTarFiles } from '../qualification/candidate/pack-tar.mjs';
 import {
+  browserChromeIdentity,
   candidatePackStageIdentity,
   COMMITTED_PACK_INVENTORY,
   parseActualPackOutput,
@@ -974,6 +975,7 @@ function openPackRuntime(input, nodeExecutable, npmCliPath, fixture) {
       `toolchain identity is missing: ${name}`,
     );
   }
+  browserChromeIdentity(input.toolchain.chrome);
   assert.ok(input.exact && typeof input.exact === 'object' && !Array.isArray(input.exact));
   assert.deepEqual(Object.keys(input.exact).sort(), ['node', 'npmCli'], 'toolchain exact identity fields mismatch');
   const pinnedFiles = [];
