@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cp, lstat, mkdir, readFile, readlink, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,18 +18,65 @@ const pixiVersion = pixiToml.match(/^version = "([^"]+)"$/m)?.[1];
 assert.equal(packageJson.version, cargoVersion, 'Cargo and npm versions must remain in lockstep');
 assert.equal(packageJson.version, pixiVersion, 'Pixi and npm versions must remain in lockstep');
 await requireContainedMutationPath(dist, root, 'package dist');
+await requireRegularFile(wasm, 'compiled WebAssembly binary');
 
-await rm(dist, { recursive: true, force: true });
-await mkdir(dist, { recursive: true });
-await execFileAsync('tsc', ['--project', resolve(root, 'tsconfig.package.json')], { cwd: root });
-await cp(wasm, resolve(dist, 'cdr3po.wasm'));
-await writeFile(
-  resolve(dist, 'build-info.json'),
-  `${JSON.stringify({ schema: 'cdr3po.package-build/1', packageVersion: packageJson.version }, null, 2)}\n`,
-  'utf8',
-);
+await mkdir(dirname(dist), { recursive: true });
+const staging = await mkdtemp(resolve(dirname(dist), 'dist-staging-'));
+try {
+  await requireContainedMutationPath(staging, root, 'package dist staging');
+  await execFileAsync(
+    'tsc',
+    ['--project', resolve(root, 'tsconfig.package.json'), '--outDir', staging],
+    { cwd: root },
+  );
+  await cp(wasm, resolve(staging, 'cdr3po.wasm'));
+  await writeFile(
+    resolve(staging, 'build-info.json'),
+    `${JSON.stringify({ schema: 'cdr3po.package-build/1', packageVersion: packageJson.version }, null, 2)}\n`,
+    'utf8',
+  );
+  const existing = await lstat(dist).then(
+    () => true,
+    (error) => {
+      if (error?.code === 'ENOENT') return false;
+      throw error;
+    },
+  );
+  let backup;
+  if (existing) {
+    backup = `${staging}.previous`;
+    await rename(dist, backup);
+  }
+  try {
+    await rename(staging, dist);
+  } catch (renameError) {
+    if (backup !== undefined) {
+      await rename(backup, dist).catch(() => {});
+    }
+    throw renameError;
+  }
+  if (backup !== undefined) {
+    await rm(backup, { recursive: true, force: true });
+  }
+} catch (error) {
+  await rm(staging, { recursive: true, force: true }).catch(() => {});
+  throw error;
+}
 
 console.log(`built ${dist}`);
+
+async function requireRegularFile(path, label) {
+  let metadata;
+  try {
+    metadata = await stat(path);
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      throw new Error(`${label} is missing: ${path}`);
+    }
+    throw error;
+  }
+  assert.ok(metadata.isFile(), `${label} must be a regular file: ${path}`);
+}
 
 async function requireContainedMutationPath(path, parent, label) {
   const lexicalParent = resolve(parent);
@@ -42,11 +89,15 @@ async function requireContainedMutationPath(path, parent, label) {
   ]) {
     const relation = relative(candidateParent, candidate);
     assert.ok(
-      relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
+      relation !== '' && !isOutsidePath(relation),
       `${label} must remain within package root`,
     );
   }
   await assertNoSymlinkComponents(lexicalParent, lexical, label);
+}
+
+function isOutsidePath(relation) {
+  return relation === '..' || relation.startsWith(`..${sep}`) || isAbsolute(relation);
 }
 
 async function assertNoSymlinkComponents(base, path, label) {

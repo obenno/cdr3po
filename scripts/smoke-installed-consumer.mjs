@@ -6,7 +6,13 @@ import { Worker as NodeWorker } from 'node:worker_threads';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 let phase = 'arguments';
+let cleanupMutationRoot = null;
 function failWithoutPayload() {
+  if (cleanupMutationRoot !== null) {
+    try {
+      fs.rmSync(cleanupMutationRoot, { recursive: true, force: true });
+    } catch {}
+  }
   fs.writeSync(2, `installed consumer checks failed: ${phase}\n`);
   process.exit(1);
 }
@@ -79,153 +85,165 @@ const queryIdentities = Object.freeze(Object.fromEntries(
 const query = 'ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG';
 phase = 'direct-checks';
 const directFailures = {};
+let directRecord;
+let workerImplementation;
+let workerDefaultCapacity;
+let workerDisposal;
+let workerStartupFailure;
+let workerReferenceFailure;
+let workerProtocolFailure;
 fs.rmSync(mutationRoot, { recursive: true, force: true });
 fs.mkdirSync(mutationRoot, { recursive: true, mode: 0o700 });
-const integrityMutantPath = createIntegrityMutant(mutationRoot, installedRoot);
-const direct = await createTrackedDirect({ reference: { kind: 'custom', bytes: fixture } });
-let directRecord;
+cleanupMutationRoot = mutationRoot;
 try {
-  directRecord = direct.annotate(query);
-  assert.deepEqual(direct.annotate(query), directRecord);
-  const prepared = direct.annotate(' acgtryswkmbdhvn-5\u0085é\n');
-  assert.equal(prepared.result.airr.sequence, 'ACGTRYSWKMBDHVNNNNN');
-  assert.equal(prepared.provenance.queryPreparationPolicy, 'iupac-query-preparation/1');
-  directFailures.queryBytes = captureSyncError(
-    () => direct.annotate('A'.repeat(root.RUNTIME_LIMITS.queryBytes + 1)),
-    'RESOURCE_LIMIT_EXCEEDED',
-    'query_bytes',
-  );
-  directFailures.queryTransportBytes = captureSyncError(
-    () => direct.annotate('A'.repeat(root.RUNTIME_LIMITS.queryTransportBytes + 1)),
-    'RESOURCE_LIMIT_EXCEEDED',
-    'query_transport_bytes',
-  );
-  directFailures.queryRequired = captureSyncError(
-    () => direct.annotate(' \n\t'),
-    'QUERY_REQUIRED',
-  );
-} finally {
-  direct.dispose();
-  direct.dispose();
-}
-directFailures.disposed = captureSyncError(() => direct.annotate(query), 'ANNOTATOR_DISPOSED');
-
-directFailures.missingWasm = await captureAsyncError(
-  createTrackedDirect({
-    reference: { kind: 'custom', bytes: fixture },
-    locateAsset: () => new URL('file:///definitely/missing/cdr3po.wasm'),
-  }),
-  'ASSET_LOAD_FAILED',
-  undefined,
-  { asset: 'wasm' },
-);
-directFailures.integrity = await captureAsyncError(
-  createTrackedDirect({
-    reference: { kind: 'profile', profile: 'human-bcr' },
-    locateAsset: integrityMutantLocator(installedRoot, integrityMutantPath),
-  }),
-  'REFERENCE_INTEGRITY_MISMATCH',
-);
-
-phase = 'worker-checks';
-const workerImplementation = await withWorkerRuntime(runtime, async () => {
-  const worker = await createTrackedWorker({
-    reference: { kind: 'custom', bytes: fixture },
-    maxPending: 2,
-  });
+  const integrityMutantPath = createIntegrityMutant(mutationRoot, installedRoot);
+  const direct = await createTrackedDirect({ reference: { kind: 'custom', bytes: fixture } });
   try {
-    assert.deepEqual(await worker.annotate(query), directRecord);
-    const order = [];
-    const accepted = [
-      worker.annotate('ATGC').then((record) => {
-        order.push('first');
-        return record;
-      }),
-      worker.annotate('ATGCA').then((record) => {
-        order.push('second');
-        return record;
-      }),
-    ];
-    const capacityFailure = await captureAsyncError(
-      worker.annotate('ATGCAA'),
-      'WORKER_CAPACITY_EXCEEDED',
-    );
-    await Promise.all(accepted);
-    assert.deepEqual(order, ['first', 'second']);
-    const resourceFailure = await captureAsyncError(
-      worker.annotate('A'.repeat(root.RUNTIME_LIMITS.queryBytes + 1)),
+    directRecord = direct.annotate(query);
+    assert.deepEqual(direct.annotate(query), directRecord);
+    const prepared = direct.annotate(' acgtryswkmbdhvn-5\u0085é\n');
+    assert.equal(prepared.result.airr.sequence, 'ACGTRYSWKMBDHVNNNNN');
+    assert.equal(prepared.provenance.queryPreparationPolicy, 'iupac-query-preparation/1');
+    directFailures.queryBytes = captureSyncError(
+      () => direct.annotate('A'.repeat(root.RUNTIME_LIMITS.queryBytes + 1)),
       'RESOURCE_LIMIT_EXCEEDED',
       'query_bytes',
     );
-    const queryFailure = await captureAsyncError(
-      worker.annotate(' \n\t'),
+    directFailures.queryTransportBytes = captureSyncError(
+      () => direct.annotate('A'.repeat(root.RUNTIME_LIMITS.queryTransportBytes + 1)),
+      'RESOURCE_LIMIT_EXCEEDED',
+      'query_transport_bytes',
+    );
+    directFailures.queryRequired = captureSyncError(
+      () => direct.annotate(' \n\t'),
       'QUERY_REQUIRED',
     );
-    assert.notEqual(capacityFailure.code, resourceFailure.code);
-    return {
-      implementation: runtime === 'bun' ? 'native-bun-worker' : 'node-worker-thread-browser-host',
-      capacityFailure,
-      resourceFailure,
-      queryFailure,
-    };
   } finally {
-    worker.dispose();
-    worker.dispose();
+    direct.dispose();
+    direct.dispose();
   }
-});
+  directFailures.disposed = captureSyncError(() => direct.annotate(query), 'ANNOTATOR_DISPOSED');
 
-const workerDefaultCapacity = await withWorkerRuntime(runtime, async () => {
-  const worker = await createTrackedWorker({
-    reference: { kind: 'custom', bytes: fixture },
-  });
-  try {
-    const accepted = Array.from({ length: 64 }, (_, index) =>
-      worker.annotate(index % 2 === 0 ? 'ATGC' : 'ATGCA'),
-    );
-    await assert.rejects(
-      worker.annotate('ATGCAA'),
-      (error) =>
-        error?.code === 'WORKER_CAPACITY_EXCEEDED' &&
-        error?.details?.pending === 64 &&
-        error?.details?.capacity === 64,
-    );
-    await Promise.all(accepted);
-    return 64;
-  } finally {
-    worker.dispose();
-  }
-});
-
-const workerDisposal = await withWorkerRuntime(runtime, async () => {
-  const worker = await createTrackedWorker({
-    reference: { kind: 'custom', bytes: fixture },
-  });
-  const pending = worker.annotate(query);
-  worker.dispose();
-  worker.dispose();
-  await assert.rejects(pending, (error) => error?.code === 'ANNOTATOR_DISPOSED');
-  await assert.rejects(worker.annotate(query), (error) => error?.code === 'ANNOTATOR_DISPOSED');
-  return 'pending-and-future-rejected';
-});
-
-const workerStartupFailure = await withFailingWorker(async () => {
-  return captureAsyncError(
-    createWorkerAnnotator({ reference: { kind: 'custom', bytes: fixture } }),
-    'WORKER_START_FAILED',
+  directFailures.missingWasm = await captureAsyncError(
+    createTrackedDirect({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => new URL('file:///definitely/missing/cdr3po.wasm'),
+    }),
+    'ASSET_LOAD_FAILED',
+    undefined,
+    { asset: 'wasm' },
   );
-});
-
-const workerReferenceFailure = await withWorkerRuntime(runtime, () =>
-  captureAsyncError(
-    createWorkerAnnotator({
+  directFailures.integrity = await captureAsyncError(
+    createTrackedDirect({
       reference: { kind: 'profile', profile: 'human-bcr' },
       locateAsset: integrityMutantLocator(installedRoot, integrityMutantPath),
     }),
     'REFERENCE_INTEGRITY_MISMATCH',
-  ));
+  );
 
-const workerProtocolFailure = await withWorkerRuntime(runtime, () =>
-  exerciseInstalledProtocolFailure(installedRoot, fixture));
+  phase = 'worker-checks';
+  workerImplementation = await withWorkerRuntime(runtime, async () => {
+    const worker = await createTrackedWorker({
+      reference: { kind: 'custom', bytes: fixture },
+      maxPending: 2,
+    });
+    try {
+      assert.deepEqual(await worker.annotate(query), directRecord);
+      const order = [];
+      const accepted = [
+        worker.annotate('ATGC').then((record) => {
+          order.push('first');
+          return record;
+        }),
+        worker.annotate('ATGCA').then((record) => {
+          order.push('second');
+          return record;
+        }),
+      ];
+      const capacityFailure = await captureAsyncError(
+        worker.annotate('ATGCAA'),
+        'WORKER_CAPACITY_EXCEEDED',
+      );
+      await Promise.all(accepted);
+      assert.deepEqual(order, ['first', 'second']);
+      const resourceFailure = await captureAsyncError(
+        worker.annotate('A'.repeat(root.RUNTIME_LIMITS.queryBytes + 1)),
+        'RESOURCE_LIMIT_EXCEEDED',
+        'query_bytes',
+      );
+      const queryFailure = await captureAsyncError(
+        worker.annotate(' \n\t'),
+        'QUERY_REQUIRED',
+      );
+      assert.notEqual(capacityFailure.code, resourceFailure.code);
+      return {
+        implementation: runtime === 'bun' ? 'native-bun-worker' : 'node-worker-thread-browser-host',
+        capacityFailure,
+        resourceFailure,
+        queryFailure,
+      };
+    } finally {
+      worker.dispose();
+      worker.dispose();
+    }
+  });
+
+  workerDefaultCapacity = await withWorkerRuntime(runtime, async () => {
+    const worker = await createTrackedWorker({
+      reference: { kind: 'custom', bytes: fixture },
+    });
+    try {
+      const accepted = Array.from({ length: 64 }, (_, index) =>
+        worker.annotate(index % 2 === 0 ? 'ATGC' : 'ATGCA'),
+      );
+      await assert.rejects(
+        worker.annotate('ATGCAA'),
+        (error) =>
+          error?.code === 'WORKER_CAPACITY_EXCEEDED' &&
+          error?.details?.pending === 64 &&
+          error?.details?.capacity === 64,
+      );
+      await Promise.all(accepted);
+      return 64;
+    } finally {
+      worker.dispose();
+    }
+  });
+
+  workerDisposal = await withWorkerRuntime(runtime, async () => {
+    const worker = await createTrackedWorker({
+      reference: { kind: 'custom', bytes: fixture },
+    });
+    const pending = worker.annotate(query);
+    worker.dispose();
+    worker.dispose();
+    await assert.rejects(pending, (error) => error?.code === 'ANNOTATOR_DISPOSED');
+    await assert.rejects(worker.annotate(query), (error) => error?.code === 'ANNOTATOR_DISPOSED');
+    return 'pending-and-future-rejected';
+  });
+
+  workerStartupFailure = await withFailingWorker(async () => {
+    return captureAsyncError(
+      createWorkerAnnotator({ reference: { kind: 'custom', bytes: fixture } }),
+      'WORKER_START_FAILED',
+    );
+  });
+
+  workerReferenceFailure = await withWorkerRuntime(runtime, () =>
+    captureAsyncError(
+      createWorkerAnnotator({
+        reference: { kind: 'profile', profile: 'human-bcr' },
+        locateAsset: integrityMutantLocator(installedRoot, integrityMutantPath),
+      }),
+      'REFERENCE_INTEGRITY_MISMATCH',
+    ));
+
+  workerProtocolFailure = await withWorkerRuntime(runtime, () =>
+    exerciseInstalledProtocolFailure(installedRoot, fixture));
+} finally {
+  fs.rmSync(mutationRoot, { recursive: true, force: true });
+  cleanupMutationRoot = null;
+}
 
 phase = 'profile-checks';
 const exactProfiles = [];
@@ -355,7 +373,6 @@ for (const descriptor of [
 }
 
 await Promise.all(workerTerminationPromises);
-fs.rmSync(mutationRoot, { recursive: true, force: true });
 phase = 'cleanup';
 const resourceCleanup = resourceTracker.snapshot();
 assert.deepEqual(resourceCleanup, {
@@ -454,7 +471,44 @@ function assertPublicMetadataImmutability(rootModule) {
 async function withWorkerRuntime(runtimeName, callback) {
   if (runtimeName === 'bun') {
     assert.equal(typeof globalThis.Worker, 'function', 'Bun must expose native Worker');
-    return callback();
+    const OriginalWorker = globalThis.Worker;
+    class TrackedBunWorker {
+      constructor(...args) {
+        const worker = new OriginalWorker(...args);
+        const terminate = worker.terminate.bind(worker);
+        let terminated = false;
+        let resolveTermination;
+        const termination = new Promise((resolve) => {
+          resolveTermination = resolve;
+        });
+        const markTerminated = () => {
+          if (terminated) return;
+          terminated = true;
+          workerResources.active -= 1;
+          workerResources.terminated += 1;
+          resolveTermination();
+        };
+        workerResources.created += 1;
+        workerResources.active += 1;
+        workerTerminationPromises.push(termination);
+        worker.addEventListener('close', markTerminated, { once: true });
+        Object.defineProperty(worker, 'terminate', {
+          configurable: true,
+          value() {
+            const result = terminate();
+            markTerminated();
+            return result;
+          },
+        });
+        return worker;
+      }
+    }
+    globalThis.Worker = TrackedBunWorker;
+    try {
+      return await callback();
+    } finally {
+      globalThis.Worker = OriginalWorker;
+    }
   }
   class NodeBrowserWorker {
     #worker;

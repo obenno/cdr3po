@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
 import { createServer } from 'node:http';
-import { readFile, realpath, stat } from 'node:fs/promises';
-import { extname, isAbsolute, relative, resolve } from 'node:path';
+import { open, realpath } from 'node:fs/promises';
+import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // The smoke harness stages this server as a standalone file. These routes match
@@ -59,47 +60,78 @@ export function contentSecurityPolicyForHtml(html) {
 export async function createBrowserExampleServer(rootInput) {
   const root = await realpath(resolve(rootInput));
   return createServer(async (request, response) => {
-  try {
-    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
-    const requested = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
-    const path = resolve(root, `.${requested}`);
-    const relation = relative(root, path);
-    assert.ok(
-      relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
-      'invalid path',
-    );
-    const canonical = await realpath(path);
-    const canonicalRelation = relative(root, canonical);
-    assert.ok(
-      canonicalRelation !== '' && !canonicalRelation.startsWith('..') && !isAbsolute(canonicalRelation),
-      'invalid path',
-    );
-    assert.ok((await stat(canonical)).isFile(), 'not a file');
-    const body = await readFile(canonical);
-    // Match both the exact request target and its file; aliases stay no-store.
-    const revalidatePack = revalidatedPackRoutes.has(request.url) && path === canonical;
-    const headers = {
-      'content-type': contentTypeForPath(canonical),
-      'content-length': String(body.length),
-      // Chrome 156 reports aborted fetches after EOF on streamed no-store packs.
-      'cache-control': revalidatePack ? 'private, no-cache' : 'no-store',
-      'cross-origin-resource-policy': 'same-origin',
-      'x-content-type-options': 'nosniff',
-    };
-    if (extname(canonical) === '.html') {
-      headers['content-security-policy'] = contentSecurityPolicyForHtml(body.toString('utf8'));
+    const method = request.method ?? 'GET';
+    if (method !== 'GET' && method !== 'HEAD') {
+      response.writeHead(405, {
+        allow: 'GET, HEAD',
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store',
+        'cross-origin-resource-policy': 'same-origin',
+        'x-content-type-options': 'nosniff',
+      });
+      response.end('method not allowed');
+      return;
     }
-    response.writeHead(200, headers);
-    response.end(body);
-  } catch (error) {
-    response.writeHead(error?.code === 'ENOENT' ? 404 : 400, {
-      'content-type': 'text/plain; charset=utf-8',
-      'cache-control': 'no-store',
-      'x-content-type-options': 'nosniff',
-    });
-    response.end(error?.code === 'ENOENT' ? 'not found' : 'bad request');
-  }
+    try {
+      const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+      const requested = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
+      const path = resolve(root, `.${requested}`);
+      const relation = relative(root, path);
+      assert.ok(relation !== '' && !isOutsidePath(relation), 'invalid path');
+      const canonical = await realpath(path);
+      const canonicalRelation = relative(root, canonical);
+      assert.ok(canonicalRelation !== '' && !isOutsidePath(canonicalRelation), 'invalid path');
+      let handle;
+      let metadata;
+      let body;
+      try {
+        handle = await open(
+          canonical,
+          fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+        );
+        metadata = await handle.stat();
+        assert.ok(metadata.isFile(), 'not a file');
+        if (method === 'GET' || extname(canonical) === '.html') {
+          body = await handle.readFile();
+        }
+      } finally {
+        await handle?.close();
+      }
+      // Match both the exact request target and its file; aliases stay no-store.
+      const revalidatePack = revalidatedPackRoutes.has(request.url) && path === canonical;
+      const contentLength = body === undefined ? metadata.size : body.length;
+      const headers = {
+        'content-type': contentTypeForPath(canonical),
+        'content-length': String(contentLength),
+        // Chrome 156 reports aborted fetches after EOF on streamed no-store packs.
+        'cache-control': revalidatePack ? 'private, no-cache' : 'no-store',
+        'cross-origin-resource-policy': 'same-origin',
+        'x-content-type-options': 'nosniff',
+      };
+      if (extname(canonical) === '.html') {
+        headers['content-security-policy'] = contentSecurityPolicyForHtml(body.toString('utf8'));
+      }
+      response.writeHead(200, headers);
+      response.end(method === 'HEAD' ? undefined : body);
+    } catch (error) {
+      if (!response.headersSent && !response.writableEnded) {
+        const notFound = error?.code === 'ENOENT';
+        response.writeHead(notFound ? 404 : 400, {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'cross-origin-resource-policy': 'same-origin',
+          'x-content-type-options': 'nosniff',
+        });
+        response.end(method === 'HEAD' ? undefined : notFound ? 'not found' : 'bad request');
+      } else {
+        response.destroy();
+      }
+    }
   });
+}
+
+function isOutsidePath(relation) {
+  return relation === '..' || relation.startsWith(`..${sep}`) || isAbsolute(relation);
 }
 
 async function main() {

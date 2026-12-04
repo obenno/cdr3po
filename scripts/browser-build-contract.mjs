@@ -48,7 +48,9 @@ export async function verifyBrowserBuild({ distRoot: distRootInput, installedRoo
   assert.ok(indexHtml.includes('type="module"'), 'browser build must retain an ESM entry point');
 
   const textualFiles = (await listFiles(distRoot)).filter((path) =>
-    ['.html', '.js', '.css', '.json', '.txt', '.md'].includes(extname(path)),
+    ['.html', '.js', '.mjs', '.cjs', '.css', '.json', '.txt', '.md', '.svg', '.map'].includes(
+      extname(path).toLowerCase(),
+    ),
   );
   const externalUrls = [];
   const sourceImports = [];

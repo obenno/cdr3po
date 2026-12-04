@@ -99,7 +99,7 @@
     "references/human-bcr@1.fa.gz": "81ec9f11362b52a24d74e79fc57e087014fe162eb5cf69132b4e174ecbcb7327",
     "references/manifest.json": "e46a0452fcbffd42932f291de1309111df06897aed908c294c5ae6eb7e377239",
     "references/mouse-bcr@1.fa.gz": "f26e3ee7c4e61ace9962aa4a6803e006f6b51eda5a4b776ee7f6c5ce52c00a75",
-    "scripts/check-package-inventory.mjs": "5fba8635dde2222a4ee51eccdd1d35a3913071fbf9f517fa7526200c9a097602",
+    "scripts/check-package-inventory.mjs": "6c87247004f5274348656ab950be258061e6d51ffca3e726631a6ae6e380386c",
     "scripts/check-package-types.mjs": "5cd75c8d4ad17b9509246b3f86f77c2ff3c61be24b1ac399ac28c5f799870bcf"
   },
   "stagingPaths": [

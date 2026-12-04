@@ -129,19 +129,14 @@ export async function assertDisjointPaths(first, second, message) {
     for (const secondIdentity of new Set([resolve(second), resolvedSecond])) {
       const relation = relative(firstIdentity, secondIdentity);
       const reverse = relative(secondIdentity, firstIdentity);
-      assert.ok(
-        relation !== '' &&
-          !(!relation.startsWith('..') && !isAbsolute(relation)) &&
-          !(!reverse.startsWith('..') && !isAbsolute(reverse)),
-        message,
-      );
+      assert.ok(isOutsidePath(relation) && isOutsidePath(reverse), message);
     }
   }
 }
 
 export async function assertNoSymlinkComponents(base, path, label) {
   const relation = relative(base, path);
-  assert.ok(relation !== '' && !relation.startsWith('..') && !isAbsolute(relation), `${label} is unsafe`);
+  assert.ok(relation !== '' && !isOutsidePath(relation), `${label} is unsafe`);
   let current = base;
   for (const part of relation.split(sep).filter(Boolean)) {
     current = resolve(current, part);
@@ -185,8 +180,9 @@ export async function canonicalCandidate(path) {
 
 function assertContained(root, path, label) {
   const relation = relative(root, path);
-  assert.ok(
-    relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
-    `${label} must be below ${root}`,
-  );
+  assert.ok(relation !== '' && !isOutsidePath(relation), `${label} must be below ${root}`);
+}
+
+function isOutsidePath(relation) {
+  return relation === '..' || relation.startsWith(`..${sep}`) || isAbsolute(relation);
 }

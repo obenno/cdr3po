@@ -1398,7 +1398,7 @@ async function requireContainedFile(root, path, inventoryPath) {
   const canonicalPath = await realpath(path);
   const relation = relative(canonicalRoot, canonicalPath);
   assert.ok(
-    relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
+    relation !== '' && !isOutsidePath(relation),
     `${inventoryPath} escapes source root`,
   );
   const metadata = await stat(canonicalPath);
@@ -1412,7 +1412,7 @@ async function requireControlledPath(path, label) {
   for (const candidate of [lexical, canonical]) {
     const relation = relative(approvedRoot, candidate);
     assert.ok(
-      relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
+      relation !== '' && !isOutsidePath(relation),
       `${label} must be under ${approvedRoot}`,
     );
   }
@@ -1548,12 +1548,11 @@ async function assertDisjointPaths(first, second, message) {
 function assertDisjointIdentityPair(first, second, message) {
   const relation = relative(first, second);
   const reverse = relative(second, first);
-  assert.ok(
-    relation !== '' &&
-      !(!relation.startsWith('..') && !isAbsolute(relation)) &&
-      !(!reverse.startsWith('..') && !isAbsolute(reverse)),
-    message,
-  );
+  assert.ok(isOutsidePath(relation) && isOutsidePath(reverse), message);
+}
+
+function isOutsidePath(relation) {
+  return relation === '..' || relation.startsWith(`..${sep}`) || isAbsolute(relation);
 }
 
 async function canonicalCandidate(path) {

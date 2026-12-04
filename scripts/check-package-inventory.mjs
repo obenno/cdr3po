@@ -1,17 +1,33 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, readFile, readFileSync, readlink, realpath, rm, stat, writeFile } from 'node:fs';
+import {
+  constants as fsConstants,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readFileSync,
+  readlink,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs';
+import { open } from 'node:fs/promises';
 import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 const mkdirAsync = promisify(mkdir);
+const mkdtempAsync = promisify(mkdtemp);
 const readFileAsync = promisify(readFile);
 const lstatAsync = promisify(lstat);
 const readlinkAsync = promisify(readlink);
 const realpathAsync = promisify(realpath);
+const renameAsync = promisify(rename);
 const rmAsync = promisify(rm);
 const statAsync = promisify(stat);
 const writeFileAsync = promisify(writeFile);
@@ -30,19 +46,27 @@ try {
   verifyReport(report, contract);
   await verifyPackageMetadata(packageRoot, contract);
   for (const [path, expected] of Object.entries(contract.sha256 ?? {})) {
-    const actual = sha256(await readFileAsync(resolve(packageRoot, path)));
+    const actual = sha256(await readContainedRegularFile(packageRoot, path));
     assert.equal(actual, expected, `${path} SHA-256 mismatch`);
   }
   if (options.tarballPath) {
     await verifyUnpackedTarball(options.tarballPath, contract, inventoryWorkspace);
   }
   if (options.reportPath) {
-    await mkdirAsync(dirname(options.reportPath), { recursive: true });
-    await writeFileAsync(
-      options.reportPath,
-      `${JSON.stringify({ schema: 'cdr3po.npm-pack-report/1', npm: report }, null, 2)}\n`,
-      { mode: 0o600 },
-    );
+    const reportParent = dirname(options.reportPath);
+    await mkdirAsync(reportParent, { recursive: true, mode: 0o700 });
+    const tempReport = resolve(reportParent, `.cdr3po-report-${process.pid}-${randomUUID()}.tmp`);
+    try {
+      await writeFileAsync(
+        tempReport,
+        `${JSON.stringify({ schema: 'cdr3po.npm-pack-report/1', npm: report }, null, 2)}\n`,
+        { flag: 'wx', mode: 0o600 },
+      );
+      await renameAsync(tempReport, options.reportPath);
+    } catch (error) {
+      await rmAsync(tempReport, { force: true }).catch(() => {});
+      throw error;
+    }
   }
   console.log(`package inventory passed: ${report.entryCount} files, ${report.unpackedSize} bytes`);
 } catch (error) {
@@ -70,17 +94,27 @@ function verifyReport(report, contract) {
   for (const path of files) assertSafePath(path);
 }
 
-async function verifyUnpackedTarball(tarballPath, contract, workspace) {
-  await rmAsync(workspace, { recursive: true, force: true });
-  await mkdirAsync(workspace, { recursive: true, mode: 0o700 });
+async function verifyUnpackedTarball(tarballPath, contract, explicitWorkspace) {
+  let workspace;
+  if (explicitWorkspace !== undefined) {
+    workspace = explicitWorkspace;
+    await rmAsync(workspace, { recursive: true, force: true });
+    await mkdirAsync(workspace, { recursive: true, mode: 0o700 });
+  } else {
+    const approvedRoot = await realpathAsync('/data/tmp/opencode');
+    workspace = await mkdtempAsync(resolve(approvedRoot, 'cdr3po-inventory-'));
+  }
+  const tarEnv = { ...process.env, LC_ALL: 'C', TZ: 'UTC' };
   try {
     const { stdout } = await execFileAsync('tar', ['-tvzf', tarballPath], {
       encoding: 'utf8',
+      env: tarEnv,
       maxBuffer: 4 * 1024 * 1024,
     });
     const archiveEntries = stdout.split('\n').filter(Boolean).map(parseTarListingEntry);
     for (const entry of archiveEntries) assertSafeTarEntry(entry);
     await execFileAsync('tar', ['--no-same-owner', '--no-same-permissions', '-xzf', tarballPath, '-C', workspace], {
+      env: tarEnv,
       maxBuffer: 4 * 1024 * 1024,
     });
     const packageRoot = resolve(workspace, 'package');
@@ -94,7 +128,7 @@ async function verifyUnpackedTarball(tarballPath, contract, workspace) {
     for (const path of contract.paths) {
       const expected = contract.sha256?.[path];
       if (expected === undefined) continue;
-      assert.equal(sha256(await readFileAsync(resolve(packageRoot, path))), expected, `${path} SHA-256 mismatch`);
+      assert.equal(sha256(await readContainedRegularFile(packageRoot, path)), expected, `${path} SHA-256 mismatch`);
     }
     await verifyRequiredContent(packageRoot, contract);
   } finally {
@@ -257,13 +291,25 @@ function validateContract(contract) {
   assert.equal(contract.schema, 'cdr3po.package-inventory/1');
   assert.ok(contract.package?.name && contract.package?.version && contract.package?.license);
   assert.ok(Array.isArray(contract.paths) && contract.paths.length > 0);
+  for (const path of contract.paths) assertSafeRelativePath(path);
   assert.equal(new Set(contract.paths).size, contract.paths.length, 'inventory contract paths must be unique');
   assert.ok(Array.isArray(contract.stagingPaths ?? []), 'stagingPaths must be an array');
+  for (const path of contract.stagingPaths ?? []) assertSafeRelativePath(path);
   assert.equal(
     new Set(contract.stagingPaths ?? []).size,
     (contract.stagingPaths ?? []).length,
     'stagingPaths must be unique',
   );
+  assert.ok(
+    contract.sha256 === undefined ||
+      (typeof contract.sha256 === 'object' && contract.sha256 !== null && !Array.isArray(contract.sha256)),
+    'sha256 must be an object',
+  );
+  const allowedPaths = new Set([...contract.paths, ...(contract.stagingPaths ?? [])]);
+  for (const path of Object.keys(contract.sha256 ?? {})) {
+    assertSafeRelativePath(path);
+    assert.ok(allowedPaths.has(path), `sha256 path absent from inventory: ${path}`);
+  }
   for (const path of contract.stagingPaths ?? []) {
     assert.ok(!contract.paths.includes(path), `staging path must not be packed: ${path}`);
     assert.ok(!(contract.controlledPaths ?? []).includes(path), `controlled path cannot be staging-only: ${path}`);
@@ -286,6 +332,38 @@ function validateContract(contract) {
   }
 }
 
+function assertSafeRelativePath(path) {
+  assert.ok(typeof path === 'string' && path.length > 0, 'inventory path is required');
+  const parts = path.split('/');
+  assert.ok(
+    !isAbsolute(path) &&
+      path !== '.' &&
+      !path.startsWith('/') &&
+      !path.includes('\\') &&
+      parts.every((part) => part.length > 0 && part !== '.' && part !== '..'),
+    `unsafe inventory path: ${path}`,
+  );
+}
+
+async function readContainedRegularFile(rootDir, relativePath) {
+  assertSafeRelativePath(relativePath);
+  const canonicalRoot = await realpathAsync(rootDir);
+  const target = resolve(canonicalRoot, relativePath);
+  await assertNoSymlinkComponents(canonicalRoot, target, relativePath);
+  const canonicalTarget = await realpathAsync(target);
+  const relation = relative(canonicalRoot, canonicalTarget);
+  assert.ok(relation !== '' && !isOutsidePath(relation), `${relativePath} escapes package root`);
+  let handle;
+  try {
+    handle = await open(canonicalTarget, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    const metadata = await handle.stat();
+    assert.ok(metadata.isFile(), `${relativePath} must be a regular file`);
+    return await handle.readFile();
+  } finally {
+    await handle?.close();
+  }
+}
+
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
@@ -299,6 +377,7 @@ function parseArguments(argv) {
     else if (argument === '--contract') options.contractPath = resolve(required(value, argument));
     else if (argument === '--report') options.reportPath = resolve(required(value, argument));
     else if (argument === '--tarball') options.tarballPath = resolve(required(value, argument));
+    else if (argument === '--workspace') options.workspace = resolve(required(value, argument));
     else throw new Error(`unknown argument: ${argument}`);
     index += 1;
   }
@@ -317,7 +396,7 @@ async function requireControlledPath(path, label) {
   for (const candidate of [lexical, canonical]) {
     const relation = relative(approvedRoot, candidate);
     assert.ok(
-      relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
+      relation !== '' && !isOutsidePath(relation),
       `${label} must be under ${approvedRoot}`,
     );
   }
@@ -349,7 +428,7 @@ async function requirePackageRoot(path) {
 }
 
 async function preflightPaths(options, packageRoot) {
-  const { contractPath, reportPath, tarballPath } = options;
+  const { contractPath, reportPath, tarballPath, workspace } = options;
   if (reportPath) {
     await requireControlledMutationPath(reportPath, 'inventory report');
     await assertDisjointPaths(reportPath, packageRoot, 'inventory report must not overlap package root');
@@ -360,19 +439,22 @@ async function preflightPaths(options, packageRoot) {
       await assertDisjointPaths(reportPath, tarballPath, 'inventory report must not overlap tarball');
     }
   }
+  if (workspace) {
+    await requireControlledMutationPath(workspace, 'inventory workspace');
+    await assertDisjointPaths(workspace, packageRoot, 'inventory workspace must not overlap package root');
+    if (contractPath) {
+      await assertDisjointPaths(workspace, contractPath, 'inventory workspace must not overlap inventory contract');
+    }
+    if (reportPath) {
+      await assertDisjointPaths(workspace, reportPath, 'inventory workspace must not overlap inventory report');
+    }
+    if (tarballPath) {
+      await assertDisjointPaths(workspace, tarballPath, 'inventory workspace must not overlap tarball');
+    }
+  }
   if (!tarballPath) return undefined;
 
   await requireControlledPath(tarballPath, 'tarball');
-  const workspace = resolve(dirname(tarballPath), `.inventory-${process.pid}`);
-  await requireControlledMutationPath(workspace, 'inventory workspace');
-  await assertDisjointPaths(workspace, packageRoot, 'inventory workspace must not overlap package root');
-  if (contractPath) {
-    await assertDisjointPaths(workspace, contractPath, 'inventory workspace must not overlap inventory contract');
-  }
-  if (reportPath) {
-    await assertDisjointPaths(workspace, reportPath, 'inventory workspace must not overlap inventory report');
-  }
-  await assertDisjointPaths(workspace, tarballPath, 'inventory workspace must not overlap tarball');
   return workspace;
 }
 
@@ -391,12 +473,11 @@ async function assertDisjointPaths(first, second, message) {
 function assertDisjointIdentityPair(first, second, message) {
   const relation = relative(first, second);
   const reverse = relative(second, first);
-  assert.ok(
-    relation !== '' &&
-      !(!relation.startsWith('..') && !isAbsolute(relation)) &&
-      !(!reverse.startsWith('..') && !isAbsolute(reverse)),
-    message,
-  );
+  assert.ok(isOutsidePath(relation) && isOutsidePath(reverse), message);
+}
+
+function isOutsidePath(relation) {
+  return relation === '..' || relation.startsWith(`..${sep}`) || isAbsolute(relation);
 }
 
 async function canonicalCandidate(path) {
