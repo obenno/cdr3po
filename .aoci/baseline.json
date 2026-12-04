@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-22T15:59:47Z",
-  "updated_at": "2026-12-04T08:07:07Z",
+  "updated_at": "2026-12-04T09:16:21Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -35,9 +35,9 @@
     },
     "DEVELOPMENT.md": {
       "role": "index",
-      "sha256": "534522769fb7dbe290db5c2c6a5461f86671d98fb9b9d16962710c8b7788029d",
-      "size": 21502,
-      "normalized_sha256": "534522769fb7dbe290db5c2c6a5461f86671d98fb9b9d16962710c8b7788029d"
+      "sha256": "a0df497cbc5124e1ce36f48deabd1d1b7d8c464c118eabae99ac95663e9565c8",
+      "size": 22376,
+      "normalized_sha256": "a0df497cbc5124e1ce36f48deabd1d1b7d8c464c118eabae99ac95663e9565c8"
     },
     "GLOSSARY.md": {
       "role": "index",
@@ -83,9 +83,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "a8b6ab870df50eef19e69c90053be372e209d8409eaef9238dc95b3f3c9d7a2f",
-      "size": 79026,
-      "normalized_sha256": "a8b6ab870df50eef19e69c90053be372e209d8409eaef9238dc95b3f3c9d7a2f"
+      "sha256": "15472ae6c5f8a736eab87ebb7c6da28f85172c4efd2e1c10461f8fbb117e6e77",
+      "size": 79224,
+      "normalized_sha256": "15472ae6c5f8a736eab87ebb7c6da28f85172c4efd2e1c10461f8fbb117e6e77"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -167,9 +167,9 @@
     },
     "docs/browser-example.md": {
       "role": "index",
-      "sha256": "dc02593f9dc8e8a17b71ac0bb8a7926bb7795b2df371484e3647b33c01328307",
-      "size": 12699,
-      "normalized_sha256": "dc02593f9dc8e8a17b71ac0bb8a7926bb7795b2df371484e3647b33c01328307"
+      "sha256": "7ebea98348cd1b38ac394096c2428acf1626ee961eb8b509828209f24b56476c",
+      "size": 13708,
+      "normalized_sha256": "7ebea98348cd1b38ac394096c2428acf1626ee961eb8b509828209f24b56476c"
     },
     "docs/compatibility-profiles.md": {
       "role": "index",
@@ -527,9 +527,9 @@
     },
     "qualification/distribution/binding.mjs": {
       "role": "index",
-      "sha256": "8c330fa62e381f325b6938d73bc9ba6d365572687dc179ca25f98515128914d6",
-      "size": 43207,
-      "normalized_sha256": "8c330fa62e381f325b6938d73bc9ba6d365572687dc179ca25f98515128914d6"
+      "sha256": "44d60f584a60324f44034ae6a0b5eab441963e09bfb1b29b7949f295bc1b1bcb",
+      "size": 43535,
+      "normalized_sha256": "44d60f584a60324f44034ae6a0b5eab441963e09bfb1b29b7949f295bc1b1bcb"
     },
     "qualification/distribution/consumer.mjs": {
       "role": "index",
@@ -539,15 +539,15 @@
     },
     "qualification/distribution/network-confinement.mjs": {
       "role": "index",
-      "sha256": "24620ecf5692d6754fcf098d08fbc6e79d442fce1d4d19617c911ae57b8aaf09",
-      "size": 31528,
-      "normalized_sha256": "24620ecf5692d6754fcf098d08fbc6e79d442fce1d4d19617c911ae57b8aaf09"
+      "sha256": "18f10b0175a2a0ed08c1f321437b27ef66bdef04fa1e03577d4152b277e6f50b",
+      "size": 31752,
+      "normalized_sha256": "18f10b0175a2a0ed08c1f321437b27ef66bdef04fa1e03577d4152b277e6f50b"
     },
     "qualification/distribution/qualify.mjs": {
       "role": "index",
-      "sha256": "7a43994923bdc1d335a00fa133883908391ebe37481d8bc4bc949caa289d4f76",
-      "size": 136854,
-      "normalized_sha256": "7a43994923bdc1d335a00fa133883908391ebe37481d8bc4bc949caa289d4f76"
+      "sha256": "5ecb6c0aeb0811811bd98ad1488e9f670dc91b69398b36a00d07ccaa4ec90f14",
+      "size": 137358,
+      "normalized_sha256": "5ecb6c0aeb0811811bd98ad1488e9f670dc91b69398b36a00d07ccaa4ec90f14"
     },
     "qualification/distribution/report.mjs": {
       "role": "index",
@@ -887,9 +887,9 @@
     },
     "tests/distribution_qualification.test.mjs": {
       "role": "observe",
-      "sha256": "3132e6b82e93b33d97d56b9cb73a67e40c732604ebbe74ada22aa99ee764c6eb",
-      "size": 198427,
-      "normalized_sha256": "3132e6b82e93b33d97d56b9cb73a67e40c732604ebbe74ada22aa99ee764c6eb"
+      "sha256": "82f362c30da59e7faaf9f45714b9a08410ca6e7a8b18a1241bfeb1a187d41608",
+      "size": 200830,
+      "normalized_sha256": "82f362c30da59e7faaf9f45714b9a08410ca6e7a8b18a1241bfeb1a187d41608"
     },
     "tests/package_inventory.test.mjs": {
       "role": "observe",
