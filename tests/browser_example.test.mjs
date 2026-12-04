@@ -219,12 +219,13 @@ test('localhost server maps WebAssembly, gzip, ESM, and FASTA MIME types explici
   assert.equal(contentTypeForPath('query.fa'), 'text/plain; charset=utf-8');
 });
 
-test('localhost server declares the exact response byte length', async () => {
+test('localhost pack responses have exact length and require private cache revalidation', async () => {
   const workspace = resolve(controlledRoot, `cdr3po-browser-server-length-${process.pid}`);
   await rm(workspace, { recursive: true, force: true });
   await mkdir(workspace, { recursive: true, mode: 0o700 });
   const payload = Buffer.from('binary asset bytes\n');
   await writeFile(resolve(workspace, 'asset.fa.gz'), payload);
+  await writeFile(resolve(workspace, 'query.fa'), 'query fixture');
   const server = await createBrowserExampleServer(workspace);
   try {
     await new Promise((resolveListen, rejectListen) => {
@@ -233,9 +234,16 @@ test('localhost server declares the exact response byte length', async () => {
     });
     const address = server.address();
     assert.equal(typeof address, 'object');
-    const response = await fetch(`http://127.0.0.1:${address.port}/asset.fa.gz`);
+    const origin = `http://127.0.0.1:${address.port}`;
+    const response = await fetch(`${origin}/asset.fa.gz`);
+    assert.equal(response.headers.get('cache-control'), 'private, no-cache');
     assert.equal(response.headers.get('content-length'), String(payload.length));
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), payload);
+    for (const path of ['query.fa', 'missing.fa.gz']) {
+      const other = await fetch(`${origin}/${path}`);
+      assert.equal(other.headers.get('cache-control'), 'no-store');
+      await other.text();
+    }
   } finally {
     await new Promise((resolveClose, rejectClose) => {
       server.close((error) => (error ? rejectClose(error) : resolveClose()));

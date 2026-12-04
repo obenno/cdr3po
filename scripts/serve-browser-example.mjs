@@ -69,7 +69,9 @@ export async function createBrowserExampleServer(rootInput) {
     const headers = {
       'content-type': contentTypeForPath(canonical),
       'content-length': String(body.length),
-      'cache-control': 'no-store',
+      // Chrome 156 reports aborted fetches after EOF on streamed no-store packs.
+      // Allow a private cache to store packs, but require a fresh response before reuse.
+      'cache-control': canonical.endsWith('.fa.gz') ? 'private, no-cache' : 'no-store',
       'cross-origin-resource-policy': 'same-origin',
       'x-content-type-options': 'nosniff',
     };
