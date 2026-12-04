@@ -18,9 +18,25 @@ const REQUIRED_IDENTITY_FILES = [
   "mouse-igk.fa",
   "mouse-igl.fa",
 ];
+const ALLOWED_OPTIONS = new Set([
+  "--identity",
+  "--input-root",
+  "--output",
+  "--source-manifest",
+]);
+const MAX_SOURCE_CSV_BYTES = 256 * 1024 * 1024;
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 function fail(message) {
   throw new Error(message);
+}
+
+function decodeUtf8(bytes, label) {
+  try {
+    return UTF8_DECODER.decode(bytes);
+  } catch {
+    fail(`${label} contains invalid UTF-8`);
+  }
 }
 
 function parseArgs(argv) {
@@ -29,12 +45,15 @@ function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     if (argument === "--review-new-identity") {
+      if (reviewNewIdentity) fail("duplicate argument: --review-new-identity");
       reviewNewIdentity = true;
       continue;
     }
     if (!argument.startsWith("--")) fail(`unexpected argument: ${argument}`);
+    if (!ALLOWED_OPTIONS.has(argument)) fail(`unknown argument: ${argument}`);
     const value = argv[index + 1];
     if (!value || value.startsWith("--")) fail(`missing value for ${argument}`);
+    if (values.has(argument)) fail(`duplicate argument: ${argument}`);
     values.set(argument, value);
     index += 1;
   }
@@ -75,21 +94,44 @@ function canonicalJson(value) {
 function parseCsvRecord(record) {
   const fields = [];
   let field = "";
+  let atFieldStart = true;
   let quoted = false;
+  let expectCommaOrEnd = false;
   for (let index = 0; index < record.length; index += 1) {
     const character = record[index];
-    if (character === '"') {
-      if (quoted && record[index + 1] === '"') {
-        field += '"';
-        index += 1;
+    if (quoted) {
+      if (character === '"') {
+        if (record[index + 1] === '"') {
+          field += '"';
+          index += 1;
+        } else {
+          quoted = false;
+          expectCommaOrEnd = true;
+        }
       } else {
-        quoted = !quoted;
+        field += character;
       }
-    } else if (character === "," && !quoted) {
+    } else if (expectCommaOrEnd) {
+      if (character === ",") {
+        fields.push(field);
+        field = "";
+        atFieldStart = true;
+        expectCommaOrEnd = false;
+      } else {
+        fail("unexpected character after closing CSV quote");
+      }
+    } else if (atFieldStart && character === '"') {
+      quoted = true;
+      atFieldStart = false;
+    } else if (character === '"') {
+      fail("unexpected quote inside unquoted CSV field");
+    } else if (character === ",") {
       fields.push(field);
       field = "";
+      atFieldStart = true;
     } else {
       field += character;
+      atFieldStart = false;
     }
   }
   if (quoted) fail("unterminated quoted CSV field");
@@ -100,23 +142,53 @@ function parseCsvRecord(record) {
 function splitCsvRecords(text) {
   const records = [];
   let record = "";
+  let atFieldStart = true;
   let quoted = false;
+  let expectSeparatorOrEnd = false;
   for (let index = 0; index < text.length; index += 1) {
     const character = text[index];
-    if (character === '"') {
+    if (quoted) {
       record += character;
-      if (quoted && text[index + 1] === '"') {
-        record += text[index + 1];
-        index += 1;
-      } else {
-        quoted = !quoted;
+      if (character === '"') {
+        if (text[index + 1] === '"') {
+          record += text[index + 1];
+          index += 1;
+        } else {
+          quoted = false;
+          expectSeparatorOrEnd = true;
+        }
       }
-    } else if ((character === "\n" || character === "\r") && !quoted) {
+    } else if (expectSeparatorOrEnd) {
+      if (character === ",") {
+        record += character;
+        atFieldStart = true;
+        expectSeparatorOrEnd = false;
+      } else if (character === "\n" || character === "\r") {
+        if (character === "\r" && text[index + 1] === "\n") index += 1;
+        records.push(record);
+        record = "";
+        atFieldStart = true;
+        expectSeparatorOrEnd = false;
+      } else {
+        fail("unexpected character after closing CSV quote");
+      }
+    } else if (atFieldStart && character === '"') {
+      record += character;
+      quoted = true;
+      atFieldStart = false;
+    } else if (character === '"') {
+      fail("unexpected quote inside unquoted CSV field");
+    } else if (character === ",") {
+      record += character;
+      atFieldStart = true;
+    } else if (character === "\n" || character === "\r") {
       if (character === "\r" && text[index + 1] === "\n") index += 1;
       records.push(record);
       record = "";
+      atFieldStart = true;
     } else {
       record += character;
+      atFieldStart = false;
     }
   }
   if (quoted) fail("unterminated quoted CSV record");
@@ -151,7 +223,13 @@ function readSource(source, inputRoot) {
     );
   }
 
-  const records = splitCsvRecords(zlib.gunzipSync(bytes).toString("utf8"));
+  let decompressed;
+  try {
+    decompressed = zlib.gunzipSync(bytes, { maxOutputLength: MAX_SOURCE_CSV_BYTES });
+  } catch (error) {
+    fail(`source gzip could not be decoded for ${source.filename}: ${error.message}`);
+  }
+  const records = splitCsvRecords(decodeUtf8(decompressed, `source CSV ${source.filename}`));
   if (records.length < 2) fail(`missing OAS metadata/header rows: ${source.filename}`);
   const metadataFields = parseCsvRecord(records[0]);
   if (metadataFields.length !== 1) {
@@ -494,7 +572,7 @@ function publishOutputs(args, sourceManifest, selected) {
 }
 
 function verifyCanonicalIdentity(identityPath, output, corpusId) {
-  const identity = JSON.parse(fs.readFileSync(identityPath, "utf8"));
+  const identity = JSON.parse(decodeUtf8(fs.readFileSync(identityPath), "corpus identity"));
   if (identity.schema !== "cdr3po.qualification-corpus-identity/1") {
     fail(`unsupported corpus identity schema: ${identity.schema}`);
   }
@@ -527,7 +605,7 @@ function verifyCanonicalIdentity(identityPath, output, corpusId) {
     }
   }
   const manifest = JSON.parse(
-    fs.readFileSync(path.join(output, "manifest.json"), "utf8"),
+    decodeUtf8(fs.readFileSync(path.join(output, "manifest.json")), "generated corpus manifest"),
   );
   if (identity.records !== manifest.summary.records) {
     fail(
@@ -560,7 +638,7 @@ function verifyCanonicalIdentity(identityPath, output, corpusId) {
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
-  const sourceManifest = JSON.parse(fs.readFileSync(args.sourceManifest, "utf8"));
+  const sourceManifest = JSON.parse(decodeUtf8(fs.readFileSync(args.sourceManifest), "corpus source manifest"));
   if (sourceManifest.schema !== "cdr3po.qualification-corpus-sources/1") {
     fail(`unsupported source manifest schema: ${sourceManifest.schema}`);
   }

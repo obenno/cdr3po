@@ -946,3 +946,113 @@ test("ambiguity replay rejects a corpus FASTA that no longer reproduces manifest
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /FASTA\/manifest sequence mismatch/);
 });
+
+test("ambiguity corpus generator and replay reject unknown CLI flags, approved root output, invalid UTF-8, unsafe filenames, and reordered FASTAs", () => {
+  const workspace = fs.mkdtempSync("/data/tmp/opencode/cdr3po-ambiguity-hardening-");
+  try {
+    const genFixture = buildGeneratorFixture(workspace);
+    const unknownGen = spawnSync(
+      process.execPath,
+      [
+        GENERATOR,
+        "--source-manifest", genFixture.sourceManifest,
+        "--oracle-aggregate", genFixture.oracleAggregate,
+        "--output-root", path.join(workspace, "gen-out"),
+        "--extra-flag", "1",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(unknownGen.status, 1);
+    assert.match(unknownGen.stderr, /unknown argument: --extra-flag/);
+
+    const rootOutputGen = spawnSync(
+      process.execPath,
+      [
+        GENERATOR,
+        "--source-manifest", genFixture.sourceManifest,
+        "--oracle-aggregate", genFixture.oracleAggregate,
+        "--output-root", "/data/tmp/opencode",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(rootOutputGen.status, 1);
+    assert.match(rootOutputGen.stderr, /must remain under \/data\/tmp\/opencode/);
+
+    const fixture = buildFixture(workspace);
+    const unknownReplay = spawnSync(
+      process.execPath,
+      [
+        REPLAY,
+        "--contract", fixture.contractPath,
+        "--corpus-root", fixture.corpusRoot,
+        "--evidence-root", path.join(workspace, "ev-unknown"),
+        "--executable", fixture.executable,
+        "--human-reference", fixture.references.human,
+        "--bogus", "value",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(unknownReplay.status, 1);
+    assert.match(unknownReplay.stderr, /unknown argument: --bogus/);
+
+    const badUtf8Contract = path.join(workspace, "bad-utf8.json");
+    fs.writeFileSync(badUtf8Contract, Buffer.from([0x7b, 0xff, 0x7d]));
+    const utf8Replay = spawnSync(
+      process.execPath,
+      [
+        REPLAY,
+        "--contract", badUtf8Contract,
+        "--corpus-root", fixture.corpusRoot,
+        "--evidence-root", path.join(workspace, "ev-utf8"),
+        "--executable", fixture.executable,
+        "--human-reference", fixture.references.human,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(utf8Replay.status, 1);
+    assert.match(utf8Replay.stderr, /invalid UTF-8/);
+
+    const approvedRootReplay = runReplay(fixture, workspace);
+    assert.equal(approvedRootReplay.status, 1);
+    assert.match(approvedRootReplay.stderr, /evidence root is outside approved controlled roots/);
+
+    const traversalContract = JSON.parse(fs.readFileSync(fixture.contractPath, "utf8"));
+    traversalContract.corpus.files["../escape.fa"] = { bytes: 1, sha256: "0".repeat(64) };
+    const traversalPath = path.join(workspace, "traversal.json");
+    writeJson(traversalPath, traversalContract);
+    const traversalReplay = spawnSync(
+      process.execPath,
+      [
+        REPLAY,
+        "--contract", traversalPath,
+        "--corpus-root", fixture.corpusRoot,
+        "--evidence-root", path.join(workspace, "ev-traversal"),
+        "--executable", fixture.executable,
+        "--human-reference", fixture.references.human,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(traversalReplay.status, 1);
+    assert.match(traversalReplay.stderr, /unsafe ambiguity corpus filename/);
+
+    // Reordered FASTA entries relative to manifest.rows
+    const manifest = JSON.parse(fs.readFileSync(fixture.manifestPath, "utf8"));
+    const fastaPath = path.join(fixture.corpusRoot, "human-igh.fa");
+    const reversedFasta = [...manifest.rows].reverse().map((row) => `>${row.id}\n${row.sequence}\n`).join("");
+    fs.writeFileSync(fastaPath, reversedFasta);
+    manifest.files["human-igh.fa"] = measurement(fastaPath);
+    refreshCorpusMeasurements(fixture, manifest);
+    const identity = JSON.parse(fs.readFileSync(fixture.identityPath, "utf8"));
+    identity.files["human-igh.fa"] = measurement(fastaPath);
+    writeJson(fixture.identityPath, identity);
+    refreshAmbiguityOracleContract(fixture, (contract) => {
+      contract.corpus.files["human-igh.fa"] = measurement(fastaPath);
+      contract.corpus.identity = { ...measurement(fixture.identityPath), path: fixture.identityPath };
+    });
+    const reorderedReplay = runReplay(fixture, path.join(workspace, "ev-reordered"));
+    assert.equal(reorderedReplay.status, 1);
+    assert.match(reorderedReplay.stderr, /coverage or ordering mismatch/);
+  } finally {
+    fs.rmSync(workspace, { force: true, recursive: true });
+  }
+});

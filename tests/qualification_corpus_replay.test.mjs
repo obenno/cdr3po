@@ -924,3 +924,98 @@ test("verifies a complete frozen canonical identity", () => {
   assert.equal(verified.status, 0, verified.stderr);
   assert.match(verified.stdout, /verified frozen identity/);
 });
+
+test("corpus replay rejects unknown/duplicate CLI options, invalid UTF-8, and malformed RFC 4180 CSV quotes", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-corpus-hardening-"));
+  const { inputRoot, sourceManifest } = buildBasicFixture(workspace);
+
+  const unknownOpt = spawnSync(
+    process.execPath,
+    [
+      REPLAY,
+      "--input-root", inputRoot,
+      "--output", path.join(workspace, "out-unknown"),
+      "--source-manifest", sourceManifest,
+      "--review-new-identity",
+      "--unknown-option", "value",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(unknownOpt.status, 1);
+  assert.match(unknownOpt.stderr, /unknown argument: --unknown-option/);
+
+  const duplicateOpt = spawnSync(
+    process.execPath,
+    [
+      REPLAY,
+      "--input-root", inputRoot,
+      "--input-root", inputRoot,
+      "--output", path.join(workspace, "out-dup"),
+      "--source-manifest", sourceManifest,
+      "--review-new-identity",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(duplicateOpt.status, 1);
+  assert.match(duplicateOpt.stderr, /duplicate argument: --input-root/);
+
+  const badUtf8Manifest = path.join(workspace, "bad-manifest.json");
+  fs.writeFileSync(badUtf8Manifest, Buffer.from([0x7b, 0xff, 0x7d]));
+  const utf8Result = runReplay({
+    inputRoot,
+    output: path.join(workspace, "out-utf8"),
+    reviewNewIdentity: true,
+    sourceManifest: badUtf8Manifest,
+  });
+  assert.equal(utf8Result.status, 1);
+  assert.match(utf8Result.stderr, /invalid UTF-8/);
+
+  // Invalid UTF-8 inside gzipped source CSV
+  const badCsvGz = zlib.gzipSync(Buffer.from([0x22, 0x7b, 0xff, 0x7d, 0x22, 0x0a]), { level: 9, mtime: 0 });
+  const badCsvPath = path.join(inputRoot, "bad-utf8.csv.gz");
+  fs.writeFileSync(badCsvPath, badCsvGz);
+  const parsedManifest = JSON.parse(fs.readFileSync(sourceManifest, "utf8"));
+  parsedManifest.sources[0] = {
+    ...parsedManifest.sources[0],
+    bytes: badCsvGz.length,
+    filename: "bad-utf8.csv.gz",
+    relative_path: "bad-utf8.csv.gz",
+    sha256: sha256(badCsvGz),
+  };
+  const badCsvManifest = path.join(workspace, "bad-csv-manifest.json");
+  writeCanonicalJson(badCsvManifest, parsedManifest);
+  const badCsvResult = runReplay({
+    inputRoot,
+    output: path.join(workspace, "out-bad-csv"),
+    reviewNewIdentity: true,
+    sourceManifest: badCsvManifest,
+  });
+  assert.equal(badCsvResult.status, 1);
+  assert.match(badCsvResult.stderr, /invalid UTF-8/);
+
+  // Malformed mid-field quote (non-RFC 4180)
+  const malformedQuoteGz = zlib.gzipSync(
+    Buffer.from(`"{""Subject"":""D1""}"\nsequence_id_heavy,locus_heavy\nfoo"bar"baz,H\n`),
+    { level: 9, mtime: 0 },
+  );
+  const malformedQuotePath = path.join(inputRoot, "malformed-quote.csv.gz");
+  fs.writeFileSync(malformedQuotePath, malformedQuoteGz);
+  parsedManifest.sources[0] = {
+    ...parsedManifest.sources[0],
+    bytes: malformedQuoteGz.length,
+    expected_data_rows: 1,
+    filename: "malformed-quote.csv.gz",
+    relative_path: "malformed-quote.csv.gz",
+    sha256: sha256(malformedQuoteGz),
+  };
+  const quoteManifest = path.join(workspace, "malformed-quote-manifest.json");
+  writeCanonicalJson(quoteManifest, parsedManifest);
+  const quoteResult = runReplay({
+    inputRoot,
+    output: path.join(workspace, "out-quote"),
+    reviewNewIdentity: true,
+    sourceManifest: quoteManifest,
+  });
+  assert.equal(quoteResult.status, 1);
+  assert.match(quoteResult.stderr, /unexpected quote inside unquoted CSV field/);
+});

@@ -9,6 +9,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { openDirectoryPath, removeDirectoryContents } from "../qualification/controlled-files.mjs";
 import { identifyWorkspace } from "../qualification/distribution/storage-control.mjs";
+import { verifyPreparedSourceBuild } from "../qualification/candidate/source-build.mjs";
 import { annotationRecordMutants } from "./support/annotation_record_mutants.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -2315,3 +2316,222 @@ const MUTATION_CASES = [
 ];
 
 for (const mutant of MUTATION_CASES) assertGateRejectsMutant(mutant);
+
+test("qualification rejects candidate tar trailing data and stage receipt path drift", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-qual-tar-stage-"));
+  const fixture = buildFixture(workspace);
+  const originalTar = zlib.gunzipSync(fs.readFileSync(fixture.candidate));
+  let firstZero = -1;
+  for (let offset = 0; offset + 512 <= originalTar.length; offset += 512) {
+    if (originalTar.subarray(offset, offset + 512).every((byte) => byte === 0)) {
+      firstZero = offset;
+      break;
+    }
+  }
+  assert.ok(firstZero > 0);
+  const mutatedTar = Buffer.concat([
+    originalTar.subarray(0, firstZero + 512),
+    Buffer.from("hidden-trailing-entry"),
+    Buffer.alloc(512 - ("hidden-trailing-entry".length % 512)),
+  ]);
+  const mutatedBytes = zlib.gzipSync(mutatedTar, { level: 9, mtime: 0 });
+  fs.writeFileSync(fixture.candidate, mutatedBytes);
+  const contract = JSON.parse(fs.readFileSync(fixture.contract, "utf8"));
+  const receipt = JSON.parse(fs.readFileSync(fixture.receipt, "utf8"));
+  const actualPack = JSON.parse(fs.readFileSync(contract.candidate.actual_pack_path, "utf8"));
+  Object.assign(receipt.artifact, {
+    integrity: `sha512-${crypto.createHash("sha512").update(mutatedBytes).digest("base64")}`,
+    sha1: crypto.createHash("sha1").update(mutatedBytes).digest("hex"),
+    sha256: sha256(mutatedBytes),
+    sha512: crypto.createHash("sha512").update(mutatedBytes).digest("hex"),
+    size: mutatedBytes.length,
+  });
+  Object.assign(actualPack[0], {
+    integrity: receipt.artifact.integrity,
+    shasum: receipt.artifact.sha1,
+    size: mutatedBytes.length,
+  });
+  writeCanonicalJson(contract.candidate.actual_pack_path, actualPack);
+  receipt.pack.actualPackJsonSha256 = measurement(contract.candidate.actual_pack_path).sha256;
+  writeCanonicalJson(fixture.receipt, receipt);
+  contract.candidate.size = mutatedBytes.length;
+  contract.candidate.sha256 = sha256(mutatedBytes);
+  contract.candidate.actual_pack = measurement(contract.candidate.actual_pack_path);
+  contract.candidate.receipt = measurement(fixture.receipt);
+  writeCanonicalJson(fixture.contract, contract);
+  writeFixturePreparationReceipt(fixture, contract);
+
+  const tarResult = runQualification(fixture.contract, path.join(workspace, "evidence-tar"));
+  assert.equal(tarResult.status, 1);
+  assert.match(tarResult.stderr, /trailing data/);
+
+  const stageWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-qual-stage-path-"));
+  const stageFixture = buildFixture(stageWorkspace);
+  const stageContract = JSON.parse(fs.readFileSync(stageFixture.contract, "utf8"));
+  const stageReceiptObj = JSON.parse(fs.readFileSync(stageFixture.receipt, "utf8"));
+  stageReceiptObj.staging.receipt = path.join(stageWorkspace, "other-stage-receipt.json");
+  writeCanonicalJson(stageFixture.receipt, stageReceiptObj);
+  stageContract.candidate.receipt = measurement(stageFixture.receipt);
+  writeCanonicalJson(stageFixture.contract, stageContract);
+  writeFixturePreparationReceipt(stageFixture, stageContract);
+
+  const stageResult = runQualification(stageFixture.contract, path.join(stageWorkspace, "evidence-stage"));
+  assert.equal(stageResult.status, 1);
+  assert.match(stageResult.stderr, /candidate receipt stage path drift/);
+});
+
+test("verifyPreparedSourceBuild verifies toolchain_exact digests and tooling manifest files", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-source-build-verify-"));
+  const preparedRoot = path.join(workspace, "prepared");
+  const buildRoot = path.join(preparedRoot, "build");
+  const archivedRoot = path.join(preparedRoot, "source");
+  const toolingRoot = path.join(workspace, "tooling");
+  const envDir = path.join(toolingRoot, ".pixi/envs/default");
+  for (const dir of [
+    path.join(buildRoot, "bin"),
+    path.join(buildRoot, "lib"),
+    path.join(buildRoot, "wasm"),
+    path.join(archivedRoot, "qualification/candidate"),
+    path.join(envDir, "bin"),
+    path.join(envDir, "lib/node_modules/npm/bin"),
+    path.join(workspace, "tools"),
+  ]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const archivedInputs = {
+    cargo_lock: "Cargo.lock",
+    cargo_manifest: "Cargo.toml",
+    harness_source: "qualification/candidate/rust-library-runner.rs",
+    pixi_lock: "pixi.lock",
+    pixi_manifest: "pixi.toml",
+  };
+  for (const rel of Object.values(archivedInputs)) {
+    fs.writeFileSync(path.join(archivedRoot, rel), `archived ${rel}\n`);
+  }
+  fs.writeFileSync(path.join(toolingRoot, "pixi.lock"), "tooling lock\n");
+  fs.writeFileSync(path.join(toolingRoot, "pixi.toml"), "tooling manifest\n");
+  const makeTool = (file) => {
+    fs.writeFileSync(file, `tool ${path.basename(file)}\n`, { mode: 0o700 });
+    return { path: fs.realpathSync.native(file), ...measurement(file) };
+  };
+  const executables = {
+    cargo: makeTool(path.join(envDir, "bin/cargo")),
+    node: makeTool(path.join(envDir, "bin/node")),
+    npm_cli: makeTool(path.join(envDir, "lib/node_modules/npm/bin/npm-cli.js")),
+    rustc: makeTool(path.join(envDir, "bin/rustc")),
+  };
+  const pixi = makeTool(path.join(workspace, "tools/pixi"));
+  const artifactFiles = {
+    native: path.join(buildRoot, "bin/cdr3po"),
+    rlib: path.join(buildRoot, "lib/libcdr3po.rlib"),
+    rust_harness: path.join(buildRoot, "bin/rust-library-runner"),
+    wasm: path.join(buildRoot, "wasm/cdr3po.wasm"),
+  };
+  for (const [k, file] of Object.entries(artifactFiles)) fs.writeFileSync(file, `artifact ${k}\n`);
+  const stagingRoot = path.join(workspace, ".prepared.staging-123456");
+  const sourceRoot = path.join(stagingRoot, "source");
+  const pixiRun = [
+    pixi.path, "run", "--manifest-path", path.join(toolingRoot, "pixi.toml"),
+    "--frozen", "--offline", "--no-install", "--no-progress", "--executable",
+  ];
+  const cargoBuild = [
+    ...pixiRun, executables.cargo.path, "build", "--manifest-path", path.join(sourceRoot, "Cargo.toml"),
+    "--target-dir", path.join(sourceRoot, "target"),
+  ];
+  const emptyDiag = { bytes: 0, lines: 0, sha256: sha256(Buffer.alloc(0)) };
+  const buildReceiptPath = path.join(buildRoot, "build-receipt.json");
+  const source = { commit: "1".repeat(40), tree: "2".repeat(40) };
+  const writeReceipt = (mutate) => {
+    const receipt = {
+      artifacts: {
+        native_cli: measurement(artifactFiles.native),
+        rust_library_harness: measurement(artifactFiles.rust_harness),
+        rust_library_rlib: measurement(artifactFiles.rlib),
+        wasm: measurement(artifactFiles.wasm),
+      },
+      commands: [
+        { cwd: sourceRoot, argv: [...cargoBuild, "--release", "--locked", "--offline"] },
+        { cwd: sourceRoot, argv: [...cargoBuild, "--lib", "--target", "wasm32-unknown-unknown", "--release", "--locked", "--offline"] },
+        {
+          cwd: sourceRoot,
+          argv: [
+            ...pixiRun, executables.rustc.path, "--edition=2021",
+            path.join(sourceRoot, "qualification/candidate/rust-library-runner.rs"),
+            "-O", "-L", `dependency=${path.join(sourceRoot, "target/release/deps")}`,
+            "--extern", `cdr3po=${path.join(sourceRoot, "target/release/libcdr3po.rlib")}`,
+            "-o", path.join(stagingRoot, "build/bin/rust-library-runner"),
+          ],
+        },
+      ],
+      diagnostics: {
+        native_release_build: emptyDiag,
+        rust_library_harness_build: emptyDiag,
+        wasm_release_build: emptyDiag,
+      },
+      executables,
+      inputs: {
+        ...Object.fromEntries(Object.entries(archivedInputs).map(([k, rel]) => [k, measurement(path.join(archivedRoot, rel))])),
+        tooling_pixi_lock: measurement(path.join(toolingRoot, "pixi.lock")),
+        tooling_pixi_manifest: measurement(path.join(toolingRoot, "pixi.toml")),
+      },
+      pixi_executable: pixi,
+      process_environment: { LC_ALL: "C", TZ: "UTC" },
+      schema: "cdr3po.candidate-native-build/1",
+      source,
+      toolchain: { cargo: "1.98.1", node: "24.22.3", npm: "11.19.1", pixi: "0.77.1", rustc: "1.98.1" },
+    };
+    mutate?.(receipt);
+    writeCanonicalJson(buildReceiptPath, receipt);
+  };
+  const makeContext = (toolchainExact) => {
+    const buildReceiptIdentity = { path: buildReceiptPath, ...measurement(buildReceiptPath) };
+    const buildEntries = Object.fromEntries(Object.entries(artifactFiles).map(([k, file]) => [k, { path: file, ...measurement(file) }]));
+    const packedWasm = measurement(artifactFiles.wasm);
+    const packageWasm = { path: artifactFiles.wasm, ...packedWasm };
+    const contract = {
+      build_receipt: buildReceiptIdentity,
+      source,
+      surfaces: {
+        "direct-annotator": {
+          inputs: [
+            { ...buildEntries.wasm, role: "rebuilt-wasm" },
+            { ...packageWasm, role: "installed:npm/dist/cdr3po.wasm" },
+          ],
+        },
+        "native-cli": { inputs: [{ ...buildEntries.native, role: "native-cli" }] },
+        "rust-library": {
+          inputs: [
+            { ...buildEntries.rlib, role: "rust-library-rlib" },
+            { ...buildEntries.rust_harness, role: "rust-library-runner" },
+          ],
+        },
+        "worker-annotator": { inputs: [{ ...packageWasm, role: "installed:npm/dist/cdr3po.wasm" }] },
+      },
+      toolchain: { cargo: "cargo 1.98.1", node: "v24.22.3", npm: "11.19.1", pixi: "pixi 0.77.1", rustc: "rustc 1.98.1" },
+      toolchain_exact: toolchainExact,
+    };
+    const preparation = {
+      build: buildEntries,
+      build_receipt: buildReceiptIdentity,
+      package: { wasm: packageWasm },
+    };
+    return { contract, packedWasm, preparation };
+  };
+
+  writeReceipt();
+  const validExact = { node: executables.node, npmCli: executables.npm_cli };
+  const ok = makeContext(validExact);
+  verifyPreparedSourceBuild(ok.contract, ok.preparation, path.join(preparedRoot, "preparation-receipt.json"), ok.packedWasm);
+
+  const driftedNode = makeContext({ node: { ...executables.node, sha256: "f".repeat(64) }, npmCli: executables.npm_cli });
+  assert.throws(
+    () => verifyPreparedSourceBuild(driftedNode.contract, driftedNode.preparation, path.join(preparedRoot, "preparation-receipt.json"), driftedNode.packedWasm),
+    /source build receipt node digest drift against toolchain_exact/,
+  );
+
+  fs.writeFileSync(path.join(toolingRoot, "pixi.lock"), "tampered tooling lock\n");
+  assert.throws(
+    () => verifyPreparedSourceBuild(ok.contract, ok.preparation, path.join(preparedRoot, "preparation-receipt.json"), ok.packedWasm),
+    /source build receipt tooling_pixi_lock drift/,
+  );
+});

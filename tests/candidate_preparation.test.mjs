@@ -1369,3 +1369,116 @@ test("preparation validates both paths in integration rename records", () => {
   assert.match(result.stderr, /sealed candidate is stale against qualification-relevant integration source/);
   assert.equal(fs.existsSync(output), false);
 });
+
+test("preparation rejects pixi.lock package hash drift, pixi.toml default environment drift, and arbitrary Cargo.toml excludes", () => {
+  for (const scenario of ["pixi-lock-sha256", "pixi-toml-env", "cargo-exclude"]) {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), `cdr3po-prepare-${scenario}-`));
+    const fixture = createFixture(workspace);
+    if (scenario === "pixi-lock-sha256") {
+      const baseLock = [
+        "version: 7",
+        "platforms:",
+        "- name: linux-64",
+        "environments:",
+        "  default:",
+        "    channels:",
+        "    - url: https://conda.anaconda.org/conda-forge/",
+        "    packages:",
+        "      linux-64:",
+        "      - conda: https://conda.anaconda.org/conda-forge/linux-64/pkg-1.0.conda",
+        "packages:",
+        "- conda: https://conda.anaconda.org/conda-forge/linux-64/pkg-1.0.conda",
+        "  sha256: " + "a".repeat(64),
+        "",
+      ].join("\n");
+      fs.writeFileSync(path.join(fixture.source, "pixi.lock"), baseLock);
+      run("git", ["add", "pixi.lock"], fixture.source);
+      run("git", ["commit", "-qm", "base lock"], fixture.source);
+      const baseCommit = run("git", ["rev-parse", "HEAD"], fixture.source);
+      const baseTree = run("git", ["rev-parse", "HEAD^{tree}"], fixture.source);
+      const receipt = JSON.parse(fs.readFileSync(fixture.receipt, "utf8"));
+      const stageReceipt = JSON.parse(fs.readFileSync(fixture.stageReceipt, "utf8"));
+      receipt.source.commit = baseCommit;
+      receipt.source.tree = baseTree;
+      stageReceipt.source.commit = baseCommit;
+      stageReceipt.source.tree = baseTree;
+      writeJson(fixture.stageReceipt, stageReceipt);
+      receipt.staging.receiptSha256 = measurement(fixture.stageReceipt).sha256;
+      writeJson(fixture.receipt, receipt);
+
+      fs.writeFileSync(path.join(fixture.source, "pixi.lock"), baseLock.replace("a".repeat(64), "b".repeat(64)));
+      run("git", ["add", "pixi.lock"], fixture.source);
+      run("git", ["commit", "-qm", "drifted lock hash"], fixture.source);
+    } else if (scenario === "pixi-toml-env") {
+      fs.appendFileSync(path.join(fixture.source, "pixi.toml"), "\n[environments]\ndefault = { features = [\"extra\"] }\n");
+      run("git", ["add", "pixi.toml"], fixture.source);
+      run("git", ["commit", "-qm", "drifted pixi env"], fixture.source);
+    } else {
+      fs.appendFileSync(path.join(fixture.source, "Cargo.toml"), 'exclude = ["src/lib.rs"]\n');
+      run("git", ["add", "Cargo.toml"], fixture.source);
+      run("git", ["commit", "-qm", "drifted cargo exclude"], fixture.source);
+    }
+    const integrationBase = run("git", ["rev-parse", "HEAD"], fixture.source);
+    const output = path.join(workspace, "prepared");
+    const args = dualSuitePrepareArgs(fixture, output);
+    args[args.indexOf("--integration-base") + 1] = integrationBase;
+
+    const result = spawnSync(process.execPath, args, { cwd: ROOT, encoding: "utf8" });
+
+    assert.equal(result.status, 1, `${scenario}: ${result.stdout}`);
+    assert.match(result.stderr, /sealed candidate is stale against qualification-relevant integration source/, scenario);
+    assert.equal(fs.existsSync(output), false, scenario);
+  }
+});
+
+test("preparation rejects candidate tarballs with trailing hidden entries and stage path drift", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-prepare-tar-stage-"));
+  const fixture = createFixture(workspace);
+  const originalTar = zlib.gunzipSync(fs.readFileSync(fixture.candidate));
+  const firstZeroBlock = (() => {
+    for (let offset = 0; offset + 512 <= originalTar.length; offset += 512) {
+      if (originalTar.subarray(offset, offset + 512).every((byte) => byte === 0)) return offset;
+    }
+    return -1;
+  })();
+  assert.ok(firstZeroBlock > 0);
+  const trailingTar = Buffer.concat([
+    originalTar.subarray(0, firstZeroBlock + 512),
+    Buffer.from("hidden-trailing-payload"),
+    Buffer.alloc(512 - ("hidden-trailing-payload".length % 512)),
+  ]);
+  const mutatedBytes = zlib.gzipSync(trailingTar, { level: 9, mtime: 0 });
+  fs.writeFileSync(fixture.candidate, mutatedBytes);
+  const actualPack = JSON.parse(fs.readFileSync(fixture.actualPackJson, "utf8"));
+  actualPack[0].integrity = `sha512-${crypto.createHash("sha512").update(mutatedBytes).digest("base64")}`;
+  actualPack[0].shasum = crypto.createHash("sha1").update(mutatedBytes).digest("hex");
+  actualPack[0].size = mutatedBytes.length;
+  writeJson(fixture.actualPackJson, actualPack);
+  const receipt = JSON.parse(fs.readFileSync(fixture.receipt, "utf8"));
+  Object.assign(receipt.artifact, {
+    integrity: actualPack[0].integrity,
+    sha1: actualPack[0].shasum,
+    sha256: sha256(mutatedBytes),
+    sha512: crypto.createHash("sha512").update(mutatedBytes).digest("hex"),
+    size: mutatedBytes.length,
+  });
+  receipt.pack.actualPackJsonSha256 = measurement(fixture.actualPackJson).sha256;
+  writeJson(fixture.receipt, receipt);
+
+  const output = path.join(workspace, "prepared");
+  const tarResult = spawnSync(process.execPath, dualSuitePrepareArgs(fixture, output), { cwd: ROOT, encoding: "utf8" });
+  assert.equal(tarResult.status, 1);
+  assert.match(tarResult.stderr, /trailing data/);
+
+  const stageWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-prepare-stage-path-"));
+  const stageFixture = createFixture(stageWorkspace);
+  const driftedReceipt = JSON.parse(fs.readFileSync(stageFixture.receipt, "utf8"));
+  driftedReceipt.staging.receipt = path.join(stageWorkspace, "other-stage.json");
+  writeJson(stageFixture.receipt, driftedReceipt);
+  const stageResult = spawnSync(process.execPath, dualSuitePrepareArgs(stageFixture, path.join(stageWorkspace, "prepared")), {
+    cwd: ROOT,
+    encoding: "utf8",
+  });
+  assert.equal(stageResult.status, 1);
+  assert.match(stageResult.stderr, /candidate stage receipt identity drift/);
+});

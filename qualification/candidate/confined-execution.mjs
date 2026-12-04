@@ -1,16 +1,87 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
 import { identityForBytes, openRegularFilePath, readBoundedFileDescriptor } from "../controlled-files.mjs";
 import { auditNetworkTrace, PINNED_RUNTIME_ROOT, runNetworkConfinement } from "../distribution/network-confinement.mjs";
-import { QUALIFICATION_PROCESS_ENVIRONMENT } from "./subprocess.mjs";
+import { decodeUtf8, QUALIFICATION_PROCESS_ENVIRONMENT } from "./subprocess.mjs";
 
 const RUNTIME_ROOT = path.join(PINNED_RUNTIME_ROOT, "qualification");
 const NODE = path.join(RUNTIME_ROOT, "bin/node");
 const NATIVE = path.join(RUNTIME_ROOT, "bin/native");
+const LDD_EXECUTABLE = "/usr/bin/ldd";
+const MAX_SHARED_LIBRARY_BYTES = 256 * 1024 * 1024;
+const SHARED_LIBRARY_NAME = /^lib.*\.so(?:\.|$)/u;
 
-export function runConfinedQualification({ node, native, nodeExecutions = 1, args, inputs, tracePrefix, label, timeout, maxBuffer }) {
+function isWithinDirectory(root, candidate) {
+  const relation = path.relative(root, candidate);
+  return relation !== "" && !relation.startsWith("..") && !path.isAbsolute(relation);
+}
+
+function discoverRuntimeLibraries(executables, libDir, label) {
+  const libStat = fs.lstatSync(libDir, { throwIfNoEntry: false });
+  if (libStat === undefined) return [];
+  assert.ok(libStat.isDirectory() || libStat.isSymbolicLink(), `${label} runtime library root is not a directory`);
+  const libReal = fs.realpathSync.native(libDir);
+  const discovered = new Map();
+  for (const executable of executables) {
+    const result = spawnSync(LDD_EXECUTABLE, [executable], {
+      encoding: null,
+      env: QUALIFICATION_PROCESS_ENVIRONMENT,
+      maxBuffer: 4 * 1024 * 1024,
+      timeout: 30_000,
+    });
+    assert.ok(!result.error, `${label} failed to inspect shared libraries with ldd: ${result.error?.message}`);
+    assert.ok(!result.signal, `${label} ldd terminated by signal ${result.signal}`);
+    const stdout = decodeUtf8(Buffer.from(result.stdout ?? []), `${label} ldd stdout`);
+    const stderr = decodeUtf8(Buffer.from(result.stderr ?? []), `${label} ldd stderr`);
+    if (result.status !== 0) {
+      if (/not a dynamic executable|statically linked/u.test(`${stdout}\n${stderr}`)) continue;
+      throw new Error(`${label} ldd exited ${result.status}`);
+    }
+    for (const line of stdout.split("\n")) {
+      assert.ok(!/=>\s+not found/u.test(line), `${label} has unresolved shared library: ${line.trim()}`);
+      const arrow = line.match(/^\s*(\S+)\s+=>\s+(\/\S+)\s+\(/u);
+      if (!arrow) continue;
+      const [, soname, resolvedPath] = arrow;
+      const lexicalPath = path.resolve(resolvedPath);
+      const canonicalPath = fs.realpathSync.native(lexicalPath);
+      const underLib = isWithinDirectory(libDir, lexicalPath) || isWithinDirectory(libReal, canonicalPath);
+      if (!underLib) continue;
+      assert.ok(
+        isWithinDirectory(libReal, canonicalPath),
+        `${label} shared library escapes pinned runtime lib root: ${soname}`,
+      );
+      assert.ok(
+        soname === path.basename(soname) && SHARED_LIBRARY_NAME.test(soname),
+        `${label} shared library name is unsafe: ${soname}`,
+      );
+      const previous = discovered.get(soname);
+      if (previous !== undefined) {
+        assert.equal(previous, canonicalPath, `${label} conflicting shared library target for ${soname}`);
+      } else {
+        discovered.set(soname, canonicalPath);
+      }
+    }
+  }
+  return [...discovered.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([name, target]) => ({ name, target }));
+}
+
+export function runConfinedQualification({
+  node,
+  native,
+  nodeExecutions = 1,
+  args,
+  inputs,
+  runtimeLibraries: expectedRuntimeLibraries,
+  tracePrefix,
+  label,
+  timeout,
+  maxBuffer,
+}) {
   const descriptors = [];
   // Bubblewrap adds PWD; the top-level runner execs itself once to restore the exact environment.
   const expectedExecutableCounts = { [NODE]: nodeExecutions + 1 };
@@ -31,9 +102,39 @@ export function runConfinedQualification({ node, native, nodeExecutions = 1, arg
     const readablePaths = inputs.map((input) => input.path);
     for (const input of inputs) pin(input, input.path);
     const lib = path.join(path.dirname(path.dirname(node.path)), "lib");
-    const pinnedRuntimeMounts = fs.readdirSync(lib)
-      .filter((name) => /^lib.*\.so(?:\.|$)/u.test(name))
-      .map((name) => ({ source: path.join(lib, name), destination: path.join(RUNTIME_ROOT, "lib", name) }));
+    const requiredLibraries = discoverRuntimeLibraries(
+      native !== undefined ? [node.path, native.path] : [node.path],
+      lib,
+      label,
+    );
+    const expectedByName = expectedRuntimeLibraries === undefined
+      ? undefined
+      : new Map(expectedRuntimeLibraries.map((entry) => [entry.name, entry]));
+    const runtimeLibraries = [];
+    for (const { name, target } of requiredLibraries) {
+      const fd = openRegularFilePath(target);
+      inheritedFileBinds.push({ fd: 3 + descriptors.length, path: path.join(RUNTIME_ROOT, "lib", name) });
+      descriptors.push(fd);
+      const bytes = readBoundedFileDescriptor(fd, MAX_SHARED_LIBRARY_BYTES, `${label} shared library ${name}`);
+      const measured = identityForBytes(bytes);
+      if (expectedByName !== undefined) {
+        const expected = expectedByName.get(name);
+        assert.ok(expected !== undefined, `${label} unexpected shared library ${name}`);
+        assert.deepEqual(
+          measured,
+          { bytes: expected.bytes, sha256: expected.sha256 },
+          `${label} shared library identity drift: ${name}`,
+        );
+      }
+      runtimeLibraries.push({ name, path: target, ...measured });
+    }
+    if (expectedByName !== undefined) {
+      assert.equal(
+        runtimeLibraries.length,
+        expectedByName.size,
+        `${label} shared library set drift`,
+      );
+    }
     const runtimeArgs = args.map((value) => value === native?.path ? NATIVE : value);
     const invocation = { argv: [NODE, ...runtimeArgs], cwd: '/', environment: QUALIFICATION_PROCESS_ENVIRONMENT };
     const { confined, result } = runNetworkConfinement(
@@ -45,7 +146,7 @@ export function runConfinedQualification({ node, native, nodeExecutions = 1, arg
         inheritedFileBinds,
         inheritedFileDescriptors: descriptors,
         maxBuffer,
-        pinnedRuntimeMounts,
+        pinnedRuntimeMounts: [],
         readablePaths,
         redactExecArguments: true,
         timeout,
@@ -62,7 +163,7 @@ export function runConfinedQualification({ node, native, nodeExecutions = 1, arg
       privateRuntimePaths: [RUNTIME_ROOT],
       readablePaths,
     });
-    return { stdout: result.stdout, audit, invocation };
+    return { stdout: result.stdout, audit, invocation, runtimeLibraries };
   } finally {
     for (const fd of descriptors) fs.closeSync(fd);
   }

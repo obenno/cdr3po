@@ -85,23 +85,25 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
+  const allowed = new Set([
+    "--contract",
+    "--corpus-root",
+    "--evidence-root",
+    "--executable",
+    "--human-reference",
+  ]);
   const values = new Map();
   for (let index = 0; index < argv.length; index += 1) {
     const option = argv[index];
     if (!option.startsWith("--")) fail(`unexpected argument: ${option}`);
+    if (!allowed.has(option)) fail(`unknown argument: ${option}`);
     const value = argv[index + 1];
     if (value === undefined || value.startsWith("--")) fail(`missing value for ${option}`);
     if (values.has(option)) fail(`duplicate argument: ${option}`);
     values.set(option, value);
     index += 1;
   }
-  for (const option of [
-    "--contract",
-    "--corpus-root",
-    "--evidence-root",
-    "--executable",
-    "--human-reference",
-  ]) {
+  for (const option of allowed) {
     if (!values.has(option)) fail(`missing required argument: ${option}`);
   }
   return {
@@ -208,6 +210,11 @@ function rejectSymlinkComponents(root, candidate) {
   }
 }
 
+function isStrictlyWithin(candidate, root) {
+  const relative = path.relative(root, candidate);
+  return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
 function verifyControlledEvidenceRoot(evidenceRoot, storage) {
   if (!Array.isArray(storage?.approved_evidence_roots) || storage.approved_evidence_roots.length === 0) {
     fail("ambiguity oracle contract must declare approved controlled evidence roots");
@@ -220,7 +227,7 @@ function verifyControlledEvidenceRoot(evidenceRoot, storage) {
     return { declared, real: fs.realpathSync.native(declared) };
   });
   const approved = approvedRoots
-    .filter(({ declared }) => isPathWithin(evidenceRoot, declared))
+    .filter(({ declared }) => isStrictlyWithin(evidenceRoot, declared))
     .sort((left, right) => right.declared.length - left.declared.length)[0];
   if (!approved) fail(`evidence root is outside approved controlled roots: ${evidenceRoot}`);
   rejectSymlinkComponents(approved.declared, evidenceRoot);
@@ -452,9 +459,27 @@ function verifyEnvironmentInputs(executable, environment, fixture) {
   );
 }
 
+function runSystemInspection(command, args, label) {
+  const result = spawnSync(command, args, {
+    encoding: null,
+    env: { LC_ALL: "C", TZ: "UTC" },
+    maxBuffer: 4 * 1024 * 1024,
+    timeout: 30_000,
+  });
+  if (result.error) fail(`${label} failed: ${result.error.message}`);
+  if (result.signal) fail(`${label} terminated by signal ${result.signal}`);
+  return {
+    status: result.status,
+    stderr: decodeUtf8(Buffer.from(result.stderr ?? []), `${label} stderr`),
+    stdout: decodeUtf8(Buffer.from(result.stdout ?? []), `${label} stdout`),
+  };
+}
+
 function verifyHost(expected, fixture) {
   if (fixture) return;
-  const architecture = spawnSync("uname", ["-m"], { encoding: "utf8" }).stdout.trim();
+  const uname = runSystemInspection("/usr/bin/uname", ["-m"], "host architecture check");
+  if (uname.status !== 0) fail(`host architecture check exited ${uname.status}`);
+  const architecture = uname.stdout.trim();
   if (process.platform !== expected.platform || architecture !== expected.architecture) {
     fail(
       `host identity drift: expected ${expected.platform}/${expected.architecture}, got ${process.platform}/${architecture}`,
@@ -468,15 +493,15 @@ function verifyHost(expected, fixture) {
     { bytes: expected.os_release_bytes, sha256: expected.os_release_sha256 },
     "host OS release",
   );
-  const libc = spawnSync("getconf", ["GNU_LIBC_VERSION"], { encoding: "utf8" });
+  const libc = runSystemInspection("/usr/bin/getconf", ["GNU_LIBC_VERSION"], "host libc check");
   if (libc.status !== 0 || libc.stdout.trim() !== expected.libc) {
-    fail(`host libc identity drift: expected ${expected.libc}, got ${libc.stdout.trim()}`);
+    fail(`host libc identity drift: expected ${expected.libc}, got ${libc.stdout.trim() || libc.stderr.trim()}`);
   }
 }
 
 function verifyDependencies(executable, expectedDependencies) {
   if (!Array.isArray(expectedDependencies) || expectedDependencies.length === 0) return;
-  const ldd = spawnSync("ldd", [executable], { encoding: "utf8" });
+  const ldd = runSystemInspection("/usr/bin/ldd", [executable], "executable dependency check");
   if (ldd.status !== 0) fail(`failed to inspect executable dependencies: ${ldd.stderr}`);
   const resolved = new Map();
   for (const line of ldd.stdout.split("\n")) {
@@ -622,10 +647,13 @@ function loadCorpus(args, contract) {
   verifyMeasurement(manifestPath, contract.corpus.manifest, "ambiguity corpus manifest");
   verifyMeasurement(identityPath, contract.corpus.identity, "ambiguity corpus identity");
   for (const [filename, expected] of Object.entries(contract.corpus.files)) {
+    if (filename !== path.basename(filename) || !filename.endsWith(".fa")) {
+      fail(`unsafe ambiguity corpus filename: ${filename}`);
+    }
     verifyMeasurement(path.join(args.corpusRoot, filename), expected, `ambiguity corpus FASTA ${filename}`);
   }
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  const identity = JSON.parse(fs.readFileSync(identityPath, "utf8"));
+  const manifest = JSON.parse(decodeUtf8(fs.readFileSync(manifestPath), "ambiguity corpus manifest"));
+  const identity = JSON.parse(decodeUtf8(fs.readFileSync(identityPath), "ambiguity corpus identity"));
   if (manifest.schema !== "cdr3po.ambiguity-conformance-corpus/1") {
     fail(`unsupported ambiguity corpus schema: ${manifest.schema}`);
   }
@@ -784,8 +812,13 @@ function loadCorpus(args, contract) {
       jobs.push({ ...row, referenceId: referenceIdForOrganism(row.organism) });
     }
   }
-  if (jobs.length !== contract.corpus.records || rowsById.size !== jobs.length) {
-    fail("ambiguity FASTA/manifest coverage mismatch");
+  if (
+    jobs.length !== contract.corpus.records ||
+    rowsById.size !== jobs.length ||
+    jobs.length !== manifest.rows.length ||
+    !jobs.every((job, index) => job.id === manifest.rows[index].id)
+  ) {
+    fail("ambiguity FASTA/manifest coverage or ordering mismatch");
   }
   return { identity, jobs, manifest };
 }
@@ -884,9 +917,9 @@ function runJob(args, contract, job, jobRoot) {
   writeControlledFile(queryPath, `>${job.id}\n${job.sequence}\n`);
   const commandArguments = contract.invocation.arguments.map((argument) =>
     argument
-      .replace("{reference}", reference)
-      .replace("{query}", queryPath)
-      .replace("{output_prefix}", outputPrefix),
+      .replace("{reference}", () => reference)
+      .replace("{query}", () => queryPath)
+      .replace("{output_prefix}", () => outputPrefix),
   );
   const result = spawnSync(args.executable, commandArguments, {
     cwd: jobRoot,
@@ -1129,10 +1162,14 @@ This controlled artifact establishes deterministic upstream oracle evidence only
 }
 
 function publish(evidenceRoot, stagingRoot) {
-  if (fs.existsSync(evidenceRoot)) {
+  const existing = fs.lstatSync(evidenceRoot, { throwIfNoEntry: false });
+  if (existing !== undefined) {
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      fail(`evidence root is not an empty directory: ${evidenceRoot}`);
+    }
     const entries = fs.readdirSync(evidenceRoot);
     if (entries.length > 0) fail(`evidence root must be empty: ${evidenceRoot}`);
-    fs.rmSync(evidenceRoot, { recursive: true });
+    fs.rmdirSync(evidenceRoot);
   }
   fs.renameSync(stagingRoot, evidenceRoot);
 }
@@ -1140,7 +1177,7 @@ function publish(evidenceRoot, stagingRoot) {
 function main() {
   const args = parseArgs(process.argv.slice(2));
   const contractBytes = fs.readFileSync(args.contract);
-  const contract = JSON.parse(contractBytes.toString("utf8"));
+  const contract = JSON.parse(decodeUtf8(contractBytes, "ambiguity oracle contract"));
   validateContract(contract);
   const approved = verifyControlledEvidenceRoot(args.evidenceRoot, contract.storage);
   if (fs.existsSync(args.evidenceRoot) && fs.readdirSync(args.evidenceRoot).length > 0) {

@@ -4,7 +4,6 @@ import crypto from "node:crypto";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import zlib from "node:zlib";
 
 import {
   attestBuildReceipt,
@@ -12,6 +11,7 @@ import {
   BUILD_RECEIPT_NAME,
   PACKED_WASM_PATH,
 } from "./source-build.mjs";
+import { MAX_CANDIDATE_TAR_BYTES, readCandidateTarFiles } from "./pack-tar.mjs";
 import {
   decodeUtf8,
   executableIdentity,
@@ -72,7 +72,6 @@ const ACCEPTED_IUPAC_SOURCE = Object.freeze({
 });
 const AMBIGUITY_CODES = [..."RYSWKMBDHVN"];
 const ADAPTER_MUTATION_CASES = 155;
-const MAX_CANDIDATE_TAR_BYTES = 64 * 1024 * 1024;
 const AMBIGUITY_RESULT_ORIENTATION_CLASSES = ["forward-result"];
 const AMBIGUITY_ORGANISM_LOCUS_STRATA = ["human-IGH"];
 const REVERSE_RESULT_UNAVAILABILITY_SCHEMA = "cdr3po.reverse-result-unavailability/1";
@@ -383,8 +382,9 @@ function verifyPaths(args) {
 
 function verifyCandidate(args, storage) {
   const sealed = !args.fixture;
-  const receipt = readJson(args.candidate_receipt, "candidate receipt",
-    readSealedPackInput(args.candidate_receipt, "candidate receipt", { sealed }));
+  const receiptBytes = readSealedPackInput(args.candidate_receipt, "candidate receipt", { sealed });
+  const receiptMeasurement = { bytes: receiptBytes.length, sha256: sha256(receiptBytes) };
+  const receipt = readJson(args.candidate_receipt, "candidate receipt", receiptBytes);
   const stageBytes = readSealedPackInput(args.stage_receipt, "candidate stage receipt", { sealed });
   const stageReceipt = readJson(args.stage_receipt, "candidate stage receipt", stageBytes);
   if (storage) {
@@ -439,7 +439,14 @@ function verifyCandidate(args, storage) {
     fail("raw actual npm pack identity drift");
   }
   const stage = { bytes: stageBytes.length, sha256: sha256(stageBytes) };
-  if (stage.sha256 !== receipt.staging?.receiptSha256) fail("candidate stage receipt identity drift");
+  if (
+    typeof receipt.staging?.receipt !== "string" ||
+    receipt.staging.receipt.length === 0 ||
+    path.resolve(receipt.staging.receipt) !== args.stage_receipt ||
+    stage.sha256 !== receipt.staging?.receiptSha256
+  ) {
+    fail("candidate stage receipt identity drift");
+  }
   if (
     stageReceipt.schema !== "cdr3po.controlled-package-stage/1" ||
     stageReceipt.package?.publicationStatus !== PUBLICATION_STATUS ||
@@ -480,6 +487,7 @@ function verifyCandidate(args, storage) {
     candidateBytes,
     packClaim,
     receipt,
+    receiptMeasurement,
     stage,
     stageReceipt,
   };
@@ -658,35 +666,177 @@ function finalCandidateLineage(args, candidateSource, sourceReconciliation) {
   };
 }
 
+const BROWSER_CARGO_EXCLUDE_ENTRY = /^(?:docs\/browser-example\.md|examples\/browser\/\*\*|qualification\/browser\/\*\*|tests\/browser_example[^"]*)$/u;
+
+function parseSimpleStringArray(raw) {
+  const trimmed = raw.trim();
+  if (trimmed === "") return [];
+  const items = [];
+  let cursor = 0;
+  while (cursor < trimmed.length) {
+    while (cursor < trimmed.length && /\s/.test(trimmed[cursor])) cursor += 1;
+    if (cursor >= trimmed.length) break;
+    if (trimmed[cursor] !== '"') return null;
+    let end = cursor + 1;
+    let value = "";
+    while (end < trimmed.length && trimmed[end] !== '"') {
+      if (trimmed[end] === "\\") return null;
+      value += trimmed[end];
+      end += 1;
+    }
+    if (end >= trimmed.length) return null;
+    items.push(value);
+    cursor = end + 1;
+    while (cursor < trimmed.length && /\s/.test(trimmed[cursor])) cursor += 1;
+    if (cursor < trimmed.length) {
+      if (trimmed[cursor] !== ",") return null;
+      cursor += 1;
+    }
+  }
+  return items;
+}
+
 function buildRelevantCargoManifest(text) {
-  return `${text
-    .split(/\r?\n/)
-    .filter((line) => !/^\s*exclude\s*=/.test(line))
-    .filter((line) => !/^\s*"(?:docs\/browser-example\.md|examples\/browser\/\*\*|qualification\/browser\/\*\*|tests\/browser_example[^\"]*)",?\s*$/.test(line))
-    .join("\n")}\n`;
+  const lines = text.split(/\r?\n/);
+  if (lines.at(-1) === "") lines.pop();
+  const retained = [];
+  let inExcludeArray = false;
+  let excludeHeaderLine = "";
+  let excludeEntries = [];
+  for (const line of lines) {
+    if (inExcludeArray) {
+      if (/^\s*\]\s*$/.test(line)) {
+        if (excludeEntries.length > 0) {
+          retained.push(excludeHeaderLine, ...excludeEntries, line);
+        }
+        inExcludeArray = false;
+        excludeHeaderLine = "";
+        excludeEntries = [];
+        continue;
+      }
+      const itemMatch = line.match(/^\s*"([^"\\]*)",?\s*$/);
+      if (itemMatch && BROWSER_CARGO_EXCLUDE_ENTRY.test(itemMatch[1])) continue;
+      excludeEntries.push(line);
+      continue;
+    }
+    const singleLineExclude = line.match(/^(\s*exclude\s*=\s*)\[(.*)\]\s*$/);
+    if (singleLineExclude) {
+      const items = parseSimpleStringArray(singleLineExclude[2]);
+      if (items !== null) {
+        const remaining = items.filter((item) => !BROWSER_CARGO_EXCLUDE_ENTRY.test(item));
+        if (remaining.length > 0) {
+          retained.push(`${singleLineExclude[1]}[${remaining.map((item) => JSON.stringify(item)).join(", ")}]`);
+        }
+        continue;
+      }
+    }
+    if (/^\s*exclude\s*=\s*\[\s*$/.test(line)) {
+      inExcludeArray = true;
+      excludeHeaderLine = line;
+      excludeEntries = [];
+      continue;
+    }
+    retained.push(line);
+  }
+  if (inExcludeArray) {
+    retained.push(excludeHeaderLine, ...excludeEntries);
+  }
+  return `${retained.join("\n")}\n`;
 }
 
 function defaultPixiLock(text) {
   const lines = text.split(/\r?\n/);
-  const start = lines.findIndex((line) => /^  default:\s*$/.test(line));
-  const end = lines.findIndex((line, index) => index > start && /^packages:\s*$/.test(line));
-  if (start < 0 && end < 0) return text.endsWith("\n") ? text : `${text}\n`;
-  if (start < 0 || end < 0) fail("could not isolate default Pixi lock environment");
-  return `${lines.slice(start, end).join("\n")}\n`;
+  if (lines.at(-1) === "") lines.pop();
+  const environmentsStart = lines.findIndex((line) => /^environments:\s*$/.test(line));
+  const defaultStart = lines.findIndex((line) => /^  default:\s*$/.test(line));
+  const packagesStart = lines.findIndex((line) => /^packages:\s*$/.test(line));
+  if (environmentsStart < 0 && defaultStart < 0 && packagesStart < 0) {
+    return text.endsWith("\n") ? text : `${text}\n`;
+  }
+  if (environmentsStart < 0 || defaultStart <= environmentsStart || packagesStart <= defaultStart) {
+    fail("could not isolate default Pixi lock environment");
+  }
+  let defaultEnd = packagesStart;
+  for (let index = defaultStart + 1; index < packagesStart; index += 1) {
+    if (/^  [A-Za-z0-9_.-]+:\s*$/.test(lines[index]) || /^\S/.test(lines[index])) {
+      defaultEnd = index;
+      break;
+    }
+  }
+  const headerLines = lines.slice(0, environmentsStart);
+  const defaultLines = lines.slice(defaultStart, defaultEnd);
+  const referenced = new Set();
+  for (const line of defaultLines) {
+    const match = line.match(/^\s+-\s+(conda|pypi):\s+(\S+)\s*$/);
+    if (match) referenced.add(`${match[1]}: ${match[2]}`);
+  }
+  const matched = new Set();
+  const retainedPackages = [];
+  let index = packagesStart + 1;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (line === "") {
+      index += 1;
+      continue;
+    }
+    if (/^\S/.test(line) && !line.startsWith("- ")) break;
+    if (!line.startsWith("- ")) fail("unexpected line in Pixi lock packages section");
+    const stanzaStart = index;
+    const match = line.match(/^- (conda|pypi):\s+(\S+)\s*$/);
+    index += 1;
+    while (index < lines.length && !lines[index].startsWith("- ") && (!/^\S/.test(lines[index]) || lines[index] === "")) {
+      index += 1;
+    }
+    if (match) {
+      const key = `${match[1]}: ${match[2]}`;
+      if (referenced.has(key)) {
+        matched.add(key);
+        retainedPackages.push(...lines.slice(stanzaStart, index));
+      }
+    }
+  }
+  for (const key of referenced) {
+    if (!matched.has(key)) {
+      fail(`Pixi lock packages section is missing default environment package: ${key}`);
+    }
+  }
+  const trailingSections = lines.slice(index);
+  return `${[...headerLines, "environments:", ...defaultLines, "packages:", ...retainedPackages, ...trailingSections].join("\n")}\n`;
 }
 
 function buildRelevantPixiManifest(text) {
   const lines = text.split(/\r?\n/);
   const retained = [];
   let section = "";
+  let environmentBuffer = null;
+  const flushEnvironments = () => {
+    if (environmentBuffer === null) return;
+    const hasContent = environmentBuffer.slice(1).some((entry) => entry.trim() !== "" && !entry.trim().startsWith("#"));
+    if (hasContent) retained.push(...environmentBuffer);
+    environmentBuffer = null;
+  };
   for (const line of lines) {
     const sectionMatch = line.match(/^\[([^\]]+)\]\s*$/);
-    if (sectionMatch) section = sectionMatch[1];
-    if (section.startsWith("feature.browser") || section === "environments") continue;
-    if (/^browser-example-(?:test|validate)\s*=/.test(line)) continue;
-    if (/^validate\s*=/.test(line)) continue;
+    if (sectionMatch) {
+      flushEnvironments();
+      section = sectionMatch[1];
+      if (section === "environments") {
+        environmentBuffer = [line];
+        continue;
+      }
+    }
+    if (section === "feature.browser" || section.startsWith("feature.browser.")) continue;
+    if (section === "environments") {
+      if (/^browser-example-validate\s*=/.test(line)) continue;
+      environmentBuffer.push(line);
+      continue;
+    }
+    if (section === "tasks") {
+      if (/^(?:browser-example-(?:test|validate)|validate)\s*=/.test(line)) continue;
+    }
     retained.push(line);
   }
+  flushEnvironments();
   return `${retained.join("\n").replace(/\n+$/, "")}\n`;
 }
 
@@ -880,53 +1030,15 @@ function verifySourceReconciliation(args, candidateSource, repository, stageRece
   };
 }
 
-function tarString(buffer, start, length) {
-  const bytes = buffer.subarray(start, start + length);
-  const zero = bytes.indexOf(0);
-  return decodeUtf8(
-    bytes.subarray(0, zero === -1 ? bytes.length : zero),
-    "candidate archive header",
-  );
-}
-
-function tarNumber(buffer, start, length, label) {
-  const raw = tarString(buffer, start, length).trim();
-  if (!/^[0-7]*$/.test(raw)) fail(`candidate archive has invalid ${label}`);
-  return raw === "" ? 0 : Number.parseInt(raw, 8);
-}
-
 function extractCandidate(candidateBytes, stageReceipt, outputRoot) {
-  let tar;
+  let entries;
   try {
-    tar = zlib.gunzipSync(candidateBytes, {
-      maxOutputLength: MAX_CANDIDATE_TAR_BYTES,
-    });
+    entries = readCandidateTarFiles(candidateBytes);
   } catch (error) {
-    fail(`sealed candidate could not be decoded: ${error.message}`);
-  }
-  const entries = new Map();
-  let offset = 0;
-  while (offset + 512 <= tar.length) {
-    const header = tar.subarray(offset, offset + 512);
-    if (header.every((byte) => byte === 0)) break;
-    const name = tarString(header, 0, 100);
-    const prefix = tarString(header, 345, 155);
-    const archivePath = prefix ? `${prefix}/${name}` : name;
-    const size = tarNumber(header, 124, 12, "entry size");
-    const type = String.fromCharCode(header[156] || 48);
-    const dataStart = offset + 512;
-    const dataEnd = dataStart + size;
-    if (dataEnd > tar.length) fail(`candidate archive entry is truncated: ${archivePath}`);
-    if (type === "0" || type === "\0") {
-      if (!archivePath.startsWith("package/")) fail(`candidate archive path is outside package/: ${archivePath}`);
-      const relative = archivePath.slice("package/".length);
-      if (!safeRelative(relative)) fail(`candidate archive path is unsafe: ${archivePath}`);
-      if (entries.has(relative)) fail(`candidate archive path is duplicated: ${relative}`);
-      entries.set(relative, Buffer.from(tar.subarray(dataStart, dataEnd)));
-    } else if (type !== "5") {
-      fail(`candidate archive entry type is unsupported: ${archivePath}`);
+    if (error.message === "candidate gzip could not be decoded") {
+      fail(`sealed candidate could not be decoded: ${error.message}`);
     }
-    offset = dataStart + Math.ceil(size / 512) * 512;
+    throw error;
   }
   const expectedPaths = [...stageReceipt.paths].sort();
   const actualPaths = [...entries.keys()].sort();
@@ -936,7 +1048,7 @@ function extractCandidate(candidateBytes, stageReceipt, outputRoot) {
   const expected = new Map(stageReceipt.files.map((entry) => [entry.path, entry]));
   for (const relative of expectedPaths) {
     const contract = expected.get(relative);
-    const bytes = entries.get(relative);
+    const { bytes } = entries.get(relative);
     if (!contract || bytes.length !== contract.bytes || sha256(bytes) !== contract.sha256) {
       fail(`candidate packed-file identity drift: ${relative}`);
     }
@@ -944,16 +1056,6 @@ function extractCandidate(candidateBytes, stageReceipt, outputRoot) {
     fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
     fs.writeFileSync(destination, bytes, { mode: 0o600 });
   }
-}
-
-function safeRelative(value) {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    !path.isAbsolute(value) &&
-    !value.includes("\\") &&
-    value.split("/").every((part) => part !== "" && part !== "." && part !== "..")
-  );
 }
 
 function archiveSource(repository, commit, tree, destination, scratchRoot) {
@@ -1018,7 +1120,13 @@ function invokeBuilder(args, sourceRoot, buildRoot, sourceIdentity, toolchain) {
     path.join(buildRoot, BUILD_RECEIPT_NAME),
     sourceIdentity,
     Object.fromEntries(Object.entries(artifacts).map(([name, file]) => [name, measurement(file)])),
-    args.fixture ? undefined : { archivedRoot: sourceRoot, buildRoot, toolchain: toolchain.versions },
+    args.fixture ? undefined : {
+      archivedRoot: sourceRoot,
+      buildRoot,
+      toolchain: toolchain.versions,
+      toolchainExact: toolchain.exact,
+      toolingRoot: args.tooling_root,
+    },
   );
   return { artifacts, builder, receipt, subprocessHelper };
 }
@@ -1766,7 +1874,7 @@ function buildContract(context) {
       actual_pack: candidate.actualPack,
       actual_pack_path: args.actual_pack_json,
       pack_claim: candidate.packClaim,
-      receipt: measurement(args.candidate_receipt),
+      receipt: candidate.receiptMeasurement,
       receipt_path: args.candidate_receipt,
       sha256: candidate.candidate.sha256,
       size: candidate.candidate.bytes,
@@ -1989,7 +2097,7 @@ async function main() {
         actual_pack: { path: args.actual_pack_json, ...candidate.actualPack },
         artifact: { path: args.candidate, ...candidate.candidate },
         pack_claim: candidate.packClaim,
-        receipt: { path: args.candidate_receipt, ...measurement(args.candidate_receipt) },
+        receipt: { path: args.candidate_receipt, ...candidate.receiptMeasurement },
         stage_receipt: { path: args.stage_receipt, ...candidate.stage },
       },
       contract: measuredPath(stagingRoot, args.output_root, contractFile),

@@ -1,6 +1,7 @@
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
 
 use cdr3po::{
     AnnotationRequest, AnnotationRuntime, Organism, ProfileId, ProfileSelection,
@@ -9,9 +10,9 @@ use cdr3po::{
 };
 
 struct Args {
-    human_pack: String,
-    manifest: String,
-    mouse_pack: String,
+    human_pack: PathBuf,
+    manifest: PathBuf,
+    mouse_pack: PathBuf,
 }
 
 fn main() {
@@ -35,10 +36,22 @@ fn run() -> Result<(), String> {
     let mouse = load_runtime(&manifest, ProfileId::MouseBcr, &mouse_bytes)?;
 
     let stdin = io::stdin();
+    let mut reader = stdin.lock();
     let mut stdout = io::BufWriter::new(io::stdout().lock());
     let mut rows = 0usize;
-    for line in stdin.lock().lines() {
-        let line = line.map_err(|error| format!("qualification input could not be read: {error}"))?;
+    let mut raw_line = String::new();
+    loop {
+        raw_line.clear();
+        let bytes_read = reader
+            .read_line(&mut raw_line)
+            .map_err(|error| format!("qualification input could not be read: {error}"))?;
+        if bytes_read == 0 {
+            break;
+        }
+        if raw_line.contains('\r') {
+            return Err("qualification input contains CR byte".to_string());
+        }
+        let line = raw_line.strip_suffix('\n').unwrap_or(raw_line.as_str());
         if line.is_empty() {
             return Err("qualification input contains an empty row".to_string());
         }
@@ -111,20 +124,19 @@ fn parse_args() -> Result<Args, String> {
     let mut human_pack = None;
     let mut manifest = None;
     let mut mouse_pack = None;
-    let arguments: Vec<String> = env::args().skip(1).collect();
-    let mut index = 0usize;
-    while index < arguments.len() {
-        let option = arguments[index].as_str();
-        index += 1;
+    let mut arguments = env::args_os().skip(1);
+    while let Some(raw_option) = arguments.next() {
+        let option = raw_option
+            .into_string()
+            .map_err(|_| "argument option contains invalid UTF-8".to_string())?;
         let value = arguments
-            .get(index)
-            .ok_or_else(|| format!("missing value for {option}"))?
-            .clone();
-        index += 1;
-        match option {
-            "--human-pack" if human_pack.is_none() => human_pack = Some(value),
-            "--manifest" if manifest.is_none() => manifest = Some(value),
-            "--mouse-pack" if mouse_pack.is_none() => mouse_pack = Some(value),
+            .next()
+            .ok_or_else(|| format!("missing value for {option}"))?;
+        let path_value = PathBuf::from(value);
+        match option.as_str() {
+            "--human-pack" if human_pack.is_none() => human_pack = Some(path_value),
+            "--manifest" if manifest.is_none() => manifest = Some(path_value),
+            "--mouse-pack" if mouse_pack.is_none() => mouse_pack = Some(path_value),
             "--human-pack" | "--manifest" | "--mouse-pack" => {
                 return Err(format!("duplicate argument: {option}"));
             }

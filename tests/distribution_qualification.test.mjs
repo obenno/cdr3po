@@ -136,10 +136,16 @@ test('distribution authoritative UTF-8 decoding is fatal', () => {
 });
 
 test('candidate tar inspection rejects malformed UTF-8 headers', () => {
-  const tar = Buffer.alloc(1024);
-  tar[0] = 0xff;
-  tar.write('00000000000', 124, 'ascii');
-  tar[156] = '0'.charCodeAt(0);
+  const header = Buffer.alloc(512);
+  header[0] = 0xff;
+  header.write('00000000000', 124, 'ascii');
+  header.fill(0x20, 148, 156);
+  header[156] = '0'.charCodeAt(0);
+  writeTarString(header, 257, 6, 'ustar');
+  writeTarString(header, 263, 2, '00');
+  const checksum = header.reduce((total, byte) => total + byte, 0);
+  writeTarOctal(header, 148, 8, checksum);
+  const tar = Buffer.concat([header, Buffer.alloc(1024)]);
   assert.throws(
     () => inspectCandidateTarball(zlib.gzipSync(tar)),
     /candidate archive header contains invalid UTF-8/,

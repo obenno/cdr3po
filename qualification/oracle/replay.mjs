@@ -55,24 +55,26 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
-  const values = new Map();
-  for (let index = 0; index < argv.length; index += 1) {
-    const argument = argv[index];
-    if (!argument.startsWith("--")) fail(`unexpected argument: ${argument}`);
-    const value = argv[index + 1];
-    if (!value || value.startsWith("--")) fail(`missing value for ${argument}`);
-    if (values.has(argument)) fail(`duplicate argument: ${argument}`);
-    values.set(argument, value);
-    index += 1;
-  }
-  for (const required of [
+  const allowed = new Set([
     "--contract",
     "--corpus-root",
     "--evidence-root",
     "--executable",
     "--human-reference",
     "--mouse-reference",
-  ]) {
+  ]);
+  const values = new Map();
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index];
+    if (!argument.startsWith("--")) fail(`unexpected argument: ${argument}`);
+    if (!allowed.has(argument)) fail(`unknown argument: ${argument}`);
+    const value = argv[index + 1];
+    if (!value || value.startsWith("--")) fail(`missing value for ${argument}`);
+    if (values.has(argument)) fail(`duplicate argument: ${argument}`);
+    values.set(argument, value);
+    index += 1;
+  }
+  for (const required of allowed) {
     if (!values.has(required)) fail(`missing required argument: ${required}`);
   }
   return {
@@ -130,6 +132,11 @@ function isPathWithin(candidate, root) {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
+function isStrictlyWithin(candidate, root) {
+  const relative = path.relative(root, candidate);
+  return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
 function verifyControlledEvidenceRoot(evidenceRoot, storage) {
   if (
     !storage ||
@@ -146,7 +153,7 @@ function verifyControlledEvidenceRoot(evidenceRoot, storage) {
     return { declared, real: fs.realpathSync.native(declared) };
   });
   const approved = approvedRoots
-    .filter(({ declared }) => isPathWithin(evidenceRoot, declared))
+    .filter(({ declared }) => isStrictlyWithin(evidenceRoot, declared))
     .sort((left, right) => right.declared.length - left.declared.length)[0];
   if (!approved) {
     fail(`evidence root is outside approved controlled roots: ${evidenceRoot}`);
@@ -338,9 +345,27 @@ function verifyEnvironmentInputs(executable, environment, fixture) {
   );
 }
 
+function runSystemInspection(command, args, label) {
+  const result = spawnSync(command, args, {
+    encoding: null,
+    env: { LC_ALL: "C", TZ: "UTC" },
+    maxBuffer: 4 * 1024 * 1024,
+    timeout: 30_000,
+  });
+  if (result.error) fail(`${label} failed: ${result.error.message}`);
+  if (result.signal) fail(`${label} terminated by signal ${result.signal}`);
+  return {
+    status: result.status,
+    stderr: decodeUtf8(Buffer.from(result.stderr ?? []), `${label} stderr`),
+    stdout: decodeUtf8(Buffer.from(result.stdout ?? []), `${label} stdout`),
+  };
+}
+
 function verifyHost(expected, fixture) {
   if (fixture) return;
-  const architecture = spawnSync("uname", ["-m"], { encoding: "utf8" }).stdout.trim();
+  const uname = runSystemInspection("/usr/bin/uname", ["-m"], "host architecture check");
+  if (uname.status !== 0) fail(`host architecture check exited ${uname.status}`);
+  const architecture = uname.stdout.trim();
   if (process.platform !== expected.platform || architecture !== expected.architecture) {
     fail(
       `host identity drift: expected ${expected.platform}/${expected.architecture}, got ${process.platform}/${architecture}`,
@@ -357,7 +382,7 @@ function verifyHost(expected, fixture) {
     },
     "host OS release",
   );
-  const libc = spawnSync("getconf", ["GNU_LIBC_VERSION"], { encoding: "utf8" });
+  const libc = runSystemInspection("/usr/bin/getconf", ["GNU_LIBC_VERSION"], "host libc check");
   if (libc.status !== 0 || libc.stdout.trim() !== expected.libc) {
     fail(
       `host libc identity drift: expected ${expected.libc}, got ${libc.stdout.trim() || libc.stderr.trim()}`,
@@ -367,7 +392,7 @@ function verifyHost(expected, fixture) {
 
 function verifyDependencies(executable, expectedDependencies) {
   if (!Array.isArray(expectedDependencies) || expectedDependencies.length === 0) return;
-  const ldd = spawnSync("ldd", [executable], { encoding: "utf8" });
+  const ldd = runSystemInspection("/usr/bin/ldd", [executable], "executable dependency check");
   if (ldd.status !== 0) fail(`failed to inspect executable dependencies: ${ldd.stderr}`);
   const resolved = new Map();
   for (const line of ldd.stdout.split("\n")) {
@@ -396,6 +421,9 @@ function loadCorpus(args, contract) {
     "corpus identity",
   );
   for (const [filename, expected] of Object.entries(contract.corpus.files)) {
+    if (filename !== path.basename(filename) || !filename.endsWith(".fa")) {
+      fail(`unsafe corpus filename: ${filename}`);
+    }
     const file = path.join(args.corpusRoot, filename);
     if (!fs.existsSync(file)) fail(`corpus file is missing: ${filename}`);
     const actual = measurement(file);
@@ -406,8 +434,8 @@ function loadCorpus(args, contract) {
     }
   }
 
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  const identity = JSON.parse(fs.readFileSync(identityPath, "utf8"));
+  const manifest = JSON.parse(decodeUtf8(fs.readFileSync(manifestPath), "corpus manifest"));
+  const identity = JSON.parse(decodeUtf8(fs.readFileSync(identityPath), "corpus identity"));
   if (manifest.schema !== "cdr3po.qualification-corpus/1") {
     fail(`unsupported corpus manifest schema: ${manifest.schema}`);
   }
@@ -459,9 +487,12 @@ function loadCorpus(args, contract) {
   }
 
   const jobs = [];
+  const seenFastaIds = new Set();
   for (const filename of Object.keys(contract.corpus.files)) {
     const records = parseFasta(path.join(args.corpusRoot, filename));
     for (const record of records) {
+      if (seenFastaIds.has(record.id)) fail(`corpus FASTA duplicates row ID: ${record.id}`);
+      seenFastaIds.add(record.id);
       const row = rowsById.get(record.id);
       if (!row) fail(`corpus FASTA row is absent from manifest: ${record.id}`);
       if (record.sequence !== row.sequence) {
@@ -477,8 +508,13 @@ function loadCorpus(args, contract) {
       });
     }
   }
-  if (jobs.length !== contract.corpus.records || rowsById.size !== jobs.length) {
-    fail("corpus FASTA/manifest coverage mismatch");
+  if (
+    jobs.length !== contract.corpus.records ||
+    rowsById.size !== jobs.length ||
+    jobs.length !== manifest.rows.length ||
+    !jobs.every((job, index) => job.id === manifest.rows[index].id)
+  ) {
+    fail("corpus FASTA/manifest coverage or ordering mismatch");
   }
   return { identity, jobs, manifest };
 }
@@ -623,9 +659,9 @@ function runJob(args, contract, job, jobRoot) {
   writeControlledFile(queryPath, `>${job.id}\n${job.sequence}\n`);
   const commandArguments = contract.invocation.arguments.map((argument) =>
     argument
-      .replace("{reference}", reference)
-      .replace("{query}", queryPath)
-      .replace("{output_prefix}", outputPrefix),
+      .replace("{reference}", () => reference)
+      .replace("{query}", () => queryPath)
+      .replace("{output_prefix}", () => outputPrefix),
   );
   const result = spawnSync(args.executable, commandArguments, {
     cwd: jobRoot,
@@ -1014,10 +1050,14 @@ This artifact is deterministic upstream oracle evidence only. It does **not** es
 }
 
 function publish(args, stagingRoot) {
-  if (fs.existsSync(args.evidenceRoot)) {
+  const existing = fs.lstatSync(args.evidenceRoot, { throwIfNoEntry: false });
+  if (existing !== undefined) {
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      fail(`evidence root is not an empty directory: ${args.evidenceRoot}`);
+    }
     const entries = fs.readdirSync(args.evidenceRoot);
     if (entries.length > 0) fail(`evidence root must be empty: ${args.evidenceRoot}`);
-    fs.rmSync(args.evidenceRoot, { recursive: true });
+    fs.rmdirSync(args.evidenceRoot);
   }
   fs.renameSync(stagingRoot, args.evidenceRoot);
 }
@@ -1025,7 +1065,7 @@ function publish(args, stagingRoot) {
 function main() {
   const args = parseArgs(process.argv.slice(2));
   const contractBytes = fs.readFileSync(args.contract);
-  const contract = JSON.parse(contractBytes.toString("utf8"));
+  const contract = JSON.parse(decodeUtf8(contractBytes, "oracle contract"));
   validateContract(contract);
   const approvedEvidenceRoot = verifyControlledEvidenceRoot(
     args.evidenceRoot,

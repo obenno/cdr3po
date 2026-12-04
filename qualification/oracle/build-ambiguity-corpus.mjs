@@ -25,17 +25,19 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
+  const allowed = new Set(["--source-manifest", "--oracle-aggregate", "--output-root"]);
   const values = new Map();
   for (let index = 0; index < argv.length; index += 1) {
     const option = argv[index];
     if (!option.startsWith("--")) fail(`unexpected argument: ${option}`);
+    if (!allowed.has(option)) fail(`unknown argument: ${option}`);
     const value = argv[index + 1];
     if (value === undefined || value.startsWith("--")) fail(`missing value for ${option}`);
     if (values.has(option)) fail(`duplicate argument: ${option}`);
     values.set(option, value);
     index += 1;
   }
-  for (const option of ["--source-manifest", "--oracle-aggregate", "--output-root"]) {
+  for (const option of allowed) {
     if (!values.has(option)) fail(`missing required argument: ${option}`);
   }
   return {
@@ -78,9 +80,19 @@ function writeCanonicalJson(file, value) {
   writeControlledFile(file, canonicalJson(value));
 }
 
-function isPathWithin(candidate, root) {
+function isStrictlyWithin(candidate, root) {
   const relative = path.relative(root, candidate);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
+function nearestExistingAncestor(candidate) {
+  let current = candidate;
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) fail(`cannot resolve output-root ancestor: ${candidate}`);
+    current = parent;
+  }
+  return current;
 }
 
 function rejectSymlinkComponents(candidate, label) {
@@ -96,9 +108,11 @@ function rejectSymlinkComponents(candidate, label) {
 }
 
 function verifyPaths(args) {
-  if (!isPathWithin(args.outputRoot, "/data/tmp/opencode")) {
-    fail(`ambiguity corpus output must remain under /data/tmp/opencode: ${args.outputRoot}`);
+  const approvedRoot = "/data/tmp/opencode";
+  if (!isStrictlyWithin(args.outputRoot, approvedRoot)) {
+    fail(`ambiguity corpus output must remain under ${approvedRoot}: ${args.outputRoot}`);
   }
+  const approvedReal = fs.realpathSync.native(approvedRoot);
   for (const [label, file] of [
     ["source manifest", args.sourceManifest],
     ["oracle aggregate", args.oracleAggregate],
@@ -107,6 +121,10 @@ function verifyPaths(args) {
     rejectSymlinkComponents(file, label);
   }
   rejectSymlinkComponents(args.outputRoot, "ambiguity corpus output");
+  const ancestorReal = fs.realpathSync.native(nearestExistingAncestor(args.outputRoot));
+  if (ancestorReal !== approvedReal && !isStrictlyWithin(ancestorReal, approvedReal)) {
+    fail(`ambiguity corpus output escapes ${approvedRoot}: ${args.outputRoot}`);
+  }
   if (fs.existsSync(args.outputRoot)) {
     if (!fs.statSync(args.outputRoot).isDirectory()) {
       fail(`ambiguity corpus output is not a directory: ${args.outputRoot}`);
@@ -119,8 +137,14 @@ function verifyPaths(args) {
 }
 
 function readJson(file, label) {
+  let text;
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
+    text = UTF8_DECODER.decode(fs.readFileSync(file));
+  } catch {
+    fail(`${label} contains invalid UTF-8`);
+  }
+  try {
+    return JSON.parse(text);
   } catch (error) {
     fail(`${label} could not be read: ${error.message}`);
   }
@@ -415,7 +439,13 @@ function writeCorpus(stagingRoot, rows, args) {
 }
 
 function publish(outputRoot, stagingRoot) {
-  if (fs.existsSync(outputRoot)) fs.rmSync(outputRoot, { recursive: true });
+  const existing = fs.lstatSync(outputRoot, { throwIfNoEntry: false });
+  if (existing !== undefined) {
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      fail(`ambiguity corpus output is not an empty directory: ${outputRoot}`);
+    }
+    fs.rmdirSync(outputRoot);
+  }
   fs.renameSync(stagingRoot, outputRoot);
 }
 

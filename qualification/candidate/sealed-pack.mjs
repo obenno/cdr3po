@@ -87,7 +87,9 @@ export function verifySealedPackClaim(receipt, stage, { approvePath, fixtureClai
   assert.ok(approval && receipt.toolchainExact, 'candidate pack approval or measured toolchain is missing');
   assert.deepEqual(marker.inputs?.approval, approval, 'candidate pack approval binding drift');
   assert.deepEqual(approval.source, stageIdentity.source, 'candidate pack approval source drift');
-  assert.equal(approval.contract?.path, receipt.staging.contract, 'candidate pack approval contract path drift');
+  assert.ok(typeof approval.contract?.path === 'string' && approval.contract.path.length > 0,
+    'candidate pack approval contract path is missing');
+  assert.equal(approval.contract.path, receipt.staging.contract, 'candidate pack approval contract path drift');
   assert.equal(approval.contract.sha256, inventorySha256, 'candidate pack approval inventory digest drift');
   assert.ok(Number.isSafeInteger(approval.archive?.fileCount) && approval.archive.fileCount > 0,
     'candidate pack approval archived file count drift');
@@ -96,6 +98,10 @@ export function verifySealedPackClaim(receipt, stage, { approvePath, fixtureClai
       'candidate pack approval provenance measurement is malformed');
   }
   assert.deepEqual(marker.inputs?.contract, approval.contract, 'candidate pack claim inventory binding drift');
+  assert.ok(typeof receipt.staging?.receipt === 'string' && receipt.staging.receipt.length > 0,
+    'candidate pack staging receipt path is missing');
+  assert.match(receipt.staging?.receiptSha256 ?? '', /^[0-9a-f]{64}$/u,
+    'candidate pack staging receipt SHA-256 is malformed');
   assert.equal(marker.inputs?.stageReceipt?.path, receipt.staging.receipt, 'candidate pack claim stage path drift');
   assert.equal(marker.inputs?.stageReceipt?.sha256, receipt.staging.receiptSha256, 'candidate pack claim stage digest drift');
   for (const key of ['node', 'npmCli', 'toolchain']) {

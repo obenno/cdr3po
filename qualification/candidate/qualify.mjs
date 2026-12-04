@@ -4,12 +4,17 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import zlib from "node:zlib";
 
-import { createEvidenceStaging, freezeDirectory } from "../controlled-files.mjs";
+import {
+  createEvidenceStaging,
+  freezeDirectory,
+  openRegularFilePath,
+  readBoundedFileDescriptor,
+} from "../controlled-files.mjs";
 import { runConfinedQualification } from "./confined-execution.mjs";
 import { verifyPreparedSourceBuild } from "./source-build.mjs";
 import { parseActualPackOutput } from "./pack-provenance.mjs";
+import { MAX_CANDIDATE_TAR_BYTES, readCandidateTarFiles } from "./pack-tar.mjs";
 import { assertFrozenSuite, assertNaturalStrata } from "./frozen-suites.mjs";
 import {
   assertWorkspacePaths, checkWorkspacePaths, recheckWorkspace,
@@ -35,7 +40,6 @@ const ACCEPTED_RUNTIME_LIMITS_COMMIT = "f1632b3f5bf1300eda542ac26c0df1179e6a7d73
 const ACCEPTED_IUPAC_COMMIT = "6963c87ea6d12ada526a9c52dc5b552b20c74da2";
 const CHILD_OUTPUT_MAX_BYTES = 128 * 1024 * 1024;
 const CHILD_TIMEOUT_MS = 30 * 60 * 1000;
-const MAX_CANDIDATE_TAR_BYTES = 64 * 1024 * 1024;
 const SURFACE_NAMES = [
   "rust-library",
   "native-cli",
@@ -199,10 +203,24 @@ function sameValue(left, right) {
   return canonicalJson(left) === canonicalJson(right);
 }
 
+function readRegularFileBounded(file, limit, label) {
+  let fd;
+  try {
+    fd = openRegularFilePath(file);
+  } catch (error) {
+    if (error?.code === "ENOENT") fail(`${label} is missing: ${file}`);
+    fail(`${label} could not be opened: ${error.message}`);
+  }
+  try {
+    return readBoundedFileDescriptor(fd, limit, label);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function readJson(file, label, bytes) {
   if (bytes === undefined) {
-    if (!fs.existsSync(file)) fail(`${label} is missing: ${file}`);
-    bytes = fs.readFileSync(file);
+    bytes = readRegularFileBounded(file, MAX_CANDIDATE_TAR_BYTES, label);
   }
   const text = decodeUtf8(bytes, label);
   try {
@@ -218,11 +236,34 @@ function measurement(file) {
 }
 
 function verifyMeasurement(file, expected, label) {
-  if (!expected || !Number.isSafeInteger(expected.bytes) || typeof expected.sha256 !== "string") {
+  if (
+    !expected ||
+    !Number.isSafeInteger(expected.bytes) ||
+    expected.bytes < 0 ||
+    typeof expected.sha256 !== "string" ||
+    !/^[0-9a-f]{64}$/.test(expected.sha256)
+  ) {
     fail(`${label} contract measurement is malformed`);
   }
-  if (!fs.existsSync(file)) fail(`${label} is missing: ${file}`);
-  const actual = measurement(file);
+  let fd;
+  try {
+    fd = openRegularFilePath(file);
+  } catch (error) {
+    if (error?.code === "ENOENT") fail(`${label} is missing: ${file}`);
+    fail(`${label} could not be opened: ${error.message}`);
+  }
+  let bytes;
+  try {
+    const stat = fs.fstatSync(fd, { bigint: true });
+    if (!stat.isFile()) fail(`${label} must be a regular file`);
+    if (stat.size !== BigInt(expected.bytes)) {
+      fail(`${label} identity drift: expected ${expected.bytes} bytes/${expected.sha256}, got ${stat.size} bytes`);
+    }
+    bytes = readBoundedFileDescriptor(fd, expected.bytes, label);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const actual = { bytes: bytes.length, sha256: sha256(bytes) };
   if (actual.bytes !== expected.bytes || actual.sha256 !== expected.sha256) {
     fail(
       `${label} identity drift: expected ${expected.bytes} bytes/${expected.sha256}, got ${actual.bytes} bytes/${actual.sha256}`,
@@ -1250,8 +1291,17 @@ function verifyCandidate(contract, storage) {
     }
   }
   const declaredStagePath = stageReceiptPath ??
-    (receipt.staging?.receipt ? path.resolve(receipt.staging.receipt) : null);
+    (typeof receipt.staging?.receipt === "string" && receipt.staging.receipt.length > 0
+      ? path.resolve(receipt.staging.receipt)
+      : null);
   if (declaredStagePath === null) fail("candidate stage receipt path is missing");
+  if (
+    typeof receipt.staging?.receipt !== "string" ||
+    receipt.staging.receipt.length === 0 ||
+    path.resolve(receipt.staging.receipt) !== declaredStagePath
+  ) {
+    fail("candidate receipt stage path drift");
+  }
   const { identity: stageMeasurement, bytes: stageBytes } = measuredCandidateInput(
     declaredStagePath,
     contract.candidate.stage_receipt,
@@ -1393,59 +1443,13 @@ function contractFixturePackClaim(receipt) {
   };
 }
 
-function parseTarString(buffer, start, length) {
-  const slice = buffer.subarray(start, start + length);
-  const zero = slice.indexOf(0);
-  return decodeUtf8(
-    slice.subarray(0, zero === -1 ? slice.length : zero),
-    "candidate archive header",
-  );
-}
-
-function parseTarNumber(buffer, start, length, label) {
-  const raw = parseTarString(buffer, start, length).trim();
-  if (!/^[0-7]*$/.test(raw)) fail(`candidate tar has invalid ${label}`);
-  return raw === "" ? 0 : Number.parseInt(raw, 8);
-}
-
 function verifyPackedInventory(candidateBytes, stageReceipt, receipt) {
-  let tar;
-  try {
-    tar = zlib.gunzipSync(candidateBytes, { maxOutputLength: MAX_CANDIDATE_TAR_BYTES });
-  } catch (error) {
-    fail(`candidate gzip could not be decoded: ${error.message}`);
-  }
-  const entries = new Map();
-  let offset = 0;
-  while (offset + 512 <= tar.length) {
-    const header = tar.subarray(offset, offset + 512);
-    if (header.every((byte) => byte === 0)) break;
-    const name = parseTarString(header, 0, 100);
-    const prefix = parseTarString(header, 345, 155);
-    const entryPath = prefix ? `${prefix}/${name}` : name;
-    const size = parseTarNumber(header, 124, 12, "entry size");
-    const type = String.fromCharCode(header[156] || 48);
-    const dataStart = offset + 512;
-    const dataEnd = dataStart + size;
-    if (dataEnd > tar.length) fail(`candidate tar entry is truncated: ${entryPath}`);
-    if (type === "0" || type === "\0") {
-      if (entries.has(entryPath)) fail(`candidate tar has duplicate path: ${entryPath}`);
-      entries.set(entryPath, Buffer.from(tar.subarray(dataStart, dataEnd)));
-    } else if (type !== "5") {
-      fail(`candidate tar contains unsupported entry type ${JSON.stringify(type)}: ${entryPath}`);
-    }
-    offset = dataStart + Math.ceil(size / 512) * 512;
-  }
+  const entries = readCandidateTarFiles(candidateBytes);
   const expectedPaths = stageReceipt.paths;
   if (!Array.isArray(expectedPaths) || !Array.isArray(stageReceipt.files)) {
     fail("candidate stage receipt inventory is malformed");
   }
-  const actualPaths = [...entries.keys()]
-    .map((entry) => {
-      if (!entry.startsWith("package/")) fail(`candidate tar path is outside package root: ${entry}`);
-      return entry.slice("package/".length);
-    })
-    .sort();
+  const actualPaths = [...entries.keys()].sort();
   if (!sameValue(actualPaths, [...expectedPaths].sort())) {
     fail("candidate packed path inventory drift");
   }
@@ -1453,15 +1457,17 @@ function verifyPackedInventory(candidateBytes, stageReceipt, receipt) {
   for (const packedPath of expectedPaths) {
     const expected = expectedFiles.get(packedPath);
     if (!expected) fail(`candidate stage receipt lacks digest for packed path: ${packedPath}`);
-    const bytes = entries.get(`package/${packedPath}`);
+    const { bytes } = entries.get(packedPath);
     const actual = { bytes: bytes.length, sha256: sha256(bytes) };
     if (actual.bytes !== expected.bytes || actual.sha256 !== expected.sha256) {
       fail(`candidate packed-file identity drift: ${packedPath}`);
     }
   }
   if (entries.size !== receipt.artifact.entryCount) fail("candidate tar entry-count drift");
+  const packageJsonEntry = entries.get("package.json");
+  if (!packageJsonEntry) fail("candidate is missing package.json");
   const packageJson = JSON.parse(
-    decodeUtf8(entries.get("package/package.json"), "candidate package.json"),
+    decodeUtf8(packageJsonEntry.bytes, "candidate package.json"),
   );
   if (
     packageJson.name !== stageReceipt.package.name ||
@@ -1471,8 +1477,8 @@ function verifyPackedInventory(candidateBytes, stageReceipt, receipt) {
   ) {
     fail("candidate package metadata drift");
   }
-  const manifest = entries.get("package/references/manifest.json");
-  const wasm = entries.get("package/npm/dist/cdr3po.wasm");
+  const manifest = entries.get("references/manifest.json")?.bytes;
+  const wasm = entries.get("npm/dist/cdr3po.wasm")?.bytes;
   if (!manifest || !wasm) fail("candidate is missing manifest or WASM bytes");
   return {
     files: entries.size,
@@ -1937,9 +1943,9 @@ function reattestSuiteInputs(suite, corpus, oracle) {
 
 function expandCommand(command, values) {
   return command.map((part) =>
-    part.replaceAll("{corpus_manifest}", values.corpusManifest)
-      .replaceAll("{surface}", values.surface)
-      .replaceAll("{run}", String(values.run)),
+    part.replaceAll("{corpus_manifest}", () => values.corpusManifest)
+      .replaceAll("{surface}", () => values.surface)
+      .replaceAll("{run}", () => String(values.run)),
   );
 }
 
@@ -2378,6 +2384,9 @@ function validateProvenance(provenance, row, surface, contract) {
   assertString(provenance.compatibilityProfile.id, `${surface} ${row.id} profile ID`);
   if (!Number.isSafeInteger(provenance.compatibilityProfile.revision) || provenance.compatibilityProfile.revision < 1) {
     fail(`${surface} ${row.id} profile revision is malformed`);
+  }
+  if (!Object.hasOwn(contract.profiles, row.organism)) {
+    fail(`${surface} ${row.id} organism has no declared compatibility profile: ${row.organism}`);
   }
   const profile = contract.profiles[row.organism];
   if (

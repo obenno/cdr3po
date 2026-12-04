@@ -107,9 +107,10 @@ function validateBuildDiagnostics(stderr, label) {
   return { bytes: Buffer.byteLength(stderr), lines: lines.length, sha256: sha256(stderr) };
 }
 
-function run(command, args, { cwd, label, requireEmptyStderr = true, validateStderr }) {
+function run(command, args, { cwd, expected, label, requireEmptyStderr = true, validateStderr }) {
   const result = runQualificationProcess(command, args, {
     cwd,
+    expected,
     label,
     maxBuffer: 256 * 1024 * 1024,
     requireEmptyStderr,
@@ -217,7 +218,7 @@ function main() {
   const toolchain = {
     pixi: verifyVersion(
       "pixi",
-      run(pixi, ["--version"], { cwd: args.sourceRoot, label: "Pixi version" }).stdout,
+      run(pixi, ["--version"], { cwd: args.sourceRoot, expected: pixiIdentity, label: "Pixi version" }).stdout,
       args.expected.pixi,
     ),
   };
@@ -229,6 +230,7 @@ function main() {
       name,
       run(pixi, versionCommand, {
         cwd: args.sourceRoot,
+        expected: pixiIdentity,
         label: `${name} version`,
       }).stdout,
       args.expected[name],
@@ -249,6 +251,7 @@ function main() {
   ]);
   const cargoResult = run(pixi, cargoBuild, {
     cwd: args.sourceRoot,
+    expected: pixiIdentity,
     label: "native release build",
     requireEmptyStderr: false,
     validateStderr: validateBuildDiagnostics,
@@ -270,6 +273,7 @@ function main() {
   ]);
   const wasmResult = run(pixi, wasmBuild, {
     cwd: args.sourceRoot,
+    expected: pixiIdentity,
     label: "WASM release build",
     requireEmptyStderr: false,
     validateStderr: validateBuildDiagnostics,
@@ -315,6 +319,7 @@ function main() {
   const harnessBuild = pixiCommand(args.toolingRoot, executables.rustc.path, rustcArgs);
   const harnessResult = run(pixi, harnessBuild, {
     cwd: args.sourceRoot,
+    expected: pixiIdentity,
     label: "Rust library qualification harness build",
     requireEmptyStderr: false,
     validateStderr: validateBuildDiagnostics,
