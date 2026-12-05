@@ -73,6 +73,31 @@ fn wasm_abi_returns_json_errors_for_invalid_inputs() {
 }
 
 #[test]
+fn wasm_abi_unknown_engine_error_does_not_echo_untrusted_bytes() {
+    const SENTINEL: &[u8] = b"SECRET_1234";
+    let pointer = annotate_bounded(QUERY.as_bytes(), REFERENCE.as_bytes(), SENTINEL);
+    assert!(!pointer.is_null());
+
+    let value: serde_json::Value = serde_json::from_str(
+        unsafe { CStr::from_ptr(pointer) }
+            .to_str()
+            .expect("error should be UTF-8"),
+    )
+    .expect("error should be JSON");
+    unsafe { cdr3po::wasm::cdr3po_free_string(pointer) };
+
+    assert_eq!(value["schema"], "cdr3po.error/1");
+    assert_eq!(value["code"], "QUERY_INVALID");
+    assert_eq!(value["operation"], "annotation.annotate");
+    assert_eq!(value["details"]["field"], "engine");
+    assert_eq!(value["message"], "unknown engine; expected trust4-port");
+    assert!(!value["message"]
+        .as_str()
+        .expect("message should be a string")
+        .contains("SECRET_1234"));
+}
+
+#[test]
 fn wasm_abi_ignores_query_whitespace_at_the_public_boundary() {
     let query_with_whitespace = format!("\u{feff}  {}\n{}\t\u{feff}", &QUERY[..40], &QUERY[40..]);
     let pointer = annotate_bounded(

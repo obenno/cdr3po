@@ -28,10 +28,7 @@ impl AnnotationEngine {
             Self::TRUST4_PORT_NAME => Ok(Self::Trust4Port),
             _ => Err(AnnotationResultError::new(
                 AnnotationResultErrorCode::EngineMismatch,
-                format!(
-                    "unknown engine {value}; expected {}",
-                    Self::TRUST4_PORT_NAME
-                ),
+                "unknown engine; expected trust4-port",
             )),
         }
     }
@@ -985,5 +982,15 @@ mod tests {
         .expect_err("wrongly typed queryLength must fail");
         assert_eq!(field_error.code(), AnnotationResultErrorCode::MalformedJson);
         assert!(!field_error.to_string().contains(SENTINEL));
+    }
+
+    #[test]
+    fn engine_parse_does_not_echo_untrusted_input_in_error() {
+        const SENTINEL: &str = "SECRET_UNTRUSTED_SENTINEL_9f3c";
+
+        let error = AnnotationEngine::parse(SENTINEL).expect_err("unknown engine must fail");
+        assert_eq!(error.code(), AnnotationResultErrorCode::EngineMismatch);
+        assert_eq!(error.to_string(), "unknown engine; expected trust4-port");
+        assert!(!error.to_string().contains(SENTINEL));
     }
 }
