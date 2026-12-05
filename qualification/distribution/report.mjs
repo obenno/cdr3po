@@ -830,12 +830,12 @@ export function buildEvidenceInventory(
 function visitEvidenceInventory(directoryFd, directory, root, excluded, files) {
   for (const entry of fs.readdirSync(descriptorPath(directoryFd), { withFileTypes: true })) {
     const absolute = path.join(directory, entry.name);
-    if (excluded.has(absolute)) continue;
     assert.ok(!entry.isSymbolicLink(), `distribution evidence contains a symlink: ${absolute}`);
     assert.ok(
       entry.isDirectory() || entry.isFile(),
       `distribution evidence contains an unsupported entry: ${absolute}`,
     );
+    if (entry.isFile() && excluded.has(absolute)) continue;
     const flags = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW |
       (entry.isDirectory() ? fs.constants.O_DIRECTORY : fs.constants.O_NONBLOCK);
     const childFd = fs.openSync(path.join(descriptorPath(directoryFd), entry.name), flags);
@@ -1834,6 +1834,19 @@ function validateInvalidationGraph(report) {
   for (const node of nodeNames) visit(node);
   assert.equal(graph.nodes.candidate.sha256, report.candidate.sha256, 'distribution invalidation candidate binding drift');
   assert.equal(graph.nodes.final13.sha256, report.priorQualification.report.sha256, 'distribution invalidation final #13 binding drift');
+  assert.ok(
+    graph.nodes.gates?.files &&
+      Object.keys(graph.nodes.gates.files).length > 0,
+    'distribution invalidation gate-source identities are missing',
+  );
+  assert.deepEqual(
+    graph.nodes.gates,
+    {
+      schema: 'cdr3po.distribution-gate-source-identities/1',
+      files: report.toolchains.gateSources,
+    },
+    'distribution invalidation gates binding drift',
+  );
   for (const dependent of ['distributionEvidence', 'freeze']) {
     assert.ok(adjacency.get('workspace').includes(dependent), `workspace invalidation edge to ${dependent} is missing`);
   }
