@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cp, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,7 +29,7 @@ try {
     ['--project', resolve(root, 'tsconfig.package.json'), '--outDir', staging],
     { cwd: root },
   );
-  await cp(wasm, resolve(staging, 'cdr3po.wasm'));
+  await copyFile(wasm, resolve(staging, 'cdr3po.wasm'));
   await writeFile(
     resolve(staging, 'build-info.json'),
     `${JSON.stringify({ schema: 'cdr3po.package-build/1', packageVersion: packageJson.version }, null, 2)}\n`,
@@ -68,14 +68,14 @@ console.log(`built ${dist}`);
 async function requireRegularFile(path, label) {
   let metadata;
   try {
-    metadata = await stat(path);
+    metadata = await lstat(path);
   } catch (error) {
     if (error?.code === 'ENOENT') {
       throw new Error(`${label} is missing: ${path}`);
     }
     throw error;
   }
-  assert.ok(metadata.isFile(), `${label} must be a regular file: ${path}`);
+  assert.ok(!metadata.isSymbolicLink() && metadata.isFile(), `${label} must be a regular file: ${path}`);
 }
 
 async function requireContainedMutationPath(path, parent, label) {
