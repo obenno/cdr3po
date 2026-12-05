@@ -13,7 +13,7 @@ import type {
   ReferencePackId,
   ReferenceProvenance
 } from "./contracts.js";
-import { Cdr3poError } from "./errors.js";
+import { Cdr3poError, errorFromEnvelope, safeContractViolationDetails } from "./errors.js";
 
 export interface ResultBinding {
   readonly schema: "cdr3po.result-binding/1";
@@ -88,10 +88,48 @@ const ALLOWED_WARNINGS = new Set([
   "no J segment passed the seed threshold",
   "no V segment passed the seed threshold"
 ]);
+export function parseRecordValidationOutput(json: string): void {
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    throw canonicalContractViolation({ path: "record", category: "json" });
+  }
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Array.isArray(value) ||
+    Object.getPrototypeOf(value) !== Object.prototype
+  ) {
+    throw canonicalContractViolation({ path: "record", category: "value" });
+  }
+  const record = value as Record<string, unknown>;
+  if (Object.prototype.hasOwnProperty.call(record, "schema") && record.schema === "cdr3po.error/1") {
+    const error = errorFromEnvelope(record, {
+      code: "RESULT_CONTRACT_VIOLATION",
+      operation: "annotation.annotate",
+      message: "annotation runtime returned an invalid Annotation Record",
+      details: Object.freeze({ path: "record", category: "value" })
+    });
+    if (error.code === "RESOURCE_LIMIT_EXCEEDED" || error.code === "RUNTIME_TERMINATED") {
+      throw error;
+    }
+    if (error.code === "RESULT_CONTRACT_VIOLATION") {
+      throw canonicalContractViolation(error.details);
+    }
+    throw canonicalContractViolation({ path: "record", category: "value" });
+  }
+  if (
+    !Object.prototype.hasOwnProperty.call(record, "schema") ||
+    record.schema !== "cdr3po.annotation/2"
+  ) {
+    throw canonicalContractViolation({ path: "record", category: "value" });
+  }
+}
+
 export function decodeResultBinding(value: unknown): ResultBinding {
-  const binding = objectAt(value, "binding");
-  exactKeys(
-    binding,
+  const binding = exactKeys(
+    objectAt(value, "binding"),
     [
       "engine",
       "queryLength",
@@ -110,15 +148,23 @@ export function decodeResultBinding(value: unknown): ResultBinding {
   digest(binding.querySha256, "binding.querySha256");
   digest(binding.rawQuerySha256, "binding.rawQuerySha256");
   digest(binding.rawReferenceSha256, "binding.rawReferenceSha256");
-  validateScope(binding.scope, "binding.scope");
-  validateBindingProvenance(binding.provenance);
-  return binding as unknown as ResultBinding;
+  const scope = validateScope(binding.scope, "binding.scope");
+  const provenance = validateBindingProvenance(binding.provenance);
+  return {
+    schema: "cdr3po.result-binding/1",
+    engine: "trust4-port",
+    queryLength: binding.queryLength,
+    querySha256: binding.querySha256,
+    rawQuerySha256: binding.rawQuerySha256,
+    scope,
+    rawReferenceSha256: binding.rawReferenceSha256,
+    provenance
+  };
 }
 
 export function decodePreparedQueryBinding(value: unknown): PreparedQueryBinding {
-  const binding = objectAt(value, "preparedQueryBinding");
-  exactKeys(
-    binding,
+  const binding = exactKeys(
+    objectAt(value, "preparedQueryBinding"),
     ["queryLength", "querySha256", "rawQuerySha256", "schema"],
     "preparedQueryBinding"
   );
@@ -130,7 +176,12 @@ export function decodePreparedQueryBinding(value: unknown): PreparedQueryBinding
   positiveSafeInteger(binding.queryLength, "preparedQueryBinding.queryLength");
   digest(binding.querySha256, "preparedQueryBinding.querySha256");
   digest(binding.rawQuerySha256, "preparedQueryBinding.rawQuerySha256");
-  return binding as unknown as PreparedQueryBinding;
+  return {
+    schema: "cdr3po.prepared-query-binding/1",
+    queryLength: binding.queryLength,
+    querySha256: binding.querySha256,
+    rawQuerySha256: binding.rawQuerySha256
+  };
 }
 
 export function preparedQueryBindingFromResultBinding(
@@ -175,9 +226,8 @@ export function decodeRuntimeValidationContract(
   value: unknown,
   referenceBinding?: AnnotationReferenceBinding
 ): RuntimeValidationContract {
-  const validation = objectAt(value, "runtime.validation");
-  exactKeys(
-    validation,
+  const validation = exactKeys(
+    objectAt(value, "runtime.validation"),
     [
       "algorithm",
       "cdr3poVersion",
@@ -193,21 +243,35 @@ export function decodeRuntimeValidationContract(
   );
   literal(validation.schema, "cdr3po.runtime-validation/1", "runtime.validation.schema");
   nonemptyString(validation.cdr3poVersion, "runtime.validation.cdr3poVersion");
-  validateAlgorithmShape(validation.algorithm, "runtime.validation.algorithm");
+  const algorithm = validateAlgorithmShape(validation.algorithm, "runtime.validation.algorithm");
   nonemptyString(validation.queryPreparationPolicy, "runtime.validation.queryPreparationPolicy");
   nonemptyString(validation.runtimeLimitPolicy, "runtime.validation.runtimeLimitPolicy");
-  validateOptionalProfile(validation.compatibilityProfile, "runtime.validation.compatibilityProfile");
-  validateReferenceShape(validation.reference, "runtime.validation.reference");
-  validateOptionalBaseline(validation.trust4Baseline, "runtime.validation.trust4Baseline");
-  validateRuntimeQualification(validation.qualification);
-  validateRuntimeReferenceCombination(validation as unknown as RuntimeValidationContract);
+  const compatibilityProfile = validateOptionalProfile(
+    validation.compatibilityProfile,
+    "runtime.validation.compatibilityProfile"
+  );
+  const reference = validateReferenceShape(validation.reference, "runtime.validation.reference");
+  const trust4Baseline = validateOptionalBaseline(
+    validation.trust4Baseline,
+    "runtime.validation.trust4Baseline"
+  );
+  const qualification = validateRuntimeQualification(validation.qualification);
+  const decoded: RuntimeValidationContract = {
+    schema: "cdr3po.runtime-validation/1",
+    cdr3poVersion: validation.cdr3poVersion,
+    algorithm,
+    queryPreparationPolicy: validation.queryPreparationPolicy,
+    runtimeLimitPolicy: validation.runtimeLimitPolicy,
+    compatibilityProfile,
+    reference,
+    trust4Baseline,
+    qualification
+  };
+  validateRuntimeReferenceCombination(decoded);
   if (referenceBinding !== undefined) {
-    validateRuntimeReferenceBinding(
-      validation as unknown as RuntimeValidationContract,
-      referenceBinding
-    );
+    validateRuntimeReferenceBinding(decoded, referenceBinding);
   }
-  return validation as unknown as RuntimeValidationContract;
+  return decoded;
 }
 
 export function decodeAnnotationRecord(
@@ -226,8 +290,7 @@ export function decodeAnnotationRecord(
     violation("binding", "mismatch");
   }
   equal(binding.rawQuerySha256, preparedQueryBinding.rawQuerySha256, "binding.rawQuerySha256");
-  const record = objectAt(value, "record");
-  exactKeys(record, ["provenance", "result", "schema"], "record");
+  const record = exactKeys(objectAt(value, "record"), ["provenance", "result", "schema"], "record");
   literal(record.schema, "cdr3po.annotation/2", "record.schema");
   const result = validateResult(record.result, binding);
   if (request !== undefined) validateRequestBinding(binding, request);
@@ -242,18 +305,17 @@ export function decodeAnnotationRecord(
 
 function validateRequestBinding(binding: ResultBinding, request: Required<AnnotationRequest>): void {
   equal(binding.rawQuerySha256, sha256Hex(request.sequence), "binding.rawQuerySha256");
-  validateScope(request.scope, "request.scope");
-  if (!sameScope(binding.scope, request.scope)) violation("binding.scope", "mismatch");
+  const requestScope = validateScope(request.scope, "request.scope");
+  if (!sameScope(binding.scope, requestScope)) violation("binding.scope", "mismatch");
 }
 
-function validateScope(value: unknown, path: string): asserts value is QueryScopeEvidence {
-  const scope = objectAt(value, path);
-  exactDataProperties(scope, path);
-  if (scope.kind === "unspecified") {
-    exactKeys(scope, ["kind"], path);
-    return;
+function validateScope(value: unknown, path: string): QueryScopeEvidence {
+  const data = exactDataProperties(objectAt(value, path), path);
+  if (data.kind === "unspecified") {
+    exactKeys(data, ["kind"], path);
+    return { kind: "unspecified" };
   }
-  exactKeys(scope, ["kind", "locus", "organism"], path);
+  const scope = exactKeys(data, ["kind", "locus", "organism"], path);
   literal(scope.kind, "known", `${path}.kind`);
   if (scope.organism !== "human" && scope.organism !== "mouse") {
     violation(`${path}.organism`, "value");
@@ -269,6 +331,11 @@ function validateScope(value: unknown, path: string): asserts value is QueryScop
   ) {
     violation(`${path}.locus`, "value");
   }
+  return {
+    kind: "known",
+    organism: scope.organism,
+    locus: scope.locus
+  };
 }
 
 function sameScope(left: QueryScopeEvidence, right: QueryScopeEvidence): boolean {
@@ -333,9 +400,8 @@ function validateResult(
   value: unknown,
   binding: ResultBinding
 ): AnnotationResult {
-  const result = objectAt(value, "result");
-  exactKeys(
-    result,
+  const result = exactKeys(
+    objectAt(value, "result"),
     ["airr", "cCall", "dCall", "engine", "jCall", "junction", "queryLength", "revComp", "vCall", "warnings"],
     "result"
   );
@@ -376,7 +442,6 @@ function validateResult(
 }
 
 function validateAirr(value: unknown): AirrFields {
-  const airr = objectAt(value, "result.airr");
   const fields = [
     "cCigar",
     "cdr1",
@@ -391,7 +456,7 @@ function validateAirr(value: unknown): AirrFields {
     "vCigar",
     "vIdentity"
   ] as const;
-  exactKeys(airr, fields, "result.airr");
+  const airr = exactKeys(objectAt(value, "result.airr"), fields, "result.airr");
   for (const field of fields) stringAt(airr[field], `result.airr.${field}`, true);
   const completeVdj = airr.completeVdj as string;
   const vIdentity = airr.vIdentity as string;
@@ -399,13 +464,29 @@ function validateAirr(value: unknown): AirrFields {
   enumString(completeVdj, ["", "F", "T"], "result.airr.completeVdj");
   airrIdentity(vIdentity, "result.airr.vIdentity");
   airrIdentity(jIdentity, "result.airr.jIdentity");
-  return airr as unknown as AirrFields;
+  return {
+    sequence: airr.sequence as string,
+    vCigar: airr.vCigar as string,
+    dCigar: airr.dCigar as string,
+    jCigar: airr.jCigar as string,
+    cCigar: airr.cCigar as string,
+    sequenceAlignment: airr.sequenceAlignment as string,
+    germlineAlignment: airr.germlineAlignment as string,
+    cdr1: airr.cdr1 as string,
+    cdr2: airr.cdr2 as string,
+    vIdentity,
+    jIdentity,
+    completeVdj
+  };
 }
 
 function nullableGeneCall(value: unknown, path: string, queryLength: number): GeneCall | null {
   if (value === null) return null;
-  const call = objectAt(value, path);
-  exactKeys(call, ["id", "queryEnd", "queryStart", "referenceEnd", "referenceStart"], path);
+  const call = exactKeys(
+    objectAt(value, path),
+    ["id", "queryEnd", "queryStart", "referenceEnd", "referenceStart"],
+    path
+  );
   nonemptyString(call.id, `${path}.id`);
   positiveSafeInteger(call.queryStart, `${path}.queryStart`);
   positiveSafeInteger(call.queryEnd, `${path}.queryEnd`);
@@ -418,13 +499,22 @@ function nullableGeneCall(value: unknown, path: string, queryLength: number): Ge
   ) {
     violation(path, "coordinates");
   }
-  return call as unknown as GeneCall;
+  return {
+    id: call.id,
+    queryStart: call.queryStart,
+    queryEnd: call.queryEnd,
+    referenceStart: call.referenceStart,
+    referenceEnd: call.referenceEnd
+  };
 }
 
 function nullableJunction(value: unknown, queryLength: number): Junction | null {
   if (value === null) return null;
-  const junction = objectAt(value, "result.junction");
-  exactKeys(junction, ["aminoAcids", "productive", "queryEnd", "queryStart", "sequence"], "result.junction");
+  const junction = exactKeys(
+    objectAt(value, "result.junction"),
+    ["aminoAcids", "productive", "queryEnd", "queryStart", "sequence"],
+    "result.junction"
+  );
   stringAt(junction.sequence, "result.junction.sequence", true);
   stringAt(junction.aminoAcids, "result.junction.aminoAcids", true);
   if (junction.productive !== true && junction.productive !== false && junction.productive !== null) {
@@ -440,7 +530,13 @@ function nullableJunction(value: unknown, queryLength: number): Junction | null 
   ) {
     violation("result.junction", "coordinates");
   }
-  return junction as unknown as Junction;
+  return {
+    sequence: junction.sequence,
+    aminoAcids: junction.aminoAcids,
+    productive: junction.productive,
+    queryStart: junction.queryStart,
+    queryEnd: junction.queryEnd
+  };
 }
 
 function validateProvenance(
@@ -449,9 +545,8 @@ function validateProvenance(
   runtime: RuntimeValidationContract,
   scope: QueryScopeEvidence
 ): AnnotationProvenance {
-  const provenance = objectAt(value, "provenance");
-  exactKeys(
-    provenance,
+  const provenance = exactKeys(
+    objectAt(value, "provenance"),
     [
       "algorithm",
       "cdr3poVersion",
@@ -472,12 +567,20 @@ function validateProvenance(
   literal(provenance.queryPreparationPolicy, runtime.queryPreparationPolicy, "provenance.queryPreparationPolicy");
   literal(binding.runtimeLimitPolicy, runtime.runtimeLimitPolicy, "binding.provenance.runtimeLimitPolicy");
   literal(provenance.runtimeLimitPolicy, runtime.runtimeLimitPolicy, "provenance.runtimeLimitPolicy");
-  const algorithm = objectAt(provenance.algorithm, "provenance.algorithm");
-  exactKeys(algorithm, ["id", "sourceBaselineCommit", "sourceBaselineVersion"], "provenance.algorithm");
+  const algorithmRaw = exactKeys(
+    objectAt(provenance.algorithm, "provenance.algorithm"),
+    ["id", "sourceBaselineCommit", "sourceBaselineVersion"],
+    "provenance.algorithm"
+  );
   equalAlgorithm(binding.algorithm, runtime.algorithm, "binding.provenance.algorithm");
-  literal(algorithm.id, runtime.algorithm.id, "provenance.algorithm.id");
-  literal(algorithm.sourceBaselineVersion, runtime.algorithm.sourceBaselineVersion, "provenance.algorithm.sourceBaselineVersion");
-  literal(algorithm.sourceBaselineCommit, runtime.algorithm.sourceBaselineCommit, "provenance.algorithm.sourceBaselineCommit");
+  literal(algorithmRaw.id, runtime.algorithm.id, "provenance.algorithm.id");
+  literal(algorithmRaw.sourceBaselineVersion, runtime.algorithm.sourceBaselineVersion, "provenance.algorithm.sourceBaselineVersion");
+  literal(algorithmRaw.sourceBaselineCommit, runtime.algorithm.sourceBaselineCommit, "provenance.algorithm.sourceBaselineCommit");
+  const algorithm: AnnotationProvenance["algorithm"] = {
+    id: runtime.algorithm.id,
+    sourceBaselineVersion: runtime.algorithm.sourceBaselineVersion,
+    sourceBaselineCommit: runtime.algorithm.sourceBaselineCommit
+  };
   const reference = validateReference(provenance.reference, runtime.reference);
   equalReference(reference, binding.reference);
   const qualification = validateQualification(provenance.qualification);
@@ -503,7 +606,7 @@ function validateProvenance(
   return {
     schema: "cdr3po.annotation-provenance/1",
     cdr3poVersion: binding.cdr3poVersion,
-    algorithm: algorithm as unknown as AnnotationProvenance["algorithm"],
+    algorithm,
     queryPreparationPolicy: binding.queryPreparationPolicy,
     runtimeLimitPolicy: binding.runtimeLimitPolicy,
     compatibilityProfile: profile,
@@ -517,13 +620,20 @@ function validateReference(
   value: unknown,
   runtime: ReferenceProvenance
 ): ReferenceProvenance {
-  const reference = objectAt(value, "provenance.reference");
-  exactKeys(reference, ["kind", "packId", "rawSha256"], "provenance.reference");
+  const reference = exactKeys(
+    objectAt(value, "provenance.reference"),
+    ["kind", "packId", "rawSha256"],
+    "provenance.reference"
+  );
   digest(reference.rawSha256, "provenance.reference.rawSha256");
   literal(reference.kind, runtime.kind, "provenance.reference.kind");
   equal(reference.packId, runtime.packId, "provenance.reference.packId");
   equal(reference.rawSha256, runtime.rawSha256, "provenance.reference.rawSha256");
-  return reference as unknown as ReferenceProvenance;
+  return {
+    kind: runtime.kind,
+    packId: runtime.packId,
+    rawSha256: runtime.rawSha256
+  };
 }
 
 function validateQualification(
@@ -533,8 +643,7 @@ function validateQualification(
 }
 
 function validateQualificationAt(value: unknown, path: string): QualificationProvenance {
-  const qualification = objectAt(value, path);
-  exactKeys(qualification, ["evidenceId", "reason", "status"], path);
+  const qualification = exactKeys(objectAt(value, path), ["evidenceId", "reason", "status"], path);
   if (qualification.status !== "qualified" && qualification.status !== "unqualified") {
     violation(`${path}.status`, "value");
   }
@@ -547,13 +656,16 @@ function validateQualificationAt(value: unknown, path: string): QualificationPro
   } else if (qualification.evidenceId !== null || qualification.reason === null) {
     violation(path, "combination");
   }
-  return qualification as unknown as QualificationProvenance;
+  return {
+    status: qualification.status,
+    evidenceId: qualification.evidenceId,
+    reason: qualification.reason
+  };
 }
 
-function validateBindingProvenance(value: unknown): asserts value is ResultBindingProvenance {
-  const provenance = objectAt(value, "binding.provenance");
-  exactKeys(
-    provenance,
+function validateBindingProvenance(value: unknown): ResultBindingProvenance {
+  const provenance = exactKeys(
+    objectAt(value, "binding.provenance"),
     [
       "algorithm",
       "cdr3poVersion",
@@ -569,38 +681,66 @@ function validateBindingProvenance(value: unknown): asserts value is ResultBindi
   );
   literal(provenance.schema, "cdr3po.annotation-provenance/1", "binding.provenance.schema");
   nonemptyString(provenance.cdr3poVersion, "binding.provenance.cdr3poVersion");
-  validateAlgorithmShape(provenance.algorithm, "binding.provenance.algorithm");
+  const algorithm = validateAlgorithmShape(provenance.algorithm, "binding.provenance.algorithm");
   nonemptyString(provenance.queryPreparationPolicy, "binding.provenance.queryPreparationPolicy");
   nonemptyString(provenance.runtimeLimitPolicy, "binding.provenance.runtimeLimitPolicy");
-  validateOptionalProfile(provenance.compatibilityProfile, "binding.provenance.compatibilityProfile");
-  validateReferenceShape(provenance.reference, "binding.provenance.reference");
-  validateOptionalBaseline(provenance.trust4Baseline, "binding.provenance.trust4Baseline");
-  validateQualificationAt(provenance.qualification, "binding.provenance.qualification");
+  const compatibilityProfile = validateOptionalProfile(
+    provenance.compatibilityProfile,
+    "binding.provenance.compatibilityProfile"
+  );
+  const reference = validateReferenceShape(provenance.reference, "binding.provenance.reference");
+  const trust4Baseline = validateOptionalBaseline(
+    provenance.trust4Baseline,
+    "binding.provenance.trust4Baseline"
+  );
+  const qualification = validateQualificationAt(
+    provenance.qualification,
+    "binding.provenance.qualification"
+  );
+  return {
+    schema: "cdr3po.annotation-provenance/1",
+    cdr3poVersion: provenance.cdr3poVersion,
+    algorithm,
+    queryPreparationPolicy: provenance.queryPreparationPolicy,
+    runtimeLimitPolicy: provenance.runtimeLimitPolicy,
+    compatibilityProfile,
+    reference,
+    trust4Baseline,
+    qualification
+  };
 }
 
-function validateRuntimeQualification(value: unknown): asserts value is RuntimeQualificationContract {
-  const qualification = objectAt(value, "runtime.validation.qualification");
-  exactKeys(
-    qualification,
+function validateRuntimeQualification(value: unknown): RuntimeQualificationContract {
+  const qualification = exactKeys(
+    objectAt(value, "runtime.validation.qualification"),
     ["knownScope", "unspecifiedScope"],
     "runtime.validation.qualification"
   );
-  validateQualificationAt(
+  const unspecifiedScope = validateQualificationAt(
     qualification.unspecifiedScope,
     "runtime.validation.qualification.unspecifiedScope"
   );
-  validateQualificationAt(
+  const knownScope = validateQualificationAt(
     qualification.knownScope,
     "runtime.validation.qualification.knownScope"
   );
+  return { unspecifiedScope, knownScope };
 }
 
-function validateAlgorithmShape(value: unknown, path: string): void {
-  const algorithm = objectAt(value, path);
-  exactKeys(algorithm, ["id", "sourceBaselineCommit", "sourceBaselineVersion"], path);
+function validateAlgorithmShape(value: unknown, path: string): AnnotationProvenance["algorithm"] {
+  const algorithm = exactKeys(
+    objectAt(value, path),
+    ["id", "sourceBaselineCommit", "sourceBaselineVersion"],
+    path
+  );
   nonemptyString(algorithm.id, `${path}.id`);
   nonemptyString(algorithm.sourceBaselineVersion, `${path}.sourceBaselineVersion`);
   nonemptyString(algorithm.sourceBaselineCommit, `${path}.sourceBaselineCommit`);
+  return {
+    id: algorithm.id,
+    sourceBaselineVersion: algorithm.sourceBaselineVersion,
+    sourceBaselineCommit: algorithm.sourceBaselineCommit
+  };
 }
 
 function equalAlgorithm(
@@ -701,15 +841,24 @@ function validateMatchingOptionalProfile(
     if (bindingValue !== null) violation("binding.provenance.compatibilityProfile", typeof bindingValue === "object" ? "value" : "type");
     return null;
   }
-  const record = objectAt(recordValue, "provenance.compatibilityProfile");
-  const binding = objectAt(bindingValue, "binding.provenance.compatibilityProfile");
-  exactKeys(record, ["id", "revision"], "provenance.compatibilityProfile");
-  exactKeys(binding, ["id", "revision"], "binding.provenance.compatibilityProfile");
+  const record = exactKeys(
+    objectAt(recordValue, "provenance.compatibilityProfile"),
+    ["id", "revision"],
+    "provenance.compatibilityProfile"
+  );
+  const binding = exactKeys(
+    objectAt(bindingValue, "binding.provenance.compatibilityProfile"),
+    ["id", "revision"],
+    "binding.provenance.compatibilityProfile"
+  );
   literal(record.id, runtimeValue.id, "provenance.compatibilityProfile.id");
   equal(record.revision, runtimeValue.revision, "provenance.compatibilityProfile.revision");
   literal(binding.id, runtimeValue.id, "binding.provenance.compatibilityProfile.id");
   equal(binding.revision, runtimeValue.revision, "binding.provenance.compatibilityProfile.revision");
-  return record as unknown as NonNullable<AnnotationProvenance["compatibilityProfile"]>;
+  return {
+    id: runtimeValue.id,
+    revision: runtimeValue.revision
+  };
 }
 
 function validateMatchingOptionalBaseline(
@@ -722,39 +871,64 @@ function validateMatchingOptionalBaseline(
     if (bindingValue !== null) violation("binding.provenance.trust4Baseline", typeof bindingValue === "object" ? "value" : "type");
     return null;
   }
-  const record = objectAt(recordValue, "provenance.trust4Baseline");
-  const binding = objectAt(bindingValue, "binding.provenance.trust4Baseline");
-  exactKeys(record, ["commit", "version"], "provenance.trust4Baseline");
-  exactKeys(binding, ["commit", "version"], "binding.provenance.trust4Baseline");
+  const record = exactKeys(
+    objectAt(recordValue, "provenance.trust4Baseline"),
+    ["commit", "version"],
+    "provenance.trust4Baseline"
+  );
+  const binding = exactKeys(
+    objectAt(bindingValue, "binding.provenance.trust4Baseline"),
+    ["commit", "version"],
+    "binding.provenance.trust4Baseline"
+  );
   literal(record.version, runtimeValue.version, "provenance.trust4Baseline.version");
   literal(record.commit, runtimeValue.commit, "provenance.trust4Baseline.commit");
   literal(binding.version, runtimeValue.version, "binding.provenance.trust4Baseline.version");
   literal(binding.commit, runtimeValue.commit, "binding.provenance.trust4Baseline.commit");
-  return record as unknown as NonNullable<AnnotationProvenance["trust4Baseline"]>;
+  return {
+    version: runtimeValue.version,
+    commit: runtimeValue.commit
+  };
 }
 
-function validateOptionalProfile(value: unknown, path: string): void {
-  if (value === null) return;
-  const profile = objectAt(value, path);
-  exactKeys(profile, ["id", "revision"], path);
+function validateOptionalProfile(
+  value: unknown,
+  path: string
+): AnnotationProvenance["compatibilityProfile"] {
+  if (value === null) return null;
+  const profile = exactKeys(objectAt(value, path), ["id", "revision"], path);
   nonemptyString(profile.id, `${path}.id`);
   positiveSafeInteger(profile.revision, `${path}.revision`);
+  return {
+    id: profile.id as ProfileId,
+    revision: profile.revision
+  };
 }
 
-function validateReferenceShape(value: unknown, path: string): void {
-  const reference = objectAt(value, path);
-  exactKeys(reference, ["kind", "packId", "rawSha256"], path);
+function validateReferenceShape(value: unknown, path: string): ReferenceProvenance {
+  const reference = exactKeys(objectAt(value, path), ["kind", "packId", "rawSha256"], path);
   if (reference.kind !== "custom" && reference.kind !== "pack") violation(`${path}.kind`, "value");
   if (reference.packId !== null) nonemptyString(reference.packId, `${path}.packId`);
   digest(reference.rawSha256, `${path}.rawSha256`);
+  return {
+    kind: reference.kind,
+    packId: reference.packId as ReferencePackId | null,
+    rawSha256: reference.rawSha256
+  };
 }
 
-function validateOptionalBaseline(value: unknown, path: string): void {
-  if (value === null) return;
-  const baseline = objectAt(value, path);
-  exactKeys(baseline, ["commit", "version"], path);
+function validateOptionalBaseline(
+  value: unknown,
+  path: string
+): AnnotationProvenance["trust4Baseline"] {
+  if (value === null) return null;
+  const baseline = exactKeys(objectAt(value, path), ["commit", "version"], path);
   nonemptyString(baseline.version, `${path}.version`);
   nonemptyString(baseline.commit, `${path}.commit`);
+  return {
+    version: baseline.version,
+    commit: baseline.commit
+  };
 }
 
 function equalReference(value: ReferenceProvenance, expected: ReferenceProvenance): void {
@@ -785,7 +959,11 @@ function objectAt(value: unknown, path: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function exactKeys(value: Record<string, unknown>, expected: readonly string[], path: string): void {
+function exactKeys(
+  value: Record<string, unknown>,
+  expected: readonly string[],
+  path: string
+): Record<string, unknown> {
   const ownKeys = Reflect.ownKeys(value);
   if (ownKeys.some((key) => typeof key !== "string")) violation(path, "fields");
   const actual = (ownKeys as string[]).sort();
@@ -793,22 +971,28 @@ function exactKeys(value: Record<string, unknown>, expected: readonly string[], 
   if (actual.length !== sortedExpected.length || actual.some((key, index) => key !== sortedExpected[index])) {
     violation(path, "fields");
   }
+  const snapshot: Record<string, unknown> = {};
   for (const key of actual) {
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
     if (descriptor === undefined || !("value" in descriptor) || descriptor.enumerable !== true) {
       violation(path, "fields");
     }
+    snapshot[key] = descriptor.value;
   }
+  return snapshot;
 }
 
-function exactDataProperties(value: object, path: string): void {
+function exactDataProperties(value: object, path: string): Record<string, unknown> {
+  const snapshot: Record<string, unknown> = {};
   for (const key of Reflect.ownKeys(value)) {
     if (typeof key !== "string") violation(path, "fields");
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
     if (descriptor === undefined || !("value" in descriptor) || descriptor.enumerable !== true) {
       violation(path, "fields");
     }
+    snapshot[key] = descriptor.value;
   }
+  return snapshot;
 }
 
 function stringAt(value: unknown, path: string, allowEmpty = false): asserts value is string {
@@ -858,21 +1042,24 @@ function digest(value: unknown, path: string): asserts value is string {
 function stringArray(value: unknown, path: string): readonly string[] {
   if (!Array.isArray(value)) violation(path, "type");
   if (Object.getPrototypeOf(value) !== Array.prototype) violation(path, "type");
+  const length = value.length;
   const ownKeys = Reflect.ownKeys(value).filter((key) => key !== "length");
   if (
-    ownKeys.length !== value.length ||
+    ownKeys.length !== length ||
     ownKeys.some((key, index) => typeof key !== "string" || key !== String(index))
   ) {
     violation(path, "fields");
   }
-  for (let index = 0; index < value.length; index += 1) {
+  const items: string[] = [];
+  for (let index = 0; index < length; index += 1) {
     const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
     if (descriptor === undefined || !("value" in descriptor) || descriptor.enumerable !== true) {
       violation(path, "fields");
     }
     if (typeof descriptor.value !== "string") violation(`${path}[${index}]`, "type");
+    items.push(descriptor.value);
   }
-  return value as string[];
+  return items;
 }
 
 function sha256Hex(value: string): string {
@@ -959,6 +1146,15 @@ const SHA256_CONSTANTS = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
   0xc67178f2
 ]);
+
+function canonicalContractViolation(details: Readonly<Record<string, unknown>>): Cdr3poError {
+  return new Cdr3poError({
+    code: "RESULT_CONTRACT_VIOLATION",
+    operation: "annotation.annotate",
+    message: "annotation runtime returned an invalid Annotation Record",
+    details: safeContractViolationDetails(details)
+  });
+}
 
 function violation(path: string, category: string): never {
   throw new Cdr3poError({

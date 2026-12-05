@@ -42,6 +42,7 @@ import {
   decodePreparedQueryBinding,
   decodeResultBinding,
   decodeRuntimeValidationContract,
+  parseRecordValidationOutput,
   sameResultBinding,
   type AnnotationReferenceBinding,
   type PreparedQueryBinding,
@@ -623,7 +624,7 @@ function validateAnnotationRecordInRust(
       exports.cdr3po_validate_annotation_record_json(allocation.pointer, allocation.length),
     annotationAllocationFailure
   );
-  parseValidationOutput(output);
+  parseRecordValidationOutput(output);
 }
 
 function callWithAllocation(
@@ -850,30 +851,6 @@ function parseBindingJson(json: string, path: "binding" | "preparedQueryBinding"
     throw canonicalContractViolation({ path, category: "type" });
   }
   return value;
-}
-
-function parseValidationOutput(json: string): void {
-  let value: unknown;
-  try {
-    value = JSON.parse(json);
-  } catch {
-    throw canonicalContractViolation({ path: "record", category: "json" });
-  }
-  if (typeof value === "object" && value !== null && "schema" in value && value.schema === "cdr3po.error/1") {
-    const error = errorFromEnvelope(value, {
-      code: "RESULT_CONTRACT_VIOLATION",
-      operation: "annotation.annotate",
-      message: "annotation runtime returned an invalid Annotation Record",
-      details: Object.freeze({ path: "record", category: "value" })
-    });
-    if (error.code === "RESOURCE_LIMIT_EXCEEDED" || error.code === "RUNTIME_TERMINATED") {
-      throw error;
-    }
-    if (error.code === "RESULT_CONTRACT_VIOLATION") {
-      throw canonicalContractViolation(error.details);
-    }
-    throw canonicalContractViolation({ path: "record", category: "value" });
-  }
 }
 
 function parseOutput(

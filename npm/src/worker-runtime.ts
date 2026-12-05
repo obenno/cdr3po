@@ -35,16 +35,20 @@ let terminal = false;
 let queue: Promise<void> = Promise.resolve();
 
 scope.addEventListener("message", (event: MessageEvent<unknown>) => {
-  const message = event.data;
-  if (!isClientRequest(message)) {
+  try {
+    const message = event.data;
+    if (!isClientRequest(message)) {
+      failTerminal(protocolError("worker received a malformed request"), null);
+      return;
+    }
+    if (message.type === "initialize") {
+      void initialize(message);
+      return;
+    }
+    enqueueAnnotation(message);
+  } catch {
     failTerminal(protocolError("worker received a malformed request"), null);
-    return;
   }
-  if (message.type === "initialize") {
-    void initialize(message);
-    return;
-  }
-  enqueueAnnotation(message);
 });
 
 scope.addEventListener("messageerror", () => {
@@ -204,21 +208,25 @@ function resolvedLocations(values: readonly ResolvedAssetLocation[]): ReadonlyMa
 }
 
 function isClientRequest(value: unknown): value is WorkerClientRequest {
-  if (typeof value !== "object" || value === null || !("schema" in value) || value.schema !== WORKER_PROTOCOL_SCHEMA) {
+  try {
+    if (typeof value !== "object" || value === null || !("schema" in value) || value.schema !== WORKER_PROTOCOL_SCHEMA) {
+      return false;
+    }
+    if (!("type" in value)) return false;
+    if (value.type === "initialize") {
+      return "reference" in value && "assets" in value && Array.isArray(value.assets);
+    }
+    return (
+      value.type === "annotate" &&
+      "id" in value &&
+      typeof value.id === "number" &&
+      Number.isSafeInteger(value.id) &&
+      value.id > 0 &&
+      "request" in value
+    );
+  } catch {
     return false;
   }
-  if (!("type" in value)) return false;
-  if (value.type === "initialize") {
-    return "reference" in value && "assets" in value && Array.isArray(value.assets);
-  }
-  return (
-    value.type === "annotate" &&
-    "id" in value &&
-    typeof value.id === "number" &&
-    Number.isSafeInteger(value.id) &&
-    value.id > 0 &&
-    "request" in value
-  );
 }
 
 function isTerminalDirectError(error: Cdr3poError): boolean {

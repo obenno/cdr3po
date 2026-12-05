@@ -23,6 +23,7 @@ import {
   decodeAnnotationRecord,
   decodePreparedQueryBinding,
   decodeRuntimeValidationContract,
+  parseRecordValidationOutput,
   type AnnotationReferenceBinding,
   type PreparedQueryBinding,
   type ResultBinding,
@@ -181,7 +182,7 @@ export async function createRuntimeValidator(
           record: decoded,
           preparedQueryBinding,
           runtimeValidation: validation,
-          scope: binding.scope
+          scope: request.scope
         }));
         const output = callWithAllocation(
           exports,
@@ -190,7 +191,7 @@ export async function createRuntimeValidator(
             exports.cdr3po_validate_annotation_record_json(allocation.pointer, allocation.length),
           annotationAllocationFailure
         );
-        parseOutput(output);
+        parseRecordValidationOutput(output);
         return decoded;
       } catch (error) {
         if (isCdr3poError(error)) {
