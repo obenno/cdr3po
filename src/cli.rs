@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use crate::{
@@ -226,9 +226,15 @@ fn read_file_bounded(
     let mut limited = file.by_ref().take(checked::usize_as_u64(sentinel_limit));
     let mut chunk = [0u8; 8 * 1024];
     loop {
-        let count = limited
-            .read(&mut chunk)
-            .map_err(|error| BoundedReadError::Io(format!("failed to read {label}: {error}")))?;
+        let count = match limited.read(&mut chunk) {
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                return Err(BoundedReadError::Io(format!(
+                    "failed to read {label}: {error}"
+                )));
+            }
+        };
         if count == 0 {
             break;
         }

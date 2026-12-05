@@ -12,6 +12,7 @@ include = [
     "/LICENSE",
     "/NOTICE",
     "/README.md",
+    "/references/manifest.json",
     "/src/**",
     "/tests/*.rs",
     "/tests/support/*.rs",
