@@ -38,6 +38,7 @@ import {
   publicDeclarationExports,
   verifyBunConsumerLock,
   verifyInstalledInventory,
+  verifyInstalledRuntimeExports,
   verifyNpmConsumerLock,
 } from '../qualification/distribution/consumer.mjs';
 import {
@@ -62,12 +63,15 @@ import {
 } from '../qualification/distribution/report.mjs';
 import {
   assertBrowserTraceRetention,
+  closePinnedFiles,
   distributionExecutionContract,
   distributionQualificationOptions,
   markInjectedTestRunner,
+  openDistributionExecutables,
   preparePinnedRuntime,
   runDistributionQualification as qualifyDistribution,
   validateNetworkConfinementEvidence,
+  verifyPinnedDistributionExecutables,
   verifyRootImportSideEffects,
 } from '../qualification/distribution/qualify.mjs';
 import {
@@ -3468,7 +3472,9 @@ function createDistributionRunFixture(fixture, name) {
   const { controlledDigestIndex } = fixture;
   for (const file of [fixture.candidatePath, fixture.candidateReceiptPath, fixture.stageReceiptPath,
     fixture.actualPackJsonPath, fixture.qualificationContractPath, fixture.preparationReceiptPath,
-    fixture.qualificationReportPath, fixture.qualificationSummaryPath]) fs.chmodSync(file, 0o444);
+    fixture.qualificationReportPath, fixture.qualificationSummaryPath, fixture.adapterMutationEvidencePath,
+    path.join(fixture.packageRoot, 'references/manifest.json'),
+    path.join(fixture.packageRoot, 'npm/dist/cdr3po.wasm')]) fs.chmodSync(file, 0o444);
   fs.mkdirSync(queryRoot);
   fs.writeFileSync(path.join(queryRoot, 'human-igh.fa'), '>human\nATGC\n');
   fs.writeFileSync(path.join(queryRoot, 'mouse-igh.fa'), '>mouse\nATGC\n');
@@ -6209,6 +6215,325 @@ test('M22: leak audits scan NUL/binary .wasm files for credentials and enforce f
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Review4 High #2: unknown boolean flags cannot swallow disabling flags in dry-run and offline audits', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-r4-h2-'));
+  try {
+    // Disabling flags following known or unknown boolean flags must still negate --dry-run.
+    for (const argv of [
+      ['/usr/bin/npm', 'pack', '--dry-run', '--timing', '--no-dry-run'],
+      ['/usr/bin/npm', 'pack', '--dry-run', '--color', '--no-dry-run'],
+      ['/usr/bin/npm', 'pack', '--dry-run', '--a', '--b', '--c', '--dry-run=false'],
+      ['/usr/bin/npm', 'pack', '--unknown-bool', '--tag', '--dry-run'],
+      ['/usr/bin/npm', 'pack', '--unknown-flag', '--dry-run'],
+      ['/usr/bin/npm', 'pack', '--unknown-flag', '--dry-run=true'],
+    ]) {
+      assert.ok(matchProhibitedCommandArgv(argv).includes('npm-pack'), `expected npm-pack violation: ${argv.join(' ')}`);
+      assert.throws(
+        () => auditNoUpload({
+          commands: [{ argv, cwd: root, environment: { LC_ALL: 'C', TZ: 'UTC' } }],
+          schema: 'cdr3po.distribution-command-manifest/1',
+        }),
+        /no-upload audit found 1 violation/,
+        argv.join(' '),
+      );
+    }
+
+    // Disabling flags following known or unknown boolean flags must still negate --offline.
+    for (const argv of [
+      ['/usr/bin/npm', 'install', '--offline', '--timing', '--online'],
+      ['/usr/bin/npm', 'install', '--offline', '--color', '--no-offline'],
+      ['/usr/bin/npm', 'install', '--offline', '--a', '--b', '--c', '--offline=false'],
+      ['/usr/bin/npm', 'install', '--unknown-bool', '--registry', '--offline'],
+      ['/usr/bin/npm', 'install', '--unknown-flag', '--offline'],
+      ['/usr/bin/bun', 'install', '--offline', '--smol', '--online'],
+      ['/usr/bin/bun', 'install', '--offline', '--a', '--b', '--c', '--offline=false'],
+      ['/usr/bin/bun', 'install', '--unknown-flag', '--offline'],
+    ]) {
+      assert.throws(
+        () => auditNoUpload({
+          commands: [{ argv, cwd: root, environment: { LC_ALL: 'C', TZ: 'UTC' } }],
+          schema: 'cdr3po.distribution-command-manifest/1',
+        }),
+        /no-upload audit found 1 violation/,
+        argv.join(' '),
+      );
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Review4 High #3: auditNetworkTrace and auditNoUpload reject npx, npx-cli.js, and bunx', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-r4-h3-'));
+  try {
+    // 1. Effective argv normalization and prohibited command matching.
+    assert.deepEqual(
+      effectiveCommandArgv(['/pinned/node', '--no-warnings', '/pinned/npx-cli.js', 'some-pkg']),
+      ['npx', 'some-pkg'],
+    );
+    assert.deepEqual(
+      effectiveCommandArgv(['/pinned/bun', 'run', '/pinned/npx-cli.cjs', 'some-pkg']),
+      ['npx', 'some-pkg'],
+    );
+    assert.deepEqual(matchProhibitedCommandArgv(['/usr/bin/npx', 'some-pkg']), ['npx']);
+    assert.deepEqual(matchProhibitedCommandArgv(['/pinned/node', '/pinned/npx-cli.js', 'some-pkg']), ['npx']);
+    assert.deepEqual(matchProhibitedCommandArgv(['/usr/bin/bunx', 'some-pkg']), ['bunx']);
+
+    // 2. Runtime auditNetworkTrace rejects descendant execve of npx, node .../npx-cli.js, and bunx.
+    for (const [label, execLine] of [
+      ['npx', 'execve("/usr/bin/npx", ["npx", "evil-pkg"], 0x0) = 0'],
+      ['node-npx-cli', 'execve("/pinned/node", ["/pinned/node", "--no-warnings", "/pinned/npx-cli.js", "evil-pkg"], 0x0) = 0'],
+      ['bunx', 'execve("/usr/bin/bunx", ["bunx", "evil-pkg"], 0x0) = 0'],
+    ]) {
+      const traceDir = path.join(root, `trace-${label}`);
+      fs.mkdirSync(traceDir);
+      const prefix = path.join(traceDir, 'trace');
+      fs.writeFileSync(`${prefix}.100`, 'execve("/usr/bin/bwrap", ["/usr/bin/bwrap", "--", "/usr/bin/node", "-e", "1"], 0x0) = 0\n');
+      fs.writeFileSync(`${prefix}.101`, `${execLine}\n`);
+      assert.throws(
+        () => auditNetworkTrace(prefix),
+        /runtime process audit found 1 violation/,
+        label,
+      );
+    }
+
+    // 3. auditNoUpload rejects npx/bunx commands even if networkBootstrapAuthorization is APPROVED,
+    //    and rejects npx/npx-cli.js/bunx in configuration files.
+    for (const argv of [
+      ['/usr/bin/npx', 'some-pkg'],
+      ['/pinned/node', '/pinned/npx-cli.js', 'some-pkg'],
+      ['/usr/bin/bunx', 'some-pkg'],
+    ]) {
+      assert.throws(
+        () => auditNoUpload(
+          {
+            commands: [{ argv, cwd: root, environment: { LC_ALL: 'C', TZ: 'UTC' } }],
+            schema: 'cdr3po.distribution-command-manifest/1',
+          },
+          { networkBootstrapAuthorization: { status: 'APPROVED', commandIndexes: [0] } },
+        ),
+        /no-upload audit found 1 violation/,
+        argv.join(' '),
+      );
+    }
+    for (const [index, text] of [
+      'npx some-tool\n',
+      'node ./lib/npx-cli.js some-tool\n',
+      'bunx some-tool\n',
+    ].entries()) {
+      const cfg = path.join(root, `npx-cfg-${index}.sh`);
+      fs.writeFileSync(cfg, text);
+      assert.throws(
+        () => auditNoUpload(
+          { commands: [], schema: 'cdr3po.distribution-command-manifest/1' },
+          { configurationFiles: [cfg] },
+        ),
+        /no-upload audit found 1 violation/,
+        text.trim(),
+      );
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Review4 Medium #10: pinned distribution executables detect on-disk replacement and in-place drift', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-r4-m10-'));
+  let pinned;
+  try {
+    const executables = {
+      node: path.join(root, 'node'),
+      npmCli: path.join(root, 'npm-cli.js'),
+      bun: path.join(root, 'bun'),
+      tscCli: path.join(root, 'tsc'),
+    };
+    for (const [name, file] of Object.entries(executables)) {
+      fs.writeFileSync(file, `#!/bin/sh\n# ${name} v1\n`, { mode: 0o700 });
+    }
+    pinned = openDistributionExecutables(executables, { environmentRoot: root });
+    assert.match(pinned.node.identity.sha256, /^[0-9a-f]{64}$/u);
+    assert.equal(pinned.node.identity.path, fs.realpathSync.native(executables.node));
+    // Clean verification passes.
+    verifyPinnedDistributionExecutables(pinned, executables, 'baseline');
+
+    // Atomic rename replacement on disk is caught.
+    const replacement = path.join(root, 'bun.new');
+    fs.writeFileSync(replacement, '#!/bin/sh\n# bun swapped!\n', { mode: 0o700 });
+    fs.renameSync(replacement, executables.bun);
+    assert.throws(
+      () => verifyPinnedDistributionExecutables(pinned, executables, 'after rename'),
+      /pinned distribution bun executable drift after rename/,
+    );
+
+    // Re-pin and test in-place modification of the pinned inode itself.
+    closePinnedFiles(pinned);
+    pinned = openDistributionExecutables(executables, { environmentRoot: root });
+    const orig = fs.readFileSync(executables.npmCli, 'utf8');
+    fs.writeFileSync(executables.npmCli, orig.replace('v1', 'v2'));
+    assert.throws(
+      () => verifyPinnedDistributionExecutables(pinned, executables, 'after in-place edit'),
+      /pinned distribution npmCli executable descriptor drift after in-place edit/,
+    );
+  } finally {
+    if (pinned !== undefined) closePinnedFiles(pinned);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Review4 Medium #11: binding verifies preparation.package.manifest against packed manifest and seals all handoff files', () => {
+  // 1. Mismatched preparation.package.manifest vs packed references/manifest.json is rejected.
+  const manifestMismatch = createFinalCandidateFixture();
+  try {
+    const alternateManifestPath = path.join(manifestMismatch.root, 'alternate-manifest.json');
+    fs.writeFileSync(alternateManifestPath, `${JSON.stringify({ different: true })}\n`);
+    const prep = JSON.parse(fs.readFileSync(manifestMismatch.preparationReceiptPath, 'utf8'));
+    prep.package.manifest = { path: alternateManifestPath, ...measurement(alternateManifestPath) };
+    writeCanonicalJson(manifestMismatch.preparationReceiptPath, prep);
+    const report = JSON.parse(fs.readFileSync(manifestMismatch.qualificationReportPath, 'utf8'));
+    report.preparation_receipt = measurement(manifestMismatch.preparationReceiptPath);
+    writeCanonicalJson(manifestMismatch.qualificationReportPath, report);
+    const summary = fs.readFileSync(manifestMismatch.qualificationSummaryPath, 'utf8')
+      .replace(
+        /[0-9a-f]{64}/gu,
+        (hash) => hash,
+      );
+    // Re-write summary with updated preparation receipt & report hashes.
+    const contractHash = measurement(manifestMismatch.qualificationContractPath).sha256;
+    const prepHash = measurement(manifestMismatch.preparationReceiptPath).sha256;
+    const reportHash = measurement(manifestMismatch.qualificationReportPath).sha256;
+    fs.writeFileSync(manifestMismatch.qualificationSummaryPath, `${summary}\n${contractHash}\n${prepHash}\n${reportHash}\n`);
+    assert.throws(
+      () => verifyFinalCandidateBinding(manifestMismatch),
+      /preparation receipt manifest drift against packed candidate/,
+    );
+  } finally {
+    removeFinalCandidateFixture(manifestMismatch.root);
+  }
+
+  // 2. Under requireHandoffSeals (expectedWorkspace set), writable adapter-mutation-matrix.json,
+  //    prepared manifest, or prepared WASM must be rejected.
+  for (const [label, selectTarget] of [
+    ['adapter-mutation-matrix.json', (f) => f.adapterMutationEvidencePath],
+    ['prepared manifest', (f) => path.join(f.packageRoot, 'references/manifest.json')],
+    ['prepared WASM', (f) => path.join(f.packageRoot, 'npm/dist/cdr3po.wasm')],
+  ]) {
+    const fixture = createFinalCandidateFixture();
+    try {
+      const workspace = identifyWorkspace(fixture.root);
+      const allHandoffFiles = [
+        fixture.candidatePath,
+        fixture.candidateReceiptPath,
+        fixture.stageReceiptPath,
+        fixture.actualPackJsonPath,
+        fixture.qualificationContractPath,
+        fixture.preparationReceiptPath,
+        fixture.qualificationReportPath,
+        fixture.qualificationSummaryPath,
+        fixture.adapterMutationEvidencePath,
+        path.join(fixture.packageRoot, 'references/manifest.json'),
+        path.join(fixture.packageRoot, 'npm/dist/cdr3po.wasm'),
+      ];
+      for (const file of allHandoffFiles) fs.chmodSync(file, 0o444);
+      // Baseline with all handoff files sealed passes.
+      verifyFinalCandidateBinding({ ...fixture, expectedWorkspace: workspace });
+      // Making the target writable is rejected.
+      fs.chmodSync(selectTarget(fixture), 0o600);
+      assert.throws(
+        () => verifyFinalCandidateBinding({ ...fixture, expectedWorkspace: workspace }),
+        /candidate handoff input mode drift/,
+        label,
+      );
+    } finally {
+      removeFinalCandidateFixture(fixture.root);
+    }
+  }
+});
+
+test('Review4 Low #22: import side-effect guards catch WebAssembly.compile*, instantiateStreaming, Module, Instance and monitor WASM reads', async () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const binding = verifyFinalCandidateBinding(fixture);
+    const installedRoot = path.join(fixture.root, 'installed');
+    fs.cpSync(fixture.packageRoot, installedRoot, { recursive: true });
+
+    // 1. In-process consumer.mjs guard catches WebAssembly.compile, compileStreaming, instantiateStreaming, Module, Instance.
+    const wasmHeader = '[0, 97, 115, 109, 1, 0, 0, 0]';
+    for (const [label, snippet, pattern] of [
+      ['compile', `await WebAssembly.compile(new Uint8Array(${wasmHeader}));`, /compiled WebAssembly/],
+      ['compileStreaming', `await WebAssembly.compileStreaming(Promise.resolve(new Response()));`, /compiled WebAssembly/],
+      ['instantiateStreaming', `await WebAssembly.instantiateStreaming(Promise.resolve(new Response()));`, /instantiated WebAssembly/],
+      ['Module', `new WebAssembly.Module(new Uint8Array(${wasmHeader}));`, /WebAssembly\.Module/],
+      ['Instance', `new WebAssembly.Instance({});`, /WebAssembly\.Instance/],
+    ]) {
+      const target = path.join(installedRoot, 'npm/dist/direct.js');
+      const original = fs.readFileSync(target, 'utf8');
+      fs.writeFileSync(target, `${snippet}\n${original}`);
+      try {
+        await assert.rejects(
+          verifyInstalledRuntimeExports(installedRoot, binding),
+          pattern,
+          label,
+        );
+      } finally {
+        fs.writeFileSync(target, original);
+      }
+    }
+
+    // 2. Subprocess root import guard catches WebAssembly.compile and new WebAssembly.Module, and monitors npm/dist/cdr3po.wasm.
+    const rootIndex = path.join(installedRoot, 'npm/dist/index.js');
+    const originalRoot = fs.readFileSync(rootIndex, 'utf8');
+    const capturedMonitored = [];
+    const inspectRunner = markInjectedTestRunner((command, args, options) => {
+      capturedMonitored.push(...(options.monitoredFileReads ?? []).map((entry) => entry.id));
+      return {
+        status: 0,
+        stdout: Buffer.from(`${JSON.stringify({ status: 'passed', instantiations: 0, fetches: 0, workers: 0 })}\n`),
+        stderr: Buffer.alloc(0),
+      };
+    });
+    await verifyRootImportSideEffects(
+      installedRoot,
+      binding,
+      inspectRunner,
+      () => new Date('2026-12-05T00:00:00Z'),
+      [],
+      fixture.root,
+      fixture.root,
+      'npm',
+      fixture.root,
+    );
+    assert.ok(capturedMonitored.includes('npm/dist/cdr3po.wasm'), 'root import audit must monitor npm/dist/cdr3po.wasm');
+
+    for (const [label, snippet] of [
+      ['root compile', `await WebAssembly.compile(new Uint8Array(${wasmHeader}));`],
+      ['root Module', `new WebAssembly.Module(new Uint8Array(${wasmHeader}));`],
+    ]) {
+      fs.writeFileSync(rootIndex, `${snippet}\n${originalRoot}`);
+      try {
+        await assert.rejects(
+          verifyRootImportSideEffects(
+            installedRoot,
+            binding,
+            markedProcessStub(),
+            () => new Date('2026-12-05T00:00:00Z'),
+            [],
+            fixture.root,
+            fixture.root,
+            'npm',
+            fixture.root,
+          ),
+          /root import side-effect audit exited/,
+          label,
+        );
+      } finally {
+        fs.writeFileSync(rootIndex, originalRoot);
+      }
+    }
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
   }
 });
 

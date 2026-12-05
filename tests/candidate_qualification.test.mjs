@@ -8,6 +8,8 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { openDirectoryPath, removeDirectoryContents } from "../qualification/controlled-files.mjs";
+import { parseActualPackOutput } from "../qualification/candidate/pack-provenance.mjs";
+import { readCandidateTarFiles } from "../qualification/candidate/pack-tar.mjs";
 import { identifyWorkspace } from "../qualification/distribution/storage-control.mjs";
 import { verifyPreparedSourceBuild } from "../qualification/candidate/source-build.mjs";
 import { annotationRecordMutants } from "./support/annotation_record_mutants.mjs";
@@ -2700,4 +2702,74 @@ test("H12/M18: qualification rejects dangling symlink evidence roots and accepts
     thaw(workspace);
     fs.rmSync(workspace, { recursive: true, force: true });
   }
+});
+
+test("Review4 Medium #11: candidate qualification rejects preparation.package.manifest mismatch against packed manifest", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-r4-m11-manifest-"));
+  try {
+    const fixture = buildFixture(workspace);
+    const output = path.join(workspace, "evidence");
+    const alternateManifest = path.join(workspace, "alternate-manifest.json");
+    fs.writeFileSync(alternateManifest, `${JSON.stringify({ different: true })}\n`);
+    const receiptPath = path.join(workspace, "preparation-receipt.json");
+    const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+    receipt.package.manifest = { path: alternateManifest, ...measurement(alternateManifest) };
+    writeCanonicalJson(receiptPath, receipt);
+
+    const result = runQualification(fixture.contract, output);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /preparation receipt package manifest drift against packed candidate/);
+    assert.equal(fs.existsSync(output), false);
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test("Review4 Medium #12: parseActualPackOutput rejects concatenated JSON arrays while allowing lifecycle text", () => {
+  const single = parseActualPackOutput(
+    Buffer.from('> @obenno/cdr3po@1.0.0 prepublishOnly\n> echo building\n[{"name":"@obenno/cdr3po"}]\n'),
+  );
+  assert.deepEqual(single, [{ name: "@obenno/cdr3po" }]);
+
+  assert.throws(
+    () => parseActualPackOutput(Buffer.from('[{"name":"first"}]\n[{"name":"second"}]\n')),
+    /npm pack stdout must contain exactly one terminal JSON array/,
+  );
+  assert.throws(
+    () => parseActualPackOutput(Buffer.from('["prefix"]\n[{"name":"second"}]\n')),
+    /npm pack stdout must contain exactly one terminal JSON array/,
+  );
+});
+
+test("Review4 Low #23: readCandidateTarFiles rejects non-zero data-block padding bytes", () => {
+  const payload = Buffer.from("hello\n", "utf8");
+  const header = Buffer.alloc(512, 0);
+  header.write("package/README.md", 0, "ascii");
+  header.write("0000644\0", 100, "ascii");
+  header.write("0000000\0", 108, "ascii");
+  header.write("0000000\0", 116, "ascii");
+  header.write(`${payload.length.toString(8).padStart(11, "0")}\0`, 124, "ascii");
+  header.write("00000000000\0", 136, "ascii");
+  header.fill(0x20, 148, 156);
+  header[156] = 0x30; // '0' regular file
+  header.write("ustar\0", 257, "ascii");
+  header.write("00", 263, "ascii");
+  let checksum = 0;
+  for (let i = 0; i < 512; i += 1) checksum += header[i];
+  header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, "ascii");
+
+  const cleanDataBlock = Buffer.alloc(512, 0);
+  payload.copy(cleanDataBlock, 0);
+  const trailer = Buffer.alloc(1024, 0);
+  const cleanTar = zlib.gzipSync(Buffer.concat([header, cleanDataBlock, trailer]));
+  const parsed = readCandidateTarFiles(cleanTar);
+  assert.deepEqual(parsed.get("README.md")?.bytes, payload);
+
+  const dirtyDataBlock = Buffer.from(cleanDataBlock);
+  dirtyDataBlock[payload.length + 7] = 0x41; // non-zero padding byte
+  const dirtyTar = zlib.gzipSync(Buffer.concat([header, dirtyDataBlock, trailer]));
+  assert.throws(
+    () => readCandidateTarFiles(dirtyTar),
+    /candidate archive entry has non-zero block padding/,
+  );
 });

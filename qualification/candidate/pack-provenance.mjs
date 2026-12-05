@@ -37,6 +37,7 @@ function sortKeys(value) {
 export function parseActualPackOutput(stdout) {
   const text = decodeUtf8(stdout, 'npm pack stdout');
   let parsed;
+  let totalArrays = 0;
   let terminalArrays = 0;
   for (let index = 0; index < text.length; index += 1) {
     if (text[index] !== '[') continue;
@@ -47,13 +48,17 @@ export function parseActualPackOutput(stdout) {
       continue;
     }
     if (!Array.isArray(value.value)) continue;
+    totalArrays += 1;
     if (text.slice(value.end).trim().length === 0) {
       terminalArrays += 1;
       parsed = value.value;
     }
     index = value.end - 1;
   }
-  assert.equal(terminalArrays, 1, 'npm pack stdout must contain exactly one terminal JSON array');
+  assert.ok(
+    totalArrays === 1 && terminalArrays === 1,
+    'npm pack stdout must contain exactly one terminal JSON array',
+  );
   assert.equal(parsed.length, 1, 'npm pack JSON must contain exactly one package record');
   return parsed;
 }
