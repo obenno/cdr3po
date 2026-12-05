@@ -5,7 +5,10 @@ import type {
   QueryScopeEvidence
 } from "./contracts.js";
 import {
+  assertAttachedBufferSource,
+  copyBufferSource,
   defaultLocateAsset,
+  isBufferSource,
   loadAssetBytes,
   resolveAssetLocation,
   type AssetId,
@@ -16,7 +19,8 @@ import {
   Cdr3poError,
   errorFromEnvelope,
   isCdr3poError,
-  safeContractViolationDetails
+  safeContractViolationDetails,
+  safeDetailValue
 } from "./errors.js";
 import {
   registerDirectInternalAccess,
@@ -50,7 +54,7 @@ export type ReferenceEncoding = "fasta" | "gzip";
 
 export interface CustomReferenceSource {
   readonly kind: "custom";
-  readonly bytes: BufferSource;
+  readonly bytes: ArrayBuffer | ArrayBufferView;
   readonly encoding?: ReferenceEncoding;
 }
 
@@ -394,8 +398,7 @@ function snapshotReferenceSource(reference: unknown): DirectReferenceSnapshot {
     throw referenceBytesError("custom reference bytes must be a BufferSource");
   }
   try {
-    if (rawBytes instanceof ArrayBuffer) rawBytes.slice(0, 0);
-    else rawBytes.buffer.slice(0, 0);
+    assertAttachedBufferSource(rawBytes);
   } catch {
     throw referenceBytesError("custom reference bytes must be attached");
   }
@@ -416,7 +419,9 @@ function snapshotReferenceSource(reference: unknown): DirectReferenceSnapshot {
       : RUNTIME_LIMITS.decompressedReferenceBytes;
   return Object.freeze({
     kind: "custom",
-    bytes: copyBufferSource(rawBytes, resource, limit),
+    bytes: copyBufferSource(rawBytes, resource, limit, () =>
+      referenceBytesError("custom reference bytes must be attached")
+    ),
     encoding
   });
 }
@@ -505,7 +510,7 @@ function referenceEncodingCode(encoding: ReferenceEncoding): number {
     code: "REFERENCE_FORMAT_INVALID",
     operation: "reference.load",
     message: "reference encoding is unsupported",
-    details: Object.freeze({ field: "encoding", value: encoding })
+    details: Object.freeze({ field: "encoding", value: safeDetailValue(encoding) })
   });
 }
 
@@ -520,7 +525,7 @@ function profileUnsupportedError(profile: unknown): Cdr3poError {
     code: "PROFILE_UNSUPPORTED",
     operation: "reference.load",
     message: "compatibility profile is unsupported",
-    details: Object.freeze({ field: "profile", value: profile })
+    details: Object.freeze({ field: "profile", value: safeDetailValue(profile) })
   });
 }
 
@@ -582,10 +587,10 @@ function customReferenceBinding(
     message: "annotation runtime initialization failed",
     details: Object.freeze({})
   });
-  if (!hasExactDataProperties(value as object, ["rawSha256", "schema"])) {
+  if (!hasExactDataProperties(value, ["rawSha256", "schema"])) {
     throw lifecycleError("INITIALIZATION_FAILED", "annotation runtime returned invalid reference metadata");
   }
-  const binding = value as Record<string, unknown>;
+  const binding = value;
   if (
     binding.schema !== "cdr3po.custom-reference-binding/1" ||
     typeof binding.rawSha256 !== "string" ||
@@ -793,8 +798,17 @@ function decodeHandle(
   });
 }
 
-function hasExactDataProperties(value: object, expected: readonly string[]): boolean {
-  if (Object.getPrototypeOf(value) !== Object.prototype) return false;
+function hasExactDataProperties(
+  value: unknown,
+  expected: readonly string[]
+): value is Record<string, unknown> {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Object.getPrototypeOf(value) !== Object.prototype
+  ) {
+    return false;
+  }
   const ownKeys = Reflect.ownKeys(value);
   if (ownKeys.some((key) => typeof key !== "string")) return false;
   const actual = (ownKeys as string[]).sort();
@@ -866,54 +880,12 @@ function canonicalContractViolation(details: Readonly<Record<string, unknown>>):
   });
 }
 
-function copyBufferSource(
-  source: BufferSource,
-  resource: string,
-  limit: number
-): Uint8Array<ArrayBuffer> {
-  try {
-    const length = source.byteLength;
-    enforceResourceLimit(resource, length, limit, "reference.load");
-    if (source instanceof ArrayBuffer) return new Uint8Array(source.slice(0));
-    const copy = new Uint8Array(source.byteLength);
-    copy.set(new Uint8Array(source.buffer, source.byteOffset, source.byteLength));
-    return copy;
-  } catch (error) {
-    if (isCdr3poError(error)) throw error;
-    throw referenceBytesError("custom reference bytes must be attached");
-  }
-}
-
-function isBufferSource(value: unknown): value is BufferSource {
-  return value instanceof ArrayBuffer || ArrayBuffer.isView(value);
-}
-
 function referenceBytesError(message: string): Cdr3poError {
   return new Cdr3poError({
     code: "INITIALIZATION_FAILED",
     operation: "runtime.initialize",
     message,
     details: Object.freeze({ field: "reference.bytes" })
-  });
-}
-
-function enforceResourceLimit(
-  resource: string,
-  actual: number,
-  limit: number,
-  operation: "reference.load" | "annotation.annotate"
-): void {
-  if (actual <= limit) return;
-  throw new Cdr3poError({
-    code: "RESOURCE_LIMIT_EXCEEDED",
-    operation,
-    message: "runtime resource limit exceeded",
-    details: Object.freeze({
-      policy: "runtime-limits/1",
-      resource,
-      actual,
-      limit
-    })
   });
 }
 

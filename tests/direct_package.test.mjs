@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import vm from 'node:vm';
 import { strictFastaCases } from './support/strict_fasta_cases.mjs';
 import {
   expectedRuntimeLimitError,
@@ -2266,6 +2267,324 @@ test('Direct maps non-finite scope values to valid Cdr3poErrorEnvelope string de
   } finally {
     annotator.dispose();
   }
+});
+
+test('workerErrorFromEnvelope does not resolve Object.prototype keys in format or manifest messages', async () => {
+  const { workerErrorFromEnvelope } = await import(
+    pathToFileURL(resolve(root, 'npm/dist/errors.js')).href
+  );
+  for (const field of ['toString', 'constructor', 'valueOf', 'hasOwnProperty']) {
+    const formatError = workerErrorFromEnvelope({
+      schema: 'cdr3po.error/1',
+      code: 'REFERENCE_FORMAT_INVALID',
+      operation: 'reference.load',
+      message: 'ignored',
+      details: { field, line: 1 },
+    });
+    assert.equal(formatError?.message, 'reference FASTA is invalid');
+
+    const manifestError = workerErrorFromEnvelope({
+      schema: 'cdr3po.error/1',
+      code: 'REFERENCE_MANIFEST_INVALID',
+      operation: 'reference.load',
+      message: 'ignored',
+      details: { field },
+    });
+    assert.equal(manifestError?.message, 'reference manifest is invalid');
+  }
+});
+
+test('Direct and runtime-validator sanitize non-finite, BigInt, symbol, object, and function profile/encoding details', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const { createRuntimeValidator } = await import(
+    pathToFileURL(resolve(root, 'npm/dist/runtime-validator.js')).href
+  );
+  const { isCdr3poErrorEnvelope } = await import(
+    pathToFileURL(resolve(root, 'npm/dist/errors.js')).href
+  );
+  const badValues = [
+    [Number.NaN, 'NaN'],
+    [Number.POSITIVE_INFINITY, 'Infinity'],
+    [Number.NEGATIVE_INFINITY, '-Infinity'],
+    [1n, 'bigint'],
+    [Symbol('x'), 'symbol'],
+    [{ a: 1 }, 'object'],
+    [() => {}, 'function'],
+    [undefined, 'undefined'],
+  ];
+
+  for (const [value, expected] of badValues) {
+    const profileErr = await rejectionOf(
+      createDirectAnnotator({
+        reference: { kind: 'profile', profile: value },
+        locateAsset: () => wasmUrl,
+      }),
+    );
+    assert.equal(profileErr?.code, 'PROFILE_UNSUPPORTED');
+    assert.deepEqual(profileErr?.details, { field: 'profile', value: expected });
+    assert.equal(isCdr3poErrorEnvelope(profileErr.toJSON()), true);
+    assert.doesNotThrow(() => JSON.stringify(profileErr));
+    assert.doesNotThrow(() => structuredClone(profileErr.toJSON()));
+
+    const validatorProfileErr = await rejectionOf(
+      createRuntimeValidator({ kind: 'profile', profile: value }, () => wasmUrl),
+    );
+    assert.equal(validatorProfileErr?.code, 'PROFILE_UNSUPPORTED');
+    assert.deepEqual(validatorProfileErr?.details, { field: 'profile', value: expected });
+    assert.equal(isCdr3poErrorEnvelope(validatorProfileErr.toJSON()), true);
+    assert.doesNotThrow(() => JSON.stringify(validatorProfileErr));
+    assert.doesNotThrow(() => structuredClone(validatorProfileErr.toJSON()));
+
+    if (value !== undefined) {
+      const encodingErr = await rejectionOf(
+        createDirectAnnotator({
+          reference: { kind: 'custom', bytes: fixture, encoding: value },
+          locateAsset: () => wasmUrl,
+        }),
+      );
+      assert.equal(encodingErr?.code, 'REFERENCE_FORMAT_INVALID');
+      assert.deepEqual(encodingErr?.details, { field: 'encoding', value: expected });
+      assert.equal(isCdr3poErrorEnvelope(encodingErr.toJSON()), true);
+      assert.doesNotThrow(() => JSON.stringify(encodingErr));
+      assert.doesNotThrow(() => structuredClone(encodingErr.toJSON()));
+
+      const validatorEncodingErr = await rejectionOf(
+        createRuntimeValidator({ kind: 'custom', bytes: fixture, encoding: value }, () => wasmUrl),
+      );
+      assert.equal(validatorEncodingErr?.code, 'REFERENCE_FORMAT_INVALID');
+      assert.deepEqual(validatorEncodingErr?.details, { field: 'encoding', value: expected });
+      assert.equal(isCdr3poErrorEnvelope(validatorEncodingErr.toJSON()), true);
+      assert.doesNotThrow(() => JSON.stringify(validatorEncodingErr));
+      assert.doesNotThrow(() => structuredClone(validatorEncodingErr.toJSON()));
+    }
+  }
+});
+
+test('Direct accepts cross-realm ArrayBuffer/views and ignores overridden BufferSource getters and slice', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const crossRealmArrayBuffer = vm.runInNewContext(
+    `const bytes = new Uint8Array(${JSON.stringify([...fixture])}); bytes.buffer;`,
+  );
+  assert.equal(crossRealmArrayBuffer instanceof ArrayBuffer, false);
+  const directFromCrossRealmAb = await createDirectAnnotator({
+    reference: { kind: 'custom', bytes: crossRealmArrayBuffer },
+    locateAsset: () => wasmUrl,
+  });
+  try {
+    const record = directFromCrossRealmAb.annotate('ATGC');
+    assert.equal(record.schema, 'cdr3po.annotation/2');
+  } finally {
+    directFromCrossRealmAb.dispose();
+  }
+
+  const crossRealmDataView = vm.runInNewContext(
+    `const bytes = new Uint8Array(${JSON.stringify([...fixture])}); new DataView(bytes.buffer, 0, bytes.byteLength);`,
+  );
+  const directFromCrossRealmDv = await createDirectAnnotator({
+    reference: { kind: 'custom', bytes: crossRealmDataView },
+    locateAsset: () => wasmUrl,
+  });
+  try {
+    assert.equal(directFromCrossRealmDv.annotate('ATGC').schema, 'cdr3po.annotation/2');
+  } finally {
+    directFromCrossRealmDv.dispose();
+  }
+
+  // Hostile Uint8Array with overridden byteLength getter cannot bypass pre-allocation limit.
+  const oversized = new Uint8Array(runtimeLimits.limits.decompressedReferenceBytes + 1);
+  let getterReads = 0;
+  Object.defineProperty(oversized, 'byteLength', {
+    get() {
+      getterReads += 1;
+      return getterReads === 1 ? 10 : runtimeLimits.limits.decompressedReferenceBytes + 1;
+    },
+  });
+  let locateCalls = 0;
+  const limitError = await rejectionOf(
+    createDirectAnnotator({
+      reference: { kind: 'custom', bytes: oversized },
+      locateAsset() {
+        locateCalls += 1;
+        return wasmUrl;
+      },
+    }),
+  );
+  assert.equal(limitError?.code, 'RESOURCE_LIMIT_EXCEEDED');
+  assert.equal(limitError?.details?.actual, runtimeLimits.limits.decompressedReferenceBytes + 1);
+  assert.equal(locateCalls, 0);
+  assert.equal(getterReads, 0);
+
+  // Hostile ArrayBuffer with overridden slice and Symbol.species cannot inject oversized bytes.
+  const slicedBuffer = fixture.buffer.slice(fixture.byteOffset, fixture.byteOffset + fixture.byteLength);
+  let sliceCalls = 0;
+  Object.defineProperty(slicedBuffer, 'slice', {
+    value() {
+      sliceCalls += 1;
+      return new ArrayBuffer(runtimeLimits.limits.decompressedReferenceBytes + 10);
+    },
+  });
+  Object.defineProperty(slicedBuffer, 'constructor', {
+    value: {
+      [Symbol.species]() {
+        return new ArrayBuffer(runtimeLimits.limits.decompressedReferenceBytes + 10);
+      },
+    },
+  });
+  const directFromHostileAb = await createDirectAnnotator({
+    reference: { kind: 'custom', bytes: slicedBuffer },
+    locateAsset: () => wasmUrl,
+  });
+  try {
+    assert.equal(directFromHostileAb.annotate('ATGC').schema, 'cdr3po.annotation/2');
+    assert.equal(sliceCalls, 0);
+  } finally {
+    directFromHostileAb.dispose();
+  }
+});
+
+test('Direct assets.readResponseBytes skips Content-Length fast-reject on encoded/non-decimal headers and cancels reader on any fault', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalFetch = globalThis.fetch;
+  try {
+    // Wire Content-Length > limit with Content-Encoding: gzip must stream decoded bytes instead of false-rejecting.
+    let encodedReads = 0;
+    globalThis.fetch = async () => ({
+      ok: true,
+      headers: new Headers({
+        'content-encoding': 'gzip',
+        'content-length': String(runtimeLimits.limits.compressedReferenceBytes + 100),
+      }),
+      body: {
+        getReader() {
+          return {
+            async read() {
+              encodedReads += 1;
+              return encodedReads === 1
+                ? { done: false, value: new Uint8Array(64) }
+                : { done: true, value: undefined };
+            },
+            async cancel() {},
+            releaseLock() {},
+          };
+        },
+      },
+    });
+    const encodedErr = await rejectionOf(
+      createDirectAnnotator({
+        reference: { kind: 'profile', profile: 'human-bcr' },
+        locateAsset: (asset) =>
+          asset === 'wasm' ? wasmUrl : new URL('https://example.invalid/human-bcr.fa.gz'),
+      }),
+    );
+    assert.equal(encodedErr?.code, 'REFERENCE_INTEGRITY_MISMATCH');
+    assert.equal(encodedReads, 2);
+
+    // Non-RFC-9110 numeric Content-Length ("0x10001", "1e5") must not fast-reject before streaming.
+    for (const badHeader of ['0x10001', '1e5']) {
+      let streamReads = 0;
+      globalThis.fetch = async () => ({
+        ok: true,
+        headers: new Headers({ 'content-length': badHeader }),
+        body: {
+          getReader() {
+            return {
+              async read() {
+                streamReads += 1;
+                return streamReads === 1
+                  ? { done: false, value: new Uint8Array(32) }
+                  : { done: true, value: undefined };
+              },
+              async cancel() {},
+              releaseLock() {},
+            };
+          },
+        },
+      });
+      const err = await rejectionOf(
+        createDirectAnnotator({
+          reference: { kind: 'profile', profile: 'human-bcr' },
+          locateAsset: (asset) =>
+            asset === 'wasm' ? wasmUrl : new URL('https://example.invalid/human-bcr.fa.gz'),
+        }),
+      );
+      assert.equal(err?.code, 'REFERENCE_INTEGRITY_MISMATCH');
+      assert.equal(streamReads, 2);
+    }
+
+    // Non-Cdr3poError read fault cancels reader and releases lock.
+    let faultCancelled = false;
+    let faultReleased = false;
+    globalThis.fetch = async () => ({
+      ok: true,
+      headers: new Headers(),
+      body: {
+        getReader() {
+          return {
+            async read() {
+              throw new TypeError('network stream reset');
+            },
+            async cancel() {
+              faultCancelled = true;
+            },
+            releaseLock() {
+              faultReleased = true;
+            },
+          };
+        },
+      },
+    });
+    const faultErr = await rejectionOf(
+      createDirectAnnotator({
+        reference: { kind: 'profile', profile: 'human-bcr' },
+        locateAsset: (asset) =>
+          asset === 'wasm' ? wasmUrl : new URL('https://example.invalid/human-bcr.fa.gz'),
+      }),
+    );
+    assert.equal(faultErr?.code, 'ASSET_LOAD_FAILED');
+    assert.equal(faultCancelled, true);
+    assert.equal(faultReleased, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Direct rejects null or primitive custom reference binding JSON with INITIALIZATION_FAILED instead of TypeError', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  try {
+    for (const payload of [null, 123, 'invalid']) {
+      const fake = fakeRuntimeExports([]);
+      fake.exports.cdr3po_custom_reference_binding_json = () => fake.writeJson(payload);
+      WebAssembly.instantiate = async () => ({ instance: { exports: fake.exports } });
+      const err = await rejectionOf(
+        createDirectAnnotator({
+          reference: { kind: 'custom', bytes: fixture },
+          locateAsset: () => wasmUrl,
+        }),
+      );
+      assert.equal(err?.code, 'INITIALIZATION_FAILED');
+      assert.equal(err?.operation, 'runtime.initialize');
+      assert.equal(err?.message, 'annotation runtime returned invalid reference metadata');
+    }
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('qualificationContractForReference emits evidenceId: null when profile is unqualified even if qualificationEvidenceId is set', async () => {
+  const { COMPATIBILITY_PROFILES, qualificationContractForReference } = await import(
+    pathToFileURL(resolve(root, 'npm/dist/metadata.js')).href
+  );
+  const contract = qualificationContractForReference({
+    ...COMPATIBILITY_PROFILES[0],
+    qualificationState: 'pending',
+    qualificationEvidenceId: 'stale-evidence-id',
+  });
+  assert.deepEqual(contract.knownScope, {
+    status: 'unqualified',
+    evidenceId: null,
+    reason: 'PROFILE_NOT_QUALIFIED',
+  });
 });
 
 function publicMetadataSnapshot(module) {

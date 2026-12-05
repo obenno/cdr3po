@@ -96,7 +96,9 @@ export function errorFromEnvelope(
 
 export function workerErrorFromEnvelope(value: unknown): Cdr3poError | null {
   if (!isCdr3poErrorEnvelope(value)) return null;
-  const expected = WORKER_ERROR_CONTRACTS[value.code];
+  const expected = Object.hasOwn(WORKER_ERROR_CONTRACTS, value.code)
+    ? WORKER_ERROR_CONTRACTS[value.code]
+    : undefined;
   if (expected === undefined || !expected.operations.has(value.operation)) return null;
   if (!expected.details(value.details)) return null;
   const message = expected.message(value.details);
@@ -120,6 +122,17 @@ export function isCdr3poErrorEnvelope(value: unknown): value is Cdr3poErrorEnvel
     CDR3PO_OPERATIONS.includes(operation as Cdr3poOperation) &&
     typeof message === "string" &&
     isSafeDetails(details);
+}
+
+export function safeDetailValue(value: unknown): string | number | boolean | null {
+  if (value === null) return null;
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : String(value);
+  }
+  if (typeof value === "string" || typeof value === "boolean") {
+    return value;
+  }
+  return typeof value;
 }
 
 export function safeContractViolationDetails(
@@ -289,8 +302,8 @@ function resourceLimitDetails(value: Readonly<Record<string, unknown>>): boolean
   return exactDetails(value, ["actual", "limit", "policy", "resource"]) &&
     value.policy === "runtime-limits/1" &&
     isSafeResource(value.resource) &&
-    isNonnegativeSafeInteger(value.actual) &&
-    isNonnegativeSafeInteger(value.limit);
+    isNonnegativeU64Number(value.actual) &&
+    isNonnegativeU64Number(value.limit);
 }
 
 function integrityDetails(value: Readonly<Record<string, unknown>>): boolean {
@@ -306,11 +319,8 @@ function integrityMessage(details: Readonly<Record<string, unknown>>): string {
     : "reference integrity does not match its immutable definition";
 }
 
-function referenceFormatMessage(details: Readonly<Record<string, unknown>>): string | null {
-  const field = dataValue(details as Record<string, unknown>, "field");
-  if (field === "encoding") return "reference encoding is unsupported";
-  if (typeof field !== "string") return null;
-  const messages: Readonly<Record<string, string>> = Object.freeze({
+const REFERENCE_FORMAT_MESSAGES: Readonly<Record<string, string>> = Object.freeze(
+  Object.assign(Object.create(null) as Record<string, string>, {
     fasta: "reference FASTA is empty",
     utf8: "reference FASTA is not valid UTF-8",
     bom: "reference FASTA must not contain a byte-order mark",
@@ -324,11 +334,17 @@ function referenceFormatMessage(details: Readonly<Record<string, unknown>>): str
     duplicate_identifier: "reference FASTA identifier is duplicated",
     classification: "reference FASTA identifier classification is invalid",
     records: "reference FASTA did not contain records"
-  });
+  })
+);
+
+function referenceFormatMessage(details: Readonly<Record<string, unknown>>): string | null {
+  const field = dataValue(details as Record<string, unknown>, "field");
+  if (field === "encoding") return "reference encoding is unsupported";
+  if (typeof field !== "string") return null;
   if (field.startsWith("alphabet:")) {
     return "reference FASTA contains a nucleotide outside its declared alphabet";
   }
-  return messages[field] ?? "reference FASTA is invalid";
+  return REFERENCE_FORMAT_MESSAGES[field] ?? "reference FASTA is invalid";
 }
 
 function referenceFormatDetails(value: Readonly<Record<string, unknown>>): boolean {
@@ -344,10 +360,8 @@ function manifestDetails(value: Readonly<Record<string, unknown>>): boolean {
   return exactDetails(value, ["field"]) && isSafeManifestField(value.field);
 }
 
-function referenceManifestMessage(details: Readonly<Record<string, unknown>>): string | null {
-  const field = dataValue(details as Record<string, unknown>, "field");
-  if (typeof field !== "string") return null;
-  const messages: Readonly<Record<string, string>> = Object.freeze({
+const REFERENCE_MANIFEST_MESSAGES: Readonly<Record<string, string>> = Object.freeze(
+  Object.assign(Object.create(null) as Record<string, string>, {
     utf8: "reference manifest is not valid UTF-8",
     json: "reference manifest is malformed",
     schema: "reference manifest schema is unsupported",
@@ -355,8 +369,13 @@ function referenceManifestMessage(details: Readonly<Record<string, unknown>>): s
     package: "reference manifest package metadata is invalid",
     "packs.id": "reference manifest contains duplicate pack identifiers",
     technical_identity: "reference manifest entry does not match the immutable pack definition"
-  });
-  return messages[field] ?? "reference manifest is invalid";
+  })
+);
+
+function referenceManifestMessage(details: Readonly<Record<string, unknown>>): string | null {
+  const field = dataValue(details as Record<string, unknown>, "field");
+  if (typeof field !== "string") return null;
+  return REFERENCE_MANIFEST_MESSAGES[field] ?? "reference manifest is invalid";
 }
 
 function optionalProfileDetails(value: Readonly<Record<string, unknown>>): boolean {
@@ -386,13 +405,13 @@ function profileScopeDetails(value: Readonly<Record<string, unknown>>): boolean 
 }
 
 function profileScopeMessage(details: Readonly<Record<string, unknown>>): string {
-  return "expectedOrganism" in details
+  return Object.hasOwn(details, "expectedOrganism")
     ? "query organism is outside the selected compatibility profile"
     : "query receptor locus is outside the selected compatibility profile";
 }
 
 function profileUnsupportedMessage(details: Readonly<Record<string, unknown>>): string {
-  return "field" in details
+  return Object.hasOwn(details, "field")
     ? "compatibility profile is unsupported"
     : "compatibility profile is not available in this build";
 }
@@ -402,7 +421,7 @@ function contextDetails(value: Readonly<Record<string, unknown>>): boolean {
 }
 
 function contextBuildMessage(details: Readonly<Record<string, unknown>>): string {
-  return "resource" in details
+  return Object.hasOwn(details, "resource")
     ? "reference context does not match its policy"
     : "reference context could not be built";
 }
@@ -414,8 +433,8 @@ function annotationDetails(value: Readonly<Record<string, unknown>>): boolean {
 }
 
 function annotationFailedMessage(details: Readonly<Record<string, unknown>>): string {
-  if ("bytes" in details) return "WebAssembly query allocation failed";
-  return "field" in details ? "annotation output is invalid" : "annotation failed";
+  if (Object.hasOwn(details, "bytes")) return "WebAssembly query allocation failed";
+  return Object.hasOwn(details, "field") ? "annotation output is invalid" : "annotation failed";
 }
 
 function assetDetails(value: Readonly<Record<string, unknown>>): boolean {
@@ -423,8 +442,8 @@ function assetDetails(value: Readonly<Record<string, unknown>>): boolean {
 }
 
 function initializationMessage(details: Readonly<Record<string, unknown>>): string {
-  if ("bytes" in details) return "WebAssembly input allocation failed";
-  return "field" in details
+  if (Object.hasOwn(details, "bytes")) return "WebAssembly input allocation failed";
+  return Object.hasOwn(details, "field")
     ? "annotation runtime initialization was rejected"
     : "annotation runtime could not be initialized";
 }
@@ -437,7 +456,7 @@ function initializationDetails(value: Readonly<Record<string, unknown>>): boolea
 }
 
 function workerProtocolMessage(details: Readonly<Record<string, unknown>>): string {
-  return "path" in details
+  return Object.hasOwn(details, "path")
     ? "worker returned an invalid Annotation Record"
     : "worker protocol validation failed";
 }
@@ -478,6 +497,15 @@ function isSafeDiagnosticValue(value: unknown): boolean {
     typeof value === "boolean" ||
     isNonnegativeSafeInteger(value) ||
     (typeof value === "string" && /^[A-Za-z0-9_.@-]{0,64}$/.test(value));
+}
+
+const MAX_U64_JSON_NUMBER = 18446744073709552000;
+
+function isNonnegativeU64Number(value: unknown): value is number {
+  return typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= MAX_U64_JSON_NUMBER;
 }
 
 function isNonnegativeSafeInteger(value: unknown): value is number {

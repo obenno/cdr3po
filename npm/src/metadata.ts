@@ -272,7 +272,7 @@ export function qualificationContractForReference(
       }
     : {
         status: "unqualified" as const,
-        evidenceId: profile.qualificationEvidenceId,
+        evidenceId: null,
         reason: "PROFILE_NOT_QUALIFIED"
       };
   return deepFreeze({ unspecifiedScope, knownScope });
