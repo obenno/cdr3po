@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
-import { access, chmod, lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -748,6 +748,168 @@ test('H12: reference-pack ingestion and manifest writer handle ..-prefixed path 
     );
     const writtenManifest = JSON.parse(await readFile(dotDotManifest, 'utf8'));
     assert.equal(writtenManifest.schema, 'cdr3po.reference-manifest/1');
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('reference-pack ingestion atomically replaces a pre-existing empty output directory without rmdir', async () => {
+  const workspace = await controlledWorkspace('existing-empty-output');
+  try {
+    const output = resolve(workspace, 'output');
+    const contract = resolve(workspace, 'contract.json');
+    await mkdir(output, { mode: 0o700 });
+    await writeFile(contract, `${JSON.stringify(repositoryFixtureContract(), null, 2)}\n`);
+
+    await execFileAsync(
+      process.execPath,
+      [prepareScript, '--contract', contract, '--input', `repository-test-bcr@1=${fixturePath}`, '--output', output],
+      { cwd: root },
+    );
+
+    const approved = await readFile(resolve(root, 'tests/fixtures/trust4_port_toy.fa.gz'));
+    assert.deepEqual(await readFile(resolve(output, 'repository-test-bcr@1.fa.gz')), approved);
+    const receipt = JSON.parse(await readFile(resolve(output, 'ingestion-receipt.json'), 'utf8'));
+    assert.equal(receipt.packs.length, 1);
+    const workspaceEntries = await readdir(workspace);
+    assert.deepEqual(
+      workspaceEntries.filter((entry) => entry.includes('.staging-')),
+      [],
+      'no temporary staging directory may remain after publication',
+    );
+
+    const prepareSource = await readFile(prepareScript, 'utf8');
+    assert.doesNotMatch(prepareSource, /\brmdir\s*\(/u);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('reference-pack ingestion preserves output and cleans staging if output becomes non-empty before rename', async () => {
+  const workspace = await controlledWorkspace('race-nonempty-output');
+  try {
+    const output = resolve(workspace, 'output');
+    const contract = resolve(workspace, 'contract.json');
+    const hook = resolve(workspace, 'populate-output-before-rename.mjs');
+    const lateSentinel = resolve(output, 'late-arrival.txt');
+    await mkdir(output, { mode: 0o700 });
+    await writeFile(contract, `${JSON.stringify(repositoryFixtureContract(), null, 2)}\n`);
+    await writeFile(
+      hook,
+      [
+        `import fs from 'node:fs';`,
+        `import { syncBuiltinESMExports } from 'node:module';`,
+        `const originalWriteFile = fs.promises.writeFile;`,
+        `fs.promises.writeFile = async function wrappedWriteFile(target, ...rest) {`,
+        `  const result = await originalWriteFile.call(this, target, ...rest);`,
+        `  if (typeof target === 'string' && target.endsWith('/ingestion-receipt.json')) {`,
+        `    fs.writeFileSync(${JSON.stringify(lateSentinel)}, 'arrived before rename\\n');`,
+        `  }`,
+        `  return result;`,
+        `};`,
+        `syncBuiltinESMExports();`,
+      ].join('\n') + '\n',
+    );
+
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [
+          '--import', pathToFileURL(hook).href,
+          prepareScript,
+          '--contract', contract,
+          '--input', `repository-test-bcr@1=${fixturePath}`,
+          '--output', output,
+        ],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /ENOTEMPTY|EEXIST/u);
+        return true;
+      },
+    );
+
+    assert.equal(await readFile(lateSentinel, 'utf8'), 'arrived before rename\n');
+    const workspaceEntries = await readdir(workspace);
+    assert.deepEqual(
+      workspaceEntries.filter((entry) => entry.includes('.staging-')),
+      [],
+      'staging directory must be removed after failed rename',
+    );
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('reference-pack ingestion cleans staging if chmod fails and does not mask root error if cleanup rm fails', async () => {
+  const workspace = await controlledWorkspace('chmod-cleanup-guard');
+  try {
+    const output = resolve(workspace, 'output');
+    const contract = resolve(workspace, 'contract.json');
+    const chmodFailHook = resolve(workspace, 'chmod-fail.mjs');
+    const chmodAndRmFailHook = resolve(workspace, 'chmod-and-rm-fail.mjs');
+    await writeFile(contract, `${JSON.stringify(repositoryFixtureContract(), null, 2)}\n`);
+
+    await writeFile(
+      chmodFailHook,
+      [
+        `import fs from 'node:fs';`,
+        `import { syncBuiltinESMExports } from 'node:module';`,
+        `fs.promises.chmod = async () => { throw new Error('injected staging chmod failure'); };`,
+        `syncBuiltinESMExports();`,
+      ].join('\n') + '\n',
+    );
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [
+          '--import', pathToFileURL(chmodFailHook).href,
+          prepareScript,
+          '--contract', contract,
+          '--input', `repository-test-bcr@1=${fixturePath}`,
+          '--output', output,
+        ],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /injected staging chmod failure/u);
+        return true;
+      },
+    );
+    assert.deepEqual(
+      (await readdir(workspace)).filter((entry) => entry.includes('.staging-')),
+      [],
+      'staging directory must be cleaned up when chmod fails',
+    );
+
+    await writeFile(
+      chmodAndRmFailHook,
+      [
+        `import fs from 'node:fs';`,
+        `import { syncBuiltinESMExports } from 'node:module';`,
+        `fs.promises.chmod = async () => { throw new Error('root staging chmod error'); };`,
+        `fs.promises.rm = async () => { throw new Error('secondary cleanup rm error'); };`,
+        `syncBuiltinESMExports();`,
+      ].join('\n') + '\n',
+    );
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [
+          '--import', pathToFileURL(chmodAndRmFailHook).href,
+          prepareScript,
+          '--contract', contract,
+          '--input', `repository-test-bcr@1=${fixturePath}`,
+          '--output', output,
+        ],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /root staging chmod error/u);
+        assert.doesNotMatch(error.stderr, /secondary cleanup rm error/u);
+        return true;
+      },
+    );
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
@@ -56,9 +56,9 @@ async function prepare({ contractPath, inputs, outputPath }) {
 
   await mkdir(dirname(outputPath), { recursive: true, mode: 0o700 });
   const staging = await mkdtemp(resolve(dirname(outputPath), `.${basename(outputPath)}.staging-`));
-  await chmod(staging, 0o700);
 
   try {
+    await chmod(staging, 0o700);
     validateOutputLayout(contract.packs, staging);
     await requireControlledMutationPath(staging, 'temporary staging');
     await assertDisjointPaths(staging, outputPath, 'temporary staging must not overlap output');
@@ -117,11 +117,10 @@ async function prepare({ contractPath, inputs, outputPath }) {
     if (outputExisted) {
       const current = await lstat(outputPath);
       assert.ok(!current.isSymbolicLink() && current.isDirectory(), `output is not an empty directory: ${outputPath}`);
-      await rmdir(outputPath);
     }
     await rename(staging, outputPath);
   } catch (error) {
-    await rm(staging, { recursive: true, force: true });
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
     throw error;
   }
 }

@@ -20,6 +20,7 @@ import {
 import { verifyBrowserBuild } from '../scripts/browser-build-contract.mjs';
 import {
   browserValidationOptions,
+  materializeRetainedNetworkTraces,
   prepareBrowserProjectLock,
   runBrowserValidation,
   seedBrowserNpmCache,
@@ -27,6 +28,7 @@ import {
   stageBrowserFixtureAndTooling,
   verifyInstalledCandidateBinding,
 } from '../scripts/run-browser-example-validation.mjs';
+import { retainNetworkTraceFiles } from '../qualification/distribution/network-confinement.mjs';
 import {
   createBrowserExampleServer,
   contentSecurityPolicyForHtml,
@@ -1230,6 +1232,152 @@ test('stageBrowserFixtureAndTooling copies symlinked controlled inputs as regula
     assert.doesNotMatch(validationScript, /\bcp\s*\(/u);
   } finally {
     await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('materializeRetainedNetworkTraces populates recorded evidenceRoot trace paths while preserving retained physicalPath files', async () => {
+  const workspace = resolve(controlledRoot, `cdr3po-browser-materialize-traces-${process.pid}`);
+  const evidenceRoot = resolve(workspace, 'browser-evidence');
+  const rawTraceDir = resolve(workspace, 'raw-traces');
+  await rm(workspace, { recursive: true, force: true });
+  await mkdir(rawTraceDir, { recursive: true, mode: 0o700 });
+  try {
+    const phases = [
+      ['install', 'node-install-1', { 'trace.101': Buffer.from('execve("/bin/node")\n'), 'trace.102': Buffer.from('') }],
+      ['build', 'node-build-2', { 'trace.201': Buffer.from('execve("/bin/vite")\n') }],
+      ['smoke', 'node-smoke-3', { 'trace.301': Buffer.from('connect(127.0.0.1)\n') }],
+    ];
+    const retainedByPhase = {};
+    for (const [phase, traceId, files] of phases) {
+      const entries = [];
+      for (const [name, bytes] of Object.entries(files)) {
+        const rawPath = resolve(rawTraceDir, `${phase}-${name}`);
+        await writeFile(rawPath, bytes, { mode: 0o600 });
+        entries.push({ file: rawPath, bytes });
+      }
+      retainedByPhase[phase] = retainNetworkTraceFiles(
+        resolve(rawTraceDir, phase),
+        resolve(workspace, 'retained-network-traces', phase, traceId),
+        entries,
+        resolve(evidenceRoot, 'network-traces', phase, traceId),
+      );
+    }
+
+    // Before materialization (after smoke resets evidenceRoot), recorded paths do not exist yet,
+    // while physicalPath files live under retained-network-traces/.
+    await rm(evidenceRoot, { recursive: true, force: true });
+    await mkdir(resolve(evidenceRoot, 'playwright'), { recursive: true, mode: 0o700 });
+    for (const retained of Object.values(retainedByPhase)) {
+      for (const trace of retained.files) {
+        await assert.rejects(() => lstat(trace.path), { code: 'ENOENT' });
+        const physicalInfo = await lstat(trace.physicalPath);
+        assert.equal(physicalInfo.isFile(), true);
+      }
+    }
+
+    const materialized = await materializeRetainedNetworkTraces(
+      [retainedByPhase.install, retainedByPhase.build, retainedByPhase.smoke],
+      { evidenceRoot },
+    );
+    assert.equal(materialized.length, 4);
+
+    // Simulate serialized browser-validation-evidence.json (enumerable properties only)
+    // and verify every recorded path exists on disk with matching bytes & SHA-256,
+    // while retained-network-traces/ physicalPath files remain intact for qualify.mjs.
+    const serialized = JSON.parse(JSON.stringify(retainedByPhase));
+    for (const phase of ['install', 'build', 'smoke']) {
+      assert.equal(serialized[phase].files.length, retainedByPhase[phase].files.length);
+      for (let index = 0; index < serialized[phase].files.length; index += 1) {
+        const recorded = serialized[phase].files[index];
+        const live = retainedByPhase[phase].files[index];
+        assert.equal('physicalPath' in recorded, false);
+        const destInfo = await lstat(recorded.path);
+        assert.equal(destInfo.isSymbolicLink(), false);
+        assert.equal(destInfo.isFile(), true);
+        assert.equal(destInfo.mode & 0o777, 0o600);
+        assert.equal((await lstat(dirname(recorded.path))).mode & 0o777, 0o700);
+        const destBytes = await readFile(recorded.path);
+        assert.equal(destBytes.length, recorded.bytes);
+        assert.equal(createHash('sha256').update(destBytes).digest('hex'), recorded.sha256);
+
+        const physicalBytes = await readFile(live.physicalPath);
+        assert.deepEqual(physicalBytes, destBytes);
+        assert.equal(createHash('sha256').update(physicalBytes).digest('hex'), live.sha256);
+      }
+    }
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('materializeRetainedNetworkTraces rejects symlinks, existing destinations, and drifted trace bytes', async () => {
+  const workspace = resolve(controlledRoot, `cdr3po-browser-materialize-guards-${process.pid}`);
+  const evidenceRoot = resolve(workspace, 'browser-evidence');
+  await rm(workspace, { recursive: true, force: true });
+  await mkdir(workspace, { recursive: true, mode: 0o700 });
+  try {
+    const content = Buffer.from('trace-payload\n');
+    const digest = createHash('sha256').update(content).digest('hex');
+    const makeRetained = (phase, physicalPath, recordedName = 'trace.1', bytes = content.length, sha256 = digest) => {
+      const rootDir = resolve(evidenceRoot, 'network-traces', phase, 'run-1');
+      const identity = {
+        path: resolve(rootDir, recordedName),
+        bytes,
+        sha256,
+      };
+      Object.defineProperty(identity, 'physicalPath', { enumerable: false, value: physicalPath });
+      return Object.freeze({
+        schema: 'cdr3po.retained-network-traces/1',
+        root: rootDir,
+        files: Object.freeze([Object.freeze(identity)]),
+      });
+    };
+
+    // 1. Symlink source is rejected without writing destination.
+    const realSource = resolve(workspace, 'real-source.trace');
+    const linkSource = resolve(workspace, 'link-source.trace');
+    await writeFile(realSource, content, { mode: 0o600 });
+    await symlink(realSource, linkSource);
+    const symlinkSourceRetained = makeRetained('symlink-src', linkSource);
+    await assert.rejects(
+      materializeRetainedNetworkTraces([symlinkSourceRetained], { evidenceRoot }),
+      /must not contain symbolic links|ELOOP/u,
+    );
+    await assert.rejects(() => lstat(symlinkSourceRetained.files[0].path), { code: 'ENOENT' });
+
+    // 2. Drifted source bytes (SHA-256 mismatch) are rejected without creating destination.
+    const driftedSource = resolve(workspace, 'drifted-source.trace');
+    await writeFile(driftedSource, Buffer.from('drifted-bytes\n'), { mode: 0o600 });
+    const driftedRetained = makeRetained('drifted', driftedSource);
+    await assert.rejects(
+      materializeRetainedNetworkTraces([driftedRetained], { evidenceRoot }),
+      /SHA-256 mismatch|byte length mismatch/u,
+    );
+    await assert.rejects(() => lstat(driftedRetained.files[0].path), { code: 'ENOENT' });
+
+    // 3. Pre-existing destination file is rejected (O_EXCL) without overwriting it.
+    const existingRetained = makeRetained('existing-dest', realSource);
+    await mkdir(dirname(existingRetained.files[0].path), { recursive: true, mode: 0o700 });
+    await writeFile(existingRetained.files[0].path, 'pre-existing\n', { mode: 0o600 });
+    await assert.rejects(
+      materializeRetainedNetworkTraces([existingRetained], { evidenceRoot }),
+      { code: 'EEXIST' },
+    );
+    assert.equal(await readFile(existingRetained.files[0].path, 'utf8'), 'pre-existing\n');
+
+    // 4. Symlink destination directory is rejected.
+    const externalDir = resolve(workspace, 'external-dir');
+    await mkdir(externalDir, { recursive: true, mode: 0o700 });
+    await mkdir(resolve(evidenceRoot, 'network-traces/symlink-dest'), { recursive: true, mode: 0o700 });
+    await symlink(externalDir, resolve(evidenceRoot, 'network-traces/symlink-dest/run-1'));
+    const symlinkDestRetained = makeRetained('symlink-dest', realSource);
+    await assert.rejects(
+      materializeRetainedNetworkTraces([symlinkDestRetained], { evidenceRoot }),
+      /must not contain symbolic links/u,
+    );
+    await assert.rejects(() => lstat(resolve(externalDir, 'trace.1')), { code: 'ENOENT' });
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
   }
 });
 

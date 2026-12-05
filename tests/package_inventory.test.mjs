@@ -2596,6 +2596,47 @@ test('package build preserves existing npm/dist when cdr3po.wasm is missing', as
   }
 });
 
+test('package build rejects symlinked cdr3po.wasm without modifying existing npm/dist', async () => {
+  for (const targetKind of ['existing-target', 'dangling-target']) {
+    const workspace = await mkdtemp(`/data/tmp/opencode/cdr3po-build-symlink-wasm-${targetKind}-`);
+    try {
+      const scripts = resolve(workspace, 'scripts');
+      const dist = resolve(workspace, 'npm/dist');
+      const wasmDir = resolve(workspace, 'target/wasm32-unknown-unknown/release');
+      const wasmPath = resolve(wasmDir, 'cdr3po.wasm');
+      const wasmTarget = resolve(workspace, 'external.wasm');
+      await mkdir(scripts, { recursive: true });
+      await mkdir(dist, { recursive: true });
+      await mkdir(wasmDir, { recursive: true });
+      await writeFile(resolve(scripts, 'build-package.mjs'), await readFile(buildPackage));
+      await writeFile(resolve(workspace, 'package.json'), '{"version":"0.1.0"}\n');
+      await writeFile(resolve(workspace, 'Cargo.toml'), '[package]\nversion = "0.1.0"\n');
+      await writeFile(resolve(workspace, 'pixi.toml'), '[workspace]\nversion = "0.1.0"\n');
+      await writeFile(resolve(dist, 'existing.js'), 'export const preserved = true;\n');
+      if (targetKind === 'existing-target') {
+        await writeFile(wasmTarget, Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
+      }
+      await symlink(wasmTarget, wasmPath, 'file');
+
+      await assert.rejects(
+        execFileAsync(process.execPath, [resolve(scripts, 'build-package.mjs')], { cwd: workspace }),
+        (error) => {
+          assert.match(error.stderr, /compiled WebAssembly binary must be a regular file/u);
+          return true;
+        },
+        targetKind,
+      );
+      assert.equal(await readFile(resolve(dist, 'existing.js'), 'utf8'), 'export const preserved = true;\n');
+      assert.deepEqual(await readdir(resolve(workspace, 'npm')), ['dist']);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  }
+  const buildSource = await readFile(buildPackage, 'utf8');
+  assert.match(buildSource, /\bcopyFile\s*\(/u);
+  assert.doesNotMatch(buildSource, /\bcp\s*\(/u);
+});
+
 test('package inventory checker verifies a tarball inside a 0555 sealed directory without mutating it', async () => {
   const fixture = await createInventoryFixture('sealed-tarball');
   const sealedDir = resolve(fixture.root, 'sealed-candidate');

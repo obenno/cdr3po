@@ -495,6 +495,14 @@ export async function runBrowserValidation(options = {}) {
       },
       toolchain: evidenceToolchain,
     });
+    await materializeRetainedNetworkTraces(
+      [
+        install.networkConfinement.retainedTraces,
+        build.networkConfinement.retainedTraces,
+        smoke.networkConfinement.retainedTraces,
+      ],
+      { evidenceRoot },
+    );
     await writeFile(resolve(workspaceRoot, 'browser-validation-evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`, {
       mode: 0o600,
     });
@@ -1267,6 +1275,115 @@ function networkTraceRetentionPaths(retainTraceRoot, recordedRetainTraceRoot, co
     retainRoot: resolve(retainTraceRoot, traceId),
     recordedRetainRoot: resolve(recordedRetainTraceRoot, traceId),
   };
+}
+
+function isOutsidePath(relation) {
+  return relation === '..' || relation.startsWith(`..${sep}`) || isAbsolute(relation);
+}
+
+export async function materializeRetainedNetworkTraces(retainedTracesList, { evidenceRoot }) {
+  assert.ok(Array.isArray(retainedTracesList) && retainedTracesList.length > 0, 'retained network trace list is required');
+  assert.ok(typeof evidenceRoot === 'string' && evidenceRoot.length > 0, 'browser evidence root is required');
+  const tracesRoot = resolve(evidenceRoot, 'network-traces');
+  await requireControlledMutationPath(tracesRoot, 'materialized network trace directory');
+  const materialized = [];
+  for (const retained of retainedTracesList) {
+    assert.equal(retained?.schema, 'cdr3po.retained-network-traces/1', 'retained network trace schema drift');
+    assert.ok(Array.isArray(retained.files) && retained.files.length > 0, 'retained network trace files are missing');
+    const recordedRoot = resolve(retained.root);
+    const rootRelation = relative(tracesRoot, recordedRoot);
+    assert.ok(
+      rootRelation !== '' && !isOutsidePath(rootRelation),
+      `materialized network trace root is outside ${tracesRoot}: ${recordedRoot}`,
+    );
+    await requireControlledMutationPath(recordedRoot, 'materialized network trace root');
+    for (const trace of retained.files) {
+      const sourcePath = trace?.physicalPath;
+      assert.ok(typeof sourcePath === 'string' && isAbsolute(sourcePath), 'retained network trace physical path is missing');
+      const destinationPath = resolve(trace.path);
+      assert.equal(
+        dirname(destinationPath),
+        recordedRoot,
+        `materialized network trace path is outside ${recordedRoot}: ${destinationPath}`,
+      );
+      assert.notEqual(
+        resolve(sourcePath),
+        destinationPath,
+        `retained network trace source and destination must be distinct: ${destinationPath}`,
+      );
+      assert.ok(
+        Number.isSafeInteger(trace.bytes) && trace.bytes >= 0,
+        `retained network trace byte length is invalid: ${destinationPath}`,
+      );
+      assert.match(
+        trace.sha256 ?? '',
+        /^[0-9a-f]{64}$/u,
+        `retained network trace SHA-256 is invalid: ${destinationPath}`,
+      );
+      await requireControlledMutationPath(sourcePath, 'retained network trace source');
+      await requireControlledMutationPath(destinationPath, 'materialized network trace destination');
+
+      const sourceHandle = await open(
+        sourcePath,
+        fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+      );
+      let bytes;
+      try {
+        const beforeStat = await sourceHandle.stat({ bigint: true });
+        assert.ok(beforeStat.isFile(), `retained network trace source must be a regular file: ${sourcePath}`);
+        assert.equal(
+          beforeStat.size,
+          BigInt(trace.bytes),
+          `retained network trace byte length mismatch: ${sourcePath}`,
+        );
+        bytes = Buffer.alloc(trace.bytes);
+        let offset = 0;
+        while (offset < bytes.length) {
+          const { bytesRead } = await sourceHandle.read(bytes, offset, bytes.length - offset, offset);
+          assert.ok(bytesRead > 0, `retained network trace was truncated during read: ${sourcePath}`);
+          offset += bytesRead;
+        }
+        const afterStat = await sourceHandle.stat({ bigint: true });
+        assert.ok(
+          afterStat.size === beforeStat.size &&
+            afterStat.mtimeNs === beforeStat.mtimeNs &&
+            afterStat.ctimeNs === beforeStat.ctimeNs,
+          `retained network trace changed during read: ${sourcePath}`,
+        );
+      } finally {
+        await sourceHandle.close();
+      }
+      assert.equal(bytes.length, trace.bytes, `retained network trace byte length mismatch: ${sourcePath}`);
+      assert.equal(sha256Bytes(bytes), trace.sha256, `retained network trace SHA-256 mismatch: ${sourcePath}`);
+
+      const destinationDir = dirname(destinationPath);
+      await mkdir(destinationDir, { recursive: true, mode: 0o700 });
+      await requireControlledMutationPath(destinationDir, 'materialized network trace directory');
+      const destinationHandle = await open(
+        destinationPath,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
+        0o600,
+      );
+      try {
+        let written = 0;
+        while (written < bytes.length) {
+          const { bytesWritten } = await destinationHandle.write(bytes, written, bytes.length - written, written);
+          assert.ok(bytesWritten > 0, `failed to write materialized network trace: ${destinationPath}`);
+          written += bytesWritten;
+        }
+        const writtenStat = await destinationHandle.stat({ bigint: true });
+        assert.equal(
+          writtenStat.size,
+          BigInt(trace.bytes),
+          `materialized network trace byte length mismatch: ${destinationPath}`,
+        );
+      } finally {
+        await destinationHandle.close();
+      }
+      materialized.push(Object.freeze({ path: destinationPath, bytes: bytes.length, sha256: trace.sha256 }));
+    }
+  }
+  return Object.freeze(materialized);
 }
 
 function sha256Bytes(bytes) {
