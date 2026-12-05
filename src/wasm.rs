@@ -10,10 +10,11 @@ use crate::runtime::{
 };
 use crate::{
     compatibility_profiles, runtime_limits_v1, AnnotationEngine, AnnotationRequest,
-    AnnotationRuntime, Cdr3poError, Cdr3poOperation, Organism, ProfileId, ProfileSelection,
-    QueryScopeEvidence, ReceptorLocus, ReferenceEncoding, ReferenceInput,
-    ReferencePackManifestEntry, RuntimeConfig, RuntimeLimitPolicyId, COMPARED_FIELDS,
-    IUPAC_QUERY_PREPARATION_POLICY_ID, RUNTIME_LIMIT_POLICY_ID, STRICT_CUSTOM_FASTA_POLICY_ID,
+    AnnotationRuntime, Cdr3poError, Cdr3poOperation, CompatibilityProfileDescriptor, Organism,
+    ProfileId, ProfileSelection, QueryScopeEvidence, ReceptorLocus, ReferenceEncoding,
+    ReferenceInput, ReferencePackManifestEntry, RuntimeConfig, RuntimeLimitPolicy,
+    RuntimeLimitPolicyId, COMPARED_FIELDS, IUPAC_QUERY_PREPARATION_POLICY_ID,
+    RUNTIME_LIMIT_POLICY_ID, STRICT_CUSTOM_FASTA_POLICY_ID,
 };
 
 thread_local! {
@@ -705,27 +706,53 @@ pub extern "C" fn cdr3po_runtime_live_count() -> u32 {
 #[no_mangle]
 #[doc(hidden)]
 pub extern "C" fn cdr3po_package_metadata_json() -> *mut c_char {
-    let metadata = serde_json::json!({
-        "packageName": "@obenno/cdr3po",
-        "version": env!("CARGO_PKG_VERSION"),
-        "researchOnly": true,
-        "license": "SEE LICENSE IN LICENSES.md",
-        "publicationStatus": "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
-        "useLimitation": "not-validated-for-clinical-diagnosis-or-treatment",
-        "compatibilityProfiles": compatibility_profiles(),
-        "runtimeLimits": runtime_limits_v1(),
-        "comparedFields": COMPARED_FIELDS,
-        "policies": {
-            "queryPreparation": IUPAC_QUERY_PREPARATION_POLICY_ID,
-            "runtimeLimits": RUNTIME_LIMIT_POLICY_ID,
-            "strictCustomFasta": STRICT_CUSTOM_FASTA_POLICY_ID,
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PackageMetadataPolicies {
+        query_preparation: &'static str,
+        runtime_limits: &'static str,
+        strict_custom_fasta: &'static str,
+    }
+
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PackageMetadata {
+        package_name: &'static str,
+        version: &'static str,
+        research_only: bool,
+        license: &'static str,
+        publication_status: &'static str,
+        use_limitation: &'static str,
+        compatibility_profiles: &'static [CompatibilityProfileDescriptor],
+        runtime_limits: &'static RuntimeLimitPolicy,
+        compared_fields: &'static [&'static str],
+        policies: PackageMetadataPolicies,
+    }
+
+    let metadata = PackageMetadata {
+        package_name: "@obenno/cdr3po",
+        version: env!("CARGO_PKG_VERSION"),
+        research_only: true,
+        license: "SEE LICENSE IN LICENSES.md",
+        publication_status: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
+        use_limitation: "not-validated-for-clinical-diagnosis-or-treatment",
+        compatibility_profiles: compatibility_profiles(),
+        runtime_limits: runtime_limits_v1(),
+        compared_fields: &COMPARED_FIELDS,
+        policies: PackageMetadataPolicies {
+            query_preparation: IUPAC_QUERY_PREPARATION_POLICY_ID,
+            runtime_limits: RUNTIME_LIMIT_POLICY_ID,
+            strict_custom_fasta: STRICT_CUSTOM_FASTA_POLICY_ID,
         },
-    });
-    into_raw_c_string(
-        serde_json::to_string_pretty(&metadata)
-            .map(|json| format!("{json}\n"))
-            .unwrap_or_else(|_| "{}\n".to_string()),
+    };
+    checked::try_serialize_pretty(
+        &metadata,
+        4_096,
+        "wasm_output_bytes",
+        Cdr3poOperation::RuntimeLifecycle,
     )
+    .map(into_raw_c_string)
+    .unwrap_or(std::ptr::null_mut())
 }
 
 fn annotate_json_from_bounded_raw(
@@ -1223,5 +1250,52 @@ mod tests {
             owned_json(Err(Cdr3poError::runtime_terminated()))
         };
         assert!(null_on_err_oom.is_null());
+    }
+
+    #[test]
+    fn package_metadata_json_emits_expected_pretty_json_and_handles_oom_fallibly() {
+        let pointer = cdr3po_package_metadata_json();
+        assert!(!pointer.is_null());
+        let raw = unsafe { CStr::from_ptr(pointer) }
+            .to_str()
+            .expect("package metadata should be UTF-8")
+            .to_owned();
+        unsafe { cdr3po_free_string(pointer) };
+
+        assert!(raw.ends_with('\n'));
+        let parsed: serde_json::Value =
+            serde_json::from_str(&raw).expect("package metadata should be valid JSON");
+        let expected = serde_json::json!({
+            "packageName": "@obenno/cdr3po",
+            "version": env!("CARGO_PKG_VERSION"),
+            "researchOnly": true,
+            "license": "SEE LICENSE IN LICENSES.md",
+            "publicationStatus": "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
+            "useLimitation": "not-validated-for-clinical-diagnosis-or-treatment",
+            "compatibilityProfiles": compatibility_profiles(),
+            "runtimeLimits": runtime_limits_v1(),
+            "comparedFields": COMPARED_FIELDS,
+            "policies": {
+                "queryPreparation": IUPAC_QUERY_PREPARATION_POLICY_ID,
+                "runtimeLimits": RUNTIME_LIMIT_POLICY_ID,
+                "strictCustomFasta": STRICT_CUSTOM_FASTA_POLICY_ID,
+            },
+        });
+        assert_eq!(parsed, expected);
+
+        for fail_on_match in [1, 2] {
+            let null_on_serialize_oom = {
+                let _failure =
+                    checked::inject_allocation_failure("wasm_output_bytes", fail_on_match);
+                cdr3po_package_metadata_json()
+            };
+            assert!(null_on_serialize_oom.is_null());
+        }
+
+        let null_on_c_string_oom = {
+            let _failure = checked::inject_allocation_failure("wasm_c_string_bytes", 1);
+            cdr3po_package_metadata_json()
+        };
+        assert!(null_on_c_string_oom.is_null());
     }
 }
