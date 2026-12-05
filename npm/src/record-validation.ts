@@ -834,10 +834,13 @@ function airrIdentity(value: string, path: string): void {
   }
 }
 
+const MAX_U32 = 0xffff_ffff;
+
 function positiveSafeInteger(value: unknown, path: string): asserts value is number {
   if (typeof value !== "number") violation(path, "type");
   if (!Number.isSafeInteger(value)) violation(path, "integer");
   if (value < 1) violation(path, "range");
+  if (value > MAX_U32) violation(path, "integer");
 }
 
 function literal(value: unknown, expected: string, path: string): void {

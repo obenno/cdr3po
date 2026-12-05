@@ -1,6 +1,9 @@
 import type {
   AnnotationRecord,
   AnnotationRequest,
+  AssetId,
+  AssetLocation,
+  LocateAsset,
   ProfileId,
   QueryScopeEvidence
 } from "./contracts.js";
@@ -10,10 +13,7 @@ import {
   defaultLocateAsset,
   isBufferSource,
   loadAssetBytes,
-  resolveAssetLocation,
-  type AssetId,
-  type AssetLocation,
-  type LocateAsset
+  resolveAssetLocation
 } from "./assets.js";
 import {
   Cdr3poError,
@@ -49,7 +49,7 @@ import {
 } from "./record-validation.js";
 import { annotationRequestSequence, encodeScope, normalizeAnnotationRequest } from "./request.js";
 
-export type { AssetId, AssetLocation, LocateAsset } from "./assets.js";
+export type { AssetId, AssetLocation, LocateAsset } from "./contracts.js";
 export type ReferenceEncoding = "fasta" | "gzip";
 
 export interface CustomReferenceSource {
@@ -247,7 +247,7 @@ export async function createDirectAnnotator(
         }
         let binding: import("./record-validation.js").ResultBinding;
         try {
-          binding = decodeResultBinding(parseOutput(readCString(exports.memory, bindingPointer), annotationFailure));
+          binding = decodeResultBinding(parseBindingJson(readCString(exports.memory, bindingPointer), "binding"));
         } finally {
           exports.cdr3po_free_string(bindingPointer);
         }
@@ -559,7 +559,9 @@ function takePreparedQueryBinding(exports: RuntimeExports): PreparedQueryBinding
   const pointer = exports.cdr3po_runtime_take_query_binding_json();
   if (pointer === 0) throw canonicalContractViolation({ path: "preparedQueryBinding", category: "missing" });
   try {
-    return decodePreparedQueryBinding(parseOutput(readCString(exports.memory, pointer), annotationFailure));
+    return decodePreparedQueryBinding(
+      parseBindingJson(readCString(exports.memory, pointer), "preparedQueryBinding")
+    );
   } finally {
     exports.cdr3po_free_string(pointer);
   }
@@ -621,7 +623,7 @@ function validateAnnotationRecordInRust(
       exports.cdr3po_validate_annotation_record_json(allocation.pointer, allocation.length),
     annotationAllocationFailure
   );
-  parseOutput(output, annotationFailure);
+  parseValidationOutput(output);
 }
 
 function callWithAllocation(
@@ -644,7 +646,6 @@ function callWithAllocations(
   let output = "";
   let failed = false;
   let failure: unknown;
-  let callInvoked = false;
   try {
     for (const bytes of values) {
       const pointer = bytes.length === 0 ? 0 : exports.cdr3po_alloc(bytes.length);
@@ -660,7 +661,6 @@ function callWithAllocations(
         new Uint8Array(exports.memory.buffer, pointer, bytes.length).set(bytes);
       }
     }
-    callInvoked = true;
     resultPointer = call(allocations);
     if (resultPointer === 0) {
       throw new Cdr3poError({
@@ -678,13 +678,11 @@ function callWithAllocations(
   }
 
   let cleanupFailed = false;
-  let cleanupFailure: unknown;
   if (resultPointer !== 0) {
     try {
       exports.cdr3po_free_string(resultPointer);
-    } catch (error) {
+    } catch {
       cleanupFailed = true;
-      cleanupFailure = error;
     }
   }
   for (const allocation of allocations.reverse()) {
@@ -692,19 +690,17 @@ function callWithAllocations(
       if (allocation.pointer !== 0) {
         exports.cdr3po_dealloc(allocation.pointer, allocation.length);
       }
-    } catch (error) {
-      if (!cleanupFailed) {
-        cleanupFailed = true;
-        cleanupFailure = error;
-      }
+    } catch {
+      cleanupFailed = true;
     }
   }
-  if (failed) throw failure;
   if (cleanupFailed) {
-    if (callInvoked) throw runtimeTerminatedError();
-    if (isCdr3poError(cleanupFailure)) throw cleanupFailure;
-    throw allocationFailureError(allocationFailure, 0);
+    if (failed && isCdr3poError(failure) && failure.code === "RUNTIME_TERMINATED") {
+      throw failure;
+    }
+    throw runtimeTerminatedError();
   }
+  if (failed) throw failure;
   return output;
 }
 
@@ -842,6 +838,43 @@ const annotationFailure = Object.freeze({
   message: "annotation failed",
   details: Object.freeze({})
 });
+
+function parseBindingJson(json: string, path: "binding" | "preparedQueryBinding"): unknown {
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    throw canonicalContractViolation({ path, category: "json" });
+  }
+  if (typeof value === "object" && value !== null && "schema" in value && value.schema === "cdr3po.error/1") {
+    throw canonicalContractViolation({ path, category: "type" });
+  }
+  return value;
+}
+
+function parseValidationOutput(json: string): void {
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    throw canonicalContractViolation({ path: "record", category: "json" });
+  }
+  if (typeof value === "object" && value !== null && "schema" in value && value.schema === "cdr3po.error/1") {
+    const error = errorFromEnvelope(value, {
+      code: "RESULT_CONTRACT_VIOLATION",
+      operation: "annotation.annotate",
+      message: "annotation runtime returned an invalid Annotation Record",
+      details: Object.freeze({ path: "record", category: "value" })
+    });
+    if (error.code === "RESOURCE_LIMIT_EXCEEDED" || error.code === "RUNTIME_TERMINATED") {
+      throw error;
+    }
+    if (error.code === "RESULT_CONTRACT_VIOLATION") {
+      throw canonicalContractViolation(error.details);
+    }
+    throw canonicalContractViolation({ path: "record", category: "value" });
+  }
+}
 
 function parseOutput(
   json: string,

@@ -1,9 +1,8 @@
-import type { AnnotationRecord, AnnotationRequest } from "./contracts.js";
+import type { AnnotationRecord, AnnotationRequest, LocateAsset } from "./contracts.js";
 import {
   copyBufferSource,
   loadAssetBytes,
-  resolveAssetLocation,
-  type LocateAsset
+  resolveAssetLocation
 } from "./assets.js";
 import type {
   DirectReferenceSource,
@@ -402,7 +401,6 @@ function callWithAllocations(
   let output = "";
   let failed = false;
   let failure: unknown;
-  let callInvoked = false;
   try {
     for (const bytes of values) {
       const pointer = bytes.length === 0 ? 0 : exports.cdr3po_alloc(bytes.length);
@@ -414,7 +412,6 @@ function callWithAllocations(
         new Uint8Array(exports.memory.buffer, pointer, bytes.length).set(bytes);
       }
     }
-    callInvoked = true;
     resultPointer = call(allocations);
     if (resultPointer === 0) throw runtimeTerminatedError();
     output = readCString(exports.memory, resultPointer);
@@ -424,32 +421,27 @@ function callWithAllocations(
   }
 
   let cleanupFailed = false;
-  let cleanupFailure: unknown;
   if (resultPointer !== 0) {
     try {
       exports.cdr3po_free_string(resultPointer);
-    } catch (error) {
+    } catch {
       cleanupFailed = true;
-      cleanupFailure = error;
     }
   }
   for (const allocation of allocations.reverse()) {
     try {
       if (allocation.pointer !== 0) exports.cdr3po_dealloc(allocation.pointer, allocation.length);
-    } catch (error) {
-      if (!cleanupFailed) {
-        cleanupFailed = true;
-        cleanupFailure = error;
-      }
+    } catch {
+      cleanupFailed = true;
     }
   }
-  if (failed) throw failure;
   if (cleanupFailed) {
-    if (callInvoked) throw runtimeTerminatedError();
-    if (isCdr3poError(cleanupFailure)) throw cleanupFailure;
-    throw allocationFailureError(allocationFailure, 0);
+    if (failed && isCdr3poError(failure) && failure.code === "RUNTIME_TERMINATED") {
+      throw failure;
+    }
+    throw runtimeTerminatedError();
   }
-  if (!callInvoked) throw runtimeTerminatedError();
+  if (failed) throw failure;
   return output;
 }
 

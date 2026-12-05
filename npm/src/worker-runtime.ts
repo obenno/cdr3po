@@ -1,4 +1,4 @@
-import type { AssetId, LocateAsset } from "./assets.js";
+import type { AssetId, LocateAsset } from "./contracts.js";
 import { createDirectAnnotator, type DirectAnnotator } from "./direct.js";
 import {
   enableInternalResultBindings,
@@ -121,7 +121,7 @@ async function executeAnnotation(message: WorkerAnnotateRequest): Promise<void> 
       id: message.id,
       error: converted.toJSON()
     });
-    if (converted.code === "RUNTIME_TERMINATED") {
+    if (isTerminalDirectError(converted)) {
       failTerminal(terminatedError(), null, true, "terminated");
     }
   }
@@ -178,10 +178,27 @@ function fixedLocateAsset(locations: ReadonlyMap<AssetId, URL>): LocateAsset {
 function resolvedLocations(values: readonly ResolvedAssetLocation[]): ReadonlyMap<AssetId, URL> {
   const locations = new Map<AssetId, URL>();
   for (const value of values) {
-    if (!isAssetId(value.asset) || typeof value.href !== "string" || locations.has(value.asset)) {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
       throw protocolError("worker asset locations are invalid");
     }
-    locations.set(value.asset, new URL(value.href));
+    let asset: unknown;
+    let href: unknown;
+    try {
+      asset = value.asset;
+      href = value.href;
+    } catch {
+      throw protocolError("worker asset locations are invalid");
+    }
+    if (!isAssetId(asset) || typeof href !== "string" || locations.has(asset)) {
+      throw protocolError("worker asset locations are invalid");
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(href);
+    } catch {
+      throw protocolError("worker asset locations are invalid");
+    }
+    locations.set(asset, parsed);
   }
   return locations;
 }
@@ -202,6 +219,18 @@ function isClientRequest(value: unknown): value is WorkerClientRequest {
     value.id > 0 &&
     "request" in value
   );
+}
+
+function isTerminalDirectError(error: Cdr3poError): boolean {
+  return error.code === "RUNTIME_TERMINATED" ||
+    error.code === "RESULT_CONTRACT_VIOLATION" ||
+    error.code === "ASSET_LOAD_FAILED" ||
+    error.code === "INITIALIZATION_FAILED" ||
+    error.code === "ANNOTATOR_DISPOSED" ||
+    error.code === "WORKER_CAPACITY_EXCEEDED" ||
+    error.code === "WORKER_START_FAILED" ||
+    error.code === "WORKER_PROTOCOL_ERROR" ||
+    error.code === "WORKER_TERMINATED";
 }
 
 function isAssetId(value: unknown): value is AssetId {

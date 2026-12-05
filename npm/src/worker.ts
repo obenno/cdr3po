@@ -1,12 +1,10 @@
-import type { AnnotationRecord, AnnotationRequest } from "./contracts.js";
+import type { AnnotationRecord, AnnotationRequest, AssetId, LocateAsset } from "./contracts.js";
 import {
   assertAttachedBufferSource,
   copyBufferSource,
   defaultLocateAsset,
   isBufferSource,
-  resolveAssetLocation,
-  type AssetId,
-  type LocateAsset
+  resolveAssetLocation
 } from "./assets.js";
 import type { CreateDirectAnnotatorOptions } from "./direct.js";
 import { createRuntimeValidator, type RuntimeValidator } from "./runtime-validator.js";
@@ -81,6 +79,10 @@ export async function createWorkerAnnotator(
   }
   const disposalFailure = disposedError();
   const postedIds: number[] = [];
+  if (remainingStartupTime(startupDeadline) === 0) {
+    validator.dispose();
+    throw startError("worker annotator initialization timed out");
+  }
   let worker: Worker;
   try {
     worker = new Worker(new URL("./worker-runtime.js", import.meta.url), {
@@ -104,9 +106,8 @@ export async function createWorkerAnnotator(
     settleStartup = resolve;
     rejectStartup = reject;
   });
-  const startupTimeout = setTimeout(() => {
-    terminate(startError("worker annotator initialization timed out"));
-  }, remainingStartupTime(startupDeadline));
+  void startup.catch(() => {});
+  let startupTimeout: ReturnType<typeof setTimeout> | undefined;
 
   const onMessage = (event: MessageEvent<unknown>): void => {
     if (state === "disposed" || state === "terminal") return;
@@ -187,7 +188,16 @@ export async function createWorkerAnnotator(
           terminate(terminatedError());
           return;
         }
-        if (cause instanceof Cdr3poError && cause.code === "ANNOTATION_FAILED") {
+        if (
+          cause instanceof Cdr3poError &&
+          (
+            cause.code === "ANNOTATION_FAILED" ||
+            (
+              cause.code === "RESOURCE_LIMIT_EXCEEDED" &&
+              cause.details.resource !== "annotation_json_bytes"
+            )
+          )
+        ) {
           request.reject(cause);
           return;
         }
@@ -228,9 +238,6 @@ export async function createWorkerAnnotator(
   const onMessageError = (): void => {
     terminate(protocolError("worker response could not be deserialized"));
   };
-  worker.addEventListener("message", onMessage);
-  worker.addEventListener("error", onError);
-  worker.addEventListener("messageerror", onMessageError);
 
   function detach(): void {
     try {
@@ -291,21 +298,32 @@ export async function createWorkerAnnotator(
   }
 
   try {
-    const workerInitReference = reference.kind === "custom"
-      ? Object.freeze({ ...reference, bytes: reference.bytes.slice(0) })
-      : reference;
-    const transfer: Transferable[] = workerInitReference.kind === "custom"
-      ? [workerInitReference.bytes]
-      : [];
-    worker.postMessage(
-      {
-        schema: WORKER_PROTOCOL_SCHEMA,
-        type: "initialize",
-        reference: workerInitReference,
-        assets: located
-      },
-      transfer
-    );
+    worker.addEventListener("message", onMessage);
+    worker.addEventListener("error", onError);
+    worker.addEventListener("messageerror", onMessageError);
+    const remaining = remainingStartupTime(startupDeadline);
+    if (remaining === 0) {
+      terminate(startError("worker annotator initialization timed out"));
+    } else {
+      startupTimeout = setTimeout(() => {
+        terminate(startError("worker annotator initialization timed out"));
+      }, remaining);
+      const workerInitReference = reference.kind === "custom"
+        ? Object.freeze({ ...reference, bytes: reference.bytes.slice(0) })
+        : reference;
+      const transfer: Transferable[] = workerInitReference.kind === "custom"
+        ? [workerInitReference.bytes]
+        : [];
+      worker.postMessage(
+        {
+          schema: WORKER_PROTOCOL_SCHEMA,
+          type: "initialize",
+          reference: workerInitReference,
+          assets: located
+        },
+        transfer
+      );
+    }
   } catch {
     terminate(startError());
   }
@@ -773,28 +791,30 @@ function isWorkerStartupError(error: Cdr3poError): boolean {
   return error.code === "WORKER_START_FAILED" ||
     error.code === "ASSET_LOAD_FAILED" ||
     error.code === "INITIALIZATION_FAILED" ||
-    isRuntimeRequestError(error);
-}
-
-function isWorkerRequestError(error: Cdr3poError): boolean {
-  return error.code === "WORKER_PROTOCOL_ERROR" || isRuntimeRequestError(error);
-}
-
-function isRuntimeRequestError(error: Cdr3poError): boolean {
-  return error.code === "QUERY_REQUIRED" ||
-    error.code === "QUERY_INVALID" ||
-    error.code === "RESOURCE_LIMIT_EXCEEDED" ||
     error.code === "REFERENCE_DECOMPRESSION_FAILED" ||
     error.code === "REFERENCE_INTEGRITY_MISMATCH" ||
     error.code === "REFERENCE_FORMAT_INVALID" ||
     error.code === "REFERENCE_MANIFEST_INVALID" ||
     error.code === "REFERENCE_PROFILE_MISMATCH" ||
-    error.code === "PROFILE_SCOPE_MISMATCH" ||
     error.code === "PROFILE_UNSUPPORTED" ||
     error.code === "CONTEXT_BUILD_FAILED" ||
+    (
+      error.code === "RESOURCE_LIMIT_EXCEEDED" &&
+      (error.operation === "reference.load" || error.operation === "runtime.lifecycle")
+    );
+}
+
+function isWorkerRequestError(error: Cdr3poError): boolean {
+  return error.code === "WORKER_PROTOCOL_ERROR" ||
+    error.code === "RUNTIME_TERMINATED" ||
+    error.code === "QUERY_REQUIRED" ||
+    error.code === "QUERY_INVALID" ||
+    error.code === "PROFILE_SCOPE_MISMATCH" ||
     error.code === "ANNOTATION_FAILED" ||
-    error.code === "RESULT_CONTRACT_VIOLATION" ||
-    error.code === "RUNTIME_TERMINATED";
+    (
+      error.code === "RESOURCE_LIMIT_EXCEEDED" &&
+      error.operation === "annotation.annotate"
+    );
 }
 
 function safeValidationDetails(details: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
