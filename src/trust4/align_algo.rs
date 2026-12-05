@@ -90,32 +90,12 @@ pub fn global_alignment(target: &[u8], pattern: &[u8]) -> Result<Alignment, Cdr3
         )?;
     }
 
-    let lent_score = checked::usize_to_i32(
-        lent,
-        "alignment_score_coordinate",
-        Cdr3poOperation::Annotation,
-    )?;
     let lenp_score = checked::usize_to_i32(
         lenp,
         "alignment_score_coordinate",
         Cdr3poOperation::Annotation,
     )?;
-    let neg_inf = lent_score
-        .checked_add(1)
-        .and_then(|left| {
-            lenp_score
-                .checked_add(1)
-                .and_then(|right| left.checked_mul(right))
-        })
-        .and_then(|cells| cells.checked_mul(SCORE_GAPOPEN))
-        .ok_or_else(|| {
-            Cdr3poError::resource_limit_for_operation(
-                "alignment_score",
-                u64::MAX,
-                u64::MAX,
-                Cdr3poOperation::Annotation,
-            )
-        })?;
+    let neg_inf = checked_global_alignment_neg_inf(lent, lenp)?;
     let bmax = checked::checked_add(
         lent,
         1,
@@ -214,6 +194,46 @@ pub fn global_alignment(target: &[u8], pattern: &[u8]) -> Result<Alignment, Cdr3
     let edits = trace_affine_alignment(target, pattern, &m, &e, &f, lenp, lent, bmax)?;
 
     Ok(Alignment { score, edits })
+}
+
+fn checked_global_alignment_neg_inf(lent: usize, lenp: usize) -> Result<i32, Cdr3poError> {
+    let lent_score = checked::usize_to_i32(
+        lent,
+        "alignment_score_coordinate",
+        Cdr3poOperation::Annotation,
+    )?;
+    let lenp_score = checked::usize_to_i32(
+        lenp,
+        "alignment_score_coordinate",
+        Cdr3poOperation::Annotation,
+    )?;
+    let neg_inf = lent_score
+        .checked_add(1)
+        .and_then(|left| {
+            lenp_score
+                .checked_add(1)
+                .and_then(|right| left.checked_mul(right))
+        })
+        .and_then(|cells| cells.checked_mul(SCORE_GAPOPEN))
+        .ok_or_else(|| {
+            Cdr3poError::resource_limit_for_operation(
+                "alignment_score",
+                u64::MAX,
+                u64::MAX,
+                Cdr3poOperation::Annotation,
+            )
+        })?;
+    neg_inf
+        .checked_add(SCORE_GAPOPEN + SCORE_GAPEXTEND)
+        .ok_or_else(|| {
+            Cdr3poError::resource_limit_for_operation(
+                "alignment_score",
+                u64::MAX,
+                u64::MAX,
+                Cdr3poOperation::Annotation,
+            )
+        })?;
+    Ok(neg_inf)
 }
 
 /// TRUST4 `AlignAlgo::GlobalAlignment_OneEnd`.
@@ -804,5 +824,29 @@ mod tests {
             .count();
         assert_eq!(pattern_consumed, pattern.len());
         assert_eq!(target_consumed, target.len());
+    }
+
+    #[test]
+    fn global_alignment_rejects_neg_inf_without_gap_penalty_headroom() {
+        // (32767 + 1) * (16383 + 1) = 536_870_912, so neg_inf == i32::MIN and
+        // adding SCORE_GAPOPEN + SCORE_GAPEXTEND (-5) would underflow i32.
+        let target = vec![b'A'; 32_767];
+        let pattern = vec![b'A'; 16_383];
+        let error = global_alignment(&target, &pattern)
+            .expect_err("neg_inf == i32::MIN must fail with alignment_score resource error");
+        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize")["details"]
+                ["resource"],
+            "alignment_score"
+        );
+
+        assert!(checked_global_alignment_neg_inf(536_870_910, 0).is_err());
+        assert_eq!(
+            checked_global_alignment_neg_inf(536_870_909, 0)
+                .expect("one step below boundary has headroom"),
+            -2_147_483_640
+        );
     }
 }

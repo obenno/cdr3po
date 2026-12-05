@@ -711,13 +711,12 @@ fn reverse_complement_checked(sequence: &str) -> Result<String, Cdr3poError> {
 }
 
 fn complement_base(base: char) -> char {
-    match base {
+    match base.to_ascii_uppercase() {
         'A' => 'T',
         'T' => 'A',
         'C' => 'G',
         'G' => 'C',
-        'N' => 'N',
-        _ => '\0',
+        _ => 'N',
     }
 }
 
@@ -2845,34 +2844,15 @@ fn trust4_allows_d_gene_annotation(junction: &JunctionAnnotation) -> bool {
 }
 
 fn compare_d_assignments(left: &SegmentAssignment, right: &SegmentAssignment) -> Ordering {
-    if is_better_d_assignment(left, right) {
-        Ordering::Less
-    } else if is_better_d_assignment(right, left) {
-        Ordering::Greater
-    } else {
-        Ordering::Equal
-    }
+    right
+        .identity_matches
+        .cmp(&left.identity_matches)
+        .then_with(|| alignment_similarity(right).total_cmp(&alignment_similarity(left)))
+        .then_with(|| left.id.cmp(&right.id))
 }
 
 fn gene_chain_prefix(id: &str) -> Option<&str> {
     id.get(..3)
-}
-
-fn is_better_d_assignment(candidate: &SegmentAssignment, current: &SegmentAssignment) -> bool {
-    if candidate.query_start == current.query_start && candidate.query_end == current.query_end {
-        let candidate_similarity = alignment_similarity(candidate);
-        let current_similarity = alignment_similarity(current);
-
-        if candidate_similarity > current_similarity {
-            return true;
-        }
-
-        if candidate_similarity < current_similarity {
-            return false;
-        }
-    }
-
-    candidate.identity_matches > current.identity_matches
 }
 
 fn alignment_similarity(assignment: &SegmentAssignment) -> f64 {
@@ -3739,5 +3719,101 @@ mod tests {
             top_three,
             vec!["IGHV1-1*01", "IGHV1-NL1*01", "IGHV1-NL2*01"]
         );
+    }
+
+    #[test]
+    fn compare_d_assignments_is_strict_total_order_for_former_three_cycle() {
+        let make = |id: &str, q_start: usize, q_end: usize, r_end: usize, matches: usize| {
+            SegmentAssignment {
+                id: id.to_string(),
+                kind: GeneSegmentKind::D,
+                score: matches as i32 * 2,
+                seed_count: 1,
+                query_start: q_start,
+                query_end: q_end,
+                reference_start: 0,
+                reference_end: r_end,
+                identity_matches: matches,
+                alignment_length: q_end - q_start,
+            }
+        };
+        let a = make("IGHD1-A*01", 10, 50, 40, 38);
+        let b = make("IGHD1-B*01", 10, 50, 45, 40);
+        let c = make("IGHD1-C*01", 11, 51, 40, 39);
+        let tie_hi = make("IGHD1-D*01", 10, 50, 40, 39);
+        let tie_lo = make("IGHD1-E*01", 10, 50, 44, 39);
+        let candidates = [a, b, c, tie_hi, tie_lo];
+
+        for x in &candidates {
+            assert_eq!(compare_d_assignments(x, x), Ordering::Equal);
+            for y in &candidates {
+                let xy = compare_d_assignments(x, y);
+                let yx = compare_d_assignments(y, x);
+                assert_eq!(xy, yx.reverse());
+                for z in &candidates {
+                    let yz = compare_d_assignments(y, z);
+                    let xz = compare_d_assignments(x, z);
+                    if xy == Ordering::Less && yz == Ordering::Less {
+                        assert_eq!(xz, Ordering::Less);
+                    }
+                }
+            }
+        }
+
+        let mut sorted = candidates.to_vec();
+        sorted.sort_by(compare_d_assignments);
+        let ids: Vec<&str> = sorted.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "IGHD1-B*01",
+                "IGHD1-C*01",
+                "IGHD1-D*01",
+                "IGHD1-E*01",
+                "IGHD1-A*01",
+            ]
+        );
+    }
+
+    #[test]
+    fn prototype_reverse_complement_and_junction_never_emit_nul_for_iupac_bases() {
+        let rc = reverse_complement_checked("ACGTRYSWKMBDHVN")
+            .expect("reverse_complement_checked should succeed");
+        assert!(!rc.contains('\0'));
+        assert_eq!(rc, "NNNNNNNNNNNACGT");
+
+        let forward_query = "GTCTGGGGCTGAGGTGAAGAAGCCTGGGGCCTCAGTGAAGGTTTCCTGCAAGGCTTCTGGATACACCTTCACTAGCTATGCTATGCATTGGGTGCGCCAGGCCCCCGGACAAAGGCTTGAGTGGATGGGATGGATCAACGCTGGCAATGGTAACACAAAATATTCACAGAAGTTCCAGGGCAGAGTCACCATTACCAGGGACACATCCGCGAGCACAGCCTACATGGAGCTGAGCAGCCTGAGATCTGAAGACACGGCTGTGTATTACTGTGCGAGAGGGCAGGACGGTGACTACGTGGGCGAGCCCGGGGAGTCTACTACTACTACTACATGGACGTCTGGGGCAAAGGGACCACGGTCACCGTCTCCTCAGGGGAGTGCATCCGCCC";
+        // Replace one interior junction base with an IUPAC ambiguity symbol on the reverse strand.
+        let mut reverse_bytes = reverse_complement(forward_query).into_bytes();
+        let junction_offset = reverse_bytes.len() - 300;
+        reverse_bytes[junction_offset] = b'R';
+        let reverse_iupac_query = String::from_utf8(reverse_bytes).expect("valid ASCII");
+        assert!(reverse_iupac_query.contains('R'));
+
+        let database = GermlineDatabase::new(vec![
+            GermlineSegment {
+                id: "IGHV1-3*01".to_string(),
+                kind: GeneSegmentKind::V,
+                sequence: "GTCTGGGGCTGAGGTGAAGAAGCCTGGGGCCTCAGTGAAGGTTTCCTGCAAGGCTTCTGGATACACCTTCACTAGCTATGCTATGCATTGGGTGCGCCAGGCCCCCGGACAAAGGCTTGAGTGGATGGGATGGATCAACGCTGGCAATGGTAACACAAAATATTCACAGAAGTTCCAGGGCAGAGTCACCATTACCAGGGACACATCCGCGAGCACAGCCTACATGGAGCTGAGCAGCCTGAGATCTGAAGACACGGCTGTGTATTACTGTGCGAGAGA".to_string(),
+            },
+            GermlineSegment {
+                id: "IGHJ6*03".to_string(),
+                kind: GeneSegmentKind::J,
+                sequence: "CTACTACTACTACTACATGGACGTCTGGGGCAAAGGGACCACGGTCACCGTCTCCTCA".to_string(),
+            },
+        ])
+        .expect("database should be valid");
+        let result = annotate_sequence(
+            &reverse_iupac_query,
+            &database,
+            &AnnotationOptions::default(),
+        )
+        .expect("prototype annotation on reverse IUPAC query should succeed");
+        assert!(result.rev_comp);
+        let junction = result
+            .junction
+            .expect("prototype reverse IUPAC query should produce a junction");
+        assert!(!junction.sequence.contains('\0'));
+        assert!(junction.sequence.contains('N'));
     }
 }

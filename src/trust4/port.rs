@@ -357,15 +357,12 @@ pub fn trust4_port_airr_result(
 ) -> Result<Trust4PortAirrResult, Cdr3poError> {
     let airr_string = annotation_to_airr_string(read, &result.gene_overlaps, &result.cdr, seqs)?;
     let field_count = airr_string.split('\t').count();
-    if field_count < 19 {
+    if field_count != 19 {
         return Err(Cdr3poError::annotation_failed(
-            "trust4-port AIRR string had fewer than 19 fields",
+            "trust4-port AIRR string did not have 19 fields",
         ));
     }
 
-    let identity_start = field_count.checked_sub(2).ok_or_else(|| {
-        Cdr3poError::annotation_failed("trust4-port AIRR string was missing identity fields")
-    })?;
     let field = |index: usize| {
         airr_string.split('\t').nth(index).ok_or_else(|| {
             Cdr3poError::annotation_failed("trust4-port AIRR string was missing a required field")
@@ -389,8 +386,8 @@ pub fn trust4_port_airr_result(
         germline_alignment: copy(11)?,
         cdr1: copy(12)?,
         cdr2: copy(13)?,
-        v_identity: copy(identity_start)?,
-        j_identity: copy(identity_start + 1)?,
+        v_identity: copy(17)?,
+        j_identity: copy(18)?,
         complete_vdj: checked::try_string_from_str(
             if trust4_port_complete_vdj(read, result, seqs) {
                 "T"
@@ -694,6 +691,42 @@ mod tests {
 
         assert!(trust4_port_complete_vdj(b"AARATT", &result, &seqs));
         assert!(!trust4_port_complete_vdj(b"AANATT", &result, &seqs));
+    }
+
+    #[test]
+    fn airr_result_parses_exact_19_columns_when_gene_is_assigned_without_cdr3() {
+        let seqs = vec![seq_wrapper("IGHV-test*01", "ACGTACGTACGT", None)];
+        let mut gene_overlaps: [Overlap; 4] = std::array::from_fn(|_| Overlap::unassigned());
+        gene_overlaps[GeneType::V as usize] = Overlap {
+            seq_idx: Some(0),
+            read_start: 0,
+            read_end: 11,
+            seq_start: 0,
+            seq_end: 11,
+            strand: 1,
+            match_count: 24,
+            similarity: 1.0,
+            ..Overlap::default()
+        };
+        let cdr: [Overlap; 3] = std::array::from_fn(|_| Overlap::unassigned());
+        let result = super::super::seq_set::AnnotateReadResult {
+            success: true,
+            contigs: Vec::new(),
+            contig_overlaps: Vec::new(),
+            filtered_overlaps: Vec::new(),
+            all_overlaps: Vec::new(),
+            gene_overlaps,
+            cdr,
+            secondary_gene_overlaps: Vec::new(),
+        };
+
+        let airr = trust4_port_airr_result(b"ACGTACGTACGT", &result, &seqs)
+            .expect("gene-assigned read without CDR3 must produce 19-column AIRR output");
+        assert_eq!(airr.sequence, "ACGTACGTACGT");
+        assert_eq!(airr.v_cigar, "12M");
+        assert_eq!(airr.v_identity, "100.00");
+        assert_eq!(airr.j_identity, "");
+        assert_eq!(airr.complete_vdj, "F");
     }
 
     fn seq_wrapper(name: &str, consensus: &str, cdr3_start: Option<usize>) -> SeqWrapper {

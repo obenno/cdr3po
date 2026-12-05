@@ -101,7 +101,7 @@ impl SeqWrapper {
     }
 
     pub fn is_explicit_non_imgt(&self) -> bool {
-        self.explicit_gene_type.is_some() && get_chain_type(&self.name) == 8
+        self.explicit_gene_type.is_some() && !has_imgt_chain_prefix(&self.name)
     }
 }
 
@@ -131,9 +131,13 @@ impl KmerIndex {
                 Cdr3poOperation::ReferenceLoad,
             )
         })?;
+        let reserve_capacity = match kmer_length.checked_mul(2) {
+            Some(bits) if bits < usize::BITS as usize => possible_kmers.min(1usize << bits),
+            _ => possible_kmers,
+        };
         checked::try_hash_map_reserve(
             &mut index.entries,
-            possible_kmers,
+            reserve_capacity,
             "reference_index_bytes",
             Cdr3poOperation::ReferenceLoad,
         )?;
@@ -448,6 +452,14 @@ pub fn get_chain_type(name: &str) -> i32 {
     }
 }
 
+/// Returns `true` when `name` starts with an explicit 3-byte IMGT receptor chain prefix.
+pub fn has_imgt_chain_prefix(name: &str) -> bool {
+    matches!(
+        name.as_bytes().get(0..3),
+        Some(b"IGH" | b"IGK" | b"IGL" | b"TRA" | b"TRB" | b"TRD" | b"TRG")
+    )
+}
+
 /// TRUST4 `SeqSet::IsSameGeneAllele`.
 pub fn is_same_gene_allele(left: &str, right: &str) -> bool {
     for (left_base, right_base) in left.bytes().zip(right.bytes()) {
@@ -486,6 +498,8 @@ pub fn get_contig_intervals(read: &[u8]) -> Result<Vec<ContigInterval>, Cdr3poEr
     let gap_n = annotation_coordinate(GAP_N)?;
     let mut i = 0usize;
 
+    // TRUST4 4032f90 SeqSet.hpp:5297-5329 parity: keep the exact `j = i + 1` window scan
+    // (including `read[i] == b'N'` behavior) to match upstream contig splitting verbatim.
     while i < read.len() {
         let mut n_count = 0isize;
         let mut j = i + 1;
@@ -754,6 +768,8 @@ pub fn extend_annotate_read_contig_overlaps(
             Cdr3poOperation::Annotation,
         )?;
         let overlap_count = contig_overlaps.get(k).map(Vec::len).unwrap_or(0);
+        // TRUST4 4032f90 SeqSet.hpp:6089 parity: `extendedTimes` is intentionally scoped per
+        // contig `k` rather than reset per overlap `i`.
         let mut extended_times = 0usize;
 
         for i in 0..overlap_count {
@@ -2319,7 +2335,7 @@ pub fn annotation_to_airr_string(
     } else {
         checked::try_string_push_str(
             &mut buffer,
-            "\t\t\t",
+            "\t\t",
             "annotation_airr_bytes",
             Cdr3poOperation::Annotation,
         )?;
@@ -2724,6 +2740,8 @@ pub fn get_vj_overlaps_from_hits(
     let mut max_match_count = 0;
     let mut best_pair = None;
 
+    // TRUST4 4032f90 SeqSet.hpp:1097-1128 parity: pair V/J overlaps without filtering by
+    // `strand` before `retain_trust4_strand`.
     for i in 0..overlaps.len() {
         for j in i + 1..overlaps.len() {
             let Some(seq_idx_i) = overlaps[i].seq_idx else {
@@ -2877,6 +2895,9 @@ pub fn extend_overlap(
         ret = false;
     }
 
+    // TRUST4 4032f90 SeqSet.hpp:1249-1251 parity: accumulate overhang match_count into
+    // `extended_overlap.match_count` and `similarity` verbatim even when an indel zeros an
+    // overhang's coordinate expansion.
     let match_score = checked::usize_to_i32_scaled(
         stats.match_count,
         2,
@@ -3342,7 +3363,7 @@ pub fn get_cdr3_similarity(
         if read_start < cdr3.read_start || read_end > cdr3.read_end {
             continue;
         }
-        if seq_end >= seq_wrapper.consensus.len() || read_end >= seq.len() {
+        if seq_end >= seq_wrapper.consensus.len() {
             return Ok(0.0);
         }
 
@@ -3803,16 +3824,41 @@ pub fn locate_annotate_read_cdr3_end(
 }
 
 /// TRUST4 `SeqSet::AnnotateRead` CDR3 endpoint validation and motif scoring slice.
+#[allow(dead_code)]
 pub fn score_annotate_read_cdr3(
     read: &[u8],
-    start_location: Cdr3StartLocation,
-    end_location: Cdr3EndLocation,
+    mut start_location: Cdr3StartLocation,
+    mut end_location: Cdr3EndLocation,
     gene_overlaps: &[Overlap; 4],
     seqs: &[SeqWrapper],
     contigs: &[ContigInterval],
     force_partial: bool,
 ) -> Result<Option<Cdr3ScoredRegion>, Cdr3poError> {
-    let len = annotation_coordinate(read.len())?;
+    validate_and_reconcile_cdr3_endpoints(
+        read,
+        &mut start_location,
+        &mut end_location,
+        gene_overlaps,
+        seqs,
+    )?;
+    score_annotate_read_cdr3_validated(
+        read,
+        start_location,
+        end_location,
+        gene_overlaps,
+        seqs,
+        contigs,
+        force_partial,
+    )
+}
+
+fn validate_and_reconcile_cdr3_endpoints(
+    read: &[u8],
+    start_location: &mut Cdr3StartLocation,
+    end_location: &mut Cdr3EndLocation,
+    gene_overlaps: &[Overlap; 4],
+    seqs: &[SeqWrapper],
+) -> Result<(), Cdr3poError> {
     let mut locate_start = start_location
         .position
         .map(annotation_coordinate)
@@ -3832,6 +3878,30 @@ pub fn score_annotate_read_cdr3(
         gene_overlaps,
         seqs,
     )?;
+
+    start_location.position = locate_start.and_then(|position| usize::try_from(position).ok());
+    end_location.position = locate_end.and_then(|position| usize::try_from(position).ok());
+    Ok(())
+}
+
+fn score_annotate_read_cdr3_validated(
+    read: &[u8],
+    start_location: Cdr3StartLocation,
+    end_location: Cdr3EndLocation,
+    gene_overlaps: &[Overlap; 4],
+    seqs: &[SeqWrapper],
+    contigs: &[ContigInterval],
+    force_partial: bool,
+) -> Result<Option<Cdr3ScoredRegion>, Cdr3poError> {
+    let len = annotation_coordinate(read.len())?;
+    let locate_start = start_location
+        .position
+        .map(annotation_coordinate)
+        .transpose()?;
+    let locate_end = end_location
+        .position
+        .map(annotation_coordinate)
+        .transpose()?;
 
     let Some(mut start) = locate_start else {
         return Ok(None);
@@ -3949,6 +4019,8 @@ pub fn infer_annotate_read_partial_cdr3_endpoints(
             && end <= 60 + end_contig_start
             && (end_location.strong || cdr3_end_has_wfg_gg(read, end))
         {
+            // TRUST4 4032f90 SeqSet.hpp:7605 parity: J-only partial start intentionally uses
+            // `locateE % 3` rather than offsetting by `contigs[eContigIdx].a`.
             let start = end.rem_euclid(3);
             let cdr_end = end + 2;
             if cdr_end - start + 1 >= 18 {
@@ -4228,14 +4300,23 @@ pub fn infer_annotate_read_cdr3(
     locate_partial_match_min_len: usize,
 ) -> Result<Option<Cdr3ScoredRegion>, Cdr3poError> {
     let window = infer_annotate_read_cdr3_search_window(read, gene_overlaps, seqs)?;
-    let start_location = locate_annotate_read_cdr3_start(read, window, gene_overlaps, seqs)?;
-    let end_location = locate_annotate_read_cdr3_end(
+    let mut start_location = locate_annotate_read_cdr3_start(read, window, gene_overlaps, seqs)?;
+    let mut end_location = locate_annotate_read_cdr3_end(
         read,
         window,
         start_location.position,
         gene_overlaps,
         seqs,
         locate_partial_match_min_len,
+    )?;
+    // TRUST4 4032f90 SeqSet.hpp:7553-7588 validates endpoint span and reconciles middle gaps
+    // before partial-endpoint inference, short-anchor rescue, scoring, and one-sided partial CDR3.
+    validate_and_reconcile_cdr3_endpoints(
+        read,
+        &mut start_location,
+        &mut end_location,
+        gene_overlaps,
+        seqs,
     )?;
     let endpoints = infer_annotate_read_partial_cdr3_endpoints(
         read,
@@ -4254,7 +4335,7 @@ pub fn infer_annotate_read_cdr3(
         locate_partial_match_min_len,
     )?;
 
-    let scored = score_annotate_read_cdr3(
+    let scored = score_annotate_read_cdr3_validated(
         read,
         endpoints.start_location,
         endpoints.end_location,
@@ -4688,6 +4769,8 @@ fn apply_cdr3_cross_contig_score_guards(
         }
     }
 
+    // TRUST4 4032f90 SeqSet.hpp:8250 parity: `for (i = contigCnt - 2; i > 0; --i)` intentionally
+    // requires `contigs.len() >= 3` and excludes `contig_idx == 0` on the J side.
     let j_overlap = &gene_overlaps[GeneType::J as usize];
     if j_overlap.seq_idx.is_some() && right_anchor_count < 3 && !strong_end && contigs.len() >= 3 {
         for contig_idx in (1..=contigs.len() - 2).rev() {
@@ -4995,60 +5078,43 @@ fn rescue_short_v_anchor(
     }
 
     let original_locate_start = locate_start;
+    let locate_start_usize = checked::isize_to_usize(
+        original_locate_start,
+        "annotation_anchor_rescue_coordinate",
+        Cdr3poOperation::Annotation,
+    )?;
     let mut selected = false;
     // TRUST4 4032f90 SeqSet.hpp:7738-7764 keeps a single scalar `readStart` across tied
-    // `bestTags`; preserve that behavior for exact parity while guarding negative offsets.
+    // `bestTags`; preserve that behavior for exact parity on valid ties, filter incompatible
+    // chains first, and skip any tie whose scalar-derived coordinate falls out of bounds.
     for (seq_idx, gene_offset) in best_tags {
-        let read_end = checked::checked_add(
-            best_read_start,
-            best_hit_len - 1,
-            "annotation_anchor_rescue_coordinate",
-            Cdr3poOperation::Annotation,
-        )?;
-        if read_end >= read.len() {
-            return Err(Cdr3poError::resource_limit_for_operation(
-                "annotation_anchor_rescue_coordinate",
-                checked::usize_as_u64(read_end),
-                checked::usize_as_u64(read.len().saturating_sub(1)),
-                Cdr3poOperation::Annotation,
-            ));
+        if let Some(anchor_seq_idx) = anchor_seq_idx {
+            if !seqs_share_chain_or_explicit_non_imgt(&seqs[seq_idx], &seqs[anchor_seq_idx]) {
+                continue;
+            }
         }
-        let locate_start_usize = checked::isize_to_usize(
-            original_locate_start,
-            "annotation_anchor_rescue_coordinate",
-            Cdr3poOperation::Annotation,
-        )?;
-        let read_prefix = locate_start_usize
-            .checked_sub(best_read_start)
-            .ok_or_else(|| {
-                Cdr3poError::resource_limit_for_operation(
-                    "annotation_anchor_rescue_coordinate",
-                    u64::MAX,
-                    u64::MAX,
-                    Cdr3poOperation::Annotation,
-                )
-            })?;
-        let seq_start = gene_offset.checked_sub(read_prefix).ok_or_else(|| {
-            Cdr3poError::resource_limit_for_operation(
-                "annotation_anchor_rescue_coordinate",
-                u64::MAX,
-                u64::MAX,
-                Cdr3poOperation::Annotation,
-            )
-        })?;
-        let seq_end = checked::checked_add(
-            seq_start,
-            best_hit_len - 1,
-            "annotation_anchor_rescue_coordinate",
-            Cdr3poOperation::Annotation,
-        )?;
+        let Some(read_end) = best_read_start.checked_add(best_hit_len - 1) else {
+            continue;
+        };
+        if read_end >= read.len() {
+            continue;
+        }
+        let Some(read_prefix) = locate_start_usize.checked_sub(best_read_start) else {
+            continue;
+        };
+        let Some(seq_start) = gene_offset.checked_sub(read_prefix) else {
+            continue;
+        };
+        let Some(seq_end) = seq_start.checked_add(best_hit_len - 1) else {
+            continue;
+        };
         if seq_end >= seqs[seq_idx].consensus.len() {
-            return Err(Cdr3poError::resource_limit_for_operation(
-                "annotation_anchor_rescue_coordinate",
-                checked::usize_as_u64(seq_end),
-                checked::usize_as_u64(seqs[seq_idx].consensus.len().saturating_sub(1)),
-                Cdr3poOperation::Annotation,
-            ));
+            continue;
+        }
+        if let Some(anchor_type) = anchor_type {
+            if read_end > gene_overlaps[anchor_type as usize].read_start {
+                continue;
+            }
         }
         let overlap = Overlap {
             seq_idx: Some(seq_idx),
@@ -5065,14 +5131,6 @@ fn rescue_short_v_anchor(
             similarity: best_match_count as f64 / best_hit_len as f64,
             ..Overlap::default()
         };
-
-        if let (Some(anchor_seq_idx), Some(anchor_type)) = (anchor_seq_idx, anchor_type) {
-            if overlap.read_end > gene_overlaps[anchor_type as usize].read_start
-                || !seqs_share_chain_or_explicit_non_imgt(&seqs[seq_idx], &seqs[anchor_seq_idx])
-            {
-                continue;
-            }
-        }
 
         if !selected {
             gene_overlaps[GeneType::V as usize] =
@@ -5248,62 +5306,46 @@ fn rescue_short_j_anchor(
     let original_locate_end = locate_end;
     let mut selected = false;
     // TRUST4 4032f90 SeqSet.hpp:7887-7914 keeps a single scalar `readEnd` across tied
-    // `bestTags`; preserve that behavior for exact parity and guard the subtractions so
-    // a negative-offset tie returns a typed error instead of panicking or wrapping.
+    // `bestTags`; preserve that behavior for exact parity on valid ties, filter incompatible
+    // chains first, and skip any tie whose scalar-derived coordinate falls out of bounds.
     for (seq_idx, gene_offset) in best_tags {
-        if best_read_end >= read.len() {
-            return Err(Cdr3poError::resource_limit_for_operation(
-                "annotation_anchor_rescue_coordinate",
-                checked::usize_as_u64(best_read_end),
-                checked::usize_as_u64(read.len().saturating_sub(1)),
-                Cdr3poOperation::Annotation,
-            ));
+        if let Some(anchor_seq_idx) = anchor_seq_idx {
+            if !seqs_share_chain_or_explicit_non_imgt(&seqs[seq_idx], &seqs[anchor_seq_idx]) {
+                continue;
+            }
         }
-        let read_delta = checked::checked_isize_sub(
-            checked::usize_to_isize(
-                best_read_end,
-                "annotation_anchor_rescue_coordinate",
-                Cdr3poOperation::Annotation,
-            )?,
-            original_locate_end,
-            "annotation_anchor_rescue_coordinate",
-            Cdr3poOperation::Annotation,
-        )?;
-        let seq_end = checked::checked_add(
-            gene_offset,
-            checked::isize_to_usize(
-                read_delta,
-                "annotation_anchor_rescue_coordinate",
-                Cdr3poOperation::Annotation,
-            )?,
-            "annotation_anchor_rescue_coordinate",
-            Cdr3poOperation::Annotation,
-        )?;
+        if best_read_end >= read.len() {
+            continue;
+        }
+        let Ok(best_read_end_isize) = isize::try_from(best_read_end) else {
+            continue;
+        };
+        let Some(read_delta) = best_read_end_isize.checked_sub(original_locate_end) else {
+            continue;
+        };
+        let Ok(read_delta_usize) = usize::try_from(read_delta) else {
+            continue;
+        };
+        let Some(seq_end) = gene_offset.checked_add(read_delta_usize) else {
+            continue;
+        };
         if seq_end >= seqs[seq_idx].consensus.len() {
-            return Err(Cdr3poError::resource_limit_for_operation(
-                "annotation_anchor_rescue_coordinate",
-                checked::usize_as_u64(seq_end),
-                checked::usize_as_u64(seqs[seq_idx].consensus.len().saturating_sub(1)),
-                Cdr3poOperation::Annotation,
-            ));
+            continue;
         }
         let hit_span = best_hit_len - 1;
-        let read_start = best_read_end.checked_sub(hit_span).ok_or_else(|| {
-            Cdr3poError::resource_limit_for_operation(
-                "annotation_anchor_rescue_coordinate",
-                u64::MAX,
-                u64::MAX,
-                Cdr3poOperation::Annotation,
-            )
-        })?;
-        let seq_start = seq_end.checked_sub(hit_span).ok_or_else(|| {
-            Cdr3poError::resource_limit_for_operation(
-                "annotation_anchor_rescue_coordinate",
-                u64::MAX,
-                u64::MAX,
-                Cdr3poOperation::Annotation,
-            )
-        })?;
+        let Some(read_start) = best_read_end.checked_sub(hit_span) else {
+            continue;
+        };
+        let Some(seq_start) = seq_end.checked_sub(hit_span) else {
+            continue;
+        };
+        if let Some(anchor_type) = anchor_type {
+            if anchor_type == GeneType::V
+                && read_start < gene_overlaps[anchor_type as usize].read_end
+            {
+                continue;
+            }
+        }
         let overlap = Overlap {
             seq_idx: Some(seq_idx),
             read_start,
@@ -5319,15 +5361,6 @@ fn rescue_short_j_anchor(
             similarity: best_match_count as f64 / best_hit_len as f64,
             ..Overlap::default()
         };
-
-        if let (Some(anchor_seq_idx), Some(anchor_type)) = (anchor_seq_idx, anchor_type) {
-            if (anchor_type == GeneType::V
-                && overlap.read_start < gene_overlaps[anchor_type as usize].read_end)
-                || !seqs_share_chain_or_explicit_non_imgt(&seqs[seq_idx], &seqs[anchor_seq_idx])
-            {
-                continue;
-            }
-        }
 
         if !selected {
             gene_overlaps[GeneType::J as usize] =
@@ -9535,7 +9568,7 @@ mod tests {
     }
 
     #[test]
-    fn rescue_short_j_anchor_tied_smaller_offset_returns_typed_error_instead_of_panicking() {
+    fn rescue_short_j_anchor_tied_smaller_offset_skips_out_of_bounds_tie_without_aborting() {
         let read = b"AAACCCGGGTTTACGTAACGTACGT";
         let seqs = vec![
             seq("IGHJ1*01", "AAACCCGGGTTTACGTA", Some(5)),
@@ -9547,7 +9580,7 @@ mod tests {
         let mut gene_overlaps: [Overlap; 4] = std::array::from_fn(|_| Overlap::default());
         let mut all_overlaps = Vec::new();
 
-        let error = rescue_short_j_anchor(
+        let rescued = rescue_short_j_anchor(
             read,
             5,
             &mut adjusted_locate_end,
@@ -9558,15 +9591,12 @@ mod tests {
             &seqs,
             4,
         )
-        .expect_err("negative-offset tied J anchor must return a typed error");
+        .expect("out-of-bounds secondary J tie must be skipped rather than aborting annotation");
 
-        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
-        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
-        assert_eq!(
-            serde_json::to_value(error).expect("typed error should serialize")["details"]
-                ["resource"],
-            "annotation_anchor_rescue_coordinate"
-        );
+        assert!(rescued);
+        assert_eq!(gene_overlaps[GeneType::J as usize].seq_idx, Some(0));
+        assert_eq!(all_overlaps.len(), 1);
+        assert_eq!(all_overlaps[0].seq_idx, Some(0));
     }
 
     #[test]
@@ -9726,7 +9756,7 @@ mod tests {
     }
 
     #[test]
-    fn rescue_short_j_anchor_rejects_out_of_bounds_seq_end_on_tied_candidates() {
+    fn rescue_short_j_anchor_skips_out_of_bounds_seq_end_on_tied_candidates() {
         // Out-of-chain IGKJ1*01 matches 15 bases right of locate_end=5 (hit_len=16, read_end=20).
         // In-chain IGHJ2*01 ties with 5 bases left + 10 bases right + locate_end (hit_len=16),
         // but its consensus ends at index 15, so applying best_read_end=20 yields seq_end=20 >= 16.
@@ -9748,7 +9778,7 @@ mod tests {
         };
         let mut all_overlaps = Vec::new();
 
-        let error = rescue_short_j_anchor(
+        let rescued = rescue_short_j_anchor(
             read,
             5,
             &mut adjusted_locate_end,
@@ -9759,14 +9789,15 @@ mod tests {
             &seqs,
             8,
         )
-        .expect_err("out-of-bounds tied J anchor seq_end must return a typed error");
+        .expect("out-of-bounds tied J anchor seq_end must be skipped without aborting");
 
-        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert!(!rescued);
         assert!(gene_overlaps[GeneType::J as usize].seq_idx.is_none());
+        assert!(all_overlaps.is_empty());
     }
 
     #[test]
-    fn rescue_short_v_anchor_rejects_out_of_bounds_seq_end_on_tied_candidates() {
+    fn rescue_short_v_anchor_skips_out_of_bounds_seq_end_on_tied_candidates() {
         // First V gene (anchor=5, len=15) matches 5 left + 10 right from locate_start=10
         // (best_read_start=5, hit_len=15). Second V gene (anchor=10, len=15) ties with
         // 10 left + 5 right, so applying best_read_start=5 shifts seq_end=19 >= 15.
@@ -9788,7 +9819,7 @@ mod tests {
         };
         let mut all_overlaps = Vec::new();
 
-        let error = rescue_short_v_anchor(
+        let rescued = rescue_short_v_anchor(
             read,
             10,
             &mut adjusted_locate_start,
@@ -9799,10 +9830,11 @@ mod tests {
             &seqs,
             8,
         )
-        .expect_err("out-of-bounds tied V anchor seq_end must return a typed error");
+        .expect("out-of-bounds tied V anchor seq_end must be skipped without aborting");
 
-        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert!(!rescued);
         assert!(gene_overlaps[GeneType::V as usize].seq_idx.is_none());
+        assert!(all_overlaps.is_empty());
     }
 
     #[test]
@@ -9962,5 +9994,357 @@ mod tests {
         let fields = annotation_to_airr_align(read, &gene_overlaps, &cdr, true, &seqs)
             .expect("jend_open == 0 must not underflow");
         assert_eq!(fields.len(), 27);
+    }
+
+    #[test]
+    fn infer_annotate_read_cdr3_propagates_middle_gap_clearing_into_one_sided_partial_cdr3() {
+        // Contig 0 [0..=14] has V ending before its anchor and a spurious TGT at 3.
+        // Contig 1 [22..=59] has J with a strong TGG anchor at 42 (20 bp into contig 1).
+        let mut read = vec![b'A'; 60];
+        read[3..6].copy_from_slice(b"TGT");
+        read[15..22].fill(b'M');
+        read[42..54].copy_from_slice(b"TGGGGCAAAGGC");
+
+        let seqs = vec![
+            seq("IGHV1-1*01", &"A".repeat(40), Some(30)),
+            seq("IGHJ1*01", "TGGGGCAAAGGCAAAAAA", Some(0)),
+        ];
+        let contigs = vec![
+            ContigInterval { start: 0, end: 14 },
+            ContigInterval { start: 22, end: 59 },
+        ];
+        let mut gene_overlaps: [Overlap; 4] = std::array::from_fn(|_| Overlap::unassigned());
+        gene_overlaps[GeneType::V as usize] = Overlap {
+            seq_idx: Some(0),
+            read_start: 0,
+            read_end: 14,
+            seq_start: 0,
+            seq_end: 14, // < v_anchor (30)
+            match_count: 30,
+            similarity: 1.0,
+            ..Overlap::default()
+        };
+        gene_overlaps[GeneType::J as usize] = Overlap {
+            seq_idx: Some(1),
+            read_start: 42,
+            read_end: 59,
+            seq_start: 0,
+            seq_end: 17,
+            match_count: 36,
+            similarity: 1.0,
+            ..Overlap::default()
+        };
+        let mut all_overlaps = Vec::new();
+
+        let scored = infer_annotate_read_cdr3(
+            &read,
+            &mut gene_overlaps,
+            &mut all_overlaps,
+            &seqs,
+            &contigs,
+            8,
+        )
+        .expect("CDR3 inference should succeed")
+        .expect("cleared start across middle gap must fall through to J-side partial CDR3");
+
+        assert_eq!(scored.score, 0.0);
+        assert_eq!(scored.cdr3.read_start, 24);
+        assert_eq!(scored.cdr3.read_end, 44);
+    }
+
+    #[test]
+    fn infer_annotate_read_cdr3_propagates_short_span_clearing_into_one_sided_partial_cdr3() {
+        // V-only read with strong YYC at 12..=14 and a spurious TGG at 21..=23
+        // (span = 23 - 12 + 1 = 12 < 18). validate_cdr3_endpoint_span must clear
+        // locate_end so partial CDR3 inference produces the V-side partial CDR3.
+        let mut read = vec![b'A'; 40];
+        read[6..15].copy_from_slice(b"TATTACTGT");
+        read[21..24].copy_from_slice(b"TGG");
+        let seqs = vec![seq("IGHV1-1*01", "AAAAAATATTACTGT", Some(12))];
+        let contigs = vec![ContigInterval { start: 0, end: 39 }];
+        let mut gene_overlaps: [Overlap; 4] = std::array::from_fn(|_| Overlap::unassigned());
+        gene_overlaps[GeneType::V as usize] = Overlap {
+            seq_idx: Some(0),
+            read_start: 0,
+            read_end: 14,
+            seq_start: 0,
+            seq_end: 14,
+            match_count: 30,
+            similarity: 1.0,
+            ..Overlap::default()
+        };
+        let mut all_overlaps = Vec::new();
+
+        let scored = infer_annotate_read_cdr3(
+            &read,
+            &mut gene_overlaps,
+            &mut all_overlaps,
+            &seqs,
+            &contigs,
+            8,
+        )
+        .expect("CDR3 inference should succeed")
+        .expect("cleared short spurious end must fall through to V-side partial CDR3");
+
+        assert_eq!(scored.score, 0.0);
+        assert_eq!(scored.cdr3.read_start, 12);
+        assert_eq!(scored.cdr3.read_end, 38);
+    }
+
+    #[test]
+    fn rescue_short_v_anchor_filters_incompatible_chain_before_bounds_and_keeps_valid_ties() {
+        let mut read = vec![b'A'; 50];
+        read[0..15].copy_from_slice(b"GGGCCCAAATTTTGT");
+        let seqs = vec![
+            // Incompatible chain with shorter prefix that would underflow against best_read_start
+            seq("TRBV1*01", "AAATTTTGTTTTTTTT", Some(8)),
+            // Two compatible IGHV ties with identical valid coordinates
+            seq("IGHV1*01", "GGGCCCAAATTTTGT", Some(12)),
+            seq("IGHV2*01", "GGGCCCAAATTTTGT", Some(12)),
+            seq("IGHJ1*01", "TGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG", Some(0)),
+        ];
+        let mut gene_overlaps: [Overlap; 4] = std::array::from_fn(|_| Overlap::unassigned());
+        gene_overlaps[GeneType::J as usize] = Overlap {
+            seq_idx: Some(3),
+            read_start: 30,
+            read_end: 45,
+            ..Overlap::default()
+        };
+        let mut adjusted_locate_start = None;
+        let mut remove_start = true;
+        let mut force_partial = false;
+        let mut all_overlaps = Vec::new();
+
+        let rescued = rescue_short_v_anchor(
+            &read,
+            12,
+            &mut adjusted_locate_start,
+            &mut remove_start,
+            &mut force_partial,
+            &mut gene_overlaps,
+            &mut all_overlaps,
+            &seqs,
+            8,
+        )
+        .expect("incompatible-chain tie must be skipped before bounds checks");
+
+        assert!(rescued);
+        assert_eq!(gene_overlaps[GeneType::V as usize].seq_idx, Some(1));
+        assert_eq!(all_overlaps.len(), 2);
+        assert_eq!(all_overlaps[0].seq_idx, Some(1));
+        assert_eq!(all_overlaps[1].seq_idx, Some(2));
+    }
+
+    #[test]
+    fn rescue_short_j_anchor_filters_incompatible_chain_before_bounds_and_keeps_valid_ties() {
+        let read = b"TTTTTAAACCCGGGTTTACGTAACGTACGT";
+        let seqs = vec![
+            seq("IGHV1*01", "TTTTT", Some(0)),
+            // Two compatible IGHJ ties at locate_end = 10
+            seq("IGHJ1*01", "AAACCCGGGTTTACGTA", Some(5)),
+            seq("IGHJ2*01", "AAACCCGGGTTTACGTA", Some(5)),
+            // Incompatible chain tie whose scalar-derived seq_end exceeds consensus.len()
+            seq("TRBJ1*01", "AAACCCGGGTTTACGTA", Some(10)),
+        ];
+        let mut gene_overlaps: [Overlap; 4] = std::array::from_fn(|_| Overlap::unassigned());
+        gene_overlaps[GeneType::V as usize] = Overlap {
+            seq_idx: Some(0),
+            read_start: 0,
+            read_end: 4,
+            ..Overlap::default()
+        };
+        let mut adjusted_locate_end = None;
+        let mut remove_end = true;
+        let mut force_partial = false;
+        let mut all_overlaps = Vec::new();
+
+        let rescued = rescue_short_j_anchor(
+            read,
+            10,
+            &mut adjusted_locate_end,
+            &mut remove_end,
+            &mut force_partial,
+            &mut gene_overlaps,
+            &mut all_overlaps,
+            &seqs,
+            4,
+        )
+        .expect("incompatible-chain J tie must be skipped before bounds checks");
+
+        assert!(rescued);
+        assert_eq!(gene_overlaps[GeneType::J as usize].seq_idx, Some(1));
+        assert_eq!(all_overlaps.len(), 2);
+        assert_eq!(all_overlaps[0].seq_idx, Some(1));
+        assert_eq!(all_overlaps[1].seq_idx, Some(2));
+    }
+
+    #[test]
+    fn annotation_to_airr_string_gene_assigned_without_cdr3_has_exact_19_columns() {
+        let read = b"ACGTACGTACGT";
+        let seqs = vec![seq("IGHV-test*01", "ACGTACGTACGT", None)];
+        let mut gene_overlaps: [Overlap; 4] = std::array::from_fn(|_| Overlap::unassigned());
+        gene_overlaps[GeneType::V as usize] = Overlap {
+            seq_idx: Some(0),
+            read_start: 0,
+            read_end: 11,
+            seq_start: 0,
+            seq_end: 11,
+            strand: 1,
+            match_count: 24,
+            similarity: 1.0,
+            ..Overlap::default()
+        };
+        let cdr: [Overlap; 3] = std::array::from_fn(|_| Overlap::unassigned());
+
+        let airr_string = annotation_to_airr_string(read, &gene_overlaps, &cdr, &seqs)
+            .expect("AIRR string rendering should succeed");
+        let columns: Vec<&str> = airr_string.split('\t').collect();
+        assert_eq!(columns.len(), 19);
+        assert_eq!(columns[0], "ACGTACGTACGT");
+        assert_eq!(columns[2], "IGHV-test*01");
+        assert_eq!(&columns[14..17], &["", "", ""]);
+        assert_eq!(columns[17], "100.00");
+        assert_eq!(columns[18], "");
+    }
+
+    #[test]
+    fn explicit_non_imgt_three_byte_prefix_allows_i1h_and_i1k_split_fasta_names() {
+        let mut v_seq = seq("I1H_v1", "AAACCCGGGTTTACGTTTGGCCATATTACTGT", Some(29));
+        v_seq.explicit_gene_type = Some(GeneType::V);
+        let mut v_k_seq = seq("I1K_v1", "AAACCCGGGTTTACGTTTGGCCATATTACTGT", Some(29));
+        v_k_seq.explicit_gene_type = Some(GeneType::V);
+        let mut d_seq = seq("d1", "GCGAGCTAC", None);
+        d_seq.explicit_gene_type = Some(GeneType::D);
+        let mut j_seq = seq("I1K_j1", "TGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG", Some(0));
+        j_seq.explicit_gene_type = Some(GeneType::J);
+        let mut imgt_v = seq("IGHV1*01", "ACGT", None);
+        imgt_v.explicit_gene_type = Some(GeneType::V);
+
+        assert!(v_seq.is_explicit_non_imgt());
+        assert!(v_k_seq.is_explicit_non_imgt());
+        assert!(d_seq.is_explicit_non_imgt());
+        assert!(j_seq.is_explicit_non_imgt());
+        assert!(!imgt_v.is_explicit_non_imgt());
+        assert!(!has_imgt_chain_prefix("I1H_v1"));
+        assert!(!has_imgt_chain_prefix("IXHV1*01"));
+        assert!(has_imgt_chain_prefix("IGHV1*01"));
+
+        let seqs = vec![v_seq, v_k_seq, d_seq, j_seq];
+        let overlaps = vec![
+            Overlap {
+                seq_idx: Some(0),
+                read_start: 0,
+                read_end: 31,
+                seq_start: 0,
+                seq_end: 31,
+                match_count: 64,
+                similarity: 1.0,
+                ..Overlap::default()
+            },
+            Overlap {
+                seq_idx: Some(3),
+                read_start: 41,
+                read_end: 74,
+                seq_start: 0,
+                seq_end: 33,
+                match_count: 68,
+                similarity: 1.0,
+                ..Overlap::default()
+            },
+        ];
+        let initial = select_annotate_read_initial_overlaps(&overlaps, &seqs, 75, 0, 7)
+            .expect("initial overlap selection should succeed");
+        assert_eq!(initial.gene_overlaps[GeneType::V as usize].seq_idx, Some(0));
+        assert_eq!(initial.gene_overlaps[GeneType::J as usize].seq_idx, Some(3));
+
+        // I1K_v1 must not be treated as a light chain when annotating D genes.
+        let read = b"AAACCCGGGTTTACGTTTGGCCATATTACTGTGCGAGCTACTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
+        let mut gene_overlaps: [Overlap; 4] = std::array::from_fn(|_| Overlap::unassigned());
+        gene_overlaps[GeneType::V as usize] = Overlap {
+            seq_idx: Some(1),
+            read_start: 0,
+            read_end: 31,
+            seq_start: 0,
+            seq_end: 31,
+            match_count: 64,
+            similarity: 1.0,
+            ..Overlap::default()
+        };
+        gene_overlaps[GeneType::J as usize] = Overlap {
+            seq_idx: Some(3),
+            read_start: 41,
+            read_end: 74,
+            seq_start: 0,
+            seq_end: 33,
+            match_count: 68,
+            similarity: 1.0,
+            ..Overlap::default()
+        };
+        let mut cdr: [Overlap; 3] = std::array::from_fn(|_| Overlap::unassigned());
+        cdr[2] = Overlap {
+            seq_idx: Some(0),
+            read_start: 29,
+            read_end: 43,
+            similarity: 1.0,
+            ..Overlap::default()
+        };
+        let d_seq_idx = annotate_read_d_gene(read, &seqs, &mut gene_overlaps, &cdr, 7)
+            .expect("D-gene annotation should succeed for explicit non-IMGT I1K_v1")
+            .expect("explicit non-IMGT I1K_v1 must not be filtered as a light chain");
+        assert_eq!(d_seq_idx, 2);
+        assert_eq!(gene_overlaps[GeneType::D as usize].seq_idx, Some(2));
+    }
+
+    #[test]
+    fn get_cdr3_similarity_supports_nonzero_cdr3_read_start_past_slice_length() {
+        // CDR3 occupies full-read positions 40..=57 (length 18), so full-read
+        // read_end coordinates (45 and 57) are >= seq.len() (18).
+        let cdr3_slice = b"TGTGCGAGAGGCTACTGG";
+        let seqs = vec![
+            seq("IGKV1*01", "AAAAATGTGCG", Some(5)),
+            seq("IGKJ1*01", "TACTGGAAAAA", Some(3)),
+        ];
+        let mut gene_overlaps: [Overlap; 4] = std::array::from_fn(|_| Overlap::unassigned());
+        gene_overlaps[GeneType::V as usize] = Overlap {
+            seq_idx: Some(0),
+            read_start: 35,
+            read_end: 45,
+            seq_start: 0,
+            seq_end: 10,
+            ..Overlap::default()
+        };
+        gene_overlaps[GeneType::J as usize] = Overlap {
+            seq_idx: Some(1),
+            read_start: 52,
+            read_end: 62,
+            seq_start: 0,
+            seq_end: 10,
+            ..Overlap::default()
+        };
+        let mut cdr: [Overlap; 3] = std::array::from_fn(|_| Overlap::unassigned());
+        cdr[2] = Overlap {
+            seq_idx: Some(0),
+            read_start: 40,
+            read_end: 57,
+            similarity: 1.0,
+            ..Overlap::default()
+        };
+
+        let similarity = get_cdr3_similarity(cdr3_slice, &seqs, &gene_overlaps, &cdr)
+            .expect("get_cdr3_similarity should succeed");
+        assert!((similarity - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn kmer_index_from_seqs_caps_hashmap_reservation_at_four_to_the_k() {
+        let long_seq = seq("IGHV1*01", &"ACGT".repeat(2500), None);
+        let index = KmerIndex::from_seqs(&[long_seq], 3)
+            .expect("KmerIndex::from_seqs should build with capped reservation");
+        assert!(index.entries.len() <= 64);
+        assert!(
+            index.entries.capacity() <= 256,
+            "expected HashMap capacity capped near 4^3=64, got {}",
+            index.entries.capacity()
+        );
     }
 }
