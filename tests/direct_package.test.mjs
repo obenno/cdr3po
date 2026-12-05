@@ -2906,6 +2906,120 @@ test('Direct callWithAllocations prioritizes cleanup trap over earlier allocatio
   }
 });
 
+test('Direct rejects out-of-bounds views over a shrunk Resizable ArrayBuffer as INITIALIZATION_FAILED', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const rab = new ArrayBuffer(16, { maxByteLength: 32 });
+  const oobUint8 = new Uint8Array(rab, 8, 8);
+  const oobBigInt = new BigInt64Array(rab, 8, 1);
+  const oobDataView = new DataView(rab, 8, 8);
+  rab.resize(4);
+
+  for (const [label, bytes] of [
+    ['Uint8Array', oobUint8],
+    ['BigInt64Array', oobBigInt],
+    ['DataView', oobDataView],
+  ]) {
+    let locateCalls = 0;
+    const err = await rejectionOf(
+      createDirectAnnotator({
+        reference: { kind: 'custom', bytes },
+        locateAsset: () => {
+          locateCalls += 1;
+          return wasmUrl;
+        },
+      }),
+    );
+    assert.deepEqual(
+      err.toJSON(),
+      {
+        schema: 'cdr3po.error/1',
+        code: 'INITIALIZATION_FAILED',
+        operation: 'runtime.initialize',
+        message: 'custom reference bytes must be attached',
+        details: { field: 'reference.bytes' },
+      },
+      `out-of-bounds ${label} must fail immediately`,
+    );
+    assert.equal(locateCalls, 0, `out-of-bounds ${label} must fail before asset resolution`);
+  }
+
+  // An in-bounds Resizable ArrayBuffer view still initializes normally.
+  const validRab = new ArrayBuffer(fixture.byteLength, { maxByteLength: fixture.byteLength + 16 });
+  new Uint8Array(validRab).set(fixture);
+  const annotator = await createDirectAnnotator({
+    reference: { kind: 'custom', bytes: new Uint8Array(validRab) },
+    locateAsset: () => wasmUrl,
+  });
+  try {
+    assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/2');
+  } finally {
+    annotator.dispose();
+  }
+});
+
+test('Direct rejects arbitrary non-error JSON and unexpected error envelopes from cdr3po_validate_annotation_record_json', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const cases = [
+    ['empty object', {}],
+    ['null', null],
+    ['number', 123],
+    ['array', []],
+    ['unknown error schema version', { schema: 'cdr3po.error/2' }],
+    [
+      'unexpected ANNOTATION_FAILED envelope',
+      {
+        schema: 'cdr3po.error/1',
+        code: 'ANNOTATION_FAILED',
+        operation: 'annotation.annotate',
+        message: 'annotation failed',
+        details: {},
+      },
+    ],
+  ];
+  try {
+    for (const [label, payload] of cases) {
+      const fake = fakeRuntimeExports([]);
+      let disposeAllCalls = 0;
+      fake.exports.cdr3po_runtime_dispose_all = () => {
+        disposeAllCalls += 1;
+        return 1;
+      };
+      fake.exports.cdr3po_runtime_annotate_bound_json = () => {
+        fake.incrementAnnotateCalls();
+        const envelope = annotationEnvelopeFor({});
+        fake.setPendingResultBinding(envelope.binding);
+        return fake.writeJson(envelope);
+      };
+      fake.exports.cdr3po_validate_annotation_record_json = () => fake.writeJson(payload);
+      WebAssembly.instantiate = async () => ({ instance: { exports: fake.exports } });
+      const annotator = await createDirectAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      });
+      try {
+        assert.throws(
+          () => annotator.annotate('ATGC'),
+          (error) =>
+            error?.code === 'RESULT_CONTRACT_VIOLATION' &&
+            assert.deepEqual(error.details, { path: 'record', category: 'value' }) === undefined,
+          label,
+        );
+        assert.equal(disposeAllCalls, 1, `${label} must terminate runtime`);
+        assert.throws(
+          () => annotator.annotate('ATGC'),
+          (error) => error?.code === 'RUNTIME_TERMINATED',
+          `${label} retires runtime`,
+        );
+      } finally {
+        annotator.dispose();
+      }
+    }
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
 function publicMetadataSnapshot(module) {
   return structuredClone({
     errorCodes: module.CDR3PO_ERROR_CODES,

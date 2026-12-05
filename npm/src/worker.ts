@@ -61,7 +61,10 @@ export async function createWorkerAnnotator(
   const startupDeadline = Date.now() + STARTUP_TIMEOUT_MS;
   let located: readonly ResolvedAssetLocation[];
   try {
-    located = await withinStartupDeadline(() => resolveAssets(reference, locateAsset), startupDeadline);
+    located = await withinStartupDeadline(
+      (signal) => resolveAssets(reference, locateAsset, signal),
+      startupDeadline
+    );
   } catch (error) {
     if (error instanceof Cdr3poError) throw error;
     throw startError();
@@ -111,124 +114,134 @@ export async function createWorkerAnnotator(
 
   const onMessage = (event: MessageEvent<unknown>): void => {
     if (state === "disposed" || state === "terminal") return;
-    const message = event.data;
-    if (!isHostResponse(message)) {
-      terminate(protocolError("worker returned a malformed response"));
-      return;
-    }
-    if (message.type === "initialized") {
-      if (state !== "initializing") {
-        terminate(protocolError("worker returned duplicate initialization"));
+    try {
+      const message = event.data;
+      if (!isHostResponse(message)) {
+        terminate(protocolError("worker returned a malformed response"));
         return;
       }
-      try {
-        const validatorValidation = validator.runtimeValidation;
-        runtimeValidation = decodeRuntimeValidationContract(message.validation);
-        requireSameRuntimeIdentity(runtimeValidation, validatorValidation);
-      } catch {
-        terminate(protocolError("worker returned an invalid runtime validation contract"));
+      if (message.type === "initialized") {
+        if (state !== "initializing") {
+          terminate(protocolError("worker returned duplicate initialization"));
+          return;
+        }
+        try {
+          const validatorValidation = validator.runtimeValidation;
+          runtimeValidation = decodeRuntimeValidationContract(message.validation);
+          requireSameRuntimeIdentity(runtimeValidation, validatorValidation);
+        } catch {
+          terminate(protocolError("worker returned an invalid runtime validation contract"));
+          return;
+        }
+        state = "ready";
+        clearTimeout(startupTimeout);
+        settleStartup();
         return;
       }
-      state = "ready";
-      clearTimeout(startupTimeout);
-      settleStartup();
-      return;
-    }
-    if (state === "initializing") {
-      if (message.type === "error" && message.id === null) {
+      if (state === "initializing") {
+        if (message.type === "error" && message.id === null) {
+          const error = workerErrorFromEnvelope(message.error);
+          terminate(
+            error === null || !isWorkerStartupError(error)
+              ? protocolError("worker returned an invalid startup error")
+              : error,
+            false
+          );
+        } else {
+          terminate(protocolError("worker returned a response before initialization"));
+        }
+        return;
+      }
+      if (message.type === "terminated") {
         const error = workerErrorFromEnvelope(message.error);
-        terminate(
-          error === null || !isWorkerStartupError(error)
-            ? protocolError("worker returned an invalid startup error")
-            : error,
-          false
-        );
-      } else {
-        terminate(protocolError("worker returned a response before initialization"));
-      }
-      return;
-    }
-    if (message.type === "terminated") {
-      const error = workerErrorFromEnvelope(message.error);
-      if (error === null || error.code !== "WORKER_TERMINATED") {
-        terminate(protocolError("worker returned an invalid terminal error"));
-      } else {
-        terminate(error);
-      }
-      return;
-    }
-    if (
-      message.id === null ||
-      postedIds[0] !== message.id ||
-      !pending.has(message.id) ||
-      message.id !== lastSettledId + 1
-    ) {
-      terminate(protocolError("worker response correlation is invalid"));
-      return;
-    }
-    postedIds.shift();
-    const request = pending.get(message.id)!;
-    if (message.type === "result") {
-      try {
-        const record = validator.validateRecord(
-          message.record,
-          message.binding,
-          request.preparedQueryBinding,
-          runtimeValidation!,
-          request.request
-        );
-        pending.delete(message.id);
-        lastSettledId = message.id;
-        request.resolve(record);
-      } catch (cause) {
-        pending.delete(message.id);
-        lastSettledId = message.id;
-        if (cause instanceof Cdr3poError && cause.code === "RUNTIME_TERMINATED") {
-          request.reject(cause);
-          terminate(terminatedError());
-          return;
+        if (error === null || error.code !== "WORKER_TERMINATED") {
+          terminate(protocolError("worker returned an invalid terminal error"));
+        } else {
+          terminate(error);
         }
-        if (
-          cause instanceof Cdr3poError &&
-          (
-            cause.code === "ANNOTATION_FAILED" ||
+        return;
+      }
+      const id = message.id;
+      if (
+        id === null ||
+        postedIds[0] !== id ||
+        !pending.has(id) ||
+        id !== lastSettledId + 1
+      ) {
+        terminate(protocolError("worker response correlation is invalid"));
+        return;
+      }
+      postedIds.shift();
+      const request = pending.get(id)!;
+      if (message.type === "result") {
+        try {
+          const record = validator.validateRecord(
+            message.record,
+            message.binding,
+            request.preparedQueryBinding,
+            runtimeValidation!,
+            request.request
+          );
+          pending.delete(id);
+          lastSettledId = id;
+          request.resolve(record);
+        } catch (cause) {
+          pending.delete(id);
+          lastSettledId = id;
+          if (cause instanceof Cdr3poError && cause.code === "RUNTIME_TERMINATED") {
+            request.reject(cause);
+            terminate(terminatedError());
+            return;
+          }
+          if (
+            cause instanceof Cdr3poError &&
             (
-              cause.code === "RESOURCE_LIMIT_EXCEEDED" &&
-              cause.details.resource !== "annotation_json_bytes"
+              cause.code === "ANNOTATION_FAILED" ||
+              (
+                cause.code === "RESOURCE_LIMIT_EXCEEDED" &&
+                cause.details.resource !== "annotation_json_bytes"
+              )
             )
-          )
-        ) {
-          request.reject(cause);
+          ) {
+            request.reject(cause);
+            return;
+          }
+          const error = validationProtocolError(cause);
+          request.reject(error);
+          terminate(error);
+        }
+      } else {
+        const errorEnvelope = message.error;
+        if (errorEnvelope.code === "RESULT_CONTRACT_VIOLATION") {
+          const protocolFailure = validationProtocolError(new Cdr3poError({
+            code: "RESULT_CONTRACT_VIOLATION",
+            operation: "annotation.annotate",
+            message: "annotation runtime returned an invalid Annotation Record",
+            details: safeContractViolationDetails(errorEnvelope.details)
+          }));
+          pending.delete(id);
+          lastSettledId = id;
+          request.reject(protocolFailure);
+          terminate(protocolFailure);
           return;
         }
-        const error = validationProtocolError(cause);
+        const error = workerErrorFromEnvelope(errorEnvelope);
+        if (error === null || !isWorkerRequestError(error)) {
+          const protocolFailure = protocolError("worker returned an invalid error");
+          pending.delete(id);
+          lastSettledId = id;
+          request.reject(protocolFailure);
+          terminate(protocolFailure);
+          return;
+        }
+        pending.delete(id);
+        lastSettledId = id;
         request.reject(error);
-        terminate(error);
+        if (error.code === "WORKER_PROTOCOL_ERROR") terminate(error);
+        else if (error.code === "RUNTIME_TERMINATED") terminate(terminatedError());
       }
-    } else {
-      pending.delete(message.id);
-      lastSettledId = message.id;
-      if (message.error.code === "RESULT_CONTRACT_VIOLATION") {
-        const protocolFailure = validationProtocolError(new Cdr3poError({
-          code: "RESULT_CONTRACT_VIOLATION",
-          operation: "annotation.annotate",
-          message: "annotation runtime returned an invalid Annotation Record",
-          details: safeContractViolationDetails(message.error.details)
-        }));
-        request.reject(protocolFailure);
-        terminate(protocolFailure);
-        return;
-      }
-      const error = workerErrorFromEnvelope(message.error);
-      if (error === null || !isWorkerRequestError(error)) {
-        const protocolFailure = protocolError("worker returned an invalid error");
-        request.reject(protocolFailure);
-        terminate(protocolFailure);
-        return;
-      }
-      request.reject(error);
-      if (error.code === "WORKER_PROTOCOL_ERROR") terminate(error);
-      else if (error.code === "RUNTIME_TERMINATED") terminate(terminatedError());
+    } catch {
+      terminate(protocolError("worker returned a malformed response"));
     }
   };
   const onError = (event: ErrorEvent): void => {
@@ -569,7 +582,8 @@ function validateMaxPending(value: number): number {
 
 async function resolveAssets(
   reference: WorkerReferenceSource,
-  locateAsset: LocateAsset
+  locateAsset: LocateAsset,
+  signal: AbortSignal
 ): Promise<readonly ResolvedAssetLocation[]> {
   const assets: AssetId[] = ["wasm"];
   if (reference.kind === "profile") {
@@ -578,7 +592,9 @@ async function resolveAssets(
   }
   const resolved: ResolvedAssetLocation[] = [];
   for (const asset of assets) {
+    if (signal.aborted) return Object.freeze([]);
     const url = await resolveAssetLocation(locateAsset, asset);
+    if (signal.aborted) return Object.freeze([]);
     resolved.push(Object.freeze({ asset, href: url.href }));
   }
   return Object.freeze(resolved);

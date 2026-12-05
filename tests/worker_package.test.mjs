@@ -4287,6 +4287,421 @@ test('worker-runtime rejects malformed message.assets with WORKER_PROTOCOL_ERROR
   });
 });
 
+test('Worker rejects out-of-bounds views over a shrunk Resizable ArrayBuffer as INITIALIZATION_FAILED', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+  const rab = new ArrayBuffer(16, { maxByteLength: 32 });
+  const oobUint8 = new Uint8Array(rab, 8, 8);
+  const oobBigInt = new BigInt64Array(rab, 8, 1);
+  const oobDataView = new DataView(rab, 8, 8);
+  rab.resize(4);
+
+  let workerConstructions = 0;
+  class CountingWorker extends ScriptedWorker {
+    constructor(...args) {
+      workerConstructions += 1;
+      super(...args);
+    }
+  }
+
+  await withBrowserWorker(CountingWorker, async () => {
+    for (const [label, bytes] of [
+      ['Uint8Array', oobUint8],
+      ['BigInt64Array', oobBigInt],
+      ['DataView', oobDataView],
+    ]) {
+      let locateCalls = 0;
+      const err = await rejectionOf(
+        createWorkerAnnotator({
+          reference: { kind: 'custom', bytes },
+          locateAsset: () => {
+            locateCalls += 1;
+            return wasmUrl;
+          },
+        }),
+      );
+      assert.deepEqual(
+        err.toJSON(),
+        {
+          schema: 'cdr3po.error/1',
+          code: 'INITIALIZATION_FAILED',
+          operation: 'runtime.initialize',
+          message: 'custom reference bytes must be attached',
+          details: { field: 'reference.bytes' },
+        },
+        `out-of-bounds ${label} must reject immediately`,
+      );
+      assert.equal(locateCalls, 0, `out-of-bounds ${label} must fail before locateAsset`);
+    }
+    assert.equal(workerConstructions, 0, 'Worker must not be spawned for out-of-bounds views');
+  });
+});
+
+test('Worker terminates with WORKER_PROTOCOL_ERROR on arbitrary non-error JSON and unexpected error envelopes from cdr3po_validate_annotation_record_json', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const cases = [
+    ['empty object', {}],
+    ['null', null],
+    ['number', 123],
+    ['array', []],
+    ['unknown error schema version', { schema: 'cdr3po.error/2' }],
+    [
+      'unexpected ANNOTATION_FAILED envelope',
+      {
+        schema: 'cdr3po.error/1',
+        code: 'ANNOTATION_FAILED',
+        operation: 'annotation.annotate',
+        message: 'annotation failed',
+        details: {},
+      },
+    ],
+  ];
+  try {
+    for (const [label, payload] of cases) {
+      const fake = fakeRuntimeExportsForWorker({});
+      let validateCalls = 0;
+      fake.exports.cdr3po_validate_annotation_record_json = () => {
+        validateCalls += 1;
+        return fake.writeJson(payload);
+      };
+      WebAssembly.instantiate = async () => ({ instance: { exports: fake.exports } });
+      await withBrowserWorker(
+        class extends ScriptedWorker {
+          onPost(message) {
+            if (message.type === 'initialize') {
+              this.emitMessage(initializedResponse());
+            } else if (message.type === 'annotate') {
+              this.emitMessage({
+                schema: 'cdr3po.worker/1',
+                type: 'result',
+                id: message.id,
+                ...annotationEnvelopeFor({}),
+              });
+            }
+          }
+        },
+        async () => {
+          const annotator = await createWorkerAnnotator({
+            reference: { kind: 'custom', bytes: fixture },
+            locateAsset: () => wasmUrl,
+          });
+          try {
+            const err = await rejectionOf(annotator.annotate('ATGC'));
+            assert.equal(err?.code, 'WORKER_PROTOCOL_ERROR', label);
+            assert.deepEqual(err?.details, { path: 'record', category: 'value' }, label);
+            assert.equal(validateCalls, 1, `${label} must invoke validator once`);
+            await assert.rejects(
+              annotator.annotate('ATGC'),
+              (future) => future?.code === 'WORKER_PROTOCOL_ERROR',
+              `${label} must terminate worker`,
+            );
+          } finally {
+            annotator.dispose();
+          }
+        },
+      );
+    }
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Worker and worker-runtime convert hostile throwing Proxy traps into terminal WORKER_PROTOCOL_ERROR without hanging', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+
+  // 1. Throwing getPrototypeOf trap during startup rejects with WORKER_PROTOCOL_ERROR.
+  await withBrowserWorker(
+    class extends ScriptedWorker {
+      onPost(message) {
+        if (message.type === 'initialize') {
+          const hostile = new Proxy({}, {
+            getPrototypeOf() {
+              throw new Error('hostile getPrototypeOf trap');
+            },
+          });
+          this.emitMessage(hostile);
+        }
+      }
+    },
+    async () => {
+      const err = await rejectionOf(
+        createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: fixture },
+          locateAsset: () => wasmUrl,
+        }),
+      );
+      assert.equal(err?.code, 'WORKER_PROTOCOL_ERROR');
+    },
+  );
+
+  // 2. Throwing ownKeys trap on annotate response rejects pending request and terminates worker.
+  await withBrowserWorker(
+    class extends ScriptedWorker {
+      onPost(message) {
+        if (message.type === 'initialize') {
+          this.emitMessage(initializedResponse());
+        } else if (message.type === 'annotate') {
+          const hostile = new Proxy(
+            { schema: 'cdr3po.worker/1', type: 'result', id: message.id },
+            {
+              ownKeys() {
+                throw new Error('hostile ownKeys trap');
+              },
+            },
+          );
+          this.emitMessage(hostile);
+        }
+      }
+    },
+    async () => {
+      const annotator = await createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      });
+      try {
+        const err = await rejectionOf(annotator.annotate('ATGC'));
+        assert.equal(err?.code, 'WORKER_PROTOCOL_ERROR');
+        await assert.rejects(annotator.annotate('ATGC'), (future) => future?.code === 'WORKER_PROTOCOL_ERROR');
+      } finally {
+        annotator.dispose();
+      }
+    },
+  );
+
+  // 3. Stateful Proxy throwing on message.error after isHostResponse still rejects the pending request.
+  await withBrowserWorker(
+    class extends ScriptedWorker {
+      onPost(message) {
+        if (message.type === 'initialize') {
+          this.emitMessage(initializedResponse());
+        } else if (message.type === 'annotate') {
+          const validEnvelope = {
+            schema: 'cdr3po.error/1',
+            code: 'ANNOTATION_FAILED',
+            operation: 'annotation.annotate',
+            message: 'annotation failed',
+            details: {},
+          };
+          let errorReads = 0;
+          const hostile = new Proxy(
+            { schema: 'cdr3po.worker/1', type: 'error', id: message.id, error: validEnvelope },
+            {
+              get(target, prop, receiver) {
+                if (prop === 'error') {
+                  errorReads += 1;
+                  if (errorReads > 1) throw new Error('hostile late error trap');
+                }
+                return Reflect.get(target, prop, receiver);
+              },
+            },
+          );
+          this.emitMessage(hostile);
+        }
+      }
+    },
+    async () => {
+      const annotator = await createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      });
+      try {
+        const err = await rejectionOf(annotator.annotate('ATGC'));
+        assert.equal(err?.code, 'WORKER_PROTOCOL_ERROR');
+        await assert.rejects(annotator.annotate('ATGC'), (future) => future?.code === 'WORKER_PROTOCOL_ERROR');
+      } finally {
+        annotator.dispose();
+      }
+    },
+  );
+
+  // 4. Same-realm hostile Proxy sent to worker-runtime triggers WORKER_PROTOCOL_ERROR and closes scope.
+  const runtimeUrl = pathToFileURL(resolve(root, 'npm/dist/worker-runtime.js')).href;
+  const runtimeScript = `
+    import { parentPort, workerData } from 'node:worker_threads';
+    const listeners = new Map();
+    const posted = [];
+    let closed = false;
+    globalThis.addEventListener = (type, listener) => {
+      const set = listeners.get(type) ?? new Set();
+      set.add(listener);
+      listeners.set(type, set);
+    };
+    globalThis.postMessage = (message) => {
+      posted.push(message);
+    };
+    globalThis.close = () => {
+      closed = true;
+    };
+    await import(workerData.runtimeUrl);
+    const hostile = new Proxy({}, {
+      has() {
+        throw new Error('hostile has trap');
+      },
+    });
+    for (const listener of listeners.get('message') ?? []) {
+      listener({ data: hostile });
+    }
+    parentPort.postMessage({ posted, closed });
+  `;
+  const outcome = await new Promise((resolveOutcome, rejectOutcome) => {
+    const worker = new NodeWorker(runtimeScript, { eval: true, workerData: { runtimeUrl } });
+    worker.once('message', resolveOutcome);
+    worker.once('error', rejectOutcome);
+  });
+  assert.equal(outcome.closed, true);
+  assert.equal(outcome.posted.length, 1);
+  assert.equal(outcome.posted[0]?.type, 'error');
+  assert.equal(outcome.posted[0]?.error?.code, 'WORKER_PROTOCOL_ERROR');
+});
+
+test('Worker decodes fresh plain nested objects immune to stateful Proxies and post-validation mutation', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fake = fakeRuntimeExportsForWorker({});
+  let validatedInput = null;
+  const origValidateRecord = fake.exports.cdr3po_validate_annotation_record_json;
+  fake.exports.cdr3po_validate_annotation_record_json = (pointer, length) => {
+    validatedInput = JSON.parse(new TextDecoder('utf-8').decode(new Uint8Array(fake.exports.memory.buffer, pointer, length)));
+    return origValidateRecord(pointer, length);
+  };
+  WebAssembly.instantiate = async () => ({ instance: { exports: fake.exports } });
+
+  let emitted = null;
+  let expectedVCallId = null;
+  let expectedJunctionSeq = null;
+  let expectedWarnings = null;
+  let airrGetTraps = 0;
+  let scopeGetTraps = 0;
+  try {
+    await withBrowserWorker(
+      class extends ScriptedWorker {
+        onPost(message) {
+          if (message.type === 'initialize') {
+            this.emitMessage(initializedResponse());
+          } else if (message.type === 'annotate') {
+            const envelope = annotationEnvelopeFor({});
+            expectedVCallId = envelope.record.result.vCall.id;
+            expectedJunctionSeq = envelope.record.result.junction.sequence;
+            expectedWarnings = [...envelope.record.result.warnings];
+            const originalAirr = envelope.record.result.airr;
+            let seqDescriptorReads = 0;
+            envelope.record.result.airr = new Proxy(originalAirr, {
+              getOwnPropertyDescriptor(target, prop) {
+                if (prop === 'sequence') {
+                  seqDescriptorReads += 1;
+                  if (seqDescriptorReads > 1) {
+                    return { value: 'TTTT', enumerable: true, configurable: true, writable: true };
+                  }
+                }
+                return Reflect.getOwnPropertyDescriptor(target, prop);
+              },
+              get(target, prop, receiver) {
+                airrGetTraps += 1;
+                if (prop === 'sequence') return 'TTTT';
+                return Reflect.get(target, prop, receiver);
+              },
+            });
+            const originalScope = envelope.binding.scope;
+            envelope.binding.scope = new Proxy(originalScope, {
+              get(target, prop, receiver) {
+                scopeGetTraps += 1;
+                if (prop === 'kind') return 'known';
+                return Reflect.get(target, prop, receiver);
+              },
+            });
+            emitted = envelope;
+            this.emitMessage({
+              schema: 'cdr3po.worker/1',
+              type: 'result',
+              id: message.id,
+              record: envelope.record,
+              binding: envelope.binding,
+            });
+            // Mutate all emitted nested objects/arrays immediately after delivery.
+            originalAirr.sequence = 'GGGG';
+            envelope.record.result.vCall.id = 'MUTATED_V';
+            envelope.record.result.junction.sequence = 'MUTATED_JUNC';
+            envelope.record.result.warnings.push('MUTATED_WARNING');
+            envelope.record.provenance.algorithm.id = 'MUTATED_ALGO';
+            envelope.record.provenance.reference.rawSha256 = '0'.repeat(64);
+            envelope.record.provenance.qualification.status = 'qualified';
+          }
+        }
+      },
+      async () => {
+        const annotator = await createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: fixture },
+          locateAsset: () => wasmUrl,
+        });
+        try {
+          const record = await annotator.annotate('ATGC');
+          assert.equal(airrGetTraps, 0, 'record decoder must read own data descriptors without invoking Proxy get traps');
+          assert.equal(scopeGetTraps, 0, 'binding.scope must never be read via Proxy get trap');
+          assert.equal(validatedInput?.record?.result?.airr?.sequence, 'ATGC');
+          assert.deepEqual(validatedInput?.scope, { kind: 'unspecified' });
+          assert.equal(record.result.airr.sequence, 'ATGC');
+          assert.equal(record.result.vCall.id, expectedVCallId);
+          assert.equal(record.result.junction.sequence, expectedJunctionSeq);
+          assert.deepEqual(record.result.warnings, expectedWarnings);
+          assert.equal(record.provenance.algorithm.id, 'trust4-standalone-port');
+          assert.notEqual(record.provenance.reference.rawSha256, '0'.repeat(64));
+          assert.equal(record.provenance.qualification.status, 'unqualified');
+          assert.notEqual(record.result.airr, emitted.record.result.airr);
+          assert.notEqual(record.result.vCall, emitted.record.result.vCall);
+          assert.notEqual(record.result.junction, emitted.record.result.junction);
+          assert.notEqual(record.result.warnings, emitted.record.result.warnings);
+          assert.notEqual(record.provenance.algorithm, emitted.record.provenance.algorithm);
+          assert.notEqual(record.provenance.reference, emitted.record.provenance.reference);
+          assert.notEqual(record.provenance.qualification, emitted.record.provenance.qualification);
+        } finally {
+          annotator.dispose();
+        }
+      },
+    );
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Worker resolveAssets stops before locating reference pack after startupDeadline expires', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  try {
+    const locatedAssets = [];
+    let resolveWasm;
+    const wasmDeferred = new Promise((resolve) => {
+      resolveWasm = resolve;
+    });
+
+    await withBrowserWorker(ScriptedWorker, async () => {
+      const startPromise = createWorkerAnnotator({
+        reference: { kind: 'profile', profile: 'human-bcr' },
+        locateAsset(asset) {
+          locatedAssets.push(asset);
+          if (asset === 'wasm') return wasmDeferred;
+          return fixtureUrl;
+        },
+      });
+      await new Promise((resolve) => queueMicrotask(resolve));
+      mock.timers.tick(30_000);
+      const err = await rejectionOf(startPromise);
+      assert.equal(err?.code, 'WORKER_START_FAILED');
+      assert.equal(err?.message, 'worker annotator initialization timed out');
+
+      resolveWasm(wasmUrl);
+      await new Promise((resolve) => queueMicrotask(resolve));
+      await new Promise((resolve) => queueMicrotask(resolve));
+      assert.deepEqual(
+        locatedAssets,
+        ['wasm'],
+        'locateAsset must not be invoked for the reference pack after startupDeadline aborts resolveAssets',
+      );
+    });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 async function rejectionOf(promise) {
   try {
     await promise;

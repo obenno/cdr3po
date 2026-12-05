@@ -248,6 +248,9 @@ const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as objec
 const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, "buffer")?.get;
 const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteLength")?.get;
 const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteOffset")?.get;
+const typedArrayAt = Object.getOwnPropertyDescriptor(typedArrayPrototype, "at")?.value as
+  | ((index: number) => unknown)
+  | undefined;
 const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, "buffer")?.get;
 const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, "byteLength")?.get;
 const dataViewByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, "byteOffset")?.get;
@@ -280,8 +283,10 @@ function readArrayBufferView(view: ArrayBufferView): {
       byteLength: dataViewByteLength!.call(view) as number
     };
   } catch {
+    const buffer = typedArrayBuffer!.call(view) as ArrayBufferLike;
+    typedArrayAt!.call(view, 0);
     return {
-      buffer: typedArrayBuffer!.call(view) as ArrayBufferLike,
+      buffer,
       byteOffset: typedArrayByteOffset!.call(view) as number,
       byteLength: typedArrayByteLength!.call(view) as number
     };
