@@ -1,6 +1,9 @@
 import type { AnnotationRecord, AnnotationRequest } from "./contracts.js";
 import {
+  assertAttachedBufferSource,
+  copyBufferSource,
   defaultLocateAsset,
+  isBufferSource,
   resolveAssetLocation,
   type AssetId,
   type LocateAsset
@@ -11,6 +14,7 @@ import {
   Cdr3poError,
   isCdr3poErrorEnvelope,
   safeContractViolationDetails,
+  safeDetailValue,
   workerErrorFromEnvelope
 } from "./errors.js";
 import {
@@ -67,7 +71,7 @@ export async function createWorkerAnnotator(
   let validator: RuntimeValidator;
   try {
     validator = await withinStartupDeadline(
-      () => createRuntimeValidator(validationReference(reference), fixedLocateAsset(located)),
+      (signal) => createRuntimeValidator(validationReference(reference), fixedLocateAsset(located), signal),
       startupDeadline,
       (lateValidator) => lateValidator.dispose()
     );
@@ -181,6 +185,10 @@ export async function createWorkerAnnotator(
         if (cause instanceof Cdr3poError && cause.code === "RUNTIME_TERMINATED") {
           request.reject(cause);
           terminate(terminatedError());
+          return;
+        }
+        if (cause instanceof Cdr3poError && cause.code === "ANNOTATION_FAILED") {
+          request.reject(cause);
           return;
         }
         const error = validationProtocolError(cause);
@@ -457,8 +465,7 @@ function snapshotWorkerReference(reference: unknown): WorkerReferenceSource {
     throw initializationFieldError("reference.bytes", "custom reference bytes must be a BufferSource");
   }
   try {
-    if (rawBytes instanceof ArrayBuffer) rawBytes.slice(0, 0);
-    else rawBytes.buffer.slice(0, 0);
+    assertAttachedBufferSource(rawBytes);
   } catch {
     throw initializationFieldError("reference.bytes", "custom reference bytes must be attached");
   }
@@ -475,7 +482,7 @@ function snapshotWorkerReference(reference: unknown): WorkerReferenceSource {
       code: "REFERENCE_FORMAT_INVALID",
       operation: "reference.load",
       message: "reference encoding is unsupported",
-      details: Object.freeze({ field: "encoding", value: encoding })
+      details: Object.freeze({ field: "encoding", value: safeDetailValue(encoding) })
     });
   }
   const resource =
@@ -484,16 +491,14 @@ function snapshotWorkerReference(reference: unknown): WorkerReferenceSource {
     encoding === "gzip"
       ? RUNTIME_LIMITS.compressedReferenceBytes
       : RUNTIME_LIMITS.decompressedReferenceBytes;
-  const bytes = copyBufferSource(rawBytes, resource, limit);
+  const bytes = copyBufferSource(rawBytes, resource, limit, () =>
+    initializationFieldError("reference.bytes", "custom reference bytes must be attached")
+  );
   return Object.freeze({
     kind: "custom",
     bytes: bytes.buffer,
     encoding
   });
-}
-
-function isBufferSource(value: unknown): value is BufferSource {
-  return value instanceof ArrayBuffer || ArrayBuffer.isView(value);
 }
 
 function initializationFieldError(field: string, message: string): Cdr3poError {
@@ -528,7 +533,7 @@ function profileError(field: string, value: unknown): Cdr3poError {
     code: "PROFILE_UNSUPPORTED",
     operation: "reference.load",
     message: "compatibility profile is unsupported",
-    details: Object.freeze({ field, value })
+    details: Object.freeze({ field, value: safeDetailValue(value) })
   });
 }
 
@@ -538,7 +543,7 @@ function validateMaxPending(value: number): number {
       code: "INITIALIZATION_FAILED",
       operation: "worker.start",
       message: "worker maxPending must be a positive safe integer",
-      details: Object.freeze({ field: "maxPending", value })
+      details: Object.freeze({ field: "maxPending", value: safeDetailValue(value) })
     });
   }
   return value;
@@ -586,33 +591,40 @@ function remainingStartupTime(deadline: number): number {
 }
 
 function withinStartupDeadline<T>(
-  start: () => Promise<T>,
+  start: (signal: AbortSignal) => Promise<T>,
   deadline: number,
   disposeLateValue?: (value: T) => void
 ): Promise<T> {
   const remaining = remainingStartupTime(deadline);
   if (remaining === 0) return Promise.reject(startError("worker annotator initialization timed out"));
+  const controller = new AbortController();
   return new Promise<T>((resolve, reject) => {
     let settled = false;
     const timeout = setTimeout(
       () => {
         settled = true;
+        controller.abort();
         reject(startError("worker annotator initialization timed out"));
       },
       remaining
     );
     let promise: Promise<T>;
     try {
-      promise = start();
+      promise = start(controller.signal);
     } catch (error) {
       clearTimeout(timeout);
+      controller.abort();
       reject(error);
       return;
     }
     promise.then(
       (value) => {
         if (settled) {
-          disposeLateValue?.(value);
+          try {
+            disposeLateValue?.(value);
+          } catch {
+            // Best-effort late cleanup after startup timeout.
+          }
           return;
         }
         settled = true;
@@ -638,38 +650,6 @@ function fixedLocateAsset(
     if (location === undefined) throw startError("worker validator asset location is missing");
     return location;
   };
-}
-
-function copyBufferSource(
-  source: BufferSource,
-  resource: string,
-  limit: number
-): Uint8Array<ArrayBuffer> {
-  try {
-    const length = source.byteLength;
-    if (length > limit) throw resourceLimitError(resource, length, limit);
-    if (source instanceof ArrayBuffer) return new Uint8Array(source.slice(0));
-    const copy = new Uint8Array(source.byteLength);
-    copy.set(new Uint8Array(source.buffer, source.byteOffset, source.byteLength));
-    return copy;
-  } catch (error) {
-    if (error instanceof Cdr3poError) throw error;
-    throw initializationFieldError("reference.bytes", "custom reference bytes must be attached");
-  }
-}
-
-function resourceLimitError(resource: string, actual: number, limit: number): Cdr3poError {
-  return new Cdr3poError({
-    code: "RESOURCE_LIMIT_EXCEEDED",
-    operation: "reference.load",
-    message: "runtime resource limit exceeded",
-    details: Object.freeze({
-      policy: "runtime-limits/1",
-      resource,
-      actual,
-      limit
-    })
-  });
 }
 
 function isHostResponse(value: unknown): value is WorkerHostResponse {

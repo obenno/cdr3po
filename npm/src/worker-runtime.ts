@@ -22,6 +22,7 @@ import {
 
 interface WorkerScope {
   addEventListener(type: "message", listener: (event: MessageEvent<unknown>) => void): void;
+  addEventListener(type: "messageerror", listener: (event: MessageEvent<unknown>) => void): void;
   postMessage(message: WorkerHostResponse): void;
   close(): void;
 }
@@ -44,6 +45,14 @@ scope.addEventListener("message", (event: MessageEvent<unknown>) => {
     return;
   }
   enqueueAnnotation(message);
+});
+
+scope.addEventListener("messageerror", () => {
+  if (!initialized) {
+    failTerminal(protocolError("worker request could not be deserialized"), null);
+    return;
+  }
+  failTerminal(terminatedError(), null, true, "terminated");
 });
 
 async function initialize(message: WorkerInitializeRequest): Promise<void> {
@@ -85,8 +94,8 @@ function enqueueAnnotation(message: WorkerAnnotateRequest): void {
     failTerminal(protocolError("worker received annotation before initialization"), message.id);
     return;
   }
-  queue = queue.then(() => executeAnnotation(message)).catch((error: unknown) => {
-    failTerminal(toCdr3poError(error, terminatedError()), null);
+  queue = queue.then(() => executeAnnotation(message)).catch(() => {
+    failTerminal(terminatedError(), null, true, "terminated");
   });
 }
 

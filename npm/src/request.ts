@@ -1,5 +1,5 @@
 import type { AnnotationRequest, Organism, QueryScopeEvidence, ReceptorLocus } from "./contracts.js";
-import { Cdr3poError } from "./errors.js";
+import { Cdr3poError, safeDetailValue } from "./errors.js";
 
 const ORGANISM_CODES: Readonly<Record<Organism, number>> = { human: 1, mouse: 2 };
 const LOCUS_CODES: Readonly<Record<ReceptorLocus, number>> = {
@@ -98,15 +98,4 @@ function invalidRequest(field: string, message: string, value?: unknown): Cdr3po
     message,
     details: Object.freeze(details)
   });
-}
-
-function safeDetailValue(value: unknown): unknown {
-  if (value === null) return null;
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? value : String(value);
-  }
-  if (typeof value === "string" || typeof value === "boolean") {
-    return value;
-  }
-  return typeof value;
 }

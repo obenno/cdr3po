@@ -1,5 +1,6 @@
 import type { AnnotationRecord, AnnotationRequest } from "./contracts.js";
 import {
+  copyBufferSource,
   loadAssetBytes,
   resolveAssetLocation,
   type LocateAsset
@@ -8,7 +9,7 @@ import type {
   DirectReferenceSource,
   ReferenceEncoding
 } from "./direct.js";
-import { Cdr3poError, errorFromEnvelope, isCdr3poError } from "./errors.js";
+import { Cdr3poError, errorFromEnvelope, isCdr3poError, safeDetailValue } from "./errors.js";
 import {
   INTERNAL_QUERY_PREPARATION_POLICY_ID,
   INTERNAL_RUNTIME_ALGORITHM,
@@ -70,6 +71,12 @@ interface Allocation {
   readonly length: number;
 }
 
+interface AllocationFailure {
+  readonly code: "INITIALIZATION_FAILED" | "ANNOTATION_FAILED";
+  readonly operation: "runtime.initialize" | "annotation.annotate";
+  readonly message: string;
+}
+
 export interface RuntimeValidator {
   readonly runtimeValidation: RuntimeValidationContract;
   prepareQueryBinding(request: Required<AnnotationRequest>): PreparedQueryBinding;
@@ -88,10 +95,14 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 
 export async function createRuntimeValidator(
   reference: DirectReferenceSource,
-  locateAsset: LocateAsset
+  locateAsset: LocateAsset,
+  signal?: AbortSignal
 ): Promise<RuntimeValidator> {
+  if (signal?.aborted) throw initializationError("annotation runtime validation was aborted");
   const wasmLocation = await resolveAssetLocation(locateAsset, "wasm");
-  const wasmBytes = await loadAssetBytes(wasmLocation, "wasm");
+  if (signal?.aborted) throw initializationError("annotation runtime validation was aborted");
+  const wasmBytes = await loadAssetBytes(wasmLocation, "wasm", undefined, signal);
+  if (signal?.aborted) throw initializationError("annotation runtime validation was aborted");
   let exports: ValidatorExports;
   try {
     const instantiated = (await WebAssembly.instantiate(
@@ -109,10 +120,11 @@ export async function createRuntimeValidator(
       details: Object.freeze({ asset: "wasm" })
     });
   }
+  if (signal?.aborted) throw initializationError("annotation runtime validation was aborted");
 
   let runtimeValidation: RuntimeValidationContract;
   try {
-    runtimeValidation = await validateReference(exports, reference, locateAsset);
+    runtimeValidation = await validateReference(exports, reference, locateAsset, signal);
   } catch (error) {
     if (
       isCdr3poError(error) &&
@@ -139,7 +151,8 @@ export async function createRuntimeValidator(
           (allocation) =>
             exports.cdr3po_prepare_scoped_query_binding_json(
               allocation.pointer, allocation.length, profile, organism, locus
-            )
+            ),
+          annotationAllocationFailure
         );
         return decodePreparedQueryBinding(parseOutput(output));
       } catch (error) {
@@ -175,7 +188,8 @@ export async function createRuntimeValidator(
           exports,
           input,
           (allocation) =>
-            exports.cdr3po_validate_annotation_record_json(allocation.pointer, allocation.length)
+            exports.cdr3po_validate_annotation_record_json(allocation.pointer, allocation.length),
+          annotationAllocationFailure
         );
         parseOutput(output);
         return decoded;
@@ -206,12 +220,21 @@ function isTerminalValidatorError(error: Cdr3poError): boolean {
 async function validateReference(
   exports: ValidatorExports,
   reference: DirectReferenceSource,
-  locateAsset: LocateAsset
+  locateAsset: LocateAsset,
+  signal?: AbortSignal
 ): Promise<RuntimeValidationContract> {
+  if (signal?.aborted) throw initializationError("annotation runtime validation was aborted");
   if (reference.kind === "custom") {
     const encoding = reference.encoding ?? "fasta";
-    const bytes = copyBufferSource(reference.bytes, encoding);
-    const rawSha256 = customReferenceBinding(exports, bytes, referenceEncodingCode(encoding));
+    const encodingWire = referenceEncodingCode(encoding);
+    const resource = encoding === "gzip" ? "compressed_reference_bytes" : "decompressed_reference_bytes";
+    const limit = encoding === "gzip"
+      ? RUNTIME_LIMITS.compressedReferenceBytes
+      : RUNTIME_LIMITS.decompressedReferenceBytes;
+    const bytes = copyBufferSource(reference.bytes, resource, limit, () =>
+      initializationError("custom reference bytes must be attached")
+    );
+    const rawSha256 = customReferenceBinding(exports, bytes, encodingWire);
     const output = callWithAllocation(
       exports,
       bytes,
@@ -219,8 +242,9 @@ async function validateReference(
         exports.cdr3po_runtime_validation_custom_json(
           allocation.pointer,
           allocation.length,
-          referenceEncodingCode(encoding)
-        )
+          encodingWire
+        ),
+      initializationAllocationFailure
     );
     return decodeValidation(output, {
       kind: "custom",
@@ -237,11 +261,13 @@ async function validateReference(
   const manifestEntry = manifestEntryForProfile(reference.profile);
   if (descriptor === undefined || manifestEntry === undefined) throw profileUnsupportedError(reference.profile);
   const location = await resolveAssetLocation(locateAsset, descriptor.referencePack.id);
+  if (signal?.aborted) throw initializationError("annotation runtime validation was aborted");
   const compressed = await loadAssetBytes(location, descriptor.referencePack.id, {
     policy: "runtime-limits/1",
     resource: "compressed_reference_bytes",
     bytes: RUNTIME_LIMITS.compressedReferenceBytes
-  });
+  }, signal);
+  if (signal?.aborted) throw initializationError("annotation runtime validation was aborted");
   const manifest = encoder.encode(JSON.stringify(manifestEntry));
   const output = callWithAllocations(
     exports,
@@ -253,7 +279,8 @@ async function validateReference(
         entry.pointer,
         entry.length,
         profileCode(reference.profile)
-      )
+      ),
+    initializationAllocationFailure
   );
   return decodeValidation(output, {
     kind: "profile",
@@ -319,7 +346,8 @@ function customReferenceBinding(
         allocation.pointer,
         allocation.length,
         encoding
-      )
+      ),
+    initializationAllocationFailure
   );
   const value = parseOutput(output);
   if (!isExactDataObject(value, ["rawSha256", "schema"])) {
@@ -357,15 +385,17 @@ function isExactDataObject(value: unknown, expected: readonly string[]): value i
 function callWithAllocation(
   exports: ValidatorExports,
   bytes: Uint8Array,
-  call: (allocation: Allocation) => number
+  call: (allocation: Allocation) => number,
+  allocationFailure: AllocationFailure
 ): string {
-  return callWithAllocations(exports, [bytes], ([allocation]) => call(allocation));
+  return callWithAllocations(exports, [bytes], ([allocation]) => call(allocation), allocationFailure);
 }
 
 function callWithAllocations(
   exports: ValidatorExports,
   values: readonly Uint8Array[],
-  call: (allocations: readonly Allocation[]) => number
+  call: (allocations: readonly Allocation[]) => number,
+  allocationFailure: AllocationFailure
 ): string {
   const allocations: Allocation[] = [];
   let resultPointer = 0;
@@ -376,7 +406,9 @@ function callWithAllocations(
   try {
     for (const bytes of values) {
       const pointer = bytes.length === 0 ? 0 : exports.cdr3po_alloc(bytes.length);
-      if (pointer === 0 && bytes.length !== 0) throw runtimeTerminatedError();
+      if (pointer === 0 && bytes.length !== 0) {
+        throw allocationFailureError(allocationFailure, bytes.length);
+      }
       allocations.push({ pointer, length: bytes.length });
       if (bytes.length !== 0) {
         new Uint8Array(exports.memory.buffer, pointer, bytes.length).set(bytes);
@@ -392,23 +424,52 @@ function callWithAllocations(
   }
 
   let cleanupFailed = false;
+  let cleanupFailure: unknown;
   if (resultPointer !== 0) {
     try {
       exports.cdr3po_free_string(resultPointer);
-    } catch {
+    } catch (error) {
       cleanupFailed = true;
+      cleanupFailure = error;
     }
   }
   for (const allocation of allocations.reverse()) {
     try {
       if (allocation.pointer !== 0) exports.cdr3po_dealloc(allocation.pointer, allocation.length);
-    } catch {
-      cleanupFailed = true;
+    } catch (error) {
+      if (!cleanupFailed) {
+        cleanupFailed = true;
+        cleanupFailure = error;
+      }
     }
   }
   if (failed) throw failure;
-  if (cleanupFailed || !callInvoked) throw runtimeTerminatedError();
+  if (cleanupFailed) {
+    if (callInvoked) throw runtimeTerminatedError();
+    if (isCdr3poError(cleanupFailure)) throw cleanupFailure;
+    throw allocationFailureError(allocationFailure, 0);
+  }
+  if (!callInvoked) throw runtimeTerminatedError();
   return output;
+}
+
+const initializationAllocationFailure: AllocationFailure = Object.freeze({
+  code: "INITIALIZATION_FAILED",
+  operation: "runtime.initialize",
+  message: "WebAssembly input allocation failed"
+});
+
+const annotationAllocationFailure: AllocationFailure = Object.freeze({
+  code: "ANNOTATION_FAILED",
+  operation: "annotation.annotate",
+  message: "WebAssembly query allocation failed"
+});
+
+function allocationFailureError(failure: AllocationFailure, bytes: number): Cdr3poError {
+  return new Cdr3poError({
+    ...failure,
+    details: Object.freeze({ bytes })
+  });
 }
 
 function parseOutput(json: string): unknown {
@@ -448,30 +509,6 @@ function readCString(memory: WebAssembly.Memory, pointer: number): string {
   }
 }
 
-function copyBufferSource(source: BufferSource, encoding: ReferenceEncoding): Uint8Array<ArrayBuffer> {
-  const resource = encoding === "gzip" ? "compressed_reference_bytes" : "decompressed_reference_bytes";
-  const limit = encoding === "gzip"
-    ? RUNTIME_LIMITS.compressedReferenceBytes
-    : RUNTIME_LIMITS.decompressedReferenceBytes;
-  try {
-    if (source.byteLength > limit) {
-      throw new Cdr3poError({
-        code: "RESOURCE_LIMIT_EXCEEDED",
-        operation: "reference.load",
-        message: "runtime resource limit exceeded",
-        details: Object.freeze({ policy: "runtime-limits/1", resource, actual: source.byteLength, limit })
-      });
-    }
-    if (source instanceof ArrayBuffer) return new Uint8Array(source.slice(0));
-    const copy = new Uint8Array(source.byteLength);
-    copy.set(new Uint8Array(source.buffer, source.byteOffset, source.byteLength));
-    return copy;
-  } catch (error) {
-    if (error instanceof Cdr3poError) throw error;
-    throw initializationError("custom reference bytes must be attached");
-  }
-}
-
 function referenceEncodingCode(encoding: ReferenceEncoding): number {
   if (encoding === "fasta") return 0;
   if (encoding === "gzip") return 1;
@@ -479,7 +516,7 @@ function referenceEncodingCode(encoding: ReferenceEncoding): number {
     code: "REFERENCE_FORMAT_INVALID",
     operation: "reference.load",
     message: "reference encoding is unsupported",
-    details: Object.freeze({ field: "encoding", value: encoding })
+    details: Object.freeze({ field: "encoding", value: safeDetailValue(encoding) })
   });
 }
 
@@ -494,7 +531,7 @@ function profileUnsupportedError(profile: unknown): Cdr3poError {
     code: "PROFILE_UNSUPPORTED",
     operation: "reference.load",
     message: "compatibility profile is unsupported",
-    details: Object.freeze({ field: "profile", value: profile })
+    details: Object.freeze({ field: "profile", value: safeDetailValue(profile) })
   });
 }
 

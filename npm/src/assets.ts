@@ -52,18 +52,20 @@ function isUrlLike(value: unknown): value is URL {
 export async function loadAssetBytes(
   location: URL,
   asset: AssetId,
-  limit?: AssetByteLimit
+  limit?: AssetByteLimit,
+  signal?: AbortSignal
 ): Promise<Uint8Array> {
   try {
+    if (signal?.aborted) throw new Error("aborted");
     if (location.protocol === "file:") {
-      return await readFileBytes(location, limit);
+      return await readFileBytes(location, limit, signal);
     }
-    const response = await fetch(location);
+    const response = signal === undefined ? await fetch(location) : await fetch(location, { signal });
     if (!response.ok) {
       await cancelResponseBody(response);
       throw new Error("not ok");
     }
-    return await readResponseBytes(response, limit);
+    return await readResponseBytes(response, limit, signal);
   } catch (error) {
     if (isCdr3poError(error)) throw error;
     throw assetError(asset, ASSET_BYTES_LOAD_MESSAGE);
@@ -96,21 +98,26 @@ async function loadNodeFsPromises(): Promise<NodeFsPromises> {
 
 async function readFileBytes(
   location: URL,
-  limit: AssetByteLimit | undefined
+  limit: AssetByteLimit | undefined,
+  signal?: AbortSignal
 ): Promise<Uint8Array> {
+  if (signal?.aborted) throw new Error("aborted");
   if (limit === undefined) {
     const { readFile } = await loadNodeFsPromises();
+    if (signal?.aborted) throw new Error("aborted");
     return new Uint8Array(await readFile(location));
   }
 
   const sentinel = limit.bytes + 1;
   if (!Number.isSafeInteger(sentinel)) throw resourceLimitError(limit, Number.MAX_SAFE_INTEGER);
   const { open } = await loadNodeFsPromises();
+  if (signal?.aborted) throw new Error("aborted");
   const file = await open(location, "r");
   try {
     const bytes = new Uint8Array(sentinel);
     let offset = 0;
     while (offset < sentinel) {
+      if (signal?.aborted) throw new Error("aborted");
       const { bytesRead } = await file.read({
         buffer: bytes,
         offset,
@@ -120,6 +127,7 @@ async function readFileBytes(
       if (bytesRead === 0) break;
       offset += bytesRead;
     }
+    if (signal?.aborted) throw new Error("aborted");
     enforceAssetLimit(limit, offset);
     return bytes.slice(0, offset);
   } finally {
@@ -129,25 +137,41 @@ async function readFileBytes(
 
 async function readResponseBytes(
   response: Response,
-  limit: AssetByteLimit | undefined
+  limit: AssetByteLimit | undefined,
+  signal?: AbortSignal
 ): Promise<Uint8Array> {
+  if (signal?.aborted) {
+    await cancelResponseBody(response);
+    throw new Error("aborted");
+  }
   if (limit === undefined) return new Uint8Array(await response.arrayBuffer());
 
+  const contentEncoding = response.headers.get("content-encoding");
+  const isIdentityEncoding =
+    contentEncoding === null || contentEncoding.trim().toLowerCase() === "identity";
   const contentLength = response.headers.get("content-length");
-  if (contentLength !== null) {
-    const parsed = Number(contentLength);
-    if (Number.isSafeInteger(parsed) && parsed > limit.bytes) {
-      await cancelResponseBody(response);
-      enforceAssetLimit(limit, parsed);
+  if (isIdentityEncoding && contentLength !== null) {
+    const trimmed = contentLength.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isSafeInteger(parsed) && parsed > limit.bytes) {
+        await cancelResponseBody(response);
+        enforceAssetLimit(limit, parsed);
+      }
     }
   }
   if (response.body === null) return new Uint8Array(0);
 
   const reader = response.body.getReader();
+  const onAbort = (): void => {
+    void reader.cancel(signal?.reason).catch(() => {});
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
     while (true) {
+      if (signal?.aborted) throw new Error("aborted");
       const { done, value } = await reader.read();
       if (done) break;
       if (value.byteLength === 0) continue;
@@ -163,15 +187,14 @@ async function readResponseBytes(
     }
     return bytes;
   } catch (error) {
-    if (isCdr3poError(error)) {
-      try {
-        await reader.cancel(error);
-      } catch {
-        // The typed resource failure remains authoritative.
-      }
+    try {
+      await reader.cancel(error);
+    } catch {
+      // Best-effort cancellation; the load or resource-limit error remains authoritative.
     }
     throw error;
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     reader.releaseLock();
   }
 }
@@ -209,5 +232,117 @@ export function assetError(asset: AssetId, message: string): Cdr3poError {
     operation: "asset.load",
     message,
     details: Object.freeze({ asset })
+  });
+}
+
+const arrayBufferByteLength = Object.getOwnPropertyDescriptor(
+  ArrayBuffer.prototype,
+  "byteLength"
+)?.get;
+const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
+const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, "buffer")?.get;
+const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteLength")?.get;
+const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteOffset")?.get;
+const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, "buffer")?.get;
+const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, "byteLength")?.get;
+const dataViewByteOffset = Object.getOwnPropertyDescriptor(DataView.prototype, "byteOffset")?.get;
+
+function isArrayBuffer(value: unknown): value is ArrayBuffer {
+  if (typeof value !== "object" || value === null || arrayBufferByteLength === undefined) {
+    return false;
+  }
+  try {
+    arrayBufferByteLength.call(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isBufferSource(value: unknown): value is ArrayBuffer | ArrayBufferView {
+  return isArrayBuffer(value) || ArrayBuffer.isView(value);
+}
+
+function readArrayBufferView(view: ArrayBufferView): {
+  readonly buffer: ArrayBufferLike;
+  readonly byteOffset: number;
+  readonly byteLength: number;
+} {
+  try {
+    return {
+      buffer: dataViewBuffer!.call(view) as ArrayBufferLike,
+      byteOffset: dataViewByteOffset!.call(view) as number,
+      byteLength: dataViewByteLength!.call(view) as number
+    };
+  } catch {
+    return {
+      buffer: typedArrayBuffer!.call(view) as ArrayBufferLike,
+      byteOffset: typedArrayByteOffset!.call(view) as number,
+      byteLength: typedArrayByteLength!.call(view) as number
+    };
+  }
+}
+
+export function assertAttachedBufferSource(source: ArrayBuffer | ArrayBufferView): void {
+  if (isArrayBuffer(source)) {
+    new Uint8Array(source, 0, 0);
+    return;
+  }
+  const view = readArrayBufferView(source);
+  if (isArrayBuffer(view.buffer)) {
+    new Uint8Array(view.buffer, 0, 0);
+  }
+}
+
+export function copyBufferSource(
+  source: ArrayBuffer | ArrayBufferView,
+  resource: string,
+  limit: number,
+  detachedError: () => Cdr3poError
+): Uint8Array<ArrayBuffer> {
+  try {
+    let buffer: ArrayBufferLike;
+    let offset: number;
+    let length: number;
+    if (isArrayBuffer(source)) {
+      buffer = source;
+      offset = 0;
+      length = arrayBufferByteLength!.call(source) as number;
+      new Uint8Array(source, 0, 0);
+    } else {
+      const view = readArrayBufferView(source);
+      buffer = view.buffer;
+      offset = view.byteOffset;
+      length = view.byteLength;
+      if (isArrayBuffer(buffer)) {
+        new Uint8Array(buffer, 0, 0);
+      }
+    }
+    if (length > limit) {
+      throw referenceLimitError(resource, length, limit);
+    }
+    const copy = new Uint8Array(length);
+    copy.set(new Uint8Array(buffer, offset, length));
+    if (copy.byteLength > limit) {
+      throw referenceLimitError(resource, copy.byteLength, limit);
+    }
+    return copy;
+  } catch (error) {
+    if (isCdr3poError(error)) throw error;
+    throw detachedError();
+  }
+}
+
+function referenceLimitError(resource: string, actual: number, limit: number): Cdr3poError {
+  return new Cdr3poError({
+    code: "RESOURCE_LIMIT_EXCEEDED",
+    operation: "reference.load",
+    message: "runtime resource limit exceeded",
+    details: Object.freeze({
+      policy: "runtime-limits/1",
+      resource,
+      actual,
+      limit
+    })
   });
 }

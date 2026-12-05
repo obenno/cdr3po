@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
@@ -22,10 +22,24 @@ for (const name of ['index', 'direct', 'worker']) {
   assert.ok(declaration.length > 0, `${name}.d.ts must not be empty`);
 }
 
+const directDeclaration = await readFile(resolve(root, 'npm/dist/direct.d.ts'), 'utf8');
+assert.doesNotMatch(
+  directDeclaration,
+  /\bBufferSource\b/,
+  'direct.d.ts must use ES2022 ArrayBuffer | ArrayBufferView instead of DOM-only BufferSource',
+);
+
 const consumer = await mkdtemp(resolve(tmpdir(), 'cdr3po-types-'));
 try {
+  await mkdir(resolve(consumer, 'node_modules/@obenno'), { recursive: true });
+  await symlink(root, resolve(consumer, 'node_modules/@obenno/cdr3po'), 'dir');
   await writeFile(
-    resolve(consumer, 'consumer.ts'),
+    resolve(consumer, 'package.json'),
+    `${JSON.stringify({ name: 'cdr3po-types-consumer', private: true, type: 'module' }, null, 2)}\n`,
+    'utf8',
+  );
+  await writeFile(
+    resolve(consumer, 'public-consumer.ts'),
     `import {
   CDR3PO_ERROR_CODES,
   COMPARED_FIELDS,
@@ -36,27 +50,26 @@ try {
   REFERENCE_PACKS,
   RUNTIME_LIMITS,
   type AnnotationRecord,
-} from ${JSON.stringify(
-      resolve(root, 'npm/dist/index.js'),
-    )};
+} from '@obenno/cdr3po';
 import {
   createDirectAnnotator,
   type CreateDirectAnnotatorOptions,
   type DirectAnnotator,
-} from ${JSON.stringify(resolve(root, 'npm/dist/direct.js'))};
+} from '@obenno/cdr3po/direct';
 import {
   createWorkerAnnotator,
   type CreateWorkerAnnotatorOptions,
   type WorkerAnnotator,
-} from ${JSON.stringify(resolve(root, 'npm/dist/worker.js'))};
-import { INTERNAL_REFERENCE_MANIFEST } from ${JSON.stringify(
-      resolve(root, 'npm/dist/metadata.js'),
-    )};
+} from '@obenno/cdr3po/worker';
 
 const options: CreateDirectAnnotatorOptions = {
   reference: { kind: 'custom', bytes: new Uint8Array([62, 120, 10, 65, 10]) },
 };
+const arrayBufferOptions: CreateDirectAnnotatorOptions = {
+  reference: { kind: 'custom', bytes: new ArrayBuffer(8) },
+};
 const promise: Promise<DirectAnnotator> = createDirectAnnotator(options);
+const promiseFromAb: Promise<DirectAnnotator> = createDirectAnnotator(arrayBufferOptions);
 const workerOptions: CreateWorkerAnnotatorOptions = { ...options, maxPending: 64 };
 const workerPromise: Promise<WorkerAnnotator> = createWorkerAnnotator(workerOptions);
 // @ts-expect-error public error metadata is readonly
@@ -73,11 +86,12 @@ REFERENCE_PACKS[0].asset = 'mutated';
 RUNTIME_LIMITS.queryBytes = 0;
 // @ts-expect-error package metadata is readonly
 PACKAGE_METADATA.version = '9.9.9';
-// @ts-expect-error Direct's internal manifest projection is deeply readonly
-INTERNAL_REFERENCE_MANIFEST.packs[0].componentRights[0].status = 'mutated';
 promise.then((annotator) => {
   const record: AnnotationRecord = annotator.annotate('ATGC');
   console.log(PACKAGE_NAME, record.schema, Cdr3poError.name);
+  annotator.dispose();
+});
+promiseFromAb.then((annotator) => {
   annotator.dispose();
 });
 workerPromise.then(async (annotator) => {
@@ -88,6 +102,42 @@ workerPromise.then(async (annotator) => {
 `,
     'utf8',
   );
+  await writeFile(
+    resolve(consumer, 'internal-consumer.ts'),
+    `import { INTERNAL_REFERENCE_MANIFEST } from ${JSON.stringify(
+      resolve(root, 'npm/dist/metadata.js'),
+    )};
+
+// @ts-expect-error Direct's internal manifest projection is deeply readonly
+INTERNAL_REFERENCE_MANIFEST.packs[0].componentRights[0].status = 'mutated';
+console.log(INTERNAL_REFERENCE_MANIFEST.schema);
+`,
+    'utf8',
+  );
+
+  for (const [moduleKind, moduleResolution] of [
+    ['ES2022', 'Bundler'],
+    ['NodeNext', 'NodeNext'],
+  ]) {
+    await execFileAsync(
+      'tsc',
+      [
+        '--noEmit',
+        '--strict',
+        '--target',
+        'ES2022',
+        '--module',
+        moduleKind,
+        '--moduleResolution',
+        moduleResolution,
+        '--lib',
+        'ES2022,DOM',
+        resolve(consumer, 'public-consumer.ts'),
+      ],
+      { cwd: consumer },
+    );
+  }
+
   await execFileAsync(
     'tsc',
     [
@@ -101,7 +151,7 @@ workerPromise.then(async (annotator) => {
       'Bundler',
       '--lib',
       'ES2022,DOM',
-      resolve(consumer, 'consumer.ts'),
+      resolve(consumer, 'internal-consumer.ts'),
     ],
     { cwd: root },
   );
