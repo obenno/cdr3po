@@ -39,6 +39,9 @@ const resources = createResourceTracker();
 const nativeWorkers = installNativeWorkerTracker();
 
 window.__CDR3PO_BROWSER_REPORT__ = null;
+window.addEventListener('pagehide', () => {
+  disposeAll();
+});
 
 try {
   assert(PACKAGE_METADATA.researchOnly === true, 'root metadata must state research-only use');
@@ -194,6 +197,7 @@ try {
       return record;
     }),
   ];
+  for (const queued of accepted) queued.catch(() => {});
   errors.capacity = await captureAsyncError('WORKER_CAPACITY_EXCEEDED', () =>
     worker.annotate('ATGCAA'),
   );
@@ -209,6 +213,7 @@ try {
   );
   assert(errors.capacity.code !== errors.workerQueryBytes.code, 'capacity and runtime limits must differ');
   const pending = worker.annotate(customQuery);
+  pending.catch(() => {});
   worker.dispose();
   worker.dispose();
   errors.workerDisposedPending = await capturePromiseError('ANNOTATOR_DISPOSED', pending);
@@ -371,6 +376,7 @@ async function captureWorkerProtocolError(referenceBytes) {
     try {
       const triggering = annotator.annotate(customQuery);
       const pending = annotator.annotate('ATGC');
+      pending.catch(() => {});
       const triggeringError = await rejectedError(triggering, 'WORKER_PROTOCOL_ERROR');
       const pendingError = await rejectedError(pending, 'WORKER_PROTOCOL_ERROR');
       assert(pendingError === triggeringError, 'pending Worker protocol rejection must share the terminal error');
@@ -602,6 +608,8 @@ function renderProfile(id, provenance) {
   summary.textContent = `${provenance.reference.packId} · ${provenance.qualification.status} · ${provenance.qualification.reason}`;
   const pre = document.createElement('pre');
   pre.tabIndex = 0;
+  pre.setAttribute('role', 'region');
+  pre.setAttribute('aria-label', `${id} provenance JSON`);
   pre.textContent = JSON.stringify(provenance, null, 2);
   article.append(heading, summary, pre);
   profileCards.append(article);
@@ -616,6 +624,8 @@ function renderError(name, envelope) {
   summary.textContent = `${envelope.operation} · ${envelope.message}`;
   const pre = document.createElement('pre');
   pre.tabIndex = 0;
+  pre.setAttribute('role', 'region');
+  pre.setAttribute('aria-label', `${name} ${envelope.code} error envelope JSON`);
   pre.textContent = JSON.stringify(envelope, null, 2);
   article.append(heading, summary, pre);
   errorCards.append(article);

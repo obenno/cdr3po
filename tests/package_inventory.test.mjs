@@ -2748,6 +2748,128 @@ export const COMPARED_FIELDS = Object.freeze(['v_call']);
   }
 });
 
+test('package inventory checker rejects unexpected empty directories, duplicate entries, and symlink tarballs', async () => {
+  const fixture = await createInventoryFixture('tarball-strict');
+  try {
+    const packageJsonBytes = await readFile(resolve(fixture.packageRoot, 'package.json'));
+    const payloadBytes = await readFile(resolve(fixture.packageRoot, 'payload.txt'));
+
+    const emptyDirArchiveRoot = resolve(fixture.root, 'empty-dir-archive', 'package');
+    const emptyDirTarball = resolve(fixture.root, 'extra-empty-dir.tgz');
+    await mkdir(resolve(emptyDirArchiveRoot, 'unapproved-empty-dir'), { recursive: true });
+    await writeFile(resolve(emptyDirArchiveRoot, 'package.json'), packageJsonBytes);
+    await writeFile(resolve(emptyDirArchiveRoot, 'payload.txt'), payloadBytes);
+    await execFileAsync('tar', ['-czf', emptyDirTarball, '-C', resolve(fixture.root, 'empty-dir-archive'), 'package']);
+
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [checker, '--package-root', fixture.packageRoot, '--contract', fixture.contractPath, '--tarball', emptyDirTarball],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /unexpected tarball directory: package\/unapproved-empty-dir/);
+        return true;
+      },
+    );
+
+    const duplicateFileTarball = resolve(fixture.root, 'duplicate-file.tgz');
+    await writeFile(
+      duplicateFileTarball,
+      createPackageTarball([
+        { path: 'package.json', bytes: packageJsonBytes },
+        { path: 'payload.txt', bytes: payloadBytes },
+        { path: 'payload.txt', bytes: Buffer.from('overwriting payload\n') },
+      ]),
+    );
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [checker, '--package-root', fixture.packageRoot, '--contract', fixture.contractPath, '--tarball', duplicateFileTarball],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /duplicate tarball entry: package\/payload\.txt/);
+        return true;
+      },
+    );
+
+    const validTarball = resolve(fixture.root, 'valid.tgz');
+    const symlinkTarball = resolve(fixture.root, 'valid-link.tgz');
+    await writeFile(
+      validTarball,
+      createPackageTarball([
+        { path: 'package.json', bytes: packageJsonBytes },
+        { path: 'payload.txt', bytes: payloadBytes },
+      ]),
+    );
+    await symlink(validTarball, symlinkTarball);
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [checker, '--package-root', fixture.packageRoot, '--contract', fixture.contractPath, '--tarball', symlinkTarball],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /tarball must not contain symbolic links|ELOOP/);
+        return true;
+      },
+    );
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('worker browser smoke rejects ..-prefixed package overlap and unsafe exactProfile.queryFile before mutating profile', async () => {
+  const fixture = await mkdtemp('/data/tmp/opencode/cdr3po-worker-browser-dotdot-');
+  try {
+    const profileDir = resolve(fixture, 'ws');
+    const dotDotPackage = resolve(profileDir, '..pkg');
+    const fixtureFile = resolve(fixture, 'fixture.fa');
+    const sentinel = resolve(dotDotPackage, 'sentinel.txt');
+    await mkdir(dotDotPackage, { recursive: true, mode: 0o700 });
+    await writeFile(sentinel, 'preserve package\n', { mode: 0o600 });
+    await writeFile(fixtureFile, '>fixture\nATGC\n', { mode: 0o600 });
+
+    await assert.rejects(
+      execFileAsync(process.execPath, [workerBrowserSmoke, dotDotPackage, fixtureFile], {
+        cwd: root,
+        env: { ...process.env, CDR3PO_CHROME_PROFILE: profileDir },
+      }),
+      (error) => {
+        assert.match(error.stderr, /Chrome profile must not overlap package root/);
+        return true;
+      },
+    );
+    assert.equal(await readFile(sentinel, 'utf8'), 'preserve package\n');
+
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [
+          workerBrowserSmoke,
+          resolve(fixture, 'pkg-safe'),
+          fixtureFile,
+          JSON.stringify({
+            profile: 'human-bcr',
+            pack: 'human-bcr@1',
+            organism: 'human',
+            queryRoot: fixture,
+            queryFile: '../escape.fa',
+          }),
+        ],
+        { cwd: root, env: { ...process.env, CDR3PO_CHROME_PROFILE: resolve(fixture, 'other-profile') } },
+      ),
+      (error) => {
+        assert.match(error.stderr, /exactProfile\.queryFile must be a single safe filename component/);
+        return true;
+      },
+    );
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
 async function createCandidatePackFixture(label, options = {}) {
   const workspace = await mkdtemp(`/data/tmp/opencode/cdr3po-candidate-pack-${label}-`);
   const sourceRoot = resolve(workspace, 'source');

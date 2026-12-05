@@ -972,8 +972,11 @@ async function run(
     const { confined: confinement } = launch;
     const confinementArgs = [...confinement.args];
     confinementArgs.unshift('--kill-on-exit');
-    const separatorIndex = confinementArgs.lastIndexOf('--');
-    if (separatorIndex !== -1) confinementArgs.splice(separatorIndex, 0, '--die-with-parent');
+    const bubblewrapIndex = confinementArgs.indexOf(confinement.bubblewrapExec);
+    assert.ok(bubblewrapIndex !== -1, 'confinement argv missing bubblewrap executable');
+    const separatorIndex = confinementArgs.indexOf('--', bubblewrapIndex + 1);
+    assert.ok(separatorIndex > bubblewrapIndex, 'confinement argv missing bubblewrap separator');
+    confinementArgs.splice(separatorIndex, 0, '--die-with-parent');
     const result = await spawnBuffered(confinement.command, confinementArgs, {
       cwd,
       env: executionEnvironment,

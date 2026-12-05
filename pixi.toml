@@ -20,7 +20,7 @@ python = "==3.14.4"
 
 [feature.browser.tasks.browser-example-validate]
 args = ["candidate", "receipt", "contract", "inventory", "workspace", "query_root", "fixture"]
-cmd = "node scripts/run-browser-example-validation.mjs {{ candidate }} {{ receipt }} {{ contract }} {{ inventory }} {{ workspace }} {{ query_root }} {{ fixture }}"
+cmd = ["node", "scripts/run-browser-example-validation.mjs", "{{ candidate }}", "{{ receipt }}", "{{ contract }}", "{{ inventory }}", "{{ workspace }}", "{{ query_root }}", "{{ fixture }}"]
 
 [environments]
 browser-example-validate = { features = ["browser"], no-default-feature = true }

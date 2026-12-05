@@ -1077,7 +1077,11 @@ function confinedPackRuntime(nodeFd, npmFd, environmentRoot, nodeExecutable, npm
       // caller-owned directory descriptor; the sandbox has no trace mount.
       confinementArgv[confinementArgv.indexOf('-o') + 1] = `${descriptorPath(childTraceFd)}/${label}`;
       confinementArgv.unshift('--kill-on-exit');
-      confinementArgv.splice(confinementArgv.lastIndexOf('--'), 0,
+      const bubblewrapIndex = confinementArgv.indexOf(launch.confined.bubblewrapExec);
+      assert.ok(bubblewrapIndex !== -1, 'confinement argv missing bubblewrap executable');
+      const separatorIndex = confinementArgv.indexOf('--', bubblewrapIndex + 1);
+      assert.ok(separatorIndex > bubblewrapIndex, 'confinement argv missing bubblewrap separator');
+      confinementArgv.splice(separatorIndex, 0,
         ...writableBinds, '--unshare-pid', '--die-with-parent', '--new-session', '--chdir', PACK_STAGE);
       return {
         plan: {
@@ -1278,19 +1282,36 @@ async function verifyCleanCommittedSource(sourceRoot) {
   let tree;
   let status;
   try {
-    ({ stdout: commit } = await execFileAsync(GIT_EXECUTABLE, ['-C', sourceRoot, 'rev-parse', 'HEAD^{commit}'], {
-      encoding: 'utf8',
-      env: GIT_ENVIRONMENT,
-      maxBuffer: 1024 * 1024,
-    }));
-    ({ stdout: tree } = await execFileAsync(GIT_EXECUTABLE, ['-C', sourceRoot, 'rev-parse', 'HEAD^{tree}'], {
-      encoding: 'utf8',
-      env: GIT_ENVIRONMENT,
-      maxBuffer: 1024 * 1024,
-    }));
+    ({ stdout: commit } = await execFileAsync(
+      GIT_EXECUTABLE,
+      ['--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', sourceRoot, 'rev-parse', 'HEAD^{commit}'],
+      {
+        encoding: 'utf8',
+        env: GIT_ENVIRONMENT,
+        maxBuffer: 1024 * 1024,
+      },
+    ));
+    ({ stdout: tree } = await execFileAsync(
+      GIT_EXECUTABLE,
+      ['--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', sourceRoot, 'rev-parse', 'HEAD^{tree}'],
+      {
+        encoding: 'utf8',
+        env: GIT_ENVIRONMENT,
+        maxBuffer: 1024 * 1024,
+      },
+    ));
     ({ stdout: status } = await execFileAsync(
       GIT_EXECUTABLE,
-      ['-C', sourceRoot, 'status', '--porcelain=v1', '--untracked-files=all'],
+      [
+        '--no-replace-objects',
+        '-c',
+        'core.fsmonitor=false',
+        '-C',
+        sourceRoot,
+        'status',
+        '--porcelain=v1',
+        '--untracked-files=all',
+      ],
       { encoding: 'utf8', env: GIT_ENVIRONMENT, maxBuffer: 4 * 1024 * 1024 },
     ));
   } catch {

@@ -17,7 +17,14 @@ export async function verifyBrowserBuild({ distRoot: distRootInput, installedRoo
   assert.ok((await stat(distRoot)).isDirectory(), 'browser dist root must exist');
   assert.ok((await stat(installedRoot)).isDirectory(), 'installed package root must exist');
 
-  for (const installedPath of await listFiles(resolve(installedRoot, 'npm/dist'))) {
+  const installedDistFiles = await listFiles(resolve(installedRoot, 'npm/dist'));
+  const vendorDistFiles = await listFiles(resolve(distRoot, 'vendor/cdr3po/npm/dist'));
+  assert.deepEqual(
+    vendorDistFiles,
+    installedDistFiles,
+    'browser build vendor/cdr3po/npm/dist inventory mismatch',
+  );
+  for (const installedPath of installedDistFiles) {
     await assertExactCopy(
       installedRoot,
       distRoot,
@@ -36,16 +43,49 @@ export async function verifyBrowserBuild({ distRoot: distRootInput, installedRoo
   }
 
   const indexHtml = await readFile(resolve(distRoot, 'index.html'), 'utf8');
-  for (const [specifier, path] of [
-    ['@obenno/cdr3po', 'vendor/cdr3po/npm/dist/index.js'],
-    ['@obenno/cdr3po/direct', 'vendor/cdr3po/npm/dist/direct.js'],
-    ['@obenno/cdr3po/worker', 'vendor/cdr3po/npm/dist/worker.js'],
-  ]) {
-    assert.ok(indexHtml.includes(JSON.stringify(specifier)), `browser import map misses ${specifier}`);
-    assert.ok(indexHtml.includes(path), `browser import map misses ${path}`);
+  const importMapMatches = [
+    ...indexHtml.matchAll(/<script\b[^>]*\btype=["']importmap["'][^>]*>([\s\S]*?)<\/script>/giu),
+  ];
+  assert.equal(importMapMatches.length, 1, 'browser build must retain an import map');
+  let importMap;
+  try {
+    importMap = JSON.parse(importMapMatches[0][1]);
+  } catch {
+    assert.fail('browser import map must be valid JSON');
   }
-  assert.ok(indexHtml.includes('type="importmap"'), 'browser build must retain an import map');
-  assert.ok(indexHtml.includes('type="module"'), 'browser build must retain an ESM entry point');
+  assert.ok(
+    importMap &&
+      typeof importMap === 'object' &&
+      !Array.isArray(importMap) &&
+      importMap.imports &&
+      typeof importMap.imports === 'object' &&
+      !Array.isArray(importMap.imports),
+    'browser import map must define an imports object',
+  );
+  const expectedImports = Object.freeze({
+    '@obenno/cdr3po': './vendor/cdr3po/npm/dist/index.js',
+    '@obenno/cdr3po/direct': './vendor/cdr3po/npm/dist/direct.js',
+    '@obenno/cdr3po/worker': './vendor/cdr3po/npm/dist/worker.js',
+  });
+  for (const [specifier, expectedPath] of Object.entries(expectedImports)) {
+    const mapped = importMap.imports[specifier];
+    assert.ok(typeof mapped === 'string', `browser import map misses ${specifier}`);
+    assert.equal(
+      mapped,
+      expectedPath,
+      `browser import map entry for ${specifier} must map to ${expectedPath}`,
+    );
+  }
+  assert.deepEqual(
+    Object.keys(importMap.imports).sort(),
+    Object.keys(expectedImports).sort(),
+    'browser import map contains unexpected entries',
+  );
+  assert.match(
+    indexHtml,
+    /<script\b[^>]*\btype=["']module["'][^>]*>/iu,
+    'browser build must retain an ESM entry point',
+  );
 
   const textualFiles = (await listFiles(distRoot)).filter((path) =>
     ['.html', '.js', '.mjs', '.cjs', '.css', '.json', '.txt', '.md', '.svg', '.map'].includes(

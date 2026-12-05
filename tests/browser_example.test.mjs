@@ -63,7 +63,7 @@ test('Pixi browser validation task forwards all controlled input paths', async (
 
   assert.match(
     pixi,
-    /\[feature\.browser\.tasks\.browser-example-validate\][\s\S]*args\s*=\s*\["candidate",\s*"receipt",\s*"contract",\s*"inventory",\s*"workspace",\s*"query_root",\s*"fixture"\][\s\S]*cmd\s*=\s*"node scripts\/run-browser-example-validation\.mjs \{\{ candidate \}\} \{\{ receipt \}\} \{\{ contract \}\} \{\{ inventory \}\} \{\{ workspace \}\} \{\{ query_root \}\} \{\{ fixture \}\}"/u,
+    /\[feature\.browser\.tasks\.browser-example-validate\][\s\S]*args\s*=\s*\["candidate",\s*"receipt",\s*"contract",\s*"inventory",\s*"workspace",\s*"query_root",\s*"fixture"\][\s\S]*cmd\s*=\s*\["node",\s*"scripts\/run-browser-example-validation\.mjs",\s*"\{\{ candidate \}\}",\s*"\{\{ receipt \}\}",\s*"\{\{ contract \}\}",\s*"\{\{ inventory \}\}",\s*"\{\{ workspace \}\}",\s*"\{\{ query_root \}\}",\s*"\{\{ fixture \}\}"\]/u,
   );
 });
 
@@ -965,13 +965,174 @@ test('spawnBuffered kills process-group grandchildren and waits for close on tim
 });
 
 test('browser example CSS and DOM meet WCAG AA failure contrast and keyboard/non-color accessibility contracts', async () => {
+  const html = await readFile(resolve(import.meta.dirname, '../examples/browser/index.html'), 'utf8');
   const css = await readFile(resolve(import.meta.dirname, '../examples/browser/src/style.css'), 'utf8');
   const mainJs = await readFile(resolve(import.meta.dirname, '../examples/browser/src/main.js'), 'utf8');
+  assert.match(html, /<meta name="color-scheme" content="dark" \/>/u);
   assert.match(css, /#overall-status\.failed\s*\{[^}]*background:\s*#b32634/u);
   assert.doesNotMatch(css, /#d85b65/u);
   assert.match(css, /:focus-visible\s*\{[^}]*outline:/u);
   assert.match(mainJs, /pre\.tabIndex\s*=\s*0;/u);
+  assert.match(mainJs, /pre\.setAttribute\('role',\s*'region'\);/u);
+  assert.match(mainJs, /pre\.setAttribute\('aria-label',/u);
+  assert.match(mainJs, /window\.addEventListener\('pagehide',\s*\(\)\s*=>\s*\{\s*disposeAll\(\);\s*\}\);/u);
   assert.match(mainJs, /status === 'passed' \? 'PASS' : 'FAIL'/u);
+});
+
+test('browser verification rejects symlinked installed root, extra vendor dist files, non-origin targets, and relative receipt artifact paths', async () => {
+  const workspace = resolve(controlledRoot, `cdr3po-browser-review2-${process.pid}`);
+  const installedRoot = resolve(workspace, 'installed');
+  const installedLink = resolve(workspace, 'installed-link');
+  const distRoot = resolve(workspace, 'dist');
+  await rm(workspace, { recursive: true, force: true });
+  try {
+    const files = {
+      'npm/dist/index.js': 'export const PACKAGE_NAME = "@obenno/cdr3po";\n',
+      'npm/dist/cdr3po.wasm': Buffer.from([0, 97, 115, 109]),
+      'references/human-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 1]),
+      'references/mouse-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 2]),
+    };
+    for (const [path, bytes] of Object.entries(files)) {
+      await mkdir(dirname(resolve(installedRoot, path)), { recursive: true });
+      await writeFile(resolve(installedRoot, path), bytes);
+      await mkdir(dirname(resolve(distRoot, 'vendor/cdr3po', path)), { recursive: true });
+      await writeFile(resolve(distRoot, 'vendor/cdr3po', path), bytes);
+    }
+    await symlink(installedRoot, installedLink, 'dir');
+    const inventory = {
+      schema: 'cdr3po.browser-installed-inventory/1',
+      package: '@obenno/cdr3po',
+      version: '1.0.0',
+      candidateSha256: 'test-candidate',
+      paths: Object.keys(files).sort(),
+      sha256: Object.fromEntries(
+        await Promise.all(
+          Object.keys(files).map(async (path) => [path, await sha256File(resolve(installedRoot, path))]),
+        ),
+      ),
+    };
+    await assert.rejects(
+      verifyInstalledPackageInventory(installedLink, inventory, '1.0.0'),
+      /installed package root must be a directory/,
+    );
+
+    await mkdir(resolve(distRoot, 'assets/cdr3po/references'), { recursive: true });
+    await writeFile(resolve(distRoot, 'assets/cdr3po/cdr3po.wasm'), files['npm/dist/cdr3po.wasm']);
+    await writeFile(resolve(distRoot, 'assets/cdr3po/references/human-bcr@1.fa.gz'), files['references/human-bcr@1.fa.gz']);
+    await writeFile(resolve(distRoot, 'assets/cdr3po/references/mouse-bcr@1.fa.gz'), files['references/mouse-bcr@1.fa.gz']);
+    await writeFile(
+      resolve(distRoot, 'index.html'),
+      '<script type="importmap">{"imports":{"@obenno/cdr3po":"./vendor/cdr3po/npm/dist/index.js","@obenno/cdr3po/direct":"./vendor/cdr3po/npm/dist/direct.js","@obenno/cdr3po/worker":"./vendor/cdr3po/npm/dist/worker.js"}}</script><script type="module" src="./assets/app.js"></script>',
+    );
+    await writeFile(resolve(distRoot, 'vendor/cdr3po/npm/dist/unapproved.wasm'), Buffer.from([0, 97, 115, 109]));
+    await assert.rejects(
+      verifyBrowserBuild({ distRoot, installedRoot }),
+      /browser build vendor\/cdr3po\/npm\/dist inventory mismatch/,
+    );
+    await rm(resolve(distRoot, 'vendor/cdr3po/npm/dist/unapproved.wasm'));
+
+    await writeFile(
+      resolve(distRoot, 'index.html'),
+      '<script type="importmap">{"imports":{"@obenno/cdr3po":"./vendor/cdr3po/npm/dist/index.js","@obenno/cdr3po/direct":"./vendor/cdr3po/npm/dist/direct.js","@obenno/cdr3po/worker":"./vendor/cdr3po/npm/dist/worker.js","extra":"./extra.js"}}</script><script type="module" src="./assets/app.js"></script>',
+    );
+    await assert.rejects(
+      verifyBrowserBuild({ distRoot, installedRoot }),
+      /browser import map contains unexpected entries/,
+    );
+
+    const { candidate, receiptPath, contract } = await createCandidateFixture(resolve(workspace, 'relative-receipt'));
+    const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+    receipt.artifact.path = 'relative/candidate.tgz';
+    await writeFile(receiptPath, `${JSON.stringify(receipt)}\n`);
+    await assert.rejects(
+      verifyCandidateBinding({
+        candidatePath: candidate,
+        receiptPath,
+        contract: { ...contract, receipt: { ...contract.receipt, sha256: await sha256File(receiptPath) } },
+      }),
+      /receipt artifact path must be absolute/,
+    );
+
+    const server = await createBrowserExampleServer(distRoot);
+    try {
+      await new Promise((resolveListen, rejectListen) => {
+        server.once('error', rejectListen);
+        server.listen(0, '127.0.0.1', resolveListen);
+      });
+      const { port } = server.address();
+      const { createConnection } = await import('node:net');
+      const rawStatus = await new Promise((resolveStatus, rejectStatus) => {
+        const socket = createConnection({ host: '127.0.0.1', port });
+        let responseText = '';
+        socket.once('connect', () => {
+          socket.write('GET //evil.example/index.html HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
+        });
+        socket.setEncoding('utf8');
+        socket.on('data', (chunk) => {
+          responseText += chunk;
+        });
+        socket.once('end', () => resolveStatus(responseText.split('\r\n')[0]));
+        socket.once('error', rejectStatus);
+      });
+      assert.match(rawStatus, /^HTTP\/1\.1 400 /u);
+    } finally {
+      await new Promise((resolveClose, rejectClose) => {
+        server.close((error) => (error ? rejectClose(error) : resolveClose()));
+      });
+    }
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('serve-browser-example CLI binds ephemeral port 0 and reports actual loopback URL', async () => {
+  const workspace = resolve(controlledRoot, `cdr3po-browser-server-port0-${process.pid}`);
+  await rm(workspace, { recursive: true, force: true });
+  await mkdir(workspace, { recursive: true, mode: 0o700 });
+  const { spawn } = await import('node:child_process');
+  try {
+    await writeFile(resolve(workspace, 'index.html'), '<!doctype html><p>ok</p>\n');
+    const serverScript = resolve(import.meta.dirname, '../scripts/serve-browser-example.mjs');
+    const child = spawn(process.execPath, [serverScript, workspace, '0'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    try {
+      const url = await new Promise((resolveUrl, rejectUrl) => {
+        let buffer = '';
+        const timeout = setTimeout(() => rejectUrl(new Error('server timed out')), 5_000);
+        child.stdout.setEncoding('utf8').on('data', (chunk) => {
+          buffer += chunk;
+          const match = buffer.match(/^cdr3po browser example: (http:\/\/127\.0\.0\.1:(\d+)\/)/mu);
+          if (match !== null) {
+            clearTimeout(timeout);
+            resolveUrl(match[1]);
+          }
+        });
+        child.once('exit', (code, signal) => {
+          clearTimeout(timeout);
+          rejectUrl(new Error(`server exited early (${code}, ${signal})`));
+        });
+        child.once('error', (error) => {
+          clearTimeout(timeout);
+          rejectUrl(error);
+        });
+      });
+      const parsed = new URL(url);
+      assert.ok(Number(parsed.port) > 0);
+      const response = await fetch(url);
+      assert.equal(response.status, 200);
+      assert.equal(await response.text(), '<!doctype html><p>ok</p>\n');
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        await new Promise((resolveExit) => {
+          child.once('exit', resolveExit);
+          child.kill('SIGTERM');
+        });
+      }
+    }
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
 });
 
 async function createCandidateFixture(

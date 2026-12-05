@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -228,7 +228,11 @@ async function listFiles(root) {
       else assert.fail(`installed package contains unsupported entry: ${path}`);
     }
   }
-  assert.ok((await stat(root)).isDirectory(), 'installed package root must be a directory');
+  const rootMetadata = await lstat(root);
+  assert.ok(
+    !rootMetadata.isSymbolicLink() && rootMetadata.isDirectory(),
+    'installed package root must be a directory',
+  );
   await visit(root);
   return paths.sort();
 }

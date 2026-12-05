@@ -5,7 +5,6 @@ import {
   constants as fsConstants,
   lstat,
   mkdir,
-  mkdtemp,
   readFile,
   readFileSync,
   readlink,
@@ -19,10 +18,10 @@ import { open } from 'node:fs/promises';
 import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { gunzipSync } from 'node:zlib';
 
 const execFileAsync = promisify(execFile);
 const mkdirAsync = promisify(mkdir);
-const mkdtempAsync = promisify(mkdtemp);
 const readFileAsync = promisify(readFile);
 const lstatAsync = promisify(lstat);
 const readlinkAsync = promisify(readlink);
@@ -32,12 +31,17 @@ const rmAsync = promisify(rm);
 const statAsync = promisify(stat);
 const writeFileAsync = promisify(writeFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const TAR_BLOCK_BYTES = 512;
+const MAX_TARBALL_BYTES = 64 * 1024 * 1024;
+const POSIX_USTAR_MAGIC = Buffer.from('ustar\0', 'ascii');
+const GNU_USTAR_MAGIC = Buffer.from('ustar ', 'ascii');
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 try {
   const options = parseArguments(process.argv.slice(2));
   const packageRoot = options.packageRoot ?? root;
   await requirePackageRoot(packageRoot);
-  const inventoryWorkspace = await preflightPaths(options, packageRoot);
+  await preflightPaths(options, packageRoot);
   const contract = options.contractPath
     ? JSON.parse(await readFileAsync(options.contractPath, 'utf8'))
     : defaultContract();
@@ -50,7 +54,7 @@ try {
     assert.equal(actual, expected, `${path} SHA-256 mismatch`);
   }
   if (options.tarballPath) {
-    await verifyUnpackedTarball(options.tarballPath, contract, inventoryWorkspace);
+    await verifyUnpackedTarball(options.tarballPath, contract);
   }
   if (options.reportPath) {
     const reportParent = dirname(options.reportPath);
@@ -94,45 +98,180 @@ function verifyReport(report, contract) {
   for (const path of files) assertSafePath(path);
 }
 
-async function verifyUnpackedTarball(tarballPath, contract, explicitWorkspace) {
-  let workspace;
-  if (explicitWorkspace !== undefined) {
-    workspace = explicitWorkspace;
-    await rmAsync(workspace, { recursive: true, force: true });
-    await mkdirAsync(workspace, { recursive: true, mode: 0o700 });
-  } else {
-    const approvedRoot = await realpathAsync('/data/tmp/opencode');
-    workspace = await mkdtempAsync(resolve(approvedRoot, 'cdr3po-inventory-'));
+async function verifyUnpackedTarball(tarballPath, contract) {
+  await assertNoSymlinkComponents(
+    await realpathAsync('/data/tmp/opencode'),
+    resolve(tarballPath),
+    'tarball',
+  );
+  const tarballBytes = await readBoundedRegularFile(tarballPath, MAX_TARBALL_BYTES, 'tarball');
+  const { files, explicitDirectories } = readTarArchive(tarballBytes);
+  const allowedDirectories = new Set();
+  for (const path of contract.paths) {
+    for (const ancestor of ancestorDirectories(path)) allowedDirectories.add(ancestor);
   }
-  const tarEnv = { ...process.env, LC_ALL: 'C', TZ: 'UTC' };
+  for (const dir of explicitDirectories) {
+    assert.ok(allowedDirectories.has(dir), `unexpected tarball directory: package/${dir}`);
+  }
+  const listed = [...files.keys()].sort();
+  assert.deepEqual(listed, [...contract.paths].sort(), 'unpacked tarball inventory must remain exact');
+  const packageJsonBytes = files.get('package.json');
+  assert.ok(packageJsonBytes !== undefined, 'tarball is missing package.json');
+  const packageJson = JSON.parse(decodeUtf8(packageJsonBytes, 'tarball package.json'));
+  assert.equal(packageJson.name, contract.package.name);
+  assert.equal(packageJson.version, contract.package.version);
+  assert.equal(packageJson.license, contract.package.license);
+  for (const path of listed) assertSafePath(path);
+  for (const path of contract.paths) {
+    const expected = contract.sha256?.[path];
+    if (expected === undefined) continue;
+    assert.equal(sha256(files.get(path)), expected, `${path} SHA-256 mismatch`);
+  }
+  verifyRequiredContent(files, contract);
+}
+
+async function readBoundedRegularFile(filePath, maxBytes, label) {
+  let handle;
   try {
-    const { stdout } = await execFileAsync('tar', ['-tvzf', tarballPath], {
-      encoding: 'utf8',
-      env: tarEnv,
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    const archiveEntries = stdout.split('\n').filter(Boolean).map(parseTarListingEntry);
-    for (const entry of archiveEntries) assertSafeTarEntry(entry);
-    await execFileAsync('tar', ['--no-same-owner', '--no-same-permissions', '-xzf', tarballPath, '-C', workspace], {
-      env: tarEnv,
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    const packageRoot = resolve(workspace, 'package');
-    const listed = await listFiles(packageRoot);
-    assert.deepEqual(listed, [...contract.paths].sort(), 'unpacked tarball inventory must remain exact');
-    const packageJson = JSON.parse(await readFileAsync(resolve(packageRoot, 'package.json'), 'utf8'));
-    assert.equal(packageJson.name, contract.package.name);
-    assert.equal(packageJson.version, contract.package.version);
-    assert.equal(packageJson.license, contract.package.license);
-    for (const path of listed) assertSafePath(path);
-    for (const path of contract.paths) {
-      const expected = contract.sha256?.[path];
-      if (expected === undefined) continue;
-      assert.equal(sha256(await readContainedRegularFile(packageRoot, path)), expected, `${path} SHA-256 mismatch`);
+    handle = await open(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    const metadata = await handle.stat();
+    assert.ok(metadata.isFile(), `${label} must be a regular file`);
+    assert.ok(metadata.size <= maxBytes, `${label} exceeds maximum byte limit`);
+    const chunks = [];
+    let total = 0;
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      assert.ok(total <= maxBytes, `${label} exceeds maximum byte limit`);
+      chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
     }
-    await verifyRequiredContent(packageRoot, contract);
+    return Buffer.concat(chunks, total);
   } finally {
-    await rmAsync(workspace, { recursive: true, force: true });
+    await handle?.close();
+  }
+}
+
+function readTarArchive(tarballBytes) {
+  let tar;
+  try {
+    tar = gunzipSync(tarballBytes, { maxOutputLength: MAX_TARBALL_BYTES });
+  } catch {
+    throw new Error('tarball gzip could not be decoded');
+  }
+  assert.equal(tar.length % TAR_BLOCK_BYTES, 0, 'tarball has trailing data or invalid block alignment');
+  const files = new Map();
+  const directories = new Set();
+  const explicitDirectories = new Set();
+  let seenPackageRoot = false;
+  let offset = 0;
+  while (offset + TAR_BLOCK_BYTES <= tar.length) {
+    const header = tar.subarray(offset, offset + TAR_BLOCK_BYTES);
+    if (header.every((byte) => byte === 0)) {
+      assert.ok(tar.subarray(offset).every((byte) => byte === 0), 'tarball has trailing data');
+      assert.ok(tar.length - offset >= 2 * TAR_BLOCK_BYTES, 'tarball end marker is incomplete');
+      return { files, explicitDirectories };
+    }
+    verifyTarHeaderChecksum(header);
+    const magic = header.subarray(257, 263);
+    const isPosixUstar = magic.equals(POSIX_USTAR_MAGIC);
+    const isGnuUstar = magic.equals(GNU_USTAR_MAGIC);
+    assert.ok(isPosixUstar || isGnuUstar, 'tarball header has unsupported tar magic');
+    const name = tarString(header, 0, 100);
+    const prefix = isPosixUstar ? tarString(header, 345, 155) : '';
+    const archivePath = prefix ? `${prefix}/${name}` : name;
+    const size = tarNumber(header, 124, 12, 'size');
+    const type = header[156] || 48;
+    const dataStart = offset + TAR_BLOCK_BYTES;
+    const next = dataStart + Math.ceil(size / TAR_BLOCK_BYTES) * TAR_BLOCK_BYTES;
+    assert.ok(next <= tar.length, `tarball entry is truncated: ${archivePath}`);
+    if (type === 48) {
+      assert.ok(archivePath.startsWith('package/'), `unsafe tarball entry: ${archivePath}`);
+      const rawRelative = archivePath.slice('package/'.length);
+      assert.ok(
+        !rawRelative.endsWith('/') && isSafeRelativeTarPath(rawRelative),
+        `unsafe tarball entry: ${archivePath}`,
+      );
+      assert.ok(!files.has(rawRelative), `duplicate tarball entry: ${archivePath}`);
+      assert.ok(!directories.has(rawRelative), `tarball entry collides with directory: ${archivePath}`);
+      for (const ancestor of ancestorDirectories(rawRelative)) {
+        assert.ok(!files.has(ancestor), `tarball entry collides with file: ${archivePath}`);
+        directories.add(ancestor);
+      }
+      files.set(rawRelative, tar.subarray(dataStart, dataStart + size));
+    } else if (type === 53) {
+      assert.equal(size, 0, `unsafe tarball entry: ${archivePath}`);
+      if (archivePath === 'package' || archivePath === 'package/') {
+        assert.ok(!seenPackageRoot, `duplicate tarball entry: ${archivePath}`);
+        seenPackageRoot = true;
+      } else {
+        assert.ok(archivePath.startsWith('package/'), `unsafe tarball entry: ${archivePath}`);
+        const rawRelative = archivePath.slice('package/'.length);
+        const rel = rawRelative.endsWith('/') ? rawRelative.slice(0, -1) : rawRelative;
+        assert.ok(isSafeRelativeTarPath(rel), `unsafe tarball entry: ${archivePath}`);
+        assert.ok(!explicitDirectories.has(rel), `duplicate tarball entry: ${archivePath}`);
+        assert.ok(!files.has(rel), `tarball directory collides with file: ${archivePath}`);
+        for (const ancestor of ancestorDirectories(rel)) {
+          assert.ok(!files.has(ancestor), `tarball directory collides with file: ${archivePath}`);
+          directories.add(ancestor);
+        }
+        explicitDirectories.add(rel);
+        directories.add(rel);
+      }
+    } else {
+      assert.fail(`unsafe tarball entry: ${archivePath}`);
+    }
+    offset = next;
+  }
+  throw new Error('tarball end marker is missing');
+}
+
+function isSafeRelativeTarPath(relativePath) {
+  return (
+    relativePath.length > 0 &&
+    !isAbsolute(relativePath) &&
+    !relativePath.startsWith('/') &&
+    !relativePath.includes('\\') &&
+    relativePath.split('/').every((part) => part.length > 0 && part !== '.' && part !== '..')
+  );
+}
+
+function ancestorDirectories(relativePath) {
+  const parts = relativePath.split('/');
+  const ancestors = [];
+  for (let index = 1; index < parts.length; index += 1) {
+    ancestors.push(parts.slice(0, index).join('/'));
+  }
+  return ancestors;
+}
+
+function verifyTarHeaderChecksum(header) {
+  const expected = tarNumber(header, 148, 8, 'checksum', { required: true });
+  let actual = 8 * 0x20;
+  for (let index = 0; index < 148; index += 1) actual += header[index];
+  for (let index = 156; index < TAR_BLOCK_BYTES; index += 1) actual += header[index];
+  assert.equal(actual, expected, 'tarball header checksum mismatch');
+}
+
+function tarString(header, start, length) {
+  const bytes = header.subarray(start, start + length);
+  const zero = bytes.indexOf(0);
+  return decodeUtf8(bytes.subarray(0, zero === -1 ? bytes.length : zero), 'tarball header');
+}
+
+function tarNumber(header, start, length, label, { required = false } = {}) {
+  const raw = tarString(header, start, length).replace(/^ +| +$/gu, '');
+  if (required) assert.ok(raw.length > 0, `tarball has an empty ${label} field`);
+  assert.match(raw, /^[0-7]*$/u, `tarball has an invalid ${label} field`);
+  return raw === '' ? 0 : Number.parseInt(raw, 8);
+}
+
+function decodeUtf8(bytes, label) {
+  try {
+    return UTF8_DECODER.decode(bytes);
+  } catch {
+    throw new Error(`${label} contains invalid UTF-8`);
   }
 }
 
@@ -153,13 +292,13 @@ async function verifyPackageMetadata(packageRoot, contract) {
   assert.equal(packageJson.private, undefined, 'the staged package must remain installable');
 }
 
-async function verifyRequiredContent(packageRoot, contract) {
-  const packageJson = JSON.parse(await readFileAsync(resolve(packageRoot, 'package.json'), 'utf8'));
+function verifyRequiredContent(files, contract) {
+  const packageJson = JSON.parse(decodeUtf8(files.get('package.json'), 'tarball package.json'));
   assert.equal(packageJson.license, 'SEE LICENSE IN LICENSES.md');
   const requiredText = ['README.md', 'NOTICE', 'LICENSES.md'];
   for (const path of requiredText) {
     if (!contract.paths.includes(path)) continue;
-    const text = await readFileAsync(resolve(packageRoot, path), 'utf8');
+    const text = decodeUtf8(files.get(path), `tarball ${path}`);
     const normalized = normalizeNoticeText(text);
     assert.match(normalized, /research(?: use)?[ -]only/, `${path} must state research-only use`);
     assert.match(
@@ -169,7 +308,9 @@ async function verifyRequiredContent(packageRoot, contract) {
     );
   }
   if (contract.paths.includes('references/manifest.json')) {
-    const manifest = JSON.parse(await readFileAsync(resolve(packageRoot, 'references/manifest.json'), 'utf8'));
+    const manifest = JSON.parse(
+      decodeUtf8(files.get('references/manifest.json'), 'tarball references/manifest.json'),
+    );
     assert.equal(manifest.schema, 'cdr3po.reference-manifest/1');
     assert.equal(manifest.package.name, contract.package.name);
     assert.equal(manifest.package.version, contract.package.version);
@@ -186,19 +327,6 @@ function normalizeNoticeText(text) {
   return text.toLowerCase().replace(/-\s+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-async function listFiles(directory, prefix = '') {
-  const { readdir } = await import('node:fs/promises');
-  const entries = await readdir(directory, { withFileTypes: true });
-  const files = [];
-  for (const entry of entries) {
-    const path = prefix ? `${prefix}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) files.push(...(await listFiles(resolve(directory, entry.name), path)));
-    else if (entry.isFile()) files.push(path);
-    else throw new Error(`non-regular tarball entry: ${path}`);
-  }
-  return files.sort();
-}
-
 function assertSafePath(path) {
   assert.doesNotMatch(
     path,
@@ -207,26 +335,6 @@ function assertSafePath(path) {
   );
   assert.doesNotMatch(path, /\.(?:csv|tsv|fastq|fq)(?:\.gz)?$/i, `unapproved data file in package: ${path}`);
   assert.doesNotMatch(path, /(?:airr|stderr|comparator|one-query|query\.fa)/i, `oracle or query leak in package: ${path}`);
-}
-
-function parseTarListingEntry(line) {
-  const match = line.match(/^(\S+)\s+\S+\s+\d+\s+\S+\s+\S+\s+(.+)$/);
-  assert.ok(match, `unrecognized tarball listing: ${line}`);
-  return { type: match[1][0], path: match[2] };
-}
-
-function assertSafeTarEntry({ type, path }) {
-  const normalized = path.endsWith('/') ? path.slice(0, -1) : path;
-  const parts = normalized.split('/');
-  assert.ok(
-    (type === '-' || type === 'd') &&
-    normalized.length > 0 &&
-      !isAbsolute(normalized) &&
-      !normalized.includes('\\') &&
-      parts.every((part) => part.length > 0 && part !== '.' && part !== '..') &&
-      parts[0] === 'package',
-    `unsafe tarball entry: ${path}`,
-  );
 }
 
 function defaultContract() {

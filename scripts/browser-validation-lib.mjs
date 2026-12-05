@@ -83,6 +83,10 @@ export async function verifyCandidateBinding({ candidatePath, receiptPath, contr
   assert.deepEqual(receipt.source, contract.source, 'receipt source binding mismatch');
   assert.deepEqual(receipt.policy, contract.policy, 'receipt policy binding mismatch');
 
+  assert.ok(
+    typeof receipt.artifact?.path === 'string' && isAbsolute(receipt.artifact.path),
+    'receipt artifact path must be absolute',
+  );
   const boundArtifact = await canonicalCandidate(receipt.artifact.path);
   const actualCandidate = await canonicalCandidate(candidate);
   assert.equal(boundArtifact, actualCandidate, 'receipt artifact path does not bind the candidate');

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { mkdir, rm } from 'node:fs/promises';
-import { createConnection } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -31,27 +30,30 @@ assert.ok(browserToolchainIdentityJson, 'BROWSER_TOOLCHAIN_IDENTITY_JSON must bi
 const tempRoot = process.env.TMPDIR;
 assert.ok(tempRoot && tempRoot.startsWith('/'), 'TMPDIR must name the controlled browser temp directory');
 assert.equal(process.env.PYTHONDONTWRITEBYTECODE, '1', 'Python bytecode writes must be disabled');
-const port = await reserveLoopbackPort();
 
 await rm(evidenceRoot, { recursive: true, force: true });
 await mkdir(playwrightRoot, { recursive: true, mode: 0o700 });
 
 const server = spawn(
   browserNodePath,
-  [resolve(toolingRoot, 'serve-browser-example.mjs'), distRoot, String(port)],
+  [resolve(toolingRoot, 'serve-browser-example.mjs'), distRoot, '0'],
   { cwd: toolingRoot, stdio: ['ignore', 'pipe', 'pipe'] },
 );
 let serverOutput = '';
+let serverSpawnError = null;
+server.once('error', (error) => {
+  serverSpawnError = error;
+});
 server.stdout.setEncoding('utf8').on('data', (chunk) => (serverOutput += chunk));
 server.stderr.setEncoding('utf8').on('data', (chunk) => (serverOutput += chunk));
 
 try {
-  await waitForPort(port);
+  const serverUrl = await waitForServerUrl(server, () => serverSpawnError);
   await execFileAsync(
     pythonPath,
     [
       resolve(toolingRoot, 'browser_example_playwright.py'),
-      `http://127.0.0.1:${port}/`,
+      serverUrl,
       playwrightRoot,
     ],
     {
@@ -77,43 +79,85 @@ try {
 } catch (error) {
   throw new Error(`${error?.stderr ?? error}\nserver output:\n${serverOutput}`);
 } finally {
-  server.kill('SIGTERM');
-  await Promise.race([
-    new Promise((resolveExit) => server.once('exit', resolveExit)),
-    new Promise((resolveDelay) => setTimeout(resolveDelay, 2_000)),
-  ]);
-  if (server.exitCode === null) server.kill('SIGKILL');
+  await terminateChild(server);
 }
 
-async function waitForPort(port) {
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline) {
-    const ready = await new Promise((resolveReady) => {
-      const socket = createConnection({ host: '127.0.0.1', port });
-      socket.once('connect', () => {
-        socket.destroy();
-        resolveReady(true);
-      });
-      socket.once('error', () => resolveReady(false));
-    });
-    if (ready) return;
-    await new Promise((resolveDelay) => setTimeout(resolveDelay, 50));
+function waitForServerUrl(child, getSpawnError) {
+  const existingError = getSpawnError();
+  if (existingError !== null) return Promise.reject(existingError);
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.reject(
+      new Error(`browser server exited early (code=${child.exitCode}, signal=${child.signalCode})`),
+    );
   }
-  throw new Error(`browser server did not listen on 127.0.0.1:${port}`);
+  const listeningPattern = /^cdr3po browser example: (http:\/\/127\.0\.0\.1:(\d+)\/)$/u;
+  return new Promise((resolveUrl, rejectUrl) => {
+    let buffer = '';
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timeout);
+      child.stdout.off('data', onData);
+      child.off('exit', onExit);
+      child.off('error', onError);
+    };
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      callback(value);
+    };
+    const onData = (chunk) => {
+      buffer += chunk;
+      const lines = buffer.split(/\r?\n/u);
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        const match = line.match(listeningPattern);
+        if (match !== null) {
+          finish(resolveUrl, match[1]);
+          return;
+        }
+      }
+    };
+    const onExit = (code, signal) => {
+      finish(rejectUrl, new Error(`browser server exited before listening (code=${code}, signal=${signal})`));
+    };
+    const onError = (error) => {
+      finish(rejectUrl, error);
+    };
+    const timeout = setTimeout(() => {
+      finish(rejectUrl, new Error('browser server did not report a listening URL within 30s'));
+    }, 30_000);
+    child.stdout.on('data', onData);
+    child.once('exit', onExit);
+    child.once('error', onError);
+  });
 }
 
-async function reserveLoopbackPort() {
-  const { createServer } = await import('node:net');
-  const server = createServer();
-  await new Promise((resolveListen, rejectListen) => {
-    server.once('error', rejectListen);
-    server.listen(0, '127.0.0.1', resolveListen);
+async function terminateChild(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const terminated = waitForChildExit(child, 2_000);
+  child.kill('SIGTERM');
+  if (await terminated) return;
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const killed = waitForChildExit(child, 2_000);
+  child.kill('SIGKILL');
+  await killed;
+}
+
+function waitForChildExit(child, timeoutMs) {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise((resolveExit) => {
+    let timeout;
+    const onExit = () => {
+      if (timeout !== undefined) clearTimeout(timeout);
+      resolveExit(true);
+    };
+    child.once('exit', onExit);
+    if (timeoutMs !== undefined) {
+      timeout = setTimeout(() => {
+        child.off('exit', onExit);
+        resolveExit(child.exitCode !== null || child.signalCode !== null);
+      }, timeoutMs);
+    }
   });
-  const address = server.address();
-  assert.equal(typeof address, 'object');
-  const port = address.port;
-  await new Promise((resolveClose, rejectClose) => {
-    server.close((error) => (error ? rejectClose(error) : resolveClose()));
-  });
-  return port;
 }

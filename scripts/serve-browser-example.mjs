@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 // The smoke harness stages this server as a standalone file. These routes match
 // the copies and integrity fixture created by copyInstalledPackageForBrowser.
+const MAX_SERVED_FILE_BYTES = 64 * 1024 * 1024;
 const revalidatedPackRoutes = new Set([
   '/vendor/cdr3po/references/human-bcr@1.fa.gz',
   '/vendor/cdr3po/references/mouse-bcr@1.fa.gz',
@@ -73,7 +74,10 @@ export async function createBrowserExampleServer(rootInput) {
       return;
     }
     try {
-      const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+      const rawUrl = request.url ?? '/';
+      assert.ok(rawUrl.startsWith('/') && !rawUrl.startsWith('//'), 'invalid request target');
+      const url = new URL(rawUrl, 'http://127.0.0.1');
+      assert.equal(url.origin, 'http://127.0.0.1', 'invalid request target');
       const requested = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
       const path = resolve(root, `.${requested}`);
       const relation = relative(root, path);
@@ -91,8 +95,9 @@ export async function createBrowserExampleServer(rootInput) {
         );
         metadata = await handle.stat();
         assert.ok(metadata.isFile(), 'not a file');
+        assert.ok(metadata.size <= MAX_SERVED_FILE_BYTES, 'file too large');
         if (method === 'GET' || extname(canonical) === '.html') {
-          body = await handle.readFile();
+          body = await readBoundedHandle(handle, MAX_SERVED_FILE_BYTES);
         }
       } finally {
         await handle?.close();
@@ -130,6 +135,20 @@ export async function createBrowserExampleServer(rootInput) {
   });
 }
 
+async function readBoundedHandle(handle, maxBytes) {
+  const chunks = [];
+  let total = 0;
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  while (true) {
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+    if (bytesRead === 0) break;
+    total += bytesRead;
+    assert.ok(total <= maxBytes, 'file too large');
+    chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
+  }
+  return Buffer.concat(chunks, total);
+}
+
 function isOutsidePath(relation) {
   return relation === '..' || relation.startsWith(`..${sep}`) || isAbsolute(relation);
 }
@@ -138,10 +157,12 @@ async function main() {
   const [rootInput, portInput = '4173'] = process.argv.slice(2);
   assert.ok(rootInput, 'usage: serve-browser-example ROOT [PORT]');
   const port = Number(portInput);
-  assert.ok(Number.isSafeInteger(port) && port > 0 && port <= 65_535, 'PORT must be valid');
+  assert.ok(Number.isSafeInteger(port) && port >= 0 && port <= 65_535, 'PORT must be valid');
   const server = await createBrowserExampleServer(rootInput);
   server.listen(port, '127.0.0.1', () => {
-    console.log(`cdr3po browser example: http://127.0.0.1:${port}/`);
+    const address = server.address();
+    assert.ok(address && typeof address === 'object', 'browser server address unavailable');
+    console.log(`cdr3po browser example: http://127.0.0.1:${address.port}/`);
   });
 }
 

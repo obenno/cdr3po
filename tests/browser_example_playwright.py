@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
@@ -30,8 +31,11 @@ def directory_identity(
 ) -> dict[str, object]:
     canonical = Path(os.path.abspath(path))
     files: list[tuple[str, int, str]] = []
-    for candidate in sorted(canonical.rglob("*")):
+    for candidate in canonical.rglob("*"):
         assert not candidate.is_symlink(), f"Playwright package contains symlink: {candidate}"
+        assert candidate.is_dir() or candidate.is_file(), (
+            f"Playwright package contains unsupported entry: {candidate}"
+        )
         if candidate.is_file():
             payload = candidate.read_bytes()
             files.append(
@@ -41,6 +45,7 @@ def directory_identity(
                     hashlib.sha256(payload).hexdigest(),
                 )
             )
+    files.sort(key=lambda entry: entry[0].encode("utf-8"))
     aggregate = "".join(
         f"{relative}\0{size}\0{digest}\n" for relative, size, digest in files
     ).encode()
@@ -213,7 +218,30 @@ def main() -> None:
             assert report["cleanup"]["nativeWorkers"]["active"] == 0
 
             local_origin = page.evaluate("location.origin")
-            assert all(response["url"].startswith(local_origin) for response in responses)
+            expected_origin = urlsplit(local_origin)
+            assert expected_origin.scheme in {"http", "https"} and expected_origin.netloc, (
+                f"unexpected local origin: {local_origin}"
+            )
+
+            def same_origin(target_url: str, *, allow_empty_data: bool = False) -> bool:
+                if allow_empty_data and target_url == "data:,":
+                    return True
+                parsed = urlsplit(target_url)
+                return (parsed.scheme, parsed.netloc) == (
+                    expected_origin.scheme,
+                    expected_origin.netloc,
+                )
+
+            assert all(same_origin(response["url"]) for response in responses), json.dumps(
+                {"localOrigin": local_origin, "responses": responses},
+                indent=2,
+            )
+            assert all(
+                same_origin(request["url"], allow_empty_data=True) for request in requests
+            ), json.dumps(
+                {"localOrigin": local_origin, "requests": requests},
+                indent=2,
+            )
             assert not failed_requests, json.dumps(
                 {"failedRequests": failed_requests, "requests": requests, "responses": responses},
                 indent=2,
