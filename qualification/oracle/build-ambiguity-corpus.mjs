@@ -80,14 +80,18 @@ function writeCanonicalJson(file, value) {
   writeControlledFile(file, canonicalJson(value));
 }
 
+function isOutsidePath(relation) {
+  return relation === ".." || relation.startsWith(`..${path.sep}`) || path.isAbsolute(relation);
+}
+
 function isStrictlyWithin(candidate, root) {
   const relative = path.relative(root, candidate);
-  return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
+  return relative !== "" && !isOutsidePath(relative);
 }
 
 function nearestExistingAncestor(candidate) {
   let current = candidate;
-  while (!fs.existsSync(current)) {
+  while (!fs.lstatSync(current, { throwIfNoEntry: false })) {
     const parent = path.dirname(current);
     if (parent === current) fail(`cannot resolve output-root ancestor: ${candidate}`);
     current = parent;
@@ -100,8 +104,9 @@ function rejectSymlinkComponents(candidate, label) {
   let current = path.parse(absolute).root;
   for (const component of path.relative(current, absolute).split(path.sep).filter(Boolean)) {
     current = path.join(current, component);
-    if (!fs.existsSync(current)) break;
-    if (fs.lstatSync(current).isSymbolicLink()) {
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!stat) break;
+    if (stat.isSymbolicLink()) {
       fail(`${label} contains a symbolic-link component: ${current}`);
     }
   }
@@ -125,8 +130,12 @@ function verifyPaths(args) {
   if (ancestorReal !== approvedReal && !isStrictlyWithin(ancestorReal, approvedReal)) {
     fail(`ambiguity corpus output escapes ${approvedRoot}: ${args.outputRoot}`);
   }
-  if (fs.existsSync(args.outputRoot)) {
-    if (!fs.statSync(args.outputRoot).isDirectory()) {
+  const outputStat = fs.lstatSync(args.outputRoot, { throwIfNoEntry: false });
+  if (outputStat) {
+    if (outputStat.isSymbolicLink()) {
+      fail(`ambiguity corpus output must not be a symbolic link: ${args.outputRoot}`);
+    }
+    if (!outputStat.isDirectory()) {
       fail(`ambiguity corpus output is not a directory: ${args.outputRoot}`);
     }
     if (fs.readdirSync(args.outputRoot).length > 0) {

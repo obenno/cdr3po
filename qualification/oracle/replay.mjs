@@ -134,14 +134,18 @@ function decodeUtf8(bytes, label) {
   }
 }
 
+function isOutsidePath(relation) {
+  return relation === ".." || relation.startsWith(`..${path.sep}`) || path.isAbsolute(relation);
+}
+
 function isPathWithin(candidate, root) {
   const relative = path.relative(root, candidate);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return relative === "" || !isOutsidePath(relative);
 }
 
 function isStrictlyWithin(candidate, root) {
   const relative = path.relative(root, candidate);
-  return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
+  return relative !== "" && !isOutsidePath(relative);
 }
 
 function verifyControlledEvidenceRoot(evidenceRoot, storage) {
@@ -171,8 +175,8 @@ function verifyControlledEvidenceRoot(evidenceRoot, storage) {
   if (!isPathWithin(ancestorReal, approved.real)) {
     fail(`evidence root escapes its approved controlled root: ${evidenceRoot}`);
   }
-  if (fs.existsSync(evidenceRoot)) {
-    const entry = fs.lstatSync(evidenceRoot);
+  const entry = fs.lstatSync(evidenceRoot, { throwIfNoEntry: false });
+  if (entry) {
     if (entry.isSymbolicLink()) {
       fail(`evidence root must not be a symbolic link: ${evidenceRoot}`);
     }
@@ -186,8 +190,9 @@ function rejectSymlinkComponents(root, candidate) {
   let current = root;
   for (const component of relative.split(path.sep).filter(Boolean)) {
     current = path.join(current, component);
-    if (!fs.existsSync(current)) break;
-    if (fs.lstatSync(current).isSymbolicLink()) {
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!stat) break;
+    if (stat.isSymbolicLink()) {
       fail(`evidence root contains a symbolic-link component: ${current}`);
     }
   }
@@ -195,7 +200,7 @@ function rejectSymlinkComponents(root, candidate) {
 
 function nearestExistingAncestor(candidate) {
   let current = candidate;
-  while (!fs.existsSync(current)) {
+  while (!fs.lstatSync(current, { throwIfNoEntry: false })) {
     const parent = path.dirname(current);
     if (parent === current) fail(`cannot resolve evidence-root ancestor: ${candidate}`);
     current = parent;
@@ -712,6 +717,7 @@ function runJob(args, contract, job, jobRoot) {
     // Keep a generous fixed cap so a runaway process fails before exhausting memory.
     maxBuffer: ORACLE_OUTPUT_MAX_BYTES,
     stdio: ["ignore", "pipe", "pipe"],
+    timeout: 60_000,
   });
   const stdout = Buffer.from(result.stdout ?? []);
   const stderr = Buffer.from(result.stderr ?? []);
@@ -1118,7 +1124,8 @@ function main() {
     args.evidenceRoot,
     contract.storage,
   );
-  if (fs.existsSync(args.evidenceRoot) && fs.readdirSync(args.evidenceRoot).length > 0) {
+  const existingEvidence = fs.lstatSync(args.evidenceRoot, { throwIfNoEntry: false });
+  if (existingEvidence && fs.readdirSync(args.evidenceRoot).length > 0) {
     fail(`evidence root must be empty: ${args.evidenceRoot}`);
   }
   verifyRuntime(args, contract);

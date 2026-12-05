@@ -169,6 +169,7 @@ export function createEvidenceStaging(outputPath, { stagingPath, allowEmptyDesti
   let stagingName;
   let createdStaging = false;
   let fd;
+  let identity;
   try {
     assert.equal(fs.readlinkSync(anchoredParent), parentPath, 'evidence parent identity changed');
     const destination = lstatIfPresent(anchoredOutput);
@@ -192,8 +193,12 @@ export function createEvidenceStaging(outputPath, { stagingPath, allowEmptyDesti
       createdStaging = true;
     }
     fd = fs.openSync(path.join(anchoredParent, stagingName), DIR);
+    identity = fs.fstatSync(fd, { bigint: true });
   } catch (error) {
-    if (createdStaging && stagingName !== undefined && fd === undefined) {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+    if (createdStaging && stagingName !== undefined) {
       try { fs.rmdirSync(path.join(anchoredParent, stagingName)); } catch {}
     }
     fs.closeSync(parentFd);
@@ -201,7 +206,6 @@ export function createEvidenceStaging(outputPath, { stagingPath, allowEmptyDesti
   }
   const anchoredStaging = path.join(anchoredParent, stagingName);
   const staging = path.join(parentPath, stagingName);
-  const identity = fs.fstatSync(fd, { bigint: true });
   function assertLocation(file, anchored) {
     assert.equal(fs.readlinkSync(anchoredParent), parentPath, 'evidence parent identity changed');
     assert.ok(sameFile(identity, fs.lstatSync(anchored, { bigint: true })), 'evidence directory identity changed');

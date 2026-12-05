@@ -16,16 +16,26 @@ import { matchProhibitedCommandArgv } from './audits.mjs';
 import { assertNoSymlinkComponents, isOutsidePath } from './storage-control.mjs';
 
 const NETWORK_SYSCALL = /^(?:socket|socketpair|bind|listen|accept|accept4|connect|sendto|sendmsg|sendmmsg|recvfrom|recvmsg|recvmmsg|getsockname|getpeername|shutdown)\(/u;
-const ADDRESS_BEARING_INET_SYSCALL = /^(?:connect|bind|sendto|sendmsg|sendmmsg)\(/u;
-const SUCCESSFUL_FILE_OPEN = /^(?:open|openat|openat2)\(.*\) = (?:0|[1-9]\d*)$/u;
+const SUCCESSFUL_FILE_OPEN = /^(?:open|openat|openat2)\(.*\)\s+= (?:0|[1-9]\d*)$/u;
 const PROCESS_SYSCALL = /^(?:execve|execveat|clone|clone3|fork|vfork)\(/u;
 const PROCESS_CREATION_SYSCALL = /^(?:clone|clone3|fork|vfork)\(/u;
-const SUCCESSFUL_EXEC = /^(?:execve|execveat)\(.*\) = 0$/u;
-const AF_UNIX_OPERATION = /^(?:socket|socketpair|bind|listen|accept|accept4|connect|sendto|sendmsg|sendmmsg|recvfrom|recvmsg|recvmmsg|shutdown)\(/u;
-const AF_UNIX_EXTERNAL_OPERATION = /^(?:bind|listen|accept|accept4|connect|sendto|sendmsg|sendmmsg|recvfrom|recvmsg|recvmmsg|shutdown)\(/u;
-const IPV4_ADDRESS = /sin_addr=inet_addr\("([^"]+)"\)/u;
-const IPV6_ADDRESS = /\binet_pton\(\s*AF_INET6\s*,\s*"([^"]+)"\s*(?:,\s*[^)]+)?\)/u;
-const UNIX_PATH = /sun_path="([^"]+)"/u;
+const SUCCESSFUL_EXEC = /^(?:execve|execveat)\(.*\)\s+= 0$/u;
+const UNFINISHED_SYSCALL = /^([a-zA-Z0-9_]+)\((.*?) ?<unfinished \.\.\.>$/u;
+const RESUMED_SYSCALL = /^<\.\.\. ([a-zA-Z0-9_]+) resumed>(.*)$/u;
+const ALLOWED_SOCKET_FAMILIES = new Set(['AF_INET', 'AF_INET6', 'AF_UNIX', 'AF_NETLINK']);
+const CRITICAL_UNFINISHED_SYSCALLS = new Set([
+  'connect',
+  'bind',
+  'sendto',
+  'sendmsg',
+  'sendmmsg',
+  'execve',
+  'execveat',
+  'clone',
+  'clone3',
+  'fork',
+  'vfork',
+]);
 const LOOPBACK_IPV4 = /^127(?:\.\d{1,3}){3}$/u;
 const LOOPBACK_IPV4_MAPPED_IPV6 = /^::ffff:127(?:\.\d{1,3}){3}$/u;
 const MAX_TRACE_FILE_BYTES = 64 * 1024 * 1024;
@@ -388,15 +398,14 @@ export function auditNetworkTrace(
   const traces = traceFiles.map((file) => {
     const bytes = readRegularTraceFile(file);
     const contents = decodeUtf8(bytes, `network trace ${path.basename(file)}`);
+    const lines = reassembleTraceLines(contents.split('\n'), file);
     return Object.freeze({
       file,
       bytes,
       contents,
-      lines: Object.freeze(contents.split('\n')),
+      lines,
       processId: traceProcessId(prefix, file),
-      bubblewrapTrace: contents
-        .split('\n')
-        .some(isBubblewrapExec),
+      bubblewrapTrace: lines.some(isBubblewrapExec),
     });
   });
   const inheritedRuntimeProcessIds = runtimeDescendantProcessIds(traces, isRuntimeExec);
@@ -453,36 +462,76 @@ export function auditNetworkTrace(
       }
       if (!NETWORK_SYSCALL.test(line)) continue;
       syscallCount += 1;
-      const family = /\{?sa_family=([A-Z0-9_]+)/u.exec(line)?.[1] ??
-        /socket(?:pair)?\((AF_[A-Z0-9_]+)/u.exec(line)?.[1];
-      if (runtimeStarted && family !== undefined && AF_UNIX_OPERATION.test(line)) {
-        families.add(family);
+      if (!runtimeStarted) continue;
+      const parsed = parseSyscallArgs(line);
+      const succeeded = syscallInitiatedOrSucceeded(line);
+      if (parsed === undefined) {
+        if (succeeded) {
+          violations.push({ file: path.basename(file), rule: 'unparseable-network-syscall' });
+        }
+        continue;
       }
-      if (
-         runtimeStarted &&
-         family === 'AF_UNIX' &&
-         AF_UNIX_EXTERNAL_OPERATION.test(line) &&
-         syscallInitiatedOrSucceeded(line) &&
-         !isPrivateUnixSocketOperation(line, privateRuntimePaths)
-       ) {
-        violations.push({ file: path.basename(file), rule: 'af-unix-forbidden' });
-      }
-      if (
-        runtimeStarted &&
-        (family === 'AF_INET' || family === 'AF_INET6') &&
-        syscallInitiatedOrSucceeded(line)
-      ) {
-        const value = family === 'AF_INET'
-          ? (IPV4_ADDRESS.exec(line)?.[1] ?? '')
-          : (IPV6_ADDRESS.exec(line)?.[1] ?? '');
-        if (value === '' && ADDRESS_BEARING_INET_SYSCALL.test(line)) {
-          internetSocketCount += 1;
-          violations.push({ file: path.basename(file), rule: 'unparseable-inet-address' });
+      const { name, args } = parsed;
+      if (name === 'socket' || name === 'socketpair') {
+        const domain = args[0]?.trim() ?? '';
+        const family = /^AF_[A-Z0-9_]+$/u.test(domain) ? domain : undefined;
+        if (family !== undefined) families.add(family);
+        if (!succeeded) continue;
+        if (family === undefined || !ALLOWED_SOCKET_FAMILIES.has(family)) {
+          violations.push({ file: path.basename(file), rule: 'forbidden-socket-family' });
           continue;
         }
-        if (line.startsWith('bind(') && isUnspecifiedAddress(value, family)) continue;
+        if (family === 'AF_INET' || family === 'AF_INET6') {
+          internetSocketCount += 1;
+        }
+        continue;
+      }
+      if (name === 'listen' || name === 'shutdown' || name === 'getsockname' || name === 'getpeername') {
+        continue;
+      }
+      const extracted = extractNetworkAddressOperands(parsed);
+      if (extracted.error !== undefined) {
+        if (succeeded) {
+          violations.push({ file: path.basename(file), rule: extracted.error });
+        }
+        continue;
+      }
+      for (const operand of extracted.operands) {
+        const sockaddr = parseStraceStruct(operand);
+        if (sockaddr === undefined) {
+          if (succeeded) {
+            violations.push({ file: path.basename(file), rule: 'unparseable-network-address' });
+          }
+          continue;
+        }
+        const familyToken = sockaddr.fields.get('sa_family');
+        const family = familyToken !== undefined && /^AF_[A-Z0-9_]+$/u.test(familyToken)
+          ? familyToken
+          : undefined;
+        if (family !== undefined) families.add(family);
+        if (!succeeded) continue;
+        if (family === undefined || !ALLOWED_SOCKET_FAMILIES.has(family)) {
+          violations.push({ file: path.basename(file), rule: 'forbidden-socket-family' });
+          continue;
+        }
+        if (family === 'AF_NETLINK') continue;
+        if (family === 'AF_UNIX') {
+          if (!isPrivateUnixSocketOperation(name, sockaddr, privateRuntimePaths)) {
+            violations.push({ file: path.basename(file), rule: 'af-unix-forbidden' });
+          }
+          continue;
+        }
+        const value = extractInetAddress(sockaddr, family);
+        if (value === undefined || value === '') {
+          if (extracted.addressBearing) {
+            internetSocketCount += 1;
+            violations.push({ file: path.basename(file), rule: 'unparseable-inet-address' });
+          }
+          continue;
+        }
+        if (name === 'bind' && isUnspecifiedAddress(value, family)) continue;
         internetSocketCount += 1;
-        if (value !== '' && !isLoopbackAddress(value, family)) {
+        if (!isLoopbackAddress(value, family)) {
           violations.push({ file: path.basename(file), rule: 'non-loopback-inet-address' });
         }
       }
@@ -528,7 +577,7 @@ export function auditNetworkTrace(
   );
   const retainedTraces = retainRoot === undefined
     ? null
-    : retainNetworkTraceFiles(prefix, retainRoot, traceFiles, recordedRetainRoot);
+    : retainNetworkTraceFiles(prefix, retainRoot, traces, recordedRetainRoot);
   return Object.freeze({
     schema: 'cdr3po.runtime-network-confinement/1',
     status: 'passed',
@@ -577,7 +626,7 @@ export function retainNetworkTraceFiles(
   const prefix = path.resolve(tracePrefix);
   const destinationRoot = path.resolve(destinationRootInput);
   const recordedRoot = path.resolve(recordedRootInput);
-  const files = filesInput ?? networkTraceFiles(prefix);
+  const entries = filesInput ?? networkTraceFiles(prefix);
   const destinationRelation = path.relative('/data/tmp/opencode', destinationRoot);
   assert.ok(
     destinationRelation !== '' && !isOutsidePath(destinationRelation),
@@ -593,9 +642,13 @@ export function retainNetworkTraceFiles(
   const destinationFd = openDirectoryPath(destinationRoot, { create: true });
   try {
     const identities = [];
-    for (const file of files) {
+    for (const entry of entries) {
+      const file = typeof entry === 'string' ? entry : entry?.file;
+      assert.ok(typeof file === 'string' && file.length > 0, 'retained network trace file path is invalid');
       const name = path.basename(file);
-      const bytes = readRegularTraceFile(file);
+      const bytes = typeof entry === 'string'
+        ? readRegularTraceFile(file)
+        : (assert.ok(Buffer.isBuffer(entry.bytes), `retained network trace bytes are invalid: ${name}`), entry.bytes);
       const anchoredDestination = path.join(descriptorPath(destinationFd), name);
       const outFd = fs.openSync(
         anchoredDestination,
@@ -688,23 +741,195 @@ function runtimeDescendantProcessIds(traces, isRuntimeExec) {
   return inheritedRuntimeProcessIds;
 }
 
+function reassembleTraceLines(rawLines, file) {
+  const output = [];
+  const pendingByName = new Map();
+  for (const line of rawLines) {
+    const unfinished = UNFINISHED_SYSCALL.exec(line);
+    if (unfinished !== null) {
+      const name = unfinished[1];
+      const prefix = `${name}(${unfinished[2]}`;
+      const slot = output.length;
+      output.push(undefined);
+      if (!pendingByName.has(name)) pendingByName.set(name, []);
+      pendingByName.get(name).push({ name, prefix, slot });
+      continue;
+    }
+    const resumed = RESUMED_SYSCALL.exec(line);
+    if (resumed !== null) {
+      const name = resumed[1];
+      const rawSuffix = resumed[2];
+      const suffix = rawSuffix.startsWith(' )') ? rawSuffix.slice(1) : rawSuffix;
+      const stack = pendingByName.get(name);
+      if (stack !== undefined && stack.length > 0) {
+        const entry = stack.pop();
+        output[entry.slot] = `${entry.prefix}${suffix}`;
+      } else {
+        assert.ok(
+          !CRITICAL_UNFINISHED_SYSCALLS.has(name),
+          `orphan resumed syscall in trace ${path.basename(file)}: ${name}`,
+        );
+        output.push(line);
+      }
+      continue;
+    }
+    output.push(line);
+  }
+  const unresumed = [];
+  for (const stack of pendingByName.values()) {
+    for (const entry of stack) {
+      if (CRITICAL_UNFINISHED_SYSCALLS.has(entry.name)) {
+        unresumed.push(entry.name);
+      }
+    }
+  }
+  assert.deepEqual(
+    unresumed,
+    [],
+    `unresumed network or process syscall in trace ${path.basename(file)}: ${unresumed.join(', ')}`,
+  );
+  return Object.freeze(output.filter((line) => line !== undefined));
+}
+
 function syscallSucceeded(line) {
-  return /\) = (?:0|[1-9]\d*)$/u.test(line);
+  return /\)\s+= (?:0|[1-9]\d*)$/u.test(line);
 }
 
 function syscallInitiatedOrSucceeded(line) {
-  return syscallSucceeded(line) || (line.startsWith('connect(') && /\) = -1 EINPROGRESS\b/u.test(line));
+  return syscallSucceeded(line) || (line.startsWith('connect(') && /\)\s+= -1 EINPROGRESS\b/u.test(line));
 }
 
-function isPrivateUnixSocketOperation(line, writablePaths) {
-  if (!line.startsWith('bind(')) return false;
-  const socketPath = UNIX_PATH.exec(line)?.[1];
-  if (socketPath === undefined || !path.isAbsolute(socketPath)) return false;
+function isPrivateUnixSocketOperation(syscallName, sockaddr, writablePaths) {
+  if (syscallName !== 'bind') return false;
+  const socketPath = parseStraceString(sockaddr.fields.get('sun_path'));
+  if (
+    socketPath === undefined ||
+    socketPath.length === 0 ||
+    socketPath.includes('\0') ||
+    !path.isAbsolute(socketPath)
+  ) {
+    return false;
+  }
   return writablePaths.some((candidate) => isWithinOrEqualPath(path.resolve(candidate), socketPath));
 }
 
+function extractNetworkAddressOperands({ name, args }) {
+  if (name === 'connect' || name === 'bind') {
+    if (args.length < 2) return { error: 'unparseable-network-address' };
+    return { operands: [args[1]], addressBearing: true };
+  }
+  if (name === 'accept' || name === 'accept4') {
+    if (args.length < 2) return { error: 'unparseable-network-address' };
+    return { operands: args[1] === 'NULL' ? [] : [args[1]], addressBearing: false };
+  }
+  if (name === 'sendto' || name === 'recvfrom') {
+    if (args.length < 5) return { error: 'unparseable-network-address' };
+    return {
+      operands: args[4] === 'NULL' ? [] : [args[4]],
+      addressBearing: name === 'sendto',
+    };
+  }
+  if (name === 'sendmsg' || name === 'recvmsg') {
+    if (args.length < 2) return { error: 'unparseable-network-address' };
+    const msghdr = parseStraceStruct(args[1]);
+    if (msghdr === undefined) return { error: 'unparseable-network-address' };
+    const msgName = msghdr.fields.get('msg_name');
+    if (msgName === undefined) {
+      if (msghdr.fields.get('msg_namelen') === '0') {
+        return { operands: [], addressBearing: name === 'sendmsg' };
+      }
+      return { error: 'unparseable-network-address' };
+    }
+    return {
+      operands: msgName === 'NULL' ? [] : [msgName],
+      addressBearing: name === 'sendmsg',
+    };
+  }
+  if (name === 'sendmmsg' || name === 'recvmmsg') {
+    if (args.length < 2) return { error: 'unparseable-network-address' };
+    const entries = parseStraceArray(args[1]);
+    if (entries === undefined) return { error: 'unparseable-network-address' };
+    const operands = [];
+    for (const entry of entries) {
+      const mmsg = parseStraceStruct(entry);
+      if (mmsg === undefined) return { error: 'unparseable-network-address' };
+      const hdrToken = mmsg.fields.get('msg_hdr') ?? entry;
+      const msghdr = parseStraceStruct(hdrToken);
+      if (msghdr === undefined) return { error: 'unparseable-network-address' };
+      const msgName = msghdr.fields.get('msg_name');
+      if (msgName === undefined) {
+        if (msghdr.fields.get('msg_namelen') === '0') continue;
+        return { error: 'unparseable-network-address' };
+      }
+      if (msgName === 'NULL') continue;
+      operands.push(msgName);
+    }
+    return { operands, addressBearing: name === 'sendmmsg' };
+  }
+  return { error: 'unparseable-network-syscall' };
+}
+
+function extractInetAddress(sockaddr, family) {
+  if (family === 'AF_INET') {
+    const sinAddr = sockaddr.fields.get('sin_addr');
+    if (sinAddr === undefined) return undefined;
+    const match = /^inet_addr\(("(?:[^"\\]|\\.)*")\)$/u.exec(sinAddr);
+    return match === null ? undefined : parseStraceString(match[1]);
+  }
+  const candidates = [];
+  const sin6Addr = sockaddr.fields.get('sin6_addr');
+  if (sin6Addr !== undefined) candidates.push(sin6Addr);
+  candidates.push(...sockaddr.entries);
+  for (const candidate of candidates) {
+    const match = /^inet_pton\(\s*AF_INET6\s*,\s*("(?:[^"\\]|\\.)*")\s*(?:,\s*[^)]+)?\)$/u.exec(candidate);
+    if (match !== null) return parseStraceString(match[1]);
+  }
+  return undefined;
+}
+
+function stripLeadingStraceComments(text) {
+  let current = text.trim();
+  while (current.startsWith('/*')) {
+    const end = current.indexOf('*/');
+    if (end < 0) return current;
+    current = current.slice(end + 2).trim();
+  }
+  return current;
+}
+
+function parseStraceStruct(token) {
+  if (typeof token !== 'string') return undefined;
+  const trimmed = stripLeadingStraceComments(token);
+  if (trimmed.length < 2 || trimmed[0] !== '{' || trimmed[trimmed.length - 1] !== '}') return undefined;
+  const inner = trimmed.slice(1, -1).trim();
+  if (inner === '') return { entries: [], fields: new Map() };
+  const parts = splitTopLevelComma(inner);
+  if (parts === undefined) return undefined;
+  const fields = new Map();
+  const entries = [];
+  for (const rawPart of parts) {
+    const part = stripLeadingStraceComments(rawPart);
+    if (part === '') continue;
+    entries.push(part);
+    const fieldMatch = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/su.exec(part);
+    if (fieldMatch !== null) {
+      fields.set(fieldMatch[1], stripLeadingStraceComments(fieldMatch[2]));
+    }
+  }
+  return { entries, fields };
+}
+
+function parseStraceArray(token) {
+  if (typeof token !== 'string') return undefined;
+  const trimmed = stripLeadingStraceComments(token);
+  if (trimmed.length < 2 || trimmed[0] !== '[' || trimmed[trimmed.length - 1] !== ']') return undefined;
+  const inner = trimmed.slice(1, -1).trim();
+  if (inner === '') return [];
+  return splitTopLevelComma(inner);
+}
+
 function successfulChildProcessId(line) {
-  const match = /\) = (\d+)$/u.exec(line);
+  const match = /\)\s+= (\d+)$/u.exec(line);
   return match?.[1];
 }
 
@@ -783,11 +1008,50 @@ function extractDirfdPath(dirfdArg) {
 
 function parseSyscallArgs(line) {
   const openParen = line.indexOf('(');
-  const closingResult = line.lastIndexOf(') = ');
-  if (openParen <= 0 || closingResult <= openParen) return undefined;
+  if (openParen <= 0) return undefined;
   const name = line.slice(0, openParen);
-  const argsText = line.slice(openParen + 1, closingResult);
-  const args = splitTopLevelComma(argsText);
+  if (!/^[a-zA-Z0-9_]+$/u.test(name)) return undefined;
+  let inString = false;
+  let escaped = false;
+  let inComment = false;
+  let bracketDepth = 0;
+  let closeParen = -1;
+  for (let index = openParen + 1; index < line.length; index += 1) {
+    const character = line[index];
+    const next = line[index + 1];
+    if (inComment) {
+      if (character === '*' && next === '/') {
+        inComment = false;
+        index += 1;
+      }
+      continue;
+    }
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === '"') inString = false;
+      continue;
+    }
+    if (character === '/' && next === '*') {
+      inComment = true;
+      index += 1;
+      continue;
+    }
+    if (character === '"') inString = true;
+    else if ('([{'.includes(character)) bracketDepth += 1;
+    else if (')]}'.includes(character)) {
+      if (character === ')' && bracketDepth === 0) {
+        closeParen = index;
+        break;
+      }
+      bracketDepth -= 1;
+      if (bracketDepth < 0) return undefined;
+    }
+  }
+  if (closeParen < 0 || inString || inComment || bracketDepth !== 0) return undefined;
+  if (!/^\s+= /u.test(line.slice(closeParen + 1))) return undefined;
+  const argsText = line.slice(openParen + 1, closeParen);
+  const args = argsText.trim() === '' ? [] : splitTopLevelComma(argsText);
   return args === undefined ? undefined : { name, args };
 }
 
@@ -934,6 +1198,7 @@ function parseExecCall(line) {
   const rawPathname = parseStraceString(pathArg);
   if (rawPathname === undefined) return undefined;
   const pathname = rawPathname === '' ? (extractDirfdPath(dirfdArg) ?? '') : rawPathname;
+  if (pathname.length === 0 || pathname.includes('\0')) return undefined;
   const argv = parseStraceStringArray(argvArg);
   if (argv === undefined) return undefined;
   return { pathname, argv };

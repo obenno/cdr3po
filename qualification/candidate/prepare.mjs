@@ -25,7 +25,7 @@ import { createEvidenceStaging, descriptorPath, freezeDirectory, removeDirectory
 import { parseActualPackOutput } from "./pack-provenance.mjs";
 import { assertFrozenSuite } from "./frozen-suites.mjs";
 import {
-  assertWorkspacePaths, checkWorkspacePaths, recheckWorkspace,
+  assertWorkspacePaths, checkWorkspacePaths, isOutsidePath, recheckWorkspace,
 } from "../distribution/storage-control.mjs";
 import { readSealedPackInput, verifyApprovedPackedWasm, verifyPackProcessOutput, verifySealedPackClaim } from "./sealed-pack.mjs";
 
@@ -340,7 +340,7 @@ function assertTarIdentity(expected) {
 
 function isWithin(candidate, root) {
   const relative = path.relative(root, candidate);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return relative === "" || !isOutsidePath(relative);
 }
 
 function overlaps(left, right) {
@@ -353,8 +353,9 @@ function rejectSymlinkComponents(candidate, label) {
   let current = root;
   for (const component of path.relative(root, absolute).split(path.sep).filter(Boolean)) {
     current = path.join(current, component);
-    if (!fs.existsSync(current)) break;
-    if (fs.lstatSync(current).isSymbolicLink()) fail(`${label} contains a symbolic-link component: ${current}`);
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!stat) break;
+    if (stat.isSymbolicLink()) fail(`${label} contains a symbolic-link component: ${current}`);
   }
 }
 
@@ -387,8 +388,8 @@ function verifyPaths(args) {
     regression_oracle_evidence: args.regression_oracle_evidence,
   });
   for (const [name, value] of Object.entries(inputs)) {
-    if (!fs.existsSync(value)) fail(`${name.replaceAll("_", " ")} is missing: ${value}`);
     rejectSymlinkComponents(value, name.replaceAll("_", " "));
+    if (!fs.existsSync(value)) fail(`${name.replaceAll("_", " ")} is missing: ${value}`);
     if (overlaps(args.output_root, value)) {
       fail(`preparation output must be disjoint from ${name.replaceAll("_", " ")}: ${value}`);
     }
@@ -396,8 +397,10 @@ function verifyPaths(args) {
   if (!args.fixture && !fs.existsSync(path.join(args.tooling_root, ".pixi", "envs", "default", "bin", "node"))) {
     fail(`pinned tooling environment is missing under tooling root: ${args.tooling_root}`);
   }
-  if (fs.existsSync(args.output_root)) {
-    if (!fs.statSync(args.output_root).isDirectory()) fail(`output root is not a directory: ${args.output_root}`);
+  const outputStat = fs.lstatSync(args.output_root, { throwIfNoEntry: false });
+  if (outputStat) {
+    if (outputStat.isSymbolicLink()) fail(`output root must not be a symbolic link: ${args.output_root}`);
+    if (!outputStat.isDirectory()) fail(`output root is not a directory: ${args.output_root}`);
     if (fs.readdirSync(args.output_root).length > 0) fail(`output root must be empty: ${args.output_root}`);
   }
 }
@@ -1202,14 +1205,14 @@ function discardCargoTarget(stagingFd) {
   const sourceFd = fs.openSync(path.join(descriptorPath(stagingFd), "source"), directoryFlags);
   try {
     const target = path.join(descriptorPath(sourceFd), "target");
-    const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+    const stat = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
     if (!stat) return;
     if (!stat.isDirectory()) fail("staged Cargo target must be a directory");
     const targetFd = fs.openSync(target, directoryFlags);
     try {
-      if (!sameFile(stat, fs.fstatSync(targetFd))) fail("staged Cargo target identity changed");
+      if (!sameFile(stat, fs.fstatSync(targetFd, { bigint: true }))) fail("staged Cargo target identity changed");
       removeDirectoryContents(targetFd);
-      if (!sameFile(stat, fs.lstatSync(target))) fail("staged Cargo target identity changed");
+      if (!sameFile(stat, fs.lstatSync(target, { bigint: true }))) fail("staged Cargo target identity changed");
       fs.rmdirSync(target);
     } finally {
       fs.closeSync(targetFd);

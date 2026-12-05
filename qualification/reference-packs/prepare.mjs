@@ -157,6 +157,10 @@ function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
+function isOutsidePath(relation) {
+  return relation === '..' || relation.startsWith(`..${sep}`) || isAbsolute(relation);
+}
+
 async function requireControlledPath(path, label) {
   const approvedRoot = await realpath('/data/tmp/opencode');
   const lexical = resolve(path);
@@ -164,7 +168,7 @@ async function requireControlledPath(path, label) {
   for (const candidate of [lexical, canonical]) {
     const relation = relative(approvedRoot, candidate);
     assert.ok(
-      relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
+      relation !== '' && !isOutsidePath(relation),
       `${label} must be under ${approvedRoot}`,
     );
   }
@@ -236,9 +240,7 @@ function assertDisjointIdentityPair(first, second, message) {
   const relation = relative(first, second);
   const reverse = relative(second, first);
   assert.ok(
-    relation !== '' &&
-      !(!relation.startsWith('..') && !isAbsolute(relation)) &&
-      !(!reverse.startsWith('..') && !isAbsolute(reverse)),
+    relation !== '' && isOutsidePath(relation) && isOutsidePath(reverse),
     message,
   );
 }

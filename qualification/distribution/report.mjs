@@ -1353,6 +1353,14 @@ export function validateCompletedEvidenceIdentity(
       `${name} completed evidence artifact keys drift`,
     );
     assertContainedOrEqual(identity.root, artifact.path, `${name} completed evidence artifact path`);
+    assert.ok(
+      Number.isSafeInteger(artifact.bytes) && artifact.bytes >= 0,
+      `${name} completed evidence artifact bytes drift`,
+    );
+    assert.ok(
+      typeof artifact.sha256 === 'string' && /^[0-9a-f]{64}$/u.test(artifact.sha256),
+      `${name} completed evidence artifact digest drift`,
+    );
     if (verifyArtifacts) {
       assert.deepEqual(
         terminalMeasurement(artifact.path, { requireImmutable }),
@@ -1876,10 +1884,15 @@ function contractNode(value) {
 }
 
 function canonicalStableJson(value) {
-  if (Array.isArray(value)) return `[${value.map(canonicalStableJson).join(',')}]`;
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => (entry === undefined ? 'null' : canonicalStableJson(entry))).join(',')}]`;
+  }
   if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort().map((key) =>
-      `${JSON.stringify(key)}:${canonicalStableJson(value[key])}`).join(',')}}`;
+    return `{${Object.keys(value)
+      .filter((key) => value[key] !== undefined)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalStableJson(value[key])}`)
+      .join(',')}}`;
   }
   return JSON.stringify(value);
 }

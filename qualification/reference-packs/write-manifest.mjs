@@ -31,11 +31,11 @@ try {
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
   const handle = await open(tempPath, flags, 0o600);
   try {
-    await handle.writeFile(`${canonicalJson(source)}\n`);
-  } finally {
-    await handle.close();
-  }
-  try {
+    try {
+      await handle.writeFile(`${canonicalJson(source)}\n`);
+    } finally {
+      await handle.close();
+    }
     await link(tempPath, output);
   } finally {
     await unlink(tempPath).catch(() => {});
@@ -84,6 +84,10 @@ function parseArguments(argv) {
   return resolve(argv[1]);
 }
 
+function isOutsidePath(relation) {
+  return relation === '..' || relation.startsWith(`..${sep}`) || isAbsolute(relation);
+}
+
 async function requireControlledMutationPath(path, label) {
   const approvedRoot = await realpath('/data/tmp/opencode');
   const lexical = resolve(path);
@@ -91,7 +95,7 @@ async function requireControlledMutationPath(path, label) {
   for (const candidate of [lexical, canonical]) {
     const relation = relative(approvedRoot, candidate);
     assert.ok(
-      relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
+      relation !== '' && !isOutsidePath(relation),
       `${label} must be under ${approvedRoot}`,
     );
   }

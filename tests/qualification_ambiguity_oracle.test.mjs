@@ -1147,3 +1147,43 @@ test("ambiguity corpus generator and replay reject unknown CLI flags, approved r
     fs.rmSync(workspace, { force: true, recursive: true });
   }
 });
+
+test("H12/M18: ambiguity replay and generator reject dangling symlinks and accept ..-prefixed output paths", () => {
+  const workspace = fs.mkdtempSync(path.join("/data/tmp/opencode", "cdr3po-ambig-h12-m18-"));
+  try {
+    const replayDir = path.join(workspace, "replay-fixture");
+    const genDir = path.join(workspace, "gen-fixture");
+    fs.mkdirSync(replayDir, { recursive: true });
+    fs.mkdirSync(genDir, { recursive: true });
+    const fixture = buildFixture(replayDir);
+    const genFixture = buildGeneratorFixture(genDir);
+
+    const danglingReplayLink = path.join(replayDir, "dangling-out");
+    fs.symlinkSync(path.join(replayDir, "missing-target"), danglingReplayLink);
+    for (const target of [danglingReplayLink, path.join(danglingReplayLink, "child")]) {
+      const replayRes = runReplay(fixture, target);
+      assert.equal(replayRes.status, 1);
+      assert.match(replayRes.stderr, /evidence root contains a symbolic-link component/);
+    }
+
+    const danglingGenLink = path.join(genDir, "dangling-out");
+    fs.symlinkSync(path.join(genDir, "missing-target"), danglingGenLink);
+    for (const target of [danglingGenLink, path.join(danglingGenLink, "child")]) {
+      const genRes = runGenerator(genFixture, target);
+      assert.equal(genRes.status, 1);
+      assert.match(genRes.stderr, /ambiguity corpus output contains a symbolic-link component/);
+    }
+
+    const dotDotEvidence = path.join(replayDir, "..evidence-ok");
+    const okReplay = runReplay(fixture, dotDotEvidence);
+    assert.equal(okReplay.status, 0, okReplay.stderr);
+    assert.ok(fs.existsSync(path.join(dotDotEvidence, "oracle-manifest.json")));
+
+    const dotDotCorpus = path.join(genDir, "..corpus-ok");
+    const okGen = runGenerator(genFixture, dotDotCorpus);
+    assert.equal(okGen.status, 0, okGen.stderr);
+    assert.ok(fs.existsSync(path.join(dotDotCorpus, "manifest.json")));
+  } finally {
+    fs.rmSync(workspace, { force: true, recursive: true });
+  }
+});
