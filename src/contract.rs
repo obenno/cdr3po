@@ -141,6 +141,18 @@ impl AnnotationResult {
     }
 
     pub(crate) fn validate_semantics(&self) -> Result<(), AnnotationResultError> {
+        if self.query_length == 0 {
+            return Err(AnnotationResultError::new(
+                AnnotationResultErrorCode::MalformedResult,
+                "annotation queryLength must be positive",
+            ));
+        }
+        if u32::try_from(self.query_length).is_err() {
+            return Err(AnnotationResultError::new(
+                AnnotationResultErrorCode::MalformedResult,
+                "annotation queryLength exceeds 32-bit target range",
+            ));
+        }
         if !matches!(self.rev_comp.as_str(), "T" | "F" | "") {
             return Err(AnnotationResultError::new(
                 AnnotationResultErrorCode::MalformedResult,
@@ -182,6 +194,12 @@ impl AnnotationResult {
     }
 
     pub(crate) fn validate_semantics_with_details(&self) -> Result<(), AnnotationResultViolation> {
+        if self.query_length == 0 {
+            return violation("result.queryLength", "range");
+        }
+        if u32::try_from(self.query_length).is_err() {
+            return violation("result.queryLength", "integer");
+        }
         if !matches!(self.rev_comp.as_str(), "T" | "F" | "") {
             return violation("result.revComp", "value");
         }
@@ -279,10 +297,13 @@ impl AnnotationResultError {
 
 impl From<crate::Cdr3poError> for AnnotationResultError {
     fn from(error: crate::Cdr3poError) -> Self {
-        Self::new(
-            AnnotationResultErrorCode::ResourceLimitExceeded,
-            error.to_string(),
-        )
+        let code = match error.code() {
+            crate::Cdr3poErrorCode::ResourceLimitExceeded => {
+                AnnotationResultErrorCode::ResourceLimitExceeded
+            }
+            _ => AnnotationResultErrorCode::MalformedResult,
+        };
+        Self::new(code, error.to_string())
     }
 }
 
@@ -362,6 +383,15 @@ fn validate_json_envelope(
         ));
     }
 
+    reject_u32_overflow(object.get("queryLength"))?;
+    for field in ["vCall", "dCall", "jCall", "cCall"] {
+        if let Some(call) = object.get(field).and_then(serde_json::Value::as_object) {
+            for coord in ["queryStart", "queryEnd", "referenceStart", "referenceEnd"] {
+                reject_u32_overflow(call.get(coord))?;
+            }
+        }
+    }
+
     if let Some(junction) = object.get("junction").filter(|value| !value.is_null()) {
         const JUNCTION_KEYS: [&str; 5] = [
             "aminoAcids",
@@ -398,8 +428,24 @@ fn validate_json_envelope(
                 "annotation result junction must contain the exact supported fields",
             ));
         }
+        for coord in ["queryStart", "queryEnd"] {
+            reject_u32_overflow(junction.get(coord))?;
+        }
     }
 
+    Ok(())
+}
+
+fn reject_u32_overflow(value: Option<&serde_json::Value>) -> Result<(), AnnotationResultError> {
+    if value
+        .and_then(serde_json::Value::as_u64)
+        .is_some_and(|integer| integer > u64::from(u32::MAX))
+    {
+        return Err(AnnotationResultError::new(
+            AnnotationResultErrorCode::MalformedJson,
+            "annotation result JSON integer exceeds 32-bit target range",
+        ));
+    }
     Ok(())
 }
 
@@ -447,6 +493,10 @@ fn validate_gene_call(
         || call.query_end > query_length
         || call.reference_start < 1
         || call.reference_start > call.reference_end
+        || u32::try_from(call.query_start).is_err()
+        || u32::try_from(call.query_end).is_err()
+        || u32::try_from(call.reference_start).is_err()
+        || u32::try_from(call.reference_end).is_err()
     {
         return Err(AnnotationResultError::new(
             AnnotationResultErrorCode::GeneCallCoordinates,
@@ -464,14 +514,26 @@ fn validate_gene_call_details(
     if call.id.is_empty() {
         return violation(&format!("result.{field}.id"), "value");
     }
+    if u32::try_from(call.query_start).is_err() {
+        return violation(&format!("result.{field}.queryStart"), "integer");
+    }
     if call.query_start < 1 {
         return violation(&format!("result.{field}.queryStart"), "range");
+    }
+    if u32::try_from(call.query_end).is_err() {
+        return violation(&format!("result.{field}.queryEnd"), "integer");
     }
     if call.query_end < 1 {
         return violation(&format!("result.{field}.queryEnd"), "range");
     }
+    if u32::try_from(call.reference_start).is_err() {
+        return violation(&format!("result.{field}.referenceStart"), "integer");
+    }
     if call.reference_start < 1 {
         return violation(&format!("result.{field}.referenceStart"), "range");
+    }
+    if u32::try_from(call.reference_end).is_err() {
+        return violation(&format!("result.{field}.referenceEnd"), "integer");
     }
     if call.reference_end < 1 {
         return violation(&format!("result.{field}.referenceEnd"), "range");
@@ -491,7 +553,15 @@ fn validate_junction(
 ) -> Result<(), AnnotationResultError> {
     match (junction.query_start, junction.query_end) {
         (None, None) => Ok(()),
-        (Some(start), Some(end)) if start >= 1 && start <= end && end <= query_length => Ok(()),
+        (Some(start), Some(end))
+            if start >= 1
+                && start <= end
+                && end <= query_length
+                && u32::try_from(start).is_ok()
+                && u32::try_from(end).is_ok() =>
+        {
+            Ok(())
+        }
         _ => Err(AnnotationResultError::new(
             AnnotationResultErrorCode::JunctionCoordinates,
             "annotation junction coordinates are malformed",
@@ -505,6 +575,12 @@ fn validate_junction_details(
 ) -> Result<(), AnnotationResultViolation> {
     match (junction.query_start, junction.query_end) {
         (None, None) => Ok(()),
+        (Some(start), _) if u32::try_from(start).is_err() => {
+            violation("result.junction.queryStart", "integer")
+        }
+        (_, Some(end)) if u32::try_from(end).is_err() => {
+            violation("result.junction.queryEnd", "integer")
+        }
         (Some(0), _) => violation("result.junction.queryStart", "range"),
         (_, Some(0)) => violation("result.junction.queryEnd", "range"),
         (Some(start), Some(end)) if start <= end && end <= query_length => Ok(()),
@@ -708,5 +784,115 @@ mod tests {
             .expect_err("unknown warning must fail in the Rust-owned contract");
 
         assert_eq!(error.code(), AnnotationResultErrorCode::MalformedResult);
+    }
+
+    #[test]
+    fn prepared_query_validation_rejects_zero_query_length() {
+        let mut result: AnnotationResult =
+            serde_json::from_str(VALID_RESULT_JSON).expect("fixture result should parse");
+        result.query_length = 0;
+        result.airr.sequence.clear();
+
+        let error = result
+            .validate_for_prepared_query("", AnnotationEngine::Trust4Port)
+            .expect_err("zero queryLength must fail");
+        assert_eq!(error.code(), AnnotationResultErrorCode::MalformedResult);
+
+        let violation = result
+            .validate_semantics_with_details()
+            .expect_err("zero queryLength must fail with detailed violation");
+        assert_eq!(violation.path, "result.queryLength");
+        assert_eq!(violation.category, "range");
+
+        let json = serde_json::to_string(&result).expect("zero-length fixture should serialize");
+        let parsed_error =
+            AnnotationResult::from_json_for_prepared_query(&json, "", AnnotationEngine::Trust4Port)
+                .expect_err("zero queryLength JSON must fail");
+        assert_eq!(
+            parsed_error.code(),
+            AnnotationResultErrorCode::MalformedResult
+        );
+    }
+
+    #[test]
+    fn annotation_result_rejects_integers_above_u32_max_identically_across_targets() {
+        let over_u32_reference = VALID_RESULT_JSON.replacen(
+            "\"vCall\": null",
+            "\"vCall\": {\"id\":\"IGHV1*01\",\"queryStart\":1,\"queryEnd\":1,\"referenceStart\":4294967296,\"referenceEnd\":4294967296}",
+            1,
+        );
+        let error = AnnotationResult::from_json_for_prepared_query(
+            &over_u32_reference,
+            "A",
+            AnnotationEngine::Trust4Port,
+        )
+        .expect_err("referenceStart > u32::MAX must be rejected on all targets");
+        assert_eq!(error.code(), AnnotationResultErrorCode::MalformedJson);
+
+        let over_u32_query =
+            VALID_RESULT_JSON.replacen("\"queryLength\": 1", "\"queryLength\": 4294967296", 1);
+        let error = AnnotationResult::from_json_for_prepared_query(
+            &over_u32_query,
+            "A",
+            AnnotationEngine::Trust4Port,
+        )
+        .expect_err("queryLength > u32::MAX must be rejected on all targets");
+        assert_eq!(error.code(), AnnotationResultErrorCode::MalformedJson);
+
+        #[cfg(target_pointer_width = "64")]
+        {
+            let mut result: AnnotationResult =
+                serde_json::from_str(VALID_RESULT_JSON).expect("fixture result should parse");
+            result.v_call = Some(GeneCall {
+                id: "IGHV1*01".to_string(),
+                query_start: 1,
+                query_end: 1,
+                reference_start: 4_294_967_296,
+                reference_end: 4_294_967_296,
+            });
+            let error = result
+                .validate_for_prepared_query("A", AnnotationEngine::Trust4Port)
+                .expect_err("struct validation must reject referenceStart > u32::MAX");
+            assert_eq!(error.code(), AnnotationResultErrorCode::GeneCallCoordinates);
+
+            let violation = result
+                .validate_semantics_with_details()
+                .expect_err("detailed validation must reject referenceStart > u32::MAX");
+            assert_eq!(violation.path, "result.vCall.referenceStart");
+            assert_eq!(violation.category, "integer");
+        }
+    }
+
+    #[test]
+    fn from_cdr3po_error_maps_limit_and_non_limit_codes_accurately() {
+        let limit = crate::Cdr3poError::resource_limit_for_operation(
+            "query_bytes",
+            2,
+            1,
+            Cdr3poOperation::Annotation,
+        );
+        assert_eq!(
+            AnnotationResultError::from(limit).code(),
+            AnnotationResultErrorCode::ResourceLimitExceeded
+        );
+
+        let invalid_query = crate::Cdr3poError::query_invalid("query", "bad query");
+        assert_eq!(
+            AnnotationResultError::from(invalid_query).code(),
+            AnnotationResultErrorCode::MalformedResult
+        );
+
+        let contract_violation =
+            crate::Cdr3poError::result_contract_violation("result.queryLength", "range");
+        assert_eq!(
+            AnnotationResultError::from(contract_violation).code(),
+            AnnotationResultErrorCode::MalformedResult
+        );
+
+        let terminated = crate::Cdr3poError::runtime_terminated();
+        assert_eq!(
+            AnnotationResultError::from(terminated).code(),
+            AnnotationResultErrorCode::MalformedResult
+        );
     }
 }

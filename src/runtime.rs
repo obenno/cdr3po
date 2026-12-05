@@ -14,8 +14,8 @@ use crate::trust4::port::{
 use crate::trust4::seq_set::GeneType;
 use crate::{
     annotate_sequence, diagnose_sequence, AirrFields, AnnotationDiagnostics, AnnotationEngine,
-    AnnotationOptions, AnnotationResult, GeneCall, GermlineDatabase, GermlineReferenceAnnotation,
-    GermlineSegment, Junction, PrototypeAnnotationResult,
+    AnnotationOptions, AnnotationResult, GeneCall, GeneSegmentKind, GermlineDatabase,
+    GermlineReferenceAnnotation, GermlineSegment, Junction, PrototypeAnnotationResult,
 };
 
 pub(crate) mod checked;
@@ -1081,23 +1081,26 @@ pub(crate) fn validation_contract_json_for_config(
     let profile = config.profile;
     let limits = config.limits;
     let policy = limit_policy(limits);
-    let reference_identity = match config.reference {
+    let loaded = match config.reference {
         ReferenceInput::VerifiedPack {
             compressed_bytes,
             manifest_entry,
-        } => load_verified_pack(compressed_bytes, manifest_entry, profile, policy)?.identity,
+        } => load_verified_pack(compressed_bytes, manifest_entry, profile, policy)?,
         ReferenceInput::Custom { bytes, encoding } => {
             if let ProfileSelection::BuiltIn(profile) = profile {
                 return Err(profile_mismatch(profile));
             }
-            load_custom_reference(bytes, encoding, policy)?.identity
+            load_custom_reference(bytes, encoding, policy)?
         }
     };
+    verify_expected_ignored_records(loaded.ignored_records, profile)?;
+    enforce_retained_context_budget(loaded.records, loaded.total_bases, policy)?;
+    verify_has_usable_segments(&loaded.parsed_records)?;
     let validation = runtime_validation_contract(
         profile,
         QueryPreparationPolicyId::IupacQueryPreparationV1,
         limits,
-        &reference_identity,
+        &loaded.identity,
     );
     checked::try_serialize_pretty(
         &validation,
@@ -1177,34 +1180,42 @@ fn qualification_contract_for_profile(
             None,
         ),
         ProfileSelection::BuiltIn(profile) => {
-            let definition = compatibility_profile(profile);
-            if definition.trust4_baseline.version != SOURCE_BASELINE_VERSION
-                || definition.trust4_baseline.commit != SOURCE_BASELINE_COMMIT
-            {
-                (
-                    QualificationStatus::Unqualified,
-                    Some(ALGORITHM_BASELINE_MISMATCH),
-                    None,
-                )
-            } else if definition.qualification_state == "qualified" {
-                (
-                    QualificationStatus::Qualified,
-                    None,
-                    definition.qualification_evidence_id,
-                )
-            } else {
-                (
-                    QualificationStatus::Unqualified,
-                    Some(PROFILE_NOT_QUALIFIED),
-                    definition.qualification_evidence_id,
-                )
-            }
+            qualification_contract_for_built_in(compatibility_profile(profile))
         }
     };
     RuntimeQualificationProvenanceContract {
         status,
         evidence_id,
         reason,
+    }
+}
+
+fn qualification_contract_for_built_in(
+    definition: &CompatibilityProfileDescriptor,
+) -> (
+    QualificationStatus,
+    Option<&'static str>,
+    Option<&'static str>,
+) {
+    if definition.trust4_baseline.version != SOURCE_BASELINE_VERSION
+        || definition.trust4_baseline.commit != SOURCE_BASELINE_COMMIT
+    {
+        (
+            QualificationStatus::Unqualified,
+            Some(ALGORITHM_BASELINE_MISMATCH),
+            None,
+        )
+    } else if let Some(evidence_id) = definition
+        .qualification_evidence_id
+        .filter(|id| !id.is_empty() && definition.qualification_state == "qualified")
+    {
+        (QualificationStatus::Qualified, None, Some(evidence_id))
+    } else {
+        (
+            QualificationStatus::Unqualified,
+            Some(PROFILE_NOT_QUALIFIED),
+            None,
+        )
     }
 }
 
@@ -1588,18 +1599,7 @@ impl AnnotationRuntime {
                 load_custom_reference(bytes, encoding, policy)?
             }
         };
-        if loaded.ignored_records != expected_ignored_records(config.profile) {
-            return Err(Cdr3poError::new(
-                Cdr3poErrorCode::ContextBuildFailed,
-                Cdr3poOperation::ReferenceLoad,
-                "reference FASTA source-aligned record disposition does not match its policy",
-                Cdr3poErrorDetails::Integrity {
-                    resource: "ignored_reference_records".to_string(),
-                    expected: expected_ignored_records(config.profile).to_string(),
-                    actual: loaded.ignored_records.to_string(),
-                },
-            ));
-        }
+        verify_expected_ignored_records(loaded.ignored_records, config.profile)?;
         let (segments, reference_annotations) = records_to_segments(loaded.parsed_records)?;
         Self::from_parts(
             segments,
@@ -1676,24 +1676,36 @@ impl AnnotationRuntime {
     where
         I: IntoIterator<Item = AnnotationRequest<'a>>,
     {
-        let mut records = checked::try_vec_with_capacity(
-            limit_policy(self.limits).public_batch_size,
-            "public_batch_result_bytes",
+        let limit = limit_policy(self.limits).public_batch_size;
+        let mut iter = requests.into_iter();
+        let mut pending = checked::try_vec_with_capacity(
+            limit,
+            "public_batch_request_bytes",
             Cdr3poOperation::Annotation,
         )?;
-        for request in requests {
-            let next = checked::checked_add(
-                records.len(),
+        for request in iter.by_ref().take(limit) {
+            pending.push(request);
+        }
+        if iter.next().is_some() {
+            let actual = checked::checked_add(
+                pending.len(),
                 1,
                 "public_batch_size",
                 Cdr3poOperation::Annotation,
             )?;
             enforce_limit(
                 "public_batch_size",
-                next,
-                limit_policy(self.limits).public_batch_size,
+                actual,
+                limit,
                 Cdr3poOperation::Annotation,
             )?;
+        }
+        let mut records = checked::try_vec_with_capacity(
+            pending.len(),
+            "public_batch_result_bytes",
+            Cdr3poOperation::Annotation,
+        )?;
+        for request in pending {
             checked::try_push(
                 &mut records,
                 self.annotate(request)?,
@@ -2449,13 +2461,16 @@ fn contract_positive_integer(value: &serde_json::Value, path: &str) -> Result<()
     let Some(number) = value.as_number() else {
         return Err(Cdr3poError::result_contract_violation(path, "type"));
     };
-    if number.as_i64().is_some_and(|integer| integer < 0) {
+    if let Some(integer) = number.as_i64().filter(|integer| *integer < 0) {
+        if integer < -9_007_199_254_740_991 {
+            return Err(Cdr3poError::result_contract_violation(path, "integer"));
+        }
         return Err(Cdr3poError::result_contract_violation(path, "range"));
     }
     let Some(integer) = number.as_u64() else {
         return Err(Cdr3poError::result_contract_violation(path, "integer"));
     };
-    if integer > 9_007_199_254_740_991 {
+    if integer > u64::from(u32::MAX) {
         return Err(Cdr3poError::result_contract_violation(path, "integer"));
     }
     require_contract_value(integer > 0, path, "range")
@@ -2519,6 +2534,15 @@ fn validate_annotation_record_contract(
         runtime.trust4_baseline.as_ref(),
     )?;
     validate_qualification_contract(&record.provenance.qualification)?;
+    if let (Some(profile), ResultBindingScope::Known { organism, locus }) =
+        (runtime.compatibility_profile.as_ref(), scope)
+    {
+        validate_request_scope(
+            ProfileSelection::BuiltIn(profile.id),
+            QueryScopeEvidence::Known { organism, locus },
+        )
+        .map_err(|_| Cdr3poError::result_contract_violation("binding.scope", "value"))?;
+    }
     let expected_qualification = match scope {
         ResultBindingScope::Unspecified => &runtime.qualification.unspecified_scope,
         ResultBindingScope::Known { .. } => &runtime.qualification.known_scope,
@@ -2558,7 +2582,7 @@ fn validate_annotation_record_contract(
         "range",
     )?;
     require_contract_value(
-        record.result.query_length <= u32::MAX as usize,
+        u32::try_from(record.result.query_length).is_ok(),
         "result.queryLength",
         "integer",
     )?;
@@ -2804,7 +2828,7 @@ fn validate_prepared_query_binding(
         "range",
     )?;
     require_contract_value(
-        binding.query_length <= u32::MAX as usize,
+        u32::try_from(binding.query_length).is_ok(),
         "preparedQueryBinding.queryLength",
         "integer",
     )?;
@@ -3049,6 +3073,41 @@ fn expected_ignored_records(profile: ProfileSelection) -> usize {
     }
 }
 
+fn verify_expected_ignored_records(
+    ignored_records: usize,
+    profile: ProfileSelection,
+) -> Result<(), Cdr3poError> {
+    let expected = expected_ignored_records(profile);
+    if ignored_records != expected {
+        return Err(Cdr3poError::new(
+            Cdr3poErrorCode::ContextBuildFailed,
+            Cdr3poOperation::ReferenceLoad,
+            "reference FASTA source-aligned record disposition does not match its policy",
+            Cdr3poErrorDetails::Integrity {
+                resource: "ignored_reference_records".to_string(),
+                expected: expected.to_string(),
+                actual: ignored_records.to_string(),
+            },
+        ));
+    }
+    Ok(())
+}
+
+fn verify_has_usable_segments(
+    records: &[reference_fasta::ParsedReferenceRecord],
+) -> Result<(), Cdr3poError> {
+    if records
+        .iter()
+        .any(|record| record.kind == GeneSegmentKind::D || !record.identifier.contains("/OR"))
+    {
+        Ok(())
+    } else {
+        Err(Cdr3poError::context_build_failed(
+            "germline database must contain at least one usable segment",
+        ))
+    }
+}
+
 fn validate_manifest(
     manifest: &ReferencePackManifestEntry,
     definition: &CompatibilityProfileDescriptor,
@@ -3074,10 +3133,18 @@ fn validate_manifest(
         && manifest.upstream.file_commit == expected.upstream_file_commit
         && manifest.upstream.path == expected.upstream_path
         && manifest.qualification_corpus == QUALIFICATION_CORPUS_ID
+        && !manifest.rights_decision.trim().is_empty()
         && manifest
-            .component_rights
+            .rights_evidence_ids
             .iter()
-            .all(|component| !component.component.is_empty() && !component.status.is_empty());
+            .all(|evidence_id| !evidence_id.trim().is_empty())
+        && manifest.component_rights.iter().all(|component| {
+            !component.component.trim().is_empty() && !component.status.trim().is_empty()
+        })
+        && manifest
+            .license_entries
+            .iter()
+            .all(|entry| !entry.trim().is_empty());
     if valid {
         Ok(())
     } else {
@@ -3809,6 +3876,338 @@ mod checked_retained_context_tests {
         assert_eq!(v_call.id, "IGHV1-1*01");
         assert!(v_call.reference_start <= v_call.reference_end);
         assert_eq!(result.airr.v_identity, "100.00");
+    }
+
+    #[test]
+    fn contract_positive_integer_enforces_u32_ceiling_and_negative_safe_integer_order() {
+        let expect_violation = |value: serde_json::Value, expected_category: &str| {
+            let error = contract_positive_integer(&value, "test.field")
+                .expect_err("invalid integer must fail");
+            assert_eq!(error.code(), Cdr3poErrorCode::ResultContractViolation);
+            let details = serde_json::to_value(error).expect("error should serialize");
+            assert_eq!(details["details"]["path"], "test.field");
+            assert_eq!(details["details"]["category"], expected_category);
+        };
+
+        contract_positive_integer(&serde_json::json!(1), "test.field").expect("1 must be accepted");
+        contract_positive_integer(&serde_json::json!(u32::MAX), "test.field")
+            .expect("u32::MAX must be accepted");
+
+        expect_violation(serde_json::json!(4_294_967_296_u64), "integer");
+        expect_violation(serde_json::json!(-9_007_199_254_740_992_i64), "integer");
+        expect_violation(serde_json::json!(-9_007_199_254_740_991_i64), "range");
+        expect_violation(serde_json::json!(-1), "range");
+        expect_violation(serde_json::json!(0), "range");
+    }
+
+    #[test]
+    fn validate_annotation_record_json_rejects_u32_overflow_and_unsafe_negative_before_deserialize()
+    {
+        let reference = include_bytes!("../tests/fixtures/trust4_port_toy.fa");
+        let runtime = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect("fixture runtime should load");
+        let bound = runtime
+            .annotate_bound(AnnotationRequest {
+                sequence: "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG",
+                scope: QueryScopeEvidence::Unspecified,
+            })
+            .expect("fixture query should annotate");
+        let base_envelope = serde_json::json!({
+            "record": bound.record,
+            "preparedQueryBinding": bound.binding.query,
+            "runtimeValidation": runtime.validation_contract(),
+            "scope": { "kind": "unspecified" },
+        });
+
+        let assert_mutation = |mutate: fn(&mut serde_json::Value), path: &str, category: &str| {
+            let mut mutated = base_envelope.clone();
+            mutate(&mut mutated);
+            let error = validate_annotation_record_json(&mutated.to_string())
+                .expect_err("mutated record must fail");
+            assert_eq!(error.code(), Cdr3poErrorCode::ResultContractViolation);
+            let value = serde_json::to_value(error).expect("error should serialize");
+            assert_eq!(value["details"]["path"], path);
+            assert_eq!(value["details"]["category"], category);
+        };
+
+        assert_mutation(
+            |envelope| {
+                envelope["record"]["result"]["vCall"]["referenceStart"] =
+                    serde_json::json!(4_294_967_296_u64);
+                envelope["record"]["result"]["vCall"]["referenceEnd"] =
+                    serde_json::json!(4_294_967_296_u64);
+            },
+            "result.vCall.referenceStart",
+            "integer",
+        );
+        assert_mutation(
+            |envelope| {
+                envelope["record"]["result"]["queryLength"] = serde_json::json!(4_294_967_296_u64);
+            },
+            "result.queryLength",
+            "integer",
+        );
+        assert_mutation(
+            |envelope| {
+                envelope["record"]["provenance"]["compatibilityProfile"] = serde_json::json!({
+                    "id": "human-bcr",
+                    "revision": 4_294_967_296_u64,
+                });
+            },
+            "provenance.compatibilityProfile.revision",
+            "integer",
+        );
+        assert_mutation(
+            |envelope| {
+                envelope["record"]["result"]["queryLength"] =
+                    serde_json::json!(-9_007_199_254_740_992_i64);
+            },
+            "result.queryLength",
+            "integer",
+        );
+    }
+
+    #[test]
+    fn validation_only_reference_loading_rejects_orphan_only_fasta_like_runtime_load() {
+        let orphan_only = b">IGHV1/OR15-1*01\nACGT\n";
+        let config = RuntimeConfig {
+            reference: ReferenceInput::custom(orphan_only, ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        };
+
+        let validation_error = validation_contract_json_for_config(config)
+            .expect_err("validation-only load must reject /OR-only non-D references");
+        let load_error = AnnotationRuntime::load(config)
+            .expect_err("runtime load must reject /OR-only non-D references");
+
+        assert_eq!(validation_error.code(), Cdr3poErrorCode::ContextBuildFailed);
+        assert_eq!(load_error.code(), Cdr3poErrorCode::ContextBuildFailed);
+        assert_eq!(validation_error.message(), load_error.message());
+
+        let d_orphan = b">IGHD1/OR15-1a*01\nACGT\n";
+        validation_contract_json_for_config(RuntimeConfig {
+            reference: ReferenceInput::custom(d_orphan, ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect("D-segment /OR references remain usable");
+    }
+
+    #[test]
+    fn validate_annotation_record_json_rejects_known_scope_outside_profile() {
+        let profile = compatibility_profile(ProfileId::HumanBcr);
+        let identity = LoadedReferenceIdentity {
+            kind: ReferenceProvenanceKind::Pack,
+            pack_id: Some(profile.reference_pack.id.to_string()),
+            raw_sha256: profile.reference_pack.raw_sha256.to_string(),
+        };
+        let validation = runtime_validation_contract(
+            ProfileSelection::BuiltIn(ProfileId::HumanBcr),
+            QueryPreparationPolicyId::IupacQueryPreparationV1,
+            RuntimeLimitPolicyId::RuntimeLimitsV1,
+            &identity,
+        );
+        let query = "ATGC";
+        let query_sha = sha256_hex(query.as_bytes());
+        let build_envelope = |scope: serde_json::Value| {
+            serde_json::json!({
+                "record": {
+                    "schema": ANNOTATION_SCHEMA,
+                    "result": {
+                        "engine": "trust4-port",
+                        "queryLength": query.len(),
+                        "revComp": "F",
+                        "vCall": null,
+                        "dCall": null,
+                        "jCall": null,
+                        "cCall": null,
+                        "junction": null,
+                        "airr": {
+                            "sequence": query,
+                            "vCigar": "",
+                            "dCigar": "",
+                            "jCigar": "",
+                            "cCigar": "",
+                            "sequenceAlignment": "",
+                            "germlineAlignment": "",
+                            "cdr1": "",
+                            "cdr2": "",
+                            "vIdentity": "",
+                            "jIdentity": "",
+                            "completeVdj": "F",
+                        },
+                        "warnings": [],
+                    },
+                    "provenance": {
+                        "schema": PROVENANCE_SCHEMA,
+                        "cdr3poVersion": env!("CARGO_PKG_VERSION"),
+                        "algorithm": {
+                            "id": ACTUAL_ALGORITHM_ID,
+                            "sourceBaselineVersion": SOURCE_BASELINE_VERSION,
+                            "sourceBaselineCommit": SOURCE_BASELINE_COMMIT,
+                        },
+                        "queryPreparationPolicy": IUPAC_QUERY_PREPARATION_POLICY_ID,
+                        "runtimeLimitPolicy": RUNTIME_LIMIT_POLICY_ID,
+                        "compatibilityProfile": {
+                            "id": "human-bcr",
+                            "revision": profile.revision,
+                        },
+                        "reference": {
+                            "kind": "pack",
+                            "packId": profile.reference_pack.id,
+                            "rawSha256": profile.reference_pack.raw_sha256,
+                        },
+                        "trust4Baseline": {
+                            "version": profile.trust4_baseline.version,
+                            "commit": profile.trust4_baseline.commit,
+                        },
+                        "qualification": {
+                            "status": "unqualified",
+                            "evidenceId": null,
+                            "reason": PROFILE_NOT_QUALIFIED,
+                        },
+                    },
+                },
+                "preparedQueryBinding": {
+                    "schema": "cdr3po.prepared-query-binding/1",
+                    "queryLength": query.len(),
+                    "querySha256": query_sha,
+                    "rawQuerySha256": query_sha,
+                },
+                "runtimeValidation": validation,
+                "scope": scope,
+            })
+        };
+
+        let valid = build_envelope(serde_json::json!({
+            "kind": "known",
+            "organism": "human",
+            "locus": "IGH",
+        }));
+        validate_annotation_record_json(&valid.to_string())
+            .expect("in-profile human/IGH scope must pass");
+
+        for invalid_scope in [
+            serde_json::json!({ "kind": "known", "organism": "mouse", "locus": "TRA" }),
+            serde_json::json!({ "kind": "known", "organism": "mouse", "locus": "IGH" }),
+            serde_json::json!({ "kind": "known", "organism": "human", "locus": "TRA" }),
+        ] {
+            let envelope = build_envelope(invalid_scope);
+            let error = validate_annotation_record_json(&envelope.to_string())
+                .expect_err("out-of-profile known scope must fail");
+            assert_eq!(error.code(), Cdr3poErrorCode::ResultContractViolation);
+            let details = serde_json::to_value(error).expect("error should serialize");
+            assert_eq!(details["details"]["path"], "binding.scope");
+            assert_eq!(details["details"]["category"], "value");
+        }
+    }
+
+    #[test]
+    fn qualification_contract_for_built_in_enforces_status_and_evidence_invariants() {
+        let base = *compatibility_profile(ProfileId::HumanBcr);
+        let check_valid = |status: QualificationStatus,
+                           reason: Option<&'static str>,
+                           evidence_id: Option<&'static str>| {
+            let provenance = QualificationProvenance {
+                status,
+                evidence_id: evidence_id.map(str::to_string),
+                reason: reason.map(str::to_string),
+            };
+            validate_qualification_contract(&provenance)
+                .expect("emitted qualification contract must always satisfy validator invariants");
+        };
+
+        let qualified = CompatibilityProfileDescriptor {
+            qualification_state: "qualified",
+            qualification_evidence_id: Some("qual-evidence-1"),
+            ..base
+        };
+        let (status, reason, evidence) = qualification_contract_for_built_in(&qualified);
+        assert_eq!(
+            (status, reason, evidence),
+            (
+                QualificationStatus::Qualified,
+                None,
+                Some("qual-evidence-1")
+            )
+        );
+        check_valid(status, reason, evidence);
+
+        let qualified_missing_evidence = CompatibilityProfileDescriptor {
+            qualification_state: "qualified",
+            qualification_evidence_id: None,
+            ..base
+        };
+        let (status, reason, evidence) =
+            qualification_contract_for_built_in(&qualified_missing_evidence);
+        assert_eq!(
+            (status, reason, evidence),
+            (
+                QualificationStatus::Unqualified,
+                Some(PROFILE_NOT_QUALIFIED),
+                None
+            )
+        );
+        check_valid(status, reason, evidence);
+
+        let qualified_empty_evidence = CompatibilityProfileDescriptor {
+            qualification_state: "qualified",
+            qualification_evidence_id: Some(""),
+            ..base
+        };
+        let (status, reason, evidence) =
+            qualification_contract_for_built_in(&qualified_empty_evidence);
+        assert_eq!(
+            (status, reason, evidence),
+            (
+                QualificationStatus::Unqualified,
+                Some(PROFILE_NOT_QUALIFIED),
+                None
+            )
+        );
+        check_valid(status, reason, evidence);
+
+        let pending_with_stale_evidence = CompatibilityProfileDescriptor {
+            qualification_state: "pending",
+            qualification_evidence_id: Some("revoked-evidence-1"),
+            ..base
+        };
+        let (status, reason, evidence) =
+            qualification_contract_for_built_in(&pending_with_stale_evidence);
+        assert_eq!(
+            (status, reason, evidence),
+            (
+                QualificationStatus::Unqualified,
+                Some(PROFILE_NOT_QUALIFIED),
+                None
+            )
+        );
+        check_valid(status, reason, evidence);
+
+        let mismatched_baseline = CompatibilityProfileDescriptor {
+            qualification_state: "qualified",
+            qualification_evidence_id: Some("qual-evidence-1"),
+            trust4_baseline: Trust4BaselineDescriptor {
+                version: "v0.0.0",
+                commit: "0000000",
+            },
+            ..base
+        };
+        let (status, reason, evidence) = qualification_contract_for_built_in(&mismatched_baseline);
+        assert_eq!(
+            (status, reason, evidence),
+            (
+                QualificationStatus::Unqualified,
+                Some(ALGORITHM_BASELINE_MISMATCH),
+                None
+            )
+        );
+        check_valid(status, reason, evidence);
     }
 }
 
