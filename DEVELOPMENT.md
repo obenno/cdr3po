@@ -13,9 +13,9 @@
 
 ## STATE
 
-- Source: Full pinned offline validation passed on `dev` after merging all five review-2 hardening branches (`9f938e3`, `e3d662e`, `0f7ac8e`, `3944848`, `99a550e`) and refreshing software inventory digests: 1,321/1,321 tests (299 Rust, 1,022 Node), 0 failed, 0 skipped; native/WASM parity, Bundler+NodeNext types, 39-file inventory, and browser Worker smoke passed.
-- Evidence: Prior `be31de8` `1.0.0` freeze (#13/#14) is invalidated by review-2 source/WASM/adapter/inventory updates; fresh staging, pack, #13, and #14 runs are required. Nothing uploaded; publication remains blocked.
-- AOCI: Needs re-alignment in an AOCI MCP-enabled session (CLI cannot modify Volumes v1 formal cognition).
+- Source: Full pinned offline validation passed on `dev` after merging all five review-3 hardening branches (`11ead52`, `e777d5e`, `de79037`, `2cb0eb7`, `f6d3e07`) and refreshing software inventory digests: 1,375/1,375 tests (329 Rust, 1,046 Node), 0 failed, 0 skipped; native/WASM parity, Bundler+NodeNext types, 39-file inventory, and browser Worker smoke passed.
+- Evidence: Prior `be31de8` `1.0.0` freeze (#13/#14) remains invalidated by review-2/review-3 updates; fresh staging, pack, #13, and #14 runs are required. Nothing uploaded; publication remains blocked.
+- AOCI: Aligned on `dev` (Volumes v1) after review-3 hardening.
 - Cargo, Pixi and `@obenno/cdr3po` = 1.0.0. Rust owns the native/CLI/WASM contract: `cdr3po.annotation/2` wraps the legacy `/1` projection and `cdr3po.annotation-provenance/1`; failures use `cdr3po.error/1`. JS root is inert; Direct and Worker share the Rust engine (`cdr3po.worker/1` transport).
 - `src/runtime.rs`, `references/manifest.json`, `npm/src/metadata.ts`: `trust4-standalone-port`, TRUST4 v1.1.10 @4032f90; `cdr3po.compatibility-profile/1` human-bcr and mouse-bcr revision 2; `cdr3po.reference-manifest/1` packs `human-bcr@1` and `mouse-bcr@1`. Both profiles are pending, evidence IDs null; custom references stay unqualified.
 - `iupac-query-preparation/1` runs once in Rust. `runtime-limits/1`: 4,096 raw UTF-8 bytes before transport/allocation, 1,024 prepared bytes, one query per public call; Worker pending capacity is separate. Scope comes from the caller, never a best hit.
@@ -27,6 +27,8 @@
 - November decisions: [docs/dev-log/2026-11.md](docs/dev-log/2026-11.md). Exact pre-migration working-tree notes, including December evidence: [docs/dev-log/archive-2026-12-pre-aoci.md](docs/dev-log/archive-2026-12-pre-aoci.md).
 
 ## LOG
+
+2026-12-05T11:30Z CODE-REVIEW-HARDENING-V3[AMB]: D:Merge 5 review-3 fix branches (2C/13H/22M/14L) preserving verbatim TRUST4 v1.1.10 parity. | C:No bwrap childTraceFd leak, parsed strace args/resumed lines, u32::MAX ceiling, fallible WASM FFI, abort-safe assets, clean .d.ts. | F:src/, npm/src/, scripts/, qualification/, TRUST4_PORT.md | V:offline validate 1,375/1,375 @c1dc739 | L:Fresh stage/pack/#13/#14 required. | P:TRUST4 v1.1.10 @4032f90
 
 2026-12-05T01:55Z CODE-REVIEW-HARDENING-V2[AMB]: D:Merge 5 parallel review-2 fix branches resolving all 7 Critical, 22 High, and 28 Medium findings across core, adapters, browser/scripts, and qualification. | C:Monotonic contig merge, IUPAC dna_to_aa, u64::MAX worker errors, strace 6.19 IPv6+EINPROGRESS, ..-safe confinement, wired libnode checks, Cargo manifest include. | F:src/, npm/src/, scripts/, examples/, qualification/, pixi.toml, Cargo.toml | V:offline validate 1,321/1,321 @e333fb6 | L:Re-align AOCI and re-run stage/pack/#13/#14.
 
