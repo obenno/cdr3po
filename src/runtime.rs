@@ -3717,6 +3717,99 @@ mod checked_retained_context_tests {
             "sequence"
         );
     }
+
+    #[test]
+    fn split_fasta_assigns_v_d_and_j_with_distinct_non_imgt_prefixes() {
+        let v_fasta = b">v1\nATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT\n";
+        let d_fasta = b">d1\nGGGACGTT\n";
+        let j_fasta = b">j1\nTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG\n";
+        let runtime = AnnotationRuntime::load_strict_split_fastas(v_fasta, d_fasta, j_fasta)
+            .expect("split FASTA runtime should load");
+
+        let record = runtime
+            .annotate(AnnotationRequest {
+                sequence: "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG",
+                scope: QueryScopeEvidence::Unspecified,
+            })
+            .expect("split FASTA query with distinct non-IMGT prefixes should annotate");
+        let result = record.result();
+        assert_eq!(
+            result.v_call.as_ref().map(|call| call.id.as_str()),
+            Some("v1")
+        );
+        assert_eq!(
+            result.d_call.as_ref().map(|call| call.id.as_str()),
+            Some("d1")
+        );
+        assert_eq!(
+            result.j_call.as_ref().map(|call| call.id.as_str()),
+            Some("j1")
+        );
+        assert_eq!(result.c_call, None);
+    }
+
+    #[test]
+    fn three_contig_inverted_query_never_panics_or_violates_result_contract() {
+        let gene = "ATGCTAGTCGATCGATCGTACGCTAGCTGATCGTAGCTAGCTGATCGATCGATGCTAGTC";
+        assert!(gene.len() >= 60);
+        let reference = format!(
+            ">IGHV1-1*01\n{gene}\n>IGHV1-1*02\n{gene}\n>IGHJ1*01\n{gene}\n>IGHJ2*01\n{gene}\n"
+        );
+        let runtime = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(reference.as_bytes(), ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect("custom reference should load");
+
+        let query = format!(
+            "{}NNNNNNN{}NNNNNNN{}",
+            &gene[30..47],
+            &gene[18..35],
+            &gene[6..23]
+        );
+        let record = runtime
+            .annotate(AnnotationRequest {
+                sequence: &query,
+                scope: QueryScopeEvidence::Unspecified,
+            })
+            .expect("3-contig inverted query must produce a contract-valid result");
+        let result = record.result();
+        if let Some(call) = &result.v_call {
+            assert!(call.reference_start <= call.reference_end);
+            assert!(call.query_start <= call.query_end);
+        }
+        if let Some(call) = &result.j_call {
+            assert!(call.reference_start <= call.reference_end);
+            assert!(call.query_start <= call.query_end);
+        }
+    }
+
+    #[test]
+    fn two_contig_forward_overlap_clamps_identity_within_contract_bounds() {
+        let gene = "ATGCTAGTCGATCGATCGTACGCTAGCTGATCGTAGCTAGCTGATCGATCGATGCTAGTC";
+        assert_eq!(gene.len(), 60);
+        let reference = format!(">IGHV1-1*01\n{gene}\n");
+        let runtime = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(reference.as_bytes(), ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect("custom reference should load");
+
+        let query = format!("{}NNNNNNN{}", &gene[0..40], &gene[20..60]);
+        let record = runtime
+            .annotate(AnnotationRequest {
+                sequence: &query,
+                scope: QueryScopeEvidence::Unspecified,
+            })
+            .expect("2-contig forward overlap must not fail with ResultContractViolation");
+        let result = record.result();
+        let v_call = result.v_call.as_ref().expect("V gene should be assigned");
+        assert_eq!(v_call.id, "IGHV1-1*01");
+        assert!(v_call.reference_start <= v_call.reference_end);
+        assert_eq!(result.airr.v_identity, "100.00");
+    }
 }
 
 fn prepare_iupac_query(

@@ -635,13 +635,13 @@ fn trace_affine_alignment(
                 Edit::Delete => matrix = 2,
             }
         } else if matrix == 1 {
-            checked::try_push(
-                &mut edits,
-                Edit::Insert,
-                "alignment_trace_bytes",
-                Cdr3poOperation::Annotation,
-            )?;
             if tagi > 0 {
+                checked::try_push(
+                    &mut edits,
+                    Edit::Insert,
+                    "alignment_trace_bytes",
+                    Cdr3poOperation::Annotation,
+                )?;
                 if m[idx(tagi - 1, tagj, bmax)] + SCORE_GAPOPEN + SCORE_GAPEXTEND
                     == e[idx(tagi, tagj, bmax)]
                 {
@@ -654,26 +654,24 @@ fn trace_affine_alignment(
             } else {
                 matrix = 2;
             }
-        } else {
+        } else if tagj > 0 {
             checked::try_push(
                 &mut edits,
                 Edit::Delete,
                 "alignment_trace_bytes",
                 Cdr3poOperation::Annotation,
             )?;
-            if tagj > 0 {
-                if m[idx(tagi, tagj - 1, bmax)] + SCORE_GAPOPEN + SCORE_GAPEXTEND
-                    == f[idx(tagi, tagj, bmax)]
-                {
-                    tagj -= 1;
-                    matrix = 0;
-                } else {
-                    tagj -= 1;
-                    matrix = 2;
-                }
+            if m[idx(tagi, tagj - 1, bmax)] + SCORE_GAPOPEN + SCORE_GAPEXTEND
+                == f[idx(tagi, tagj, bmax)]
+            {
+                tagj -= 1;
+                matrix = 0;
             } else {
-                matrix = 1;
+                tagj -= 1;
+                matrix = 2;
             }
+        } else {
+            matrix = 1;
         }
     }
 
@@ -786,5 +784,25 @@ mod tests {
 
         assert_eq!(result.offset, 3);
         assert_eq!(result.match_len, 5);
+    }
+
+    #[test]
+    fn global_alignment_does_not_emit_phantom_insert_when_target_far_exceeds_pattern() {
+        let target = b"CCCCCCCCC";
+        let pattern = b"A";
+        let alignment = global_alignment(target, pattern).expect("alignment");
+
+        let pattern_consumed = alignment
+            .edits
+            .iter()
+            .filter(|edit| !matches!(edit, Edit::Delete))
+            .count();
+        let target_consumed = alignment
+            .edits
+            .iter()
+            .filter(|edit| !matches!(edit, Edit::Insert))
+            .count();
+        assert_eq!(pattern_consumed, pattern.len());
+        assert_eq!(target_consumed, target.len());
     }
 }

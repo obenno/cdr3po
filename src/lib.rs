@@ -2289,13 +2289,24 @@ fn compare_gene_assignments(
     right: &SegmentAssignment,
     kind: &GeneSegmentKind,
 ) -> Ordering {
-    if is_better_gene_assignment(left, right, kind) {
-        Ordering::Less
-    } else if is_better_gene_assignment(right, left, kind) {
-        Ordering::Greater
-    } else {
-        Ordering::Equal
-    }
+    right
+        .identity_matches
+        .cmp(&left.identity_matches)
+        .then_with(|| alignment_similarity(right).total_cmp(&alignment_similarity(left)))
+        .then_with(|| {
+            right
+                .query_end
+                .saturating_sub(right.query_start)
+                .cmp(&left.query_end.saturating_sub(left.query_start))
+        })
+        .then_with(|| {
+            if *kind != GeneSegmentKind::C {
+                is_trust4_paralog_like(&left.id).cmp(&is_trust4_paralog_like(&right.id))
+            } else {
+                Ordering::Equal
+            }
+        })
+        .then_with(|| left.id.cmp(&right.id))
 }
 
 fn best_j_call(
@@ -3675,6 +3686,58 @@ mod tests {
         assert_eq!(
             infer_reference_annotation(GeneSegmentKind::V, &valid, &normalized_valid).v_cdr3_start,
             Some(309)
+        );
+    }
+
+    #[test]
+    fn compare_gene_assignments_is_total_order_for_tied_paralog_like_candidates() {
+        let make = |id: &str, matches: usize, q_end: usize, r_end: usize| SegmentAssignment {
+            id: id.to_string(),
+            kind: GeneSegmentKind::V,
+            score: matches as i32 * 2,
+            seed_count: 1,
+            query_start: 0,
+            query_end: q_end,
+            reference_start: 0,
+            reference_end: r_end,
+            identity_matches: matches,
+            alignment_length: q_end,
+        };
+        let mut candidates = vec![
+            make("IGHV1-NL2*01", 20, 20, 20),
+            make("IGHV1-NL1*01", 20, 20, 20),
+            make("IGHV1-1*01", 20, 20, 20),
+            make("IGHV2-NL1*01", 19, 20, 24),
+            make("IGHV2-2*01", 18, 20, 18),
+            make("IGHV3-3*01", 18, 21, 18),
+        ];
+
+        // Verify antisymmetry and transitivity across all pairs/triples before sorting.
+        for a in &candidates {
+            assert_eq!(
+                compare_gene_assignments(a, a, &GeneSegmentKind::V),
+                Ordering::Equal
+            );
+            for b in &candidates {
+                let ab = compare_gene_assignments(a, b, &GeneSegmentKind::V);
+                let ba = compare_gene_assignments(b, a, &GeneSegmentKind::V);
+                assert_eq!(ab, ba.reverse());
+                for c in &candidates {
+                    let bc = compare_gene_assignments(b, c, &GeneSegmentKind::V);
+                    let ac = compare_gene_assignments(a, c, &GeneSegmentKind::V);
+                    if ab == Ordering::Less && bc == Ordering::Less {
+                        assert_eq!(ac, Ordering::Less);
+                    }
+                }
+            }
+        }
+
+        candidates
+            .sort_by(|left, right| compare_gene_assignments(left, right, &GeneSegmentKind::V));
+        let top_three: Vec<&str> = candidates.iter().take(3).map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            top_three,
+            vec!["IGHV1-1*01", "IGHV1-NL1*01", "IGHV1-NL2*01"]
         );
     }
 }

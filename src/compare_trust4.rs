@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use crate::runtime::{checked, DIAGNOSTIC_BATCH_SIZE_LIMIT};
@@ -646,9 +646,13 @@ fn read_bytes_bounded(
         .take(crate::runtime::checked::usize_as_u64(sentinel));
     let mut chunk = [0u8; 8 * 1024];
     loop {
-        let count = limited
-            .read(&mut chunk)
-            .map_err(|_| comparator_invalid("io", format!("failed to read {label}")))?;
+        let count = match limited.read(&mut chunk) {
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                return Err(comparator_invalid("io", format!("failed to read {label}")));
+            }
+        };
         if count == 0 {
             break;
         }
