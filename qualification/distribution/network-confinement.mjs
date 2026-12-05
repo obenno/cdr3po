@@ -630,7 +630,16 @@ export function retainNetworkTraceFiles(
 }
 
 function readRegularTraceFile(file) {
-  const fd = openRegularFilePath(file);
+  const descriptorChild = /^\/proc\/self\/fd\/([1-9]\d*)\/([^/]+)$/u.exec(file);
+  let fd;
+  if (descriptorChild !== null) {
+    const [, dirFdText, name] = descriptorChild;
+    assert.ok(name !== '.' && name !== '..', `invalid descriptor-anchored trace path: ${file}`);
+    assert.ok(fs.fstatSync(Number(dirFdText)).isDirectory(), `trace directory descriptor is not a directory: ${file}`);
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  } else {
+    fd = openRegularFilePath(file);
+  }
   try {
     return readBoundedFileDescriptor(fd, MAX_TRACE_FILE_BYTES, `network trace ${path.basename(file)}`);
   } finally {

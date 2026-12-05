@@ -13,8 +13,8 @@
 
 ## STATE
 
-- Source: Full pinned offline validation passed on `dev` after merging all five code-review hardening branches (`b33cbc9`, `d19b6da`, `aa4b61c`, `f03fc24`, `324537e`) plus `be31de8` (`allowNpmPack`): 1,274/1,274 tests, 0 failed, 0 skipped; native/WASM parity, 39-file inventory, and browser Worker smoke passed.
-- Evidence: The `1.0.0` candidate from `be31de8` passed formal #13 (564 rows, 90,240 TRUST4 v1.1.10 comparisons, zero mismatches; 310 adapter mutation executions, zero survivors) and formal #14 (clean npm/Bun installs, localhost Chrome 156 browser check, 41-file & terminal leak audits, immutable freeze with bound `pre-freeze-checks.json.sha256`). Nothing uploaded; publication remains blocked.
+- Source: Full pinned offline validation passed on `dev` after merging all five review-2 hardening branches (`9f938e3`, `e3d662e`, `0f7ac8e`, `3944848`, `99a550e`) and refreshing software inventory digests: 1,321/1,321 tests (299 Rust, 1,022 Node), 0 failed, 0 skipped; native/WASM parity, Bundler+NodeNext types, 39-file inventory, and browser Worker smoke passed.
+- Evidence: Prior `be31de8` `1.0.0` freeze (#13/#14) is invalidated by review-2 source/WASM/adapter/inventory updates; fresh staging, pack, #13, and #14 runs are required. Nothing uploaded; publication remains blocked.
 - AOCI: Needs re-alignment in an AOCI MCP-enabled session (CLI cannot modify Volumes v1 formal cognition).
 - Cargo, Pixi and `@obenno/cdr3po` = 1.0.0. Rust owns the native/CLI/WASM contract: `cdr3po.annotation/2` wraps the legacy `/1` projection and `cdr3po.annotation-provenance/1`; failures use `cdr3po.error/1`. JS root is inert; Direct and Worker share the Rust engine (`cdr3po.worker/1` transport).
 - `src/runtime.rs`, `references/manifest.json`, `npm/src/metadata.ts`: `trust4-standalone-port`, TRUST4 v1.1.10 @4032f90; `cdr3po.compatibility-profile/1` human-bcr and mouse-bcr revision 2; `cdr3po.reference-manifest/1` packs `human-bcr@1` and `mouse-bcr@1`. Both profiles are pending, evidence IDs null; custom references stay unqualified.
@@ -28,7 +28,9 @@
 
 ## LOG
 
-2026-12-04T16:23Z DISTRIBUTION-FREEZE-V2[AQG]: D:Privately freeze hardened 1.0.0 candidate after #13 and #14 pass on unchanged tarball bytes. | C:Tarball db24baf2 and envelope ab0c75f5 bind all terminal sidecars incl. pre-freeze-checks.json.sha256; release-input drift invalidates freeze. | F:docs/browser-example.md, DEVELOPMENT.md, qualification/distribution/network-confinement.mjs, scripts/stage-controlled-package.mjs | V:#13 564 rows/90,240 comps/310 mutants 0 err; #14 npm+Bun+Chrome 156+leak audits PASS @be31de8 #13 #14 | L:No upload; publication blocked; AOCI MCP re-align pending.
+2026-12-05T01:55Z CODE-REVIEW-HARDENING-V2[AMB]: D:Merge 5 parallel review-2 fix branches resolving all 7 Critical, 22 High, and 28 Medium findings across core, adapters, browser/scripts, and qualification. | C:Monotonic contig merge, IUPAC dna_to_aa, u64::MAX worker errors, strace 6.19 IPv6+EINPROGRESS, ..-safe confinement, wired libnode checks, Cargo manifest include. | F:src/, npm/src/, scripts/, examples/, qualification/, pixi.toml, Cargo.toml | V:offline validate 1,321/1,321 @e333fb6 | L:Re-align AOCI and re-run stage/pack/#13/#14.
+
+2026-12-04T16:23Z DISTRIBUTION-FREEZE-V2[XQG]: D:Privately freeze hardened 1.0.0 candidate after #13 and #14 pass on unchanged tarball bytes. | C:Tarball db24baf2 and envelope ab0c75f5 bind all terminal sidecars incl. pre-freeze-checks.json.sha256; release-input drift invalidates freeze. | F:docs/browser-example.md, DEVELOPMENT.md, qualification/distribution/network-confinement.mjs, scripts/stage-controlled-package.mjs | V:#13 564 rows/90,240 comps/310 mutants 0 err; #14 npm+Bun+Chrome 156+leak audits PASS @be31de8 #13 #14 | L:No upload; publication blocked; AOCI MCP re-align pending.
 
 2026-12-04T15:49Z CODE-REVIEW-HARDENING[AMB]: D:Merge five review-fix branches (Rust/WASM, npm Direct/Worker, browser/scripts, candidate/oracle, distribution/docs) keeping TRUST4 v1.1.10 parity. | C:Checked J-rescue, single pack-tar, fd-pinned libnode, bound pre-freeze sidecar, locale-free hashes, Cargo include; NOTICE/LICENSES intact. | F:src/, npm/src/, scripts/, qualification/, Cargo.toml | V:offline validate 1,274/1,274 @1b6dc4a | L:Re-align AOCI and re-run #13/#14. | P:TRUST4 v1.1.10 @4032f90
 
