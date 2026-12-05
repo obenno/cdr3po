@@ -3,6 +3,9 @@ export type Organism = "human" | "mouse";
 export type ReceptorLocus = "IGH" | "IGK" | "IGL" | "TRA" | "TRB" | "TRD" | "TRG";
 export type ProfileId = "human-bcr" | "mouse-bcr";
 export type ReferencePackId = "human-bcr@1" | "mouse-bcr@1";
+export type AssetId = "wasm" | ReferencePackId;
+export type AssetLocation = string | URL;
+export type LocateAsset = (asset: AssetId) => AssetLocation | Promise<AssetLocation>;
 
 export interface GeneCall {
   readonly id: string;

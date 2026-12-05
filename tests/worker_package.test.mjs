@@ -3778,6 +3778,515 @@ test('Worker runtime-validator returns INITIALIZATION_FAILED and recoverable ANN
   }
 });
 
+test('Worker startup cleans up without unhandled rejection when addEventListener throws and does not spawn Worker after deadline', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const originalInstantiate = WebAssembly.instantiate;
+  try {
+    // 1. Throwing worker.addEventListener cleans up Worker + timer and emits no UnhandledPromiseRejection.
+    let terminated = false;
+    let removedCount = 0;
+    class ThrowingListenerWorker extends ScriptedWorker {
+      addEventListener(type, listener) {
+        if (type === 'error') throw new Error('restricted worker addEventListener');
+        super.addEventListener(type, listener);
+      }
+      removeEventListener(type, listener) {
+        removedCount += 1;
+        super.removeEventListener(type, listener);
+      }
+      terminate() {
+        terminated = true;
+        super.terminate();
+      }
+    }
+    await withBrowserWorker(ThrowingListenerWorker, async () => {
+      const err = await rejectionOf(
+        createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: fixture },
+          locateAsset: () => wasmUrl,
+        }),
+      );
+      assert.equal(err?.code, 'WORKER_START_FAILED');
+      assert.equal(terminated, true);
+      assert.ok(removedCount >= 1);
+      mock.timers.tick(30_000);
+      await new Promise((resolve) => queueMicrotask(resolve));
+      assert.equal(unhandled.length, 0);
+    });
+
+    // 2. Expired startup deadline after validator init disposes validator without constructing Worker.
+    let workerConstructions = 0;
+    class CountingWorker extends ScriptedWorker {
+      constructor(...args) {
+        workerConstructions += 1;
+        super(...args);
+      }
+    }
+    const fake = fakeRuntimeExportsForWorker({});
+    const origValidate = fake.exports.cdr3po_runtime_validation_custom_json;
+    fake.exports.cdr3po_runtime_validation_custom_json = (...args) => {
+      const result = origValidate(...args);
+      mock.timers.setTime(Date.now() + 30_000);
+      return result;
+    };
+    WebAssembly.instantiate = async () => ({ instance: { exports: fake.exports } });
+    await withBrowserWorker(CountingWorker, async () => {
+      const err = await rejectionOf(
+        createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: fixture },
+          locateAsset: () => wasmUrl,
+        }),
+      );
+      assert.equal(err?.code, 'WORKER_START_FAILED');
+      assert.equal(err?.message, 'worker annotator initialization timed out');
+      assert.equal(workerConstructions, 0, 'Worker must not be constructed after startup deadline expires');
+    });
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+    mock.timers.reset();
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test('Worker preserves recoverable validator RESOURCE_LIMIT_EXCEEDED but terminates on annotation_json_bytes', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  try {
+    const fake = fakeRuntimeExportsForWorker({});
+    let mode = 'wasm_output_bytes';
+    let validateCalls = 0;
+    fake.exports.cdr3po_validate_annotation_record_json = () => {
+      validateCalls += 1;
+      if (mode === 'wasm_output_bytes' && validateCalls === 1) {
+        return fake.writeJson({
+          schema: 'cdr3po.error/1',
+          code: 'RESOURCE_LIMIT_EXCEEDED',
+          operation: 'annotation.annotate',
+          message: 'runtime resource limit exceeded',
+          details: { policy: 'runtime-limits/1', resource: 'wasm_output_bytes', actual: 2048, limit: 1024 },
+        });
+      }
+      if (mode === 'annotation_json_bytes') {
+        return fake.writeJson({
+          schema: 'cdr3po.error/1',
+          code: 'RESOURCE_LIMIT_EXCEEDED',
+          operation: 'annotation.annotate',
+          message: 'runtime resource limit exceeded',
+          details: { policy: 'runtime-limits/1', resource: 'annotation_json_bytes', actual: 99999999, limit: 1024 },
+        });
+      }
+      return fake.writeJson({ schema: 'cdr3po.annotation/2' });
+    };
+    WebAssembly.instantiate = async () => ({ instance: { exports: fake.exports } });
+    await withBrowserWorker(
+      class extends ScriptedWorker {
+        onPost(message) {
+          if (message.type === 'initialize') {
+            this.emitMessage(initializedResponse());
+          } else if (message.type === 'annotate') {
+            this.emitMessage({
+              schema: 'cdr3po.worker/1',
+              type: 'result',
+              id: message.id,
+              ...annotationEnvelopeFor({}),
+            });
+          }
+        }
+      },
+      async () => {
+        const annotator = await createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: fixture },
+          locateAsset: () => wasmUrl,
+        });
+        try {
+          const recoverable = await rejectionOf(annotator.annotate('ATGC'));
+          assert.equal(recoverable?.code, 'RESOURCE_LIMIT_EXCEEDED');
+          assert.equal(recoverable?.details?.resource, 'wasm_output_bytes');
+          // Worker must remain usable after recoverable validator RESOURCE_LIMIT_EXCEEDED.
+          const ok = await annotator.annotate('ATGC');
+          assert.equal(ok.schema, 'cdr3po.annotation/2');
+
+          // Oversized worker payload (annotation_json_bytes) remains terminal WORKER_PROTOCOL_ERROR.
+          mode = 'annotation_json_bytes';
+          const fatal = await rejectionOf(annotator.annotate('ATGC'));
+          assert.equal(fatal?.code, 'WORKER_PROTOCOL_ERROR');
+          assert.equal(fatal?.message, 'worker returned an invalid Annotation Record');
+          await assert.rejects(annotator.annotate('ATGC'), (error) => error?.code === 'WORKER_PROTOCOL_ERROR');
+        } finally {
+          annotator.dispose();
+        }
+      },
+    );
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Worker rejects coordinates > u32::MAX terminally and prioritizes validator cleanup trap over allocation failure', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  try {
+    // 1. Coordinate > u32::MAX (4_294_967_296) rejected terminally with category: integer.
+    await withBrowserWorker(
+      class extends ScriptedWorker {
+        onPost(message) {
+          if (message.type === 'initialize') {
+            this.emitMessage(initializedResponse());
+          } else if (message.type === 'annotate') {
+            const envelope = annotationEnvelopeFor({});
+            envelope.record.result.vCall.queryStart = 4_294_967_296;
+            this.emitMessage({
+              schema: 'cdr3po.worker/1',
+              type: 'result',
+              id: message.id,
+              ...envelope,
+            });
+          }
+        }
+      },
+      async () => {
+        const annotator = await createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: fixture },
+          locateAsset: () => wasmUrl,
+        });
+        try {
+          const err = await rejectionOf(annotator.annotate('ATGC'));
+          assert.equal(err?.code, 'WORKER_PROTOCOL_ERROR');
+          assert.deepEqual(err?.details, { path: 'result.vCall.queryStart', category: 'integer' });
+          await assert.rejects(annotator.annotate('ATGC'), (future) => future?.code === 'WORKER_PROTOCOL_ERROR');
+        } finally {
+          annotator.dispose();
+        }
+      },
+    );
+
+    // 2. Validator callWithAllocations prioritizes cleanup trap over earlier allocation failure.
+    const fake = fakeRuntimeExportsForWorker({ profile: 'human-bcr' });
+    const realAlloc = fake.exports.cdr3po_alloc;
+    let allocCalls = 0;
+    fake.exports.cdr3po_alloc = (length) => {
+      allocCalls += 1;
+      if (allocCalls === 2) return 0;
+      return realAlloc(length);
+    };
+    fake.exports.cdr3po_dealloc = () => {
+      throw new WebAssembly.RuntimeError('injected validator dealloc trap');
+    };
+    WebAssembly.instantiate = async () => ({ instance: { exports: fake.exports } });
+    await withBrowserWorker(ScriptedWorker, async () => {
+      const err = await rejectionOf(
+        createWorkerAnnotator({
+          reference: { kind: 'profile', profile: 'human-bcr' },
+          locateAsset: (asset) => (asset === 'wasm' ? wasmUrl : fixtureUrl),
+        }),
+      );
+      assert.deepEqual(err.toJSON(), {
+        schema: 'cdr3po.error/1',
+        code: 'INITIALIZATION_FAILED',
+        operation: 'runtime.initialize',
+        message: 'annotation runtime validation could not be initialized',
+        details: {},
+      });
+    });
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Worker rejects phase-mismatched startup and request error envelopes as WORKER_PROTOCOL_ERROR', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+  const startupDisallowed = [
+    {
+      schema: 'cdr3po.error/1',
+      code: 'QUERY_REQUIRED',
+      operation: 'annotation.annotate',
+      message: 'annotation sequence is required',
+      details: {},
+    },
+    {
+      schema: 'cdr3po.error/1',
+      code: 'ANNOTATION_FAILED',
+      operation: 'annotation.annotate',
+      message: 'annotation failed',
+      details: {},
+    },
+    {
+      schema: 'cdr3po.error/1',
+      code: 'RESOURCE_LIMIT_EXCEEDED',
+      operation: 'annotation.annotate',
+      message: 'runtime resource limit exceeded',
+      details: { policy: 'runtime-limits/1', resource: 'query_bytes', actual: 100, limit: 50 },
+    },
+    {
+      schema: 'cdr3po.error/1',
+      code: 'RUNTIME_TERMINATED',
+      operation: 'runtime.lifecycle',
+      message: 'annotation runtime is not available',
+      details: {},
+    },
+  ];
+  for (const envelope of startupDisallowed) {
+    await withBrowserWorker(
+      class extends ScriptedWorker {
+        onPost(message) {
+          if (message.type !== 'initialize') return;
+          this.emitMessage({ schema: 'cdr3po.worker/1', type: 'error', id: null, error: envelope });
+        }
+      },
+      async () => {
+        const err = await rejectionOf(
+          createWorkerAnnotator({
+            reference: { kind: 'custom', bytes: fixture },
+            locateAsset: () => wasmUrl,
+          }),
+        );
+        assert.equal(err?.code, 'WORKER_PROTOCOL_ERROR', `startup must reject ${envelope.code}/${envelope.operation}`);
+      },
+    );
+  }
+
+  const requestDisallowed = [
+    {
+      schema: 'cdr3po.error/1',
+      code: 'REFERENCE_INTEGRITY_MISMATCH',
+      operation: 'reference.load',
+      message: 'reference integrity does not match its immutable definition',
+      details: { resource: 'compressed_reference_sha256', actual: 'a', expected: 'b' },
+    },
+    {
+      schema: 'cdr3po.error/1',
+      code: 'CONTEXT_BUILD_FAILED',
+      operation: 'reference.load',
+      message: 'reference context could not be built',
+      details: {},
+    },
+    {
+      schema: 'cdr3po.error/1',
+      code: 'RESOURCE_LIMIT_EXCEEDED',
+      operation: 'reference.load',
+      message: 'runtime resource limit exceeded',
+      details: { policy: 'runtime-limits/1', resource: 'compressed_reference_bytes', actual: 100, limit: 50 },
+    },
+    {
+      schema: 'cdr3po.error/1',
+      code: 'RESOURCE_LIMIT_EXCEEDED',
+      operation: 'runtime.lifecycle',
+      message: 'runtime resource limit exceeded',
+      details: { policy: 'runtime-limits/1', resource: 'retained_runtime_registry_bytes', actual: 100, limit: 50 },
+    },
+  ];
+  for (const envelope of requestDisallowed) {
+    await withBrowserWorker(
+      class extends ScriptedWorker {
+        onPost(message) {
+          if (message.type === 'initialize') {
+            this.emitMessage(initializedResponse());
+          } else if (message.type === 'annotate') {
+            this.emitMessage({ schema: 'cdr3po.worker/1', type: 'error', id: message.id, error: envelope });
+          }
+        }
+      },
+      async () => {
+        const annotator = await createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: fixture },
+          locateAsset: () => wasmUrl,
+        });
+        try {
+          const err = await rejectionOf(annotator.annotate('ATGC'));
+          assert.equal(err?.code, 'WORKER_PROTOCOL_ERROR', `request must reject ${envelope.code}/${envelope.operation}`);
+          await assert.rejects(annotator.annotate('ATGC'), (future) => future?.code === 'WORKER_PROTOCOL_ERROR');
+        } finally {
+          annotator.dispose();
+        }
+      },
+    );
+  }
+});
+
+test('worker-runtime rejects malformed message.assets with WORKER_PROTOCOL_ERROR and closes on all terminal Direct errors', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+  const runtimeUrl = pathToFileURL(resolve(root, 'npm/dist/worker-runtime.js')).href;
+
+  // 1. Malformed message.assets (null element, invalid URL href) must emit WORKER_PROTOCOL_ERROR, not WORKER_START_FAILED.
+  for (const badAssets of [[null], [{ asset: 'wasm', href: 'not-a-valid-url' }]]) {
+    const received = [];
+    class BadAssetsWorker extends NodeBrowserWorker {
+      constructor(moduleUrl) {
+        super(moduleUrl);
+      }
+      addEventListener(type, listener) {
+        if (type === 'message') {
+          super.addEventListener(type, (event) => {
+            received.push(event.data);
+            listener(event);
+          });
+          return;
+        }
+        super.addEventListener(type, listener);
+      }
+      postMessage(message, transfer = []) {
+        if (message.type === 'initialize') {
+          super.postMessage({ ...message, assets: badAssets }, transfer);
+          return;
+        }
+        super.postMessage(message, transfer);
+      }
+    }
+    await withBrowserWorker(BadAssetsWorker, async () => {
+      const err = await rejectionOf(
+        createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: fixture },
+          locateAsset: () => wasmUrl,
+        }),
+      );
+      assert.equal(err?.code, 'WORKER_PROTOCOL_ERROR');
+      assert.equal(received[0]?.type, 'error');
+      assert.equal(received[0]?.error?.code, 'WORKER_PROTOCOL_ERROR');
+    });
+  }
+
+  // 2. Non-RUNTIME_TERMINATED terminal Direct error (e.g. INITIALIZATION_FAILED) closes worker-runtime via failTerminal.
+  const script = `
+    import { parentPort, workerData } from 'node:worker_threads';
+    const listeners = new Map();
+    const queued = [];
+    const origInstantiate = WebAssembly.instantiate;
+    WebAssembly.instantiate = async (...args) => {
+      const instantiated = await origInstantiate(...args);
+      const instance = instantiated instanceof WebAssembly.Instance ? instantiated : instantiated.instance;
+      const wrappedExports = Object.create(instance.exports);
+      let injectedPointer = 0;
+      let injectedLength = 0;
+      Object.defineProperty(wrappedExports, 'cdr3po_free_string', {
+        enumerable: true,
+        value(ptr) {
+          if (ptr !== 0 && ptr === injectedPointer) {
+            const len = injectedLength;
+            injectedPointer = 0;
+            injectedLength = 0;
+            instance.exports.cdr3po_dealloc(ptr, len);
+            return;
+          }
+          instance.exports.cdr3po_free_string(ptr);
+        },
+      });
+      Object.defineProperty(wrappedExports, 'cdr3po_runtime_annotate_bound_json', {
+        enumerable: true,
+        value() {
+          const text = JSON.stringify({
+            schema: 'cdr3po.error/1',
+            code: 'INITIALIZATION_FAILED',
+            operation: 'runtime.initialize',
+            message: 'injected terminal direct error',
+            details: {},
+          }) + '\\0';
+          const bytes = new TextEncoder().encode(text);
+          const ptr = instance.exports.cdr3po_alloc(bytes.length);
+          new Uint8Array(instance.exports.memory.buffer, ptr, bytes.length).set(bytes);
+          injectedPointer = ptr;
+          injectedLength = bytes.length;
+          return ptr;
+        },
+      });
+      const wrapped = { exports: wrappedExports };
+      return instantiated instanceof WebAssembly.Instance ? wrapped : { ...instantiated, instance: wrapped };
+    };
+    globalThis.addEventListener = (type, listener) => {
+      const set = listeners.get(type) ?? new Set();
+      set.add(listener);
+      listeners.set(type, set);
+      if (type === 'message') {
+        while (queued.length > 0) listener({ data: queued.shift() });
+      }
+    };
+    globalThis.postMessage = (message) => parentPort.postMessage(message);
+    globalThis.close = () => {
+      parentPort.postMessage({ __closed: true });
+      process.exit(0);
+    };
+    parentPort.on('message', (message) => {
+      const set = listeners.get('message');
+      if (!set || set.size === 0) {
+        queued.push(message);
+        return;
+      }
+      for (const listener of set) listener({ data: message });
+    });
+    await import(workerData.runtimeUrl);
+  `;
+  let workerInstance;
+  class TerminalDirectErrorWorker {
+    #worker;
+    #listeners = new Map();
+    closed = false;
+    messages = [];
+    closedPromise;
+    constructor() {
+      workerInstance = this;
+      let resolveClosed;
+      this.closedPromise = new Promise((resolve) => {
+        resolveClosed = resolve;
+      });
+      this.#worker = new NodeWorker(script, { eval: true, workerData: { runtimeUrl } });
+      this.#worker.on('message', (data) => {
+        if (data && data.__closed === true) {
+          this.closed = true;
+          resolveClosed();
+          return;
+        }
+        this.messages.push(data);
+        for (const listener of this.#listeners.get('message') ?? []) listener({ data });
+      });
+      this.#worker.on('error', (error) => {
+        for (const listener of this.#listeners.get('error') ?? []) {
+          listener({ error, message: error.message, preventDefault() {} });
+        }
+      });
+    }
+    addEventListener(type, listener) {
+      const set = this.#listeners.get(type) ?? new Set();
+      set.add(listener);
+      this.#listeners.set(type, set);
+    }
+    removeEventListener(type, listener) {
+      this.#listeners.get(type)?.delete(listener);
+    }
+    postMessage(message, transfer = []) {
+      this.#worker.postMessage(message, transfer);
+    }
+    terminate() {
+      this.hostTerminated = true;
+    }
+    forceTerminate() {
+      void this.#worker.terminate();
+    }
+  }
+  await withBrowserWorker(TerminalDirectErrorWorker, async () => {
+    const annotator = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    try {
+      const err = await rejectionOf(annotator.annotate('ATGC'));
+      assert.equal(err?.code, 'WORKER_PROTOCOL_ERROR');
+      await workerInstance.closedPromise;
+      assert.equal(workerInstance.closed, true);
+      assert.equal(
+        workerInstance.messages.some((msg) => msg.type === 'terminated'),
+        true,
+        'worker-runtime must emit terminated and close after a terminal Direct error',
+      );
+    } finally {
+      annotator.dispose();
+      workerInstance?.forceTerminate();
+    }
+  });
+});
+
 async function rejectionOf(promise) {
   try {
     await promise;

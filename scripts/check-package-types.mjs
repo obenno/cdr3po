@@ -23,11 +23,32 @@ for (const name of ['index', 'direct', 'worker']) {
 }
 
 const directDeclaration = await readFile(resolve(root, 'npm/dist/direct.d.ts'), 'utf8');
+const workerDeclaration = await readFile(resolve(root, 'npm/dist/worker.d.ts'), 'utf8');
 assert.doesNotMatch(
   directDeclaration,
   /\bBufferSource\b/,
   'direct.d.ts must use ES2022 ArrayBuffer | ArrayBufferView instead of DOM-only BufferSource',
 );
+for (const [name, declaration] of [
+  ['direct.d.ts', directDeclaration],
+  ['worker.d.ts', workerDeclaration],
+]) {
+  assert.doesNotMatch(
+    declaration,
+    /['"]\.\/assets\.js['"]/,
+    `${name} must not import internal ./assets.js declarations`,
+  );
+  assert.doesNotMatch(
+    declaration,
+    /Uint8Array<ArrayBuffer>/,
+    `${name} must not emit TS 5.7+ Uint8Array<ArrayBuffer> syntax`,
+  );
+  assert.doesNotMatch(
+    declaration,
+    /\bAbortSignal\b/,
+    `${name} must not emit DOM-only AbortSignal declarations`,
+  );
+}
 
 const consumer = await mkdtemp(resolve(tmpdir(), 'cdr3po-types-'));
 try {

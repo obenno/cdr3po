@@ -1,9 +1,7 @@
-import type { ReferencePackId } from "./contracts.js";
+import type { AssetId, AssetLocation, LocateAsset } from "./contracts.js";
 import { ASSET_BYTES_LOAD_MESSAGE, Cdr3poError, isCdr3poError } from "./errors.js";
 
-export type AssetId = "wasm" | ReferencePackId;
-export type AssetLocation = string | URL;
-export type LocateAsset = (asset: AssetId) => AssetLocation | Promise<AssetLocation>;
+export type { AssetId, AssetLocation, LocateAsset } from "./contracts.js";
 
 export interface AssetByteLimit {
   readonly policy: "runtime-limits/1";
@@ -73,7 +71,7 @@ export async function loadAssetBytes(
 }
 
 interface NodeFsPromises {
-  readFile(path: URL): Promise<Uint8Array>;
+  readFile(path: URL, options?: { readonly signal?: AbortSignal }): Promise<Uint8Array>;
   open(path: URL, flags: "r"): Promise<{
     read(options: {
       buffer: Uint8Array;
@@ -105,7 +103,9 @@ async function readFileBytes(
   if (limit === undefined) {
     const { readFile } = await loadNodeFsPromises();
     if (signal?.aborted) throw new Error("aborted");
-    return new Uint8Array(await readFile(location));
+    const bytes = await (signal === undefined ? readFile(location) : readFile(location, { signal }));
+    if (signal?.aborted) throw new Error("aborted");
+    return new Uint8Array(bytes);
   }
 
   const sentinel = limit.bytes + 1;
@@ -144,7 +144,11 @@ async function readResponseBytes(
     await cancelResponseBody(response);
     throw new Error("aborted");
   }
-  if (limit === undefined) return new Uint8Array(await response.arrayBuffer());
+  if (limit === undefined) {
+    const buffer = await response.arrayBuffer();
+    if (signal?.aborted) throw new Error("aborted");
+    return new Uint8Array(buffer);
+  }
 
   const contentEncoding = response.headers.get("content-encoding");
   const isIdentityEncoding =
@@ -179,6 +183,7 @@ async function readResponseBytes(
       enforceAssetLimit(limit, total);
       chunks.push(value.slice());
     }
+    if (signal?.aborted) throw new Error("aborted");
     const bytes = new Uint8Array(total);
     let offset = 0;
     for (const chunk of chunks) {
