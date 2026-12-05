@@ -2725,9 +2725,9 @@ test("Review4 Medium #11: candidate qualification rejects preparation.package.ma
   }
 });
 
-test("Review4 Medium #12: parseActualPackOutput rejects concatenated JSON arrays while allowing lifecycle text", () => {
+test("Review4 Medium #12: parseActualPackOutput rejects concatenated pack JSON arrays while allowing prepack chatter", () => {
   const single = parseActualPackOutput(
-    Buffer.from('> @obenno/cdr3po@1.0.0 prepublishOnly\n> echo building\n[{"name":"@obenno/cdr3po"}]\n'),
+    Buffer.from('> @obenno/cdr3po@1.0.0 prepublishOnly\n[{"prepack":true}]\n[{"name":"@obenno/cdr3po"}]\n'),
   );
   assert.deepEqual(single, [{ name: "@obenno/cdr3po" }]);
 
@@ -2736,7 +2736,7 @@ test("Review4 Medium #12: parseActualPackOutput rejects concatenated JSON arrays
     /npm pack stdout must contain exactly one terminal JSON array/,
   );
   assert.throws(
-    () => parseActualPackOutput(Buffer.from('["prefix"]\n[{"name":"second"}]\n')),
+    () => parseActualPackOutput(Buffer.from('[{"filename":"first.tgz"}]\n[{"name":"second"}]\n')),
     /npm pack stdout must contain exactly one terminal JSON array/,
   );
 });
