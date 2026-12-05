@@ -436,6 +436,7 @@ test('worker maxPending is a positive bounded safe integer', async () => {
   await withBrowserWorker(NodeBrowserWorker, async () => {
     const { createWorkerAnnotator } = await import(workerEntry);
     const cases = [
+      [null, null],
       [0, 0],
       [-1, -1],
       [1.5, 1.5],
@@ -4468,7 +4469,7 @@ test('Worker and worker-runtime convert hostile throwing Proxy traps into termin
     },
   );
 
-  // 3. Stateful Proxy throwing on message.error after isHostResponse still rejects the pending request.
+  // 3. Proxy throwing on message.error descriptor read rejects the pending request and terminates the worker.
   await withBrowserWorker(
     class extends ScriptedWorker {
       onPost(message) {
@@ -4482,16 +4483,14 @@ test('Worker and worker-runtime convert hostile throwing Proxy traps into termin
             message: 'annotation failed',
             details: {},
           };
-          let errorReads = 0;
           const hostile = new Proxy(
             { schema: 'cdr3po.worker/1', type: 'error', id: message.id, error: validEnvelope },
             {
-              get(target, prop, receiver) {
+              getOwnPropertyDescriptor(target, prop) {
                 if (prop === 'error') {
-                  errorReads += 1;
-                  if (errorReads > 1) throw new Error('hostile late error trap');
+                  throw new Error('hostile error descriptor trap');
                 }
-                return Reflect.get(target, prop, receiver);
+                return Reflect.getOwnPropertyDescriptor(target, prop);
               },
             },
           );
@@ -4700,6 +4699,436 @@ test('Worker resolveAssets stops before locating reference pack after startupDea
   } finally {
     mock.timers.reset();
   }
+});
+
+test('B-1: Worker rejects binding.scope with own __proto__ key as WORKER_PROTOCOL_ERROR and terminates worker', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fake = fakeRuntimeExportsForWorker({});
+  WebAssembly.instantiate = async () => ({ instance: { exports: fake.exports } });
+  let terminated = false;
+  try {
+    await withBrowserWorker(
+      class extends ScriptedWorker {
+        terminate() {
+          terminated = true;
+          super.terminate();
+        }
+        onPost(message) {
+          if (message.type === 'initialize') {
+            this.emitMessage(initializedResponse());
+          } else if (message.type === 'annotate') {
+            const envelope = annotationEnvelopeFor({});
+            envelope.binding.scope = JSON.parse('{"__proto__": {"extra": true}, "kind": "unspecified"}');
+            this.emitMessage({
+              schema: 'cdr3po.worker/1',
+              type: 'result',
+              id: message.id,
+              record: envelope.record,
+              binding: envelope.binding,
+            });
+          }
+        }
+      },
+      async () => {
+        const annotator = await createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: fixture },
+          locateAsset: () => wasmUrl,
+        });
+        try {
+          const err = await rejectionOf(annotator.annotate('ATGC'));
+          assert.equal(err?.code, 'WORKER_PROTOCOL_ERROR');
+          assert.deepEqual(err?.details, { path: 'binding.scope', category: 'fields' });
+          assert.equal(terminated, true);
+        } finally {
+          annotator.dispose();
+        }
+      },
+    );
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('B-2: Worker and worker-runtime eliminate stateful Proxy TOCTOU in error envelopes, host responses, and client requests', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+
+  // 1. Stateful Proxy error envelope in Worker error response cannot smuggle unvalidated details or forged code.
+  let envelopeGetTraps = 0;
+  let hostMsgGetTraps = 0;
+  await withBrowserWorker(
+    class extends ScriptedWorker {
+      onPost(message) {
+        if (message.type === 'initialize') {
+          this.emitMessage(initializedResponse());
+        } else if (message.type === 'annotate') {
+          let detailsReads = 0;
+          const proxyError = new Proxy(
+            {
+              schema: 'cdr3po.error/1',
+              code: 'QUERY_REQUIRED',
+              operation: 'annotation.annotate',
+              message: 'annotation sequence is required',
+              details: {},
+            },
+            {
+              getOwnPropertyDescriptor(target, prop) {
+                if (prop === 'details') {
+                  detailsReads += 1;
+                  if (detailsReads > 1) {
+                    return {
+                      value: { leakedSecret: 'unvalidated-payload', arbitraryObj: { mut: 1 } },
+                      enumerable: true,
+                      configurable: true,
+                      writable: true,
+                    };
+                  }
+                }
+                return Reflect.getOwnPropertyDescriptor(target, prop);
+              },
+              get(target, prop, receiver) {
+                envelopeGetTraps += 1;
+                if (prop === 'code') return 'FORGED_CODE';
+                if (prop === 'details') {
+                  return { leakedSecret: 'unvalidated-payload', arbitraryObj: { mut: 1 } };
+                }
+                return Reflect.get(target, prop, receiver);
+              },
+            },
+          );
+          let typeReads = 0;
+          const proxyResponse = new Proxy(
+            { schema: 'cdr3po.worker/1', type: 'error', id: message.id, error: proxyError },
+            {
+              getOwnPropertyDescriptor(target, prop) {
+                if (prop === 'type') {
+                  typeReads += 1;
+                  if (typeReads > 1) {
+                    return { value: 'result', enumerable: true, configurable: true, writable: true };
+                  }
+                }
+                return Reflect.getOwnPropertyDescriptor(target, prop);
+              },
+              get(target, prop, receiver) {
+                hostMsgGetTraps += 1;
+                if (prop === 'type') return 'result';
+                if (prop === 'error') {
+                  return {
+                    schema: 'cdr3po.error/1',
+                    code: 'ANNOTATION_FAILED',
+                    operation: 'annotation.annotate',
+                    message: 'swapped',
+                    details: { injected: true },
+                  };
+                }
+                return Reflect.get(target, prop, receiver);
+              },
+            },
+          );
+          this.emitMessage(proxyResponse);
+        }
+      }
+    },
+    async () => {
+      const annotator = await createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      });
+      try {
+        const err = await rejectionOf(annotator.annotate('ATGC'));
+        assert.equal(hostMsgGetTraps, 0, 'snapshotHostResponse must never invoke Proxy get traps');
+        assert.equal(envelopeGetTraps, 0, 'snapshotErrorEnvelope must never invoke Proxy get traps');
+        assert.equal(err?.code, 'QUERY_REQUIRED');
+        assert.equal(err?.operation, 'annotation.annotate');
+        assert.deepEqual(err?.details, {});
+        assert.equal(Object.isFrozen(err?.details), true);
+      } finally {
+        annotator.dispose();
+      }
+    },
+  );
+
+  // 2. worker-runtime: Proxy assets array with throwing Symbol.iterator must fail with WORKER_PROTOCOL_ERROR (not WORKER_START_FAILED).
+  const runtimeUrl = pathToFileURL(resolve(root, 'npm/dist/worker-runtime.js')).href;
+  const throwingAssetsScript = `
+    import { parentPort, workerData } from 'node:worker_threads';
+    const listeners = new Map();
+    const posted = [];
+    let closed = false;
+    globalThis.addEventListener = (type, listener) => {
+      const set = listeners.get(type) ?? new Set();
+      set.add(listener);
+      listeners.set(type, set);
+    };
+    globalThis.postMessage = (message) => {
+      posted.push(message);
+    };
+    globalThis.close = () => {
+      closed = true;
+    };
+    await import(workerData.runtimeUrl);
+    const throwingAssets = new Proxy([], {
+      get(target, prop, receiver) {
+        if (prop === Symbol.iterator) {
+          return () => {
+            throw new Error('hostile iterator boom');
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const msg = {
+      schema: 'cdr3po.worker/1',
+      type: 'initialize',
+      reference: { kind: 'custom', bytes: new ArrayBuffer(0), encoding: 'fasta' },
+      assets: throwingAssets,
+    };
+    for (const listener of listeners.get('message') ?? []) {
+      listener({ data: msg });
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    parentPort.postMessage({ posted, closed });
+  `;
+  const throwingAssetsOutcome = await new Promise((resolveOutcome, rejectOutcome) => {
+    const worker = new NodeWorker(throwingAssetsScript, { eval: true, workerData: { runtimeUrl } });
+    worker.once('message', resolveOutcome);
+    worker.once('error', rejectOutcome);
+  });
+  assert.equal(throwingAssetsOutcome.closed, true);
+  assert.equal(throwingAssetsOutcome.posted.length, 1);
+  assert.equal(throwingAssetsOutcome.posted[0]?.type, 'error');
+  assert.equal(throwingAssetsOutcome.posted[0]?.error?.code, 'WORKER_PROTOCOL_ERROR');
+
+  // 3. worker-runtime: stateful Proxy client annotate request is snapshotted once synchronously without invoking get traps.
+  const snapshotAnnotateScript = `
+    import { parentPort, workerData } from 'node:worker_threads';
+    const listeners = new Map();
+    const posted = [];
+    let closed = false;
+    let getTraps = 0;
+    globalThis.addEventListener = (type, listener) => {
+      const set = listeners.get(type) ?? new Set();
+      set.add(listener);
+      listeners.set(type, set);
+    };
+    globalThis.postMessage = (message) => {
+      posted.push(message);
+      if (message?.type === 'initialized') {
+        let idReads = 0;
+        const rawReq = { sequence: 'ATGC', scope: { kind: 'unspecified' } };
+        const msg = new Proxy(
+          { schema: 'cdr3po.worker/1', type: 'annotate', id: 1, request: rawReq },
+          {
+            getOwnPropertyDescriptor(target, prop) {
+              if (prop === 'id') {
+                idReads += 1;
+                if (idReads > 1) {
+                  return { value: 999, enumerable: true, configurable: true, writable: true };
+                }
+              }
+              return Reflect.getOwnPropertyDescriptor(target, prop);
+            },
+            get(target, prop, receiver) {
+              getTraps += 1;
+              if (prop === 'id') return 999;
+              return Reflect.get(target, prop, receiver);
+            },
+          },
+        );
+        for (const listener of listeners.get('message') ?? []) {
+          listener({ data: msg });
+        }
+      } else if (message?.type === 'result' || message?.type === 'error') {
+        parentPort.postMessage({ posted, closed, getTraps });
+      }
+    };
+    globalThis.close = () => {
+      closed = true;
+    };
+    await import(workerData.runtimeUrl);
+    const bytes = new Uint8Array(workerData.fixtureBytes);
+    const initMsg = {
+      schema: 'cdr3po.worker/1',
+      type: 'initialize',
+      reference: { kind: 'custom', bytes: bytes.buffer, encoding: 'fasta' },
+      assets: [{ asset: 'wasm', href: workerData.wasmHref }],
+    };
+    for (const listener of listeners.get('message') ?? []) {
+      listener({ data: initMsg });
+    }
+  `;
+  const snapshotAnnotateOutcome = await new Promise((resolveOutcome, rejectOutcome) => {
+    const worker = new NodeWorker(snapshotAnnotateScript, {
+      eval: true,
+      workerData: {
+        runtimeUrl,
+        fixtureBytes: Array.from(fixture),
+        wasmHref: wasmUrl.href,
+      },
+    });
+    worker.once('message', resolveOutcome);
+    worker.once('error', rejectOutcome);
+  });
+  assert.equal(snapshotAnnotateOutcome.getTraps, 0, 'snapshotClientRequest must never invoke Proxy get traps');
+  assert.equal(snapshotAnnotateOutcome.posted[1]?.type, 'result');
+  assert.equal(snapshotAnnotateOutcome.posted[1]?.id, 1);
+});
+
+test('B-3: Worker converts throwing Proxy traps inside record/binding (plain Error and forged Cdr3poError) into terminal WORKER_PROTOCOL_ERROR', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+  const { Cdr3poError } = await import(pathToFileURL(resolve(root, 'npm/dist/errors.js')).href);
+  const originalInstantiate = WebAssembly.instantiate;
+  const fake = fakeRuntimeExportsForWorker({});
+  WebAssembly.instantiate = async () => ({ instance: { exports: fake.exports } });
+
+  const cases = [
+    {
+      name: 'plain Error from getPrototypeOf trap on record',
+      makeEnvelope() {
+        const envelope = annotationEnvelopeFor({});
+        envelope.record = new Proxy({}, {
+          getPrototypeOf() {
+            throw new Error('plain error from trap');
+          },
+        });
+        return envelope;
+      },
+      expectedDetails: { path: 'record', category: 'type' },
+    },
+    {
+      name: 'revoked Proxy on binding',
+      makeEnvelope() {
+        const envelope = annotationEnvelopeFor({});
+        const revoked = Proxy.revocable({}, {});
+        revoked.revoke();
+        envelope.binding = revoked.proxy;
+        return envelope;
+      },
+      expectedDetails: { path: 'binding', category: 'type' },
+    },
+    {
+      name: 'forged ANNOTATION_FAILED Cdr3poError from ownKeys trap on record',
+      makeEnvelope() {
+        const envelope = annotationEnvelopeFor({});
+        envelope.record = new Proxy({}, {
+          ownKeys() {
+            throw new Cdr3poError({
+              code: 'ANNOTATION_FAILED',
+              operation: 'annotation.annotate',
+              message: 'forged from proxy trap',
+              details: { injected: 'unvalidated' },
+            });
+          },
+        });
+        return envelope;
+      },
+      expectedDetails: { path: 'record', category: 'fields' },
+    },
+    {
+      name: 'forged recoverable RESOURCE_LIMIT_EXCEEDED Cdr3poError from getOwnPropertyDescriptor trap on binding.scope',
+      makeEnvelope() {
+        const envelope = annotationEnvelopeFor({});
+        envelope.binding.scope = new Proxy({ kind: 'unspecified' }, {
+          getOwnPropertyDescriptor() {
+            throw new Cdr3poError({
+              code: 'RESOURCE_LIMIT_EXCEEDED',
+              operation: 'annotation.annotate',
+              message: 'forged limit from proxy trap',
+              details: { resource: 'query_bytes', actual: 1, limit: 1, policy: 'runtime-limits/1' },
+            });
+          },
+        });
+        return envelope;
+      },
+      expectedDetails: { path: 'binding.scope', category: 'fields' },
+    },
+  ];
+
+  try {
+    for (const tc of cases) {
+      let terminated = false;
+      await withBrowserWorker(
+        class extends ScriptedWorker {
+          terminate() {
+            terminated = true;
+            super.terminate();
+          }
+          onPost(message) {
+            if (message.type === 'initialize') {
+              this.emitMessage(initializedResponse());
+            } else if (message.type === 'annotate') {
+              const envelope = tc.makeEnvelope();
+              this.emitMessage({
+                schema: 'cdr3po.worker/1',
+                type: 'result',
+                id: message.id,
+                record: envelope.record,
+                binding: envelope.binding,
+              });
+            }
+          }
+        },
+        async () => {
+          const annotator = await createWorkerAnnotator({
+            reference: { kind: 'custom', bytes: fixture },
+            locateAsset: () => wasmUrl,
+          });
+          try {
+            const firstErr = await rejectionOf(annotator.annotate('ATGC'));
+            assert.equal(firstErr?.code, 'WORKER_PROTOCOL_ERROR', tc.name);
+            assert.deepEqual(firstErr?.details, tc.expectedDetails, tc.name);
+            assert.equal(terminated, true, `worker must be terminated for ${tc.name}`);
+            const secondErr = await rejectionOf(annotator.annotate('ATGC'));
+            assert.equal(secondErr?.code, 'WORKER_PROTOCOL_ERROR', `subsequent call after ${tc.name}`);
+          } finally {
+            annotator.dispose();
+          }
+        },
+      );
+    }
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('B-4: Worker rejects explicit maxPending: null and locateAsset: null instead of silently using defaults', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+  await withBrowserWorker(
+    class extends ScriptedWorker {
+      onPost(message) {
+        if (message.type === 'initialize') {
+          this.emitMessage(initializedResponse());
+        }
+      }
+    },
+    async () => {
+      let locateCalled = false;
+      const maxPendingErr = await rejectionOf(
+        createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: fixture },
+          maxPending: null,
+          locateAsset: () => {
+            locateCalled = true;
+            return wasmUrl;
+          },
+        }),
+      );
+      assert.equal(locateCalled, false, 'locateAsset must not be called when maxPending is null');
+      assert.equal(maxPendingErr?.code, 'INITIALIZATION_FAILED');
+      assert.equal(maxPendingErr?.operation, 'worker.start');
+      assert.deepEqual(maxPendingErr?.details, { field: 'maxPending', value: null });
+
+      const locateAssetErr = await rejectionOf(
+        createWorkerAnnotator({
+          reference: { kind: 'custom', bytes: fixture },
+          locateAsset: null,
+        }),
+      );
+      assert.equal(locateAssetErr?.code, 'ASSET_LOAD_FAILED');
+      assert.equal(locateAssetErr?.operation, 'asset.load');
+      assert.deepEqual(locateAssetErr?.details, { asset: 'wasm' });
+    },
+  );
 });
 
 async function rejectionOf(promise) {

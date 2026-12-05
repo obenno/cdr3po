@@ -948,12 +948,18 @@ function equalQualification(
 }
 
 function objectAt(value: unknown, path: string): Record<string, unknown> {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    Array.isArray(value) ||
-    Object.getPrototypeOf(value) !== Object.prototype
-  ) {
+  if (typeof value !== "object" || value === null) {
+    violation(path, "type");
+  }
+  let isArray: boolean;
+  let prototype: unknown;
+  try {
+    isArray = Array.isArray(value);
+    prototype = Object.getPrototypeOf(value);
+  } catch {
+    violation(path, "type");
+  }
+  if (isArray || prototype !== Object.prototype) {
     violation(path, "type");
   }
   return value as Record<string, unknown>;
@@ -964,16 +970,26 @@ function exactKeys(
   expected: readonly string[],
   path: string
 ): Record<string, unknown> {
-  const ownKeys = Reflect.ownKeys(value);
+  let ownKeys: (string | symbol)[];
+  try {
+    ownKeys = Reflect.ownKeys(value);
+  } catch {
+    violation(path, "fields");
+  }
   if (ownKeys.some((key) => typeof key !== "string")) violation(path, "fields");
   const actual = (ownKeys as string[]).sort();
   const sortedExpected = [...expected].sort();
   if (actual.length !== sortedExpected.length || actual.some((key, index) => key !== sortedExpected[index])) {
     violation(path, "fields");
   }
-  const snapshot: Record<string, unknown> = {};
+  const snapshot = Object.create(null) as Record<string, unknown>;
   for (const key of actual) {
-    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    let descriptor: PropertyDescriptor | undefined;
+    try {
+      descriptor = Object.getOwnPropertyDescriptor(value, key);
+    } catch {
+      violation(path, "fields");
+    }
     if (descriptor === undefined || !("value" in descriptor) || descriptor.enumerable !== true) {
       violation(path, "fields");
     }
@@ -983,10 +999,21 @@ function exactKeys(
 }
 
 function exactDataProperties(value: object, path: string): Record<string, unknown> {
-  const snapshot: Record<string, unknown> = {};
-  for (const key of Reflect.ownKeys(value)) {
+  let ownKeys: (string | symbol)[];
+  try {
+    ownKeys = Reflect.ownKeys(value);
+  } catch {
+    violation(path, "fields");
+  }
+  const snapshot = Object.create(null) as Record<string, unknown>;
+  for (const key of ownKeys) {
     if (typeof key !== "string") violation(path, "fields");
-    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    let descriptor: PropertyDescriptor | undefined;
+    try {
+      descriptor = Object.getOwnPropertyDescriptor(value, key);
+    } catch {
+      violation(path, "fields");
+    }
     if (descriptor === undefined || !("value" in descriptor) || descriptor.enumerable !== true) {
       violation(path, "fields");
     }
@@ -1040,10 +1067,35 @@ function digest(value: unknown, path: string): asserts value is string {
 }
 
 function stringArray(value: unknown, path: string): readonly string[] {
-  if (!Array.isArray(value)) violation(path, "type");
-  if (Object.getPrototypeOf(value) !== Array.prototype) violation(path, "type");
-  const length = value.length;
-  const ownKeys = Reflect.ownKeys(value).filter((key) => key !== "length");
+  if (typeof value !== "object" || value === null) violation(path, "type");
+  let isArray: boolean;
+  let prototype: unknown;
+  try {
+    isArray = Array.isArray(value);
+    prototype = Object.getPrototypeOf(value);
+  } catch {
+    violation(path, "type");
+  }
+  if (!isArray || prototype !== Array.prototype) violation(path, "type");
+  let lengthDescriptor: PropertyDescriptor | undefined;
+  let rawOwnKeys: (string | symbol)[];
+  try {
+    lengthDescriptor = Object.getOwnPropertyDescriptor(value, "length");
+    rawOwnKeys = Reflect.ownKeys(value);
+  } catch {
+    violation(path, "fields");
+  }
+  if (
+    lengthDescriptor === undefined ||
+    !("value" in lengthDescriptor) ||
+    typeof lengthDescriptor.value !== "number" ||
+    !Number.isSafeInteger(lengthDescriptor.value) ||
+    lengthDescriptor.value < 0
+  ) {
+    violation(path, "fields");
+  }
+  const length = lengthDescriptor.value;
+  const ownKeys = rawOwnKeys.filter((key) => key !== "length");
   if (
     ownKeys.length !== length ||
     ownKeys.some((key, index) => typeof key !== "string" || key !== String(index))
@@ -1052,7 +1104,12 @@ function stringArray(value: unknown, path: string): readonly string[] {
   }
   const items: string[] = [];
   for (let index = 0; index < length; index += 1) {
-    const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+    let descriptor: PropertyDescriptor | undefined;
+    try {
+      descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+    } catch {
+      violation(path, "fields");
+    }
     if (descriptor === undefined || !("value" in descriptor) || descriptor.enumerable !== true) {
       violation(path, "fields");
     }

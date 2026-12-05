@@ -88,40 +88,73 @@ export function errorFromEnvelope(
   value: unknown,
   fallback: Omit<Cdr3poErrorEnvelope, "schema">
 ): Cdr3poError {
-  if (isCdr3poErrorEnvelope(value)) {
-    return new Cdr3poError(value);
+  const snapshot = snapshotErrorEnvelope(value);
+  if (snapshot !== null) {
+    return new Cdr3poError({
+      schema: snapshot.schema,
+      code: snapshot.code,
+      operation: snapshot.operation,
+      message: snapshot.message,
+      details: snapshot.details
+    });
   }
   return new Cdr3poError(fallback);
 }
 
 export function workerErrorFromEnvelope(value: unknown): Cdr3poError | null {
-  if (!isCdr3poErrorEnvelope(value)) return null;
-  const expected = Object.hasOwn(WORKER_ERROR_CONTRACTS, value.code)
-    ? WORKER_ERROR_CONTRACTS[value.code]
+  const snapshot = snapshotErrorEnvelope(value);
+  if (snapshot === null) return null;
+  const expected = Object.hasOwn(WORKER_ERROR_CONTRACTS, snapshot.code)
+    ? WORKER_ERROR_CONTRACTS[snapshot.code]
     : undefined;
-  if (expected === undefined || !expected.operations.has(value.operation)) return null;
-  if (!expected.details(value.details)) return null;
-  const message = expected.message(value.details);
+  if (expected === undefined || !expected.operations.has(snapshot.operation)) return null;
+  if (!expected.details(snapshot.details)) return null;
+  const message = expected.message(snapshot.details);
   if (message === null) return null;
-  return new Cdr3poError({ ...value, message });
+  return new Cdr3poError({
+    schema: snapshot.schema,
+    code: snapshot.code,
+    operation: snapshot.operation,
+    message,
+    details: snapshot.details
+  });
 }
 
 export function isCdr3poErrorEnvelope(value: unknown): value is Cdr3poErrorEnvelope {
-  if (!isExactDataObject(value, ["code", "details", "message", "operation", "schema"])) {
-    return false;
+  return snapshotErrorEnvelope(value) !== null;
+}
+
+export function snapshotErrorEnvelope(value: unknown): Cdr3poErrorEnvelope | null {
+  try {
+    const raw = snapshotExactDataObject(value, ["code", "details", "message", "operation", "schema"]);
+    if (raw === null) return null;
+    const schema = raw.schema;
+    const code = raw.code;
+    const operation = raw.operation;
+    const message = raw.message;
+    const rawDetails = raw.details;
+    if (
+      schema !== "cdr3po.error/1" ||
+      typeof code !== "string" ||
+      !CDR3PO_ERROR_CODES.includes(code as Cdr3poErrorCode) ||
+      typeof operation !== "string" ||
+      !CDR3PO_OPERATIONS.includes(operation as Cdr3poOperation) ||
+      typeof message !== "string"
+    ) {
+      return null;
+    }
+    const details = snapshotSafeDetails(rawDetails);
+    if (details === null) return null;
+    return Object.freeze({
+      schema: "cdr3po.error/1",
+      code: code as Cdr3poErrorCode,
+      operation: operation as Cdr3poOperation,
+      message,
+      details
+    });
+  } catch {
+    return null;
   }
-  const schema = dataValue(value, "schema");
-  const code = dataValue(value, "code");
-  const operation = dataValue(value, "operation");
-  const message = dataValue(value, "message");
-  const details = dataValue(value, "details");
-  return schema === "cdr3po.error/1" &&
-    typeof code === "string" &&
-    CDR3PO_ERROR_CODES.includes(code as Cdr3poErrorCode) &&
-    typeof operation === "string" &&
-    CDR3PO_OPERATIONS.includes(operation as Cdr3poOperation) &&
-    typeof message === "string" &&
-    isSafeDetails(details);
 }
 
 export function safeDetailValue(value: unknown): string | number | boolean | null {
@@ -144,12 +177,15 @@ export function safeContractViolationDetails(
   });
 }
 
-function isSafeDetails(value: unknown): value is Readonly<Record<string, unknown>> {
-  if (!isExactDataObject(value)) return false;
-  for (const key of Object.keys(value)) {
-    if (!SAFE_DETAIL_KEYS.has(key) || !isSafeDetailValue(dataValue(value, key))) return false;
+function snapshotSafeDetails(value: unknown): Readonly<Record<string, unknown>> | null {
+  const raw = snapshotExactDataObject(value);
+  if (raw === null) return null;
+  const details: Record<string, unknown> = {};
+  for (const key of Object.keys(raw)) {
+    if (!SAFE_DETAIL_KEYS.has(key) || !isSafeDetailValue(raw[key])) return null;
+    details[key] = raw[key];
   }
-  return true;
+  return Object.freeze(details);
 }
 
 interface WorkerErrorContract {
@@ -540,31 +576,43 @@ function isSafeDetailValue(value: unknown): boolean {
     (typeof value === "number" && Number.isFinite(value));
 }
 
-function isExactDataObject(
+function snapshotExactDataObject(
   value: unknown,
   expected?: readonly string[]
-): value is Record<string, unknown> {
+): Record<string, unknown> | null {
   if (
     typeof value !== "object" ||
     value === null ||
     Array.isArray(value) ||
     Object.getPrototypeOf(value) !== Object.prototype
   ) {
-    return false;
+    return null;
   }
   const keys = Reflect.ownKeys(value);
-  if (keys.some((key) => typeof key !== "string")) return false;
+  if (keys.some((key) => typeof key !== "string")) return null;
+  const actual = [...(keys as string[])].sort();
   if (expected !== undefined) {
-    const actual = [...(keys as string[])].sort();
     const wanted = [...expected].sort();
     if (actual.length !== wanted.length || actual.some((key, index) => key !== wanted[index])) {
-      return false;
+      return null;
     }
   }
-  return (keys as string[]).every((key) => {
+  const snapshot = Object.create(null) as Record<string, unknown>;
+  for (const key of actual) {
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    return descriptor !== undefined && "value" in descriptor && descriptor.enumerable === true;
-  });
+    if (descriptor === undefined || !("value" in descriptor) || descriptor.enumerable !== true) {
+      return null;
+    }
+    snapshot[key] = descriptor.value;
+  }
+  return snapshot;
+}
+
+function isExactDataObject(
+  value: unknown,
+  expected?: readonly string[]
+): value is Record<string, unknown> {
+  return snapshotExactDataObject(value, expected) !== null;
 }
 
 function dataValue(value: Record<string, unknown>, key: string): unknown {
