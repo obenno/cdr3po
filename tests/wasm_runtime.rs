@@ -756,3 +756,108 @@ fn validate_annotation_record_accepts_large_valid_runtime_limits_v1_records() {
 
     assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
 }
+
+#[test]
+fn validation_only_custom_reference_rejects_orphan_only_fasta_like_create_custom() {
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_live_count(), 0);
+    let orphan_only = b">IGHV1/OR15-1*01\nACGT\n";
+    let validation_error = custom_runtime_validation(orphan_only, 0);
+    let create_error = create_custom(orphan_only);
+
+    assert_eq!(validation_error["schema"], "cdr3po.error/1");
+    assert_eq!(validation_error["code"], "CONTEXT_BUILD_FAILED");
+    assert_eq!(validation_error, create_error);
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_live_count(), 0);
+}
+
+#[test]
+fn validate_annotation_record_abi_rejects_u32_overflow_unsafe_negative_and_scope_mismatch() {
+    let created = create_custom(REFERENCE);
+    let handle = created["handle"].as_u64().expect("runtime handle") as u32;
+    let record = annotate(handle, QUERY.as_bytes());
+    let base_envelope = serde_json::json!({
+        "record": record,
+        "preparedQueryBinding": prepared_query_binding(QUERY.as_bytes()),
+        "runtimeValidation": created["validation"],
+        "scope": { "kind": "unspecified" },
+    });
+
+    let validate = |envelope: &serde_json::Value| {
+        let payload = serde_json::to_vec(envelope).expect("envelope should serialize");
+        take_json(unsafe {
+            cdr3po::wasm::cdr3po_validate_annotation_record_json(payload.as_ptr(), payload.len())
+        })
+    };
+
+    let mut overflow_ref = base_envelope.clone();
+    overflow_ref["record"]["result"]["vCall"]["referenceStart"] =
+        serde_json::json!(4_294_967_296_u64);
+    overflow_ref["record"]["result"]["vCall"]["referenceEnd"] =
+        serde_json::json!(4_294_967_296_u64);
+    let error = validate(&overflow_ref);
+    assert_eq!(error["code"], "RESULT_CONTRACT_VIOLATION");
+    assert_eq!(error["details"]["path"], "result.vCall.referenceStart");
+    assert_eq!(error["details"]["category"], "integer");
+
+    let mut unsafe_negative = base_envelope.clone();
+    unsafe_negative["record"]["result"]["queryLength"] =
+        serde_json::json!(-9_007_199_254_740_992_i64);
+    let error = validate(&unsafe_negative);
+    assert_eq!(error["code"], "RESULT_CONTRACT_VIOLATION");
+    assert_eq!(error["details"]["path"], "result.queryLength");
+    assert_eq!(error["details"]["category"], "integer");
+
+    let profile = cdr3po::compatibility_profile(cdr3po::ProfileId::HumanBcr);
+    let human_validation = serde_json::json!({
+        "schema": "cdr3po.runtime-validation/1",
+        "cdr3poVersion": env!("CARGO_PKG_VERSION"),
+        "algorithm": created["validation"]["algorithm"],
+        "queryPreparationPolicy": "iupac-query-preparation/1",
+        "runtimeLimitPolicy": "runtime-limits/1",
+        "compatibilityProfile": {
+            "id": "human-bcr",
+            "revision": profile.revision,
+        },
+        "reference": {
+            "kind": "pack",
+            "packId": profile.reference_pack.id,
+            "rawSha256": profile.reference_pack.raw_sha256,
+        },
+        "trust4Baseline": {
+            "version": profile.trust4_baseline.version,
+            "commit": profile.trust4_baseline.commit,
+        },
+        "qualification": {
+            "unspecifiedScope": {
+                "status": "unqualified",
+                "evidenceId": null,
+                "reason": "SCOPE_UNVERIFIED",
+            },
+            "knownScope": {
+                "status": "unqualified",
+                "evidenceId": null,
+                "reason": "PROFILE_NOT_QUALIFIED",
+            },
+        },
+    });
+    let mut scope_mismatch = base_envelope;
+    scope_mismatch["runtimeValidation"] = human_validation.clone();
+    scope_mismatch["record"]["provenance"]["compatibilityProfile"] =
+        human_validation["compatibilityProfile"].clone();
+    scope_mismatch["record"]["provenance"]["reference"] = human_validation["reference"].clone();
+    scope_mismatch["record"]["provenance"]["trust4Baseline"] =
+        human_validation["trust4Baseline"].clone();
+    scope_mismatch["record"]["provenance"]["qualification"] =
+        human_validation["qualification"]["knownScope"].clone();
+    scope_mismatch["scope"] = serde_json::json!({
+        "kind": "known",
+        "organism": "mouse",
+        "locus": "TRA",
+    });
+    let error = validate(&scope_mismatch);
+    assert_eq!(error["code"], "RESULT_CONTRACT_VIOLATION");
+    assert_eq!(error["details"]["path"], "binding.scope");
+    assert_eq!(error["details"]["category"], "value");
+
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
+}

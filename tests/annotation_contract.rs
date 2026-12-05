@@ -1465,3 +1465,94 @@ fn result_checker_rejects_missing_or_extra_contract_fields() {
     .expect_err("extra junction fields must fail");
     assert_eq!(error.code(), AnnotationResultErrorCode::MalformedJson);
 }
+
+#[test]
+fn result_checker_rejects_zero_query_length_with_empty_prepared_query() {
+    let mut result = annotation_result();
+    result.query_length = 0;
+    result.v_call = None;
+    result.d_call = None;
+    result.j_call = None;
+    result.c_call = None;
+    result.junction = None;
+    result.airr.sequence.clear();
+
+    let error = result
+        .validate_for_prepared_query("", AnnotationEngine::Trust4Port)
+        .expect_err("empty prepared query / zero queryLength must be rejected");
+    assert_eq!(error.code(), AnnotationResultErrorCode::MalformedResult);
+
+    let json = serde_json::to_string(&result).expect("zero-length result should serialize");
+    let error =
+        AnnotationResult::from_json_for_prepared_query(&json, "", AnnotationEngine::Trust4Port)
+            .expect_err("zero-length JSON result must be rejected");
+    assert_eq!(error.code(), AnnotationResultErrorCode::MalformedResult);
+}
+
+#[test]
+fn verified_pack_rejects_malformed_blank_rights_metadata_fields() {
+    let compressed =
+        fs::read(fixture_path("trust4_port_toy.fa.gz")).expect("fixture should be readable");
+
+    let mut blank_decision = fixture_manifest();
+    blank_decision.rights_decision = "   ".to_string();
+
+    let mut blank_evidence = fixture_manifest();
+    blank_evidence.rights_evidence_ids = vec![" ".to_string()];
+
+    let mut blank_license = fixture_manifest();
+    blank_license.license_entries = vec!["".to_string()];
+
+    let mut blank_component = fixture_manifest();
+    blank_component.component_rights[0].status = " \t ".to_string();
+
+    for manifest in [
+        blank_decision,
+        blank_evidence,
+        blank_license,
+        blank_component,
+    ] {
+        let error = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::verified_pack(&compressed, &manifest),
+            profile: ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr),
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect_err("malformed blank rights metadata must fail");
+        assert_eq!(error.code(), Cdr3poErrorCode::ReferenceManifestInvalid);
+    }
+}
+
+#[test]
+fn public_batch_enforces_size_limit_before_executing_item_zero() {
+    let runtime = verified_fixture_runtime();
+
+    for invalid_first in [
+        AnnotationRequest {
+            sequence: "",
+            scope: QueryScopeEvidence::Unspecified,
+        },
+        AnnotationRequest {
+            sequence: QUERY,
+            scope: QueryScopeEvidence::Known {
+                organism: Organism::Mouse,
+                locus: ReceptorLocus::Tra,
+            },
+        },
+    ] {
+        let error = runtime
+            .annotate_batch([
+                invalid_first,
+                AnnotationRequest {
+                    sequence: QUERY,
+                    scope: QueryScopeEvidence::Unspecified,
+                },
+            ])
+            .expect_err("oversized batch must fail before executing item 0");
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+        let value = serde_json::to_value(error).expect("error should serialize");
+        assert_eq!(value["details"]["resource"], "public_batch_size");
+        assert_eq!(value["details"]["actual"], 2);
+        assert_eq!(value["details"]["limit"], 1);
+    }
+}

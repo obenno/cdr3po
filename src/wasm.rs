@@ -971,14 +971,15 @@ fn runtime_handle_output(
     CString::from_vec_with_nul(output.into_vec()).map_err(|_| Cdr3poError::runtime_terminated())
 }
 
+const FALLBACK_RUNTIME_TERMINATED_JSON: &str = "{\"schema\":\"cdr3po.error/1\",\"code\":\"RUNTIME_TERMINATED\",\"operation\":\"runtime.lifecycle\",\"message\":\"annotation runtime is not available\",\"details\":{}}\n";
+
 fn owned_json(result: Result<String, Cdr3poError>) -> *mut c_char {
     match result {
         Ok(json) => into_raw_c_string(json),
-        Err(error) => into_raw_c_string(
-            error
-                .to_json_checked()
-                .unwrap_or_else(|_| "{\"schema\":\"cdr3po.error/1\",\"code\":\"RUNTIME_TERMINATED\",\"operation\":\"runtime.lifecycle\",\"message\":\"annotation runtime is not available\",\"details\":{}}\n".to_string()),
-        ),
+        Err(error) => match error.to_json_checked() {
+            Ok(json) => into_raw_c_string(json),
+            Err(_) => bytes_to_raw_c_string(FALLBACK_RUNTIME_TERMINATED_JSON.as_bytes()),
+        },
     }
 }
 
@@ -996,15 +997,33 @@ unsafe fn read_c_string(value: *const c_char, name: &str) -> Result<String, Stri
 }
 
 fn into_raw_c_string(value: String) -> *mut c_char {
-    let mut bytes = value.into_bytes();
-    if bytes.iter().any(|byte| *byte == 0) {
+    bytes_to_raw_c_string(value.as_bytes())
+}
+
+fn bytes_to_raw_c_string(bytes: &[u8]) -> *mut c_char {
+    if bytes.contains(&0) {
         return std::ptr::null_mut();
     }
-    if bytes.try_reserve(1).is_err() {
+    let Ok(output_length) = checked::checked_add(
+        bytes.len(),
+        1,
+        "wasm_c_string_bytes",
+        Cdr3poOperation::RuntimeLifecycle,
+    ) else {
         return std::ptr::null_mut();
-    }
-    bytes.push(0);
-    unsafe { CString::from_vec_with_nul_unchecked(bytes) }.into_raw()
+    };
+    let Ok(mut output) = checked::try_boxed_bytes_filled(
+        output_length,
+        0_u8,
+        "wasm_c_string_bytes",
+        Cdr3poOperation::RuntimeLifecycle,
+    ) else {
+        return std::ptr::null_mut();
+    };
+    output[..bytes.len()].copy_from_slice(bytes);
+    CString::from_vec_with_nul(output.into_vec())
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
 }
 
 fn error_json(message: &str) -> String {
@@ -1147,5 +1166,62 @@ mod tests {
             .expect("retry should create a handle") as u32;
         assert_eq!(cdr3po_runtime_dispose(handle), 1);
         assert_eq!(cdr3po_runtime_live_count(), 0);
+    }
+
+    #[test]
+    fn into_raw_c_string_handles_spare_capacity_interior_nul_and_oom_fallibly() {
+        let mut spare = String::with_capacity(8 * 1024);
+        spare.push_str("{\"ok\":true}\n");
+        assert!(spare.capacity() > spare.len() + 1);
+
+        let pointer = into_raw_c_string(spare);
+        assert!(!pointer.is_null());
+        let round_trip = unsafe { CStr::from_ptr(pointer) }
+            .to_str()
+            .expect("owned C string should be UTF-8")
+            .to_owned();
+        unsafe { cdr3po_free_string(pointer) };
+        assert_eq!(round_trip, "{\"ok\":true}\n");
+
+        assert!(into_raw_c_string("bad\0json".to_string()).is_null());
+
+        let mut spare_oom = String::with_capacity(8 * 1024);
+        spare_oom.push_str("{\"oom\":true}\n");
+        let null_on_oom = {
+            let _failure = checked::inject_allocation_failure("wasm_c_string_bytes", 1);
+            into_raw_c_string(spare_oom)
+        };
+        assert!(null_on_oom.is_null());
+    }
+
+    #[test]
+    fn owned_json_handles_error_serialization_and_output_oom_without_panicking() {
+        let fallback_pointer = {
+            let _failure = checked::inject_allocation_failure("error_json_bytes", 1);
+            owned_json(Err(Cdr3poError::query_invalid("query", "fixture error")))
+        };
+        assert!(!fallback_pointer.is_null());
+        let fallback: serde_json::Value = serde_json::from_str(
+            unsafe { CStr::from_ptr(fallback_pointer) }
+                .to_str()
+                .expect("static fallback should be UTF-8"),
+        )
+        .expect("static fallback should be valid JSON");
+        unsafe { cdr3po_free_string(fallback_pointer) };
+        assert_eq!(fallback["schema"], "cdr3po.error/1");
+        assert_eq!(fallback["code"], "RUNTIME_TERMINATED");
+        assert_eq!(fallback["operation"], "runtime.lifecycle");
+
+        let null_on_ok_oom = {
+            let _failure = checked::inject_allocation_failure("wasm_c_string_bytes", 1);
+            owned_json(Ok("{\"ok\":true}\n".to_string()))
+        };
+        assert!(null_on_ok_oom.is_null());
+
+        let null_on_err_oom = {
+            let _failure = checked::inject_allocation_failure("wasm_c_string_bytes", 1);
+            owned_json(Err(Cdr3poError::runtime_terminated()))
+        };
+        assert!(null_on_err_oom.is_null());
     }
 }
