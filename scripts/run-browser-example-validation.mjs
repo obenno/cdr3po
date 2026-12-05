@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { constants as fsConstants, readdirSync } from 'node:fs';
-import { copyFile, mkdir, open, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, open, readFile, readdir, realpath, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -354,13 +354,14 @@ export async function runBrowserValidation(options = {}) {
       TMPDIR: browserTempRoot,
       ...processEnvironment,
     };
+    await mkdir(evidenceRoot, { recursive: true, mode: 0o700 });
     const smoke = await run(smokeCommand[0], smokeCommand.slice(1), {
       cwd: toolingRoot,
       env: smokeEnvironment,
       traceWorkspace,
       retainTraceRoot: resolve(workspaceRoot, 'retained-network-traces/smoke'),
       recordedRetainTraceRoot: resolve(evidenceRoot, 'network-traces/smoke'),
-      writablePaths: [workspaceRoot],
+      writablePaths: [evidenceRoot],
       privateRuntimePaths: [browserTempRoot],
       pinnedFiles: [
         executablePaths.node,
@@ -618,12 +619,15 @@ function executableIdentity(subject, version) {
   });
 }
 
-async function openPinnedFile(subjectPath, label, { environmentRoot, kind = 'script' } = {}) {
+export async function openPinnedFile(subjectPath, label, { environmentRoot, kind = 'script' } = {}) {
   const canonicalPath = await realpath(subjectPath);
   const canonicalEnvironmentRoot = environmentRoot === undefined
     ? undefined
     : await realpath(environmentRoot);
-  const handle = await open(canonicalPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  const handle = await open(
+    canonicalPath,
+    fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+  );
   try {
     const metadata = await handle.stat();
     assert.ok(metadata.isFile(), `${label} is missing`);
@@ -1281,12 +1285,53 @@ function isOutsidePath(relation) {
   return relation === '..' || relation.startsWith(`..${sep}`) || isAbsolute(relation);
 }
 
+async function ensureDirectoryTracked(dirPath, createdDirs, createdDirSet) {
+  const chain = [];
+  let current = resolve(dirPath);
+  while (true) {
+    try {
+      const metadata = await lstat(current);
+      assert.ok(
+        !metadata.isSymbolicLink() && metadata.isDirectory(),
+        `materialized network trace directory is not a directory: ${current}`,
+      );
+      break;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+      const parent = dirname(current);
+      assert.notEqual(parent, current, `cannot create root directory: ${current}`);
+      chain.push(current);
+      current = parent;
+    }
+  }
+  for (let index = chain.length - 1; index >= 0; index -= 1) {
+    const nextDir = chain[index];
+    try {
+      await mkdir(nextDir, { mode: 0o700 });
+      if (!createdDirSet.has(nextDir)) {
+        createdDirSet.add(nextDir);
+        createdDirs.push(nextDir);
+      }
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+      const metadata = await lstat(nextDir);
+      assert.ok(
+        !metadata.isSymbolicLink() && metadata.isDirectory(),
+        `materialized network trace directory is not a directory: ${nextDir}`,
+      );
+    }
+  }
+}
+
 export async function materializeRetainedNetworkTraces(retainedTracesList, { evidenceRoot }) {
   assert.ok(Array.isArray(retainedTracesList) && retainedTracesList.length > 0, 'retained network trace list is required');
   assert.ok(typeof evidenceRoot === 'string' && evidenceRoot.length > 0, 'browser evidence root is required');
   const tracesRoot = resolve(evidenceRoot, 'network-traces');
   await requireControlledMutationPath(tracesRoot, 'materialized network trace directory');
-  const materialized = [];
+
+  // Phase 1: validate all metadata, paths, and source bytes before creating any files or directories.
+  const planned = [];
+  const seenDestinations = new Set();
   for (const retained of retainedTracesList) {
     assert.equal(retained?.schema, 'cdr3po.retained-network-traces/1', 'retained network trace schema drift');
     assert.ok(Array.isArray(retained.files) && retained.files.length > 0, 'retained network trace files are missing');
@@ -1311,6 +1356,11 @@ export async function materializeRetainedNetworkTraces(retainedTracesList, { evi
         destinationPath,
         `retained network trace source and destination must be distinct: ${destinationPath}`,
       );
+      assert.ok(
+        !seenDestinations.has(destinationPath),
+        `duplicate materialized network trace destination: ${destinationPath}`,
+      );
+      seenDestinations.add(destinationPath);
       assert.ok(
         Number.isSafeInteger(trace.bytes) && trace.bytes >= 0,
         `retained network trace byte length is invalid: ${destinationPath}`,
@@ -1355,33 +1405,63 @@ export async function materializeRetainedNetworkTraces(retainedTracesList, { evi
       }
       assert.equal(bytes.length, trace.bytes, `retained network trace byte length mismatch: ${sourcePath}`);
       assert.equal(sha256Bytes(bytes), trace.sha256, `retained network trace SHA-256 mismatch: ${sourcePath}`);
+      planned.push({ destinationPath, bytes, expectedBytes: trace.bytes, sha256: trace.sha256 });
+    }
+  }
 
-      const destinationDir = dirname(destinationPath);
-      await mkdir(destinationDir, { recursive: true, mode: 0o700 });
+  // Phase 2: write all verified traces with rollback of any created files and newly created directories.
+  const materialized = [];
+  const createdFiles = [];
+  const createdDirs = [];
+  const createdDirSet = new Set();
+  try {
+    for (const entry of planned) {
+      const destinationDir = dirname(entry.destinationPath);
+      await ensureDirectoryTracked(destinationDir, createdDirs, createdDirSet);
       await requireControlledMutationPath(destinationDir, 'materialized network trace directory');
       const destinationHandle = await open(
-        destinationPath,
+        entry.destinationPath,
         fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
         0o600,
       );
+      createdFiles.push(entry.destinationPath);
       try {
         let written = 0;
-        while (written < bytes.length) {
-          const { bytesWritten } = await destinationHandle.write(bytes, written, bytes.length - written, written);
-          assert.ok(bytesWritten > 0, `failed to write materialized network trace: ${destinationPath}`);
+        while (written < entry.bytes.length) {
+          const { bytesWritten } = await destinationHandle.write(
+            entry.bytes,
+            written,
+            entry.bytes.length - written,
+            written,
+          );
+          assert.ok(bytesWritten > 0, `failed to write materialized network trace: ${entry.destinationPath}`);
           written += bytesWritten;
         }
         const writtenStat = await destinationHandle.stat({ bigint: true });
         assert.equal(
           writtenStat.size,
-          BigInt(trace.bytes),
-          `materialized network trace byte length mismatch: ${destinationPath}`,
+          BigInt(entry.expectedBytes),
+          `materialized network trace byte length mismatch: ${entry.destinationPath}`,
         );
       } finally {
         await destinationHandle.close();
       }
-      materialized.push(Object.freeze({ path: destinationPath, bytes: bytes.length, sha256: trace.sha256 }));
+      materialized.push(
+        Object.freeze({ path: entry.destinationPath, bytes: entry.bytes.length, sha256: entry.sha256 }),
+      );
     }
+  } catch (error) {
+    for (let index = createdFiles.length - 1; index >= 0; index -= 1) {
+      await unlink(createdFiles[index]).catch((cleanupError) => {
+        if (cleanupError?.code !== 'ENOENT') return;
+      });
+    }
+    for (let index = createdDirs.length - 1; index >= 0; index -= 1) {
+      await rmdir(createdDirs[index]).catch((cleanupError) => {
+        if (cleanupError?.code !== 'ENOENT' && cleanupError?.code !== 'ENOTEMPTY') return;
+      });
+    }
+    throw error;
   }
   return Object.freeze(materialized);
 }

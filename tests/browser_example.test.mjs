@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFile, lstat, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import {
   assertDisjointPaths,
@@ -1376,6 +1377,238 @@ test('materializeRetainedNetworkTraces rejects symlinks, existing destinations, 
       /must not contain symbolic links/u,
     );
     await assert.rejects(() => lstat(resolve(externalDir, 'trace.1')), { code: 'ENOENT' });
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('browser smoke narrows writablePaths to pre-created evidenceRoot, preserves evidenceRoot inode, and retains error.message on empty stderr', async () => {
+  const repoRoot = resolve(import.meta.dirname, '..');
+  const validationScript = await readFile(
+    resolve(repoRoot, 'scripts/run-browser-example-validation.mjs'),
+    'utf8',
+  );
+  const smokeRunMatch = validationScript.match(/await mkdir\(evidenceRoot,\s*\{\s*recursive:\s*true,\s*mode:\s*0o700\s*\}\);[\s\S]*?const smoke = await run\([\s\S]*?writablePaths:\s*\[([^\]]+)\]/u);
+  assert.ok(smokeRunMatch !== null, 'runBrowserValidation must pre-create evidenceRoot before running smoke');
+  assert.equal(smokeRunMatch[1].trim(), 'evidenceRoot', 'smoke writablePaths must be narrowed to [evidenceRoot]');
+
+  const workspace = resolve(controlledRoot, `cdr3po-browser-smoke-c1-c7-${process.pid}`);
+  const distRoot = resolve(workspace, 'dist');
+  const evidenceRoot = resolve(workspace, 'browser-evidence');
+  const toolingDir = resolve(workspace, 'tooling');
+  const tempRoot = resolve(workspace, 'tmp');
+  await rm(workspace, { recursive: true, force: true });
+  await mkdir(distRoot, { recursive: true, mode: 0o700 });
+  await mkdir(resolve(evidenceRoot, 'stale-dir'), { recursive: true, mode: 0o700 });
+  await mkdir(toolingDir, { recursive: true, mode: 0o700 });
+  await mkdir(tempRoot, { recursive: true, mode: 0o700 });
+  try {
+    await writeFile(resolve(distRoot, 'index.html'), '<!doctype html><script type="importmap">{"imports":{}}</script>\n');
+    await writeFile(resolve(evidenceRoot, 'stale.txt'), 'remove me\n');
+    await writeFile(resolve(evidenceRoot, 'stale-dir/nested.txt'), 'remove me too\n');
+    await copyFile(resolve(repoRoot, 'tests/browser_example_smoke.mjs'), resolve(toolingDir, 'browser_example_smoke.mjs'));
+    await copyFile(resolve(repoRoot, 'scripts/serve-browser-example.mjs'), resolve(toolingDir, 'serve-browser-example.mjs'));
+    await writeFile(resolve(toolingDir, 'browser_example_playwright.py'), '# mock playwright script\n');
+
+    const fakePythonPass = resolve(workspace, 'fake-python-pass.sh');
+    const fakePythonFailEmptyStderr = resolve(workspace, 'fake-python-fail.sh');
+    await writeFile(fakePythonPass, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+    await writeFile(fakePythonFailEmptyStderr, '#!/bin/sh\nexit 17\n', { mode: 0o700 });
+
+    const beforeMeta = await lstat(evidenceRoot, { bigint: true });
+    const baseEnv = {
+      ...process.env,
+      CHROME_PATH: '/opt/google/chrome/chrome',
+      BROWSER_NODE_PATH: process.execPath,
+      BROWSER_NPM_CLI_PATH: '/usr/bin/npm',
+      PLAYWRIGHT_PACKAGE_ROOT: toolingDir,
+      BROWSER_TOOLCHAIN_IDENTITY_JSON: '{}',
+      TMPDIR: tempRoot,
+      PYTHONDONTWRITEBYTECODE: '1',
+    };
+
+    const passed = spawnSync(
+      process.execPath,
+      [resolve(toolingDir, 'browser_example_smoke.mjs'), distRoot, evidenceRoot],
+      { encoding: 'utf8', env: { ...baseEnv, BROWSER_PYTHON_PATH: fakePythonPass }, timeout: 10_000 },
+    );
+    assert.equal(passed.status, 0, passed.stderr);
+    const afterMeta = await lstat(evidenceRoot, { bigint: true });
+    assert.equal(afterMeta.dev, beforeMeta.dev, 'evidenceRoot must not be unlinked and recreated');
+    assert.equal(afterMeta.ino, beforeMeta.ino, 'evidenceRoot must preserve its inode for bind mounts');
+    assert.deepEqual(await readdir(evidenceRoot), ['playwright']);
+
+    const failed = spawnSync(
+      process.execPath,
+      [resolve(toolingDir, 'browser_example_smoke.mjs'), distRoot, evidenceRoot],
+      { encoding: 'utf8', env: { ...baseEnv, BROWSER_PYTHON_PATH: fakePythonFailEmptyStderr }, timeout: 10_000 },
+    );
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.stderr, /Error: Command failed:/u, `expected error.message to be preserved when stderr is empty; got:\n${failed.stderr}`);
+    assert.match(failed.stderr, /server output:/u);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('materializeRetainedNetworkTraces rolls back created files and directories on mid-batch failure without touching pre-existing files', async () => {
+  const workspace = resolve(controlledRoot, `cdr3po-browser-materialize-rollback-${process.pid}`);
+  const evidenceRoot = resolve(workspace, 'browser-evidence');
+  await rm(workspace, { recursive: true, force: true });
+  await mkdir(workspace, { recursive: true, mode: 0o700 });
+  try {
+    const content1 = Buffer.from('phase-1-trace\n');
+    const digest1 = createHash('sha256').update(content1).digest('hex');
+    const content2 = Buffer.from('phase-2-trace\n');
+    const digest2 = createHash('sha256').update(content2).digest('hex');
+    const source1 = resolve(workspace, 'src-1.trace');
+    const source2 = resolve(workspace, 'src-2.trace');
+    await writeFile(source1, content1, { mode: 0o600 });
+    await writeFile(source2, content2, { mode: 0o600 });
+
+    const makeRetained = (phase, runId, physicalPath, recordedName, bytes, sha256) => {
+      const rootDir = resolve(evidenceRoot, 'network-traces', phase, runId);
+      const identity = { path: resolve(rootDir, recordedName), bytes, sha256 };
+      Object.defineProperty(identity, 'physicalPath', { enumerable: false, value: physicalPath });
+      return Object.freeze({
+        schema: 'cdr3po.retained-network-traces/1',
+        root: rootDir,
+        files: Object.freeze([Object.freeze(identity)]),
+      });
+    };
+
+    // 1. Mid-batch EEXIST on second phase must roll back first phase's created file and directories,
+    //    while preserving the pre-existing file that caused EEXIST.
+    const phase1 = makeRetained('install', 'run-1', source1, 'trace.1', content1.length, digest1);
+    const phase2 = makeRetained('build', 'run-2', source2, 'trace.2', content2.length, digest2);
+    await mkdir(dirname(phase2.files[0].path), { recursive: true, mode: 0o700 });
+    await writeFile(phase2.files[0].path, 'pre-existing-phase-2\n', { mode: 0o600 });
+
+    await assert.rejects(
+      materializeRetainedNetworkTraces([phase1, phase2], { evidenceRoot }),
+      { code: 'EEXIST' },
+    );
+    await assert.rejects(() => lstat(phase1.files[0].path), { code: 'ENOENT' });
+    await assert.rejects(() => lstat(dirname(phase1.files[0].path)), { code: 'ENOENT' });
+    await assert.rejects(() => lstat(resolve(evidenceRoot, 'network-traces/install')), { code: 'ENOENT' });
+    assert.equal(await readFile(phase2.files[0].path, 'utf8'), 'pre-existing-phase-2\n');
+
+    // 2. Drifted source in second phase must leave zero files or directories from first phase.
+    const driftedPhase2 = makeRetained('drifted', 'run-3', source2, 'trace.3', content2.length, digest1);
+    await assert.rejects(
+      materializeRetainedNetworkTraces([phase1, driftedPhase2], { evidenceRoot }),
+      /SHA-256 mismatch/u,
+    );
+    await assert.rejects(() => lstat(resolve(evidenceRoot, 'network-traces/install')), { code: 'ENOENT' });
+
+    // 3. Duplicate destination path within the same batch is rejected before writing.
+    const dupA = makeRetained('dup', 'run-4', source1, 'trace.dup', content1.length, digest1);
+    const dupB = makeRetained('dup', 'run-4', source2, 'trace.dup', content2.length, digest2);
+    await assert.rejects(
+      materializeRetainedNetworkTraces([dupA, dupB], { evidenceRoot }),
+      /duplicate materialized network trace destination/u,
+    );
+    await assert.rejects(() => lstat(resolve(evidenceRoot, 'network-traces/dup')), { code: 'ENOENT' });
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('openPinnedFile fails fast on FIFO paths without blocking', async (t) => {
+  const mkfifoCheck = spawnSync('which', ['mkfifo'], { encoding: 'utf8' });
+  if (mkfifoCheck.status !== 0) {
+    t.skip('mkfifo is unavailable');
+    return;
+  }
+  const workspace = resolve(controlledRoot, `cdr3po-open-pinned-fifo-${process.pid}`);
+  const fifoPath = resolve(workspace, 'chrome.fifo');
+  await rm(workspace, { recursive: true, force: true });
+  await mkdir(workspace, { recursive: true, mode: 0o700 });
+  try {
+    const mk = spawnSync('mkfifo', [fifoPath], { encoding: 'utf8' });
+    assert.equal(mk.status, 0, mk.stderr);
+    const moduleUrl = pathToFileURL(resolve(import.meta.dirname, '../scripts/run-browser-example-validation.mjs')).href;
+    const probe = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { openPinnedFile } from ${JSON.stringify(moduleUrl)};
+         await openPinnedFile(${JSON.stringify(fifoPath)}, 'pinned browser Chrome executable', { kind: 'chrome' });`,
+      ],
+      { encoding: 'utf8', timeout: 3_000 },
+    );
+    assert.equal(probe.signal, null, 'openPinnedFile must fail fast on FIFO instead of timing out');
+    assert.notEqual(probe.status, 0);
+    assert.match(probe.stderr, /pinned browser Chrome executable is missing/u);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('browser build contract rejects extra top-level importmap keys and symlinked roots', async () => {
+  const workspace = resolve(controlledRoot, `cdr3po-browser-build-c6-${process.pid}`);
+  const installedRoot = resolve(workspace, 'installed');
+  const distRoot = resolve(workspace, 'dist');
+  await rm(workspace, { recursive: true, force: true });
+  try {
+    const files = {
+      'npm/dist/index.js': 'export const PACKAGE_NAME = "@obenno/cdr3po";\n',
+      'npm/dist/cdr3po.wasm': Buffer.from([0, 97, 115, 109]),
+      'references/human-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 1]),
+      'references/mouse-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 2]),
+    };
+    for (const [path, bytes] of Object.entries(files)) {
+      await mkdir(dirname(resolve(installedRoot, path)), { recursive: true });
+      await writeFile(resolve(installedRoot, path), bytes);
+      await mkdir(dirname(resolve(distRoot, 'vendor/cdr3po', path)), { recursive: true });
+      await writeFile(resolve(distRoot, 'vendor/cdr3po', path), bytes);
+    }
+    await mkdir(resolve(distRoot, 'assets/cdr3po/references'), { recursive: true });
+    await writeFile(resolve(distRoot, 'assets/cdr3po/cdr3po.wasm'), files['npm/dist/cdr3po.wasm']);
+    await writeFile(resolve(distRoot, 'assets/cdr3po/references/human-bcr@1.fa.gz'), files['references/human-bcr@1.fa.gz']);
+    await writeFile(resolve(distRoot, 'assets/cdr3po/references/mouse-bcr@1.fa.gz'), files['references/mouse-bcr@1.fa.gz']);
+    const validIndexHtml =
+      '<script type="importmap">{"imports":{"@obenno/cdr3po":"./vendor/cdr3po/npm/dist/index.js","@obenno/cdr3po/direct":"./vendor/cdr3po/npm/dist/direct.js","@obenno/cdr3po/worker":"./vendor/cdr3po/npm/dist/worker.js"}}</script><script type="module" src="./assets/app.js"></script>';
+    await writeFile(resolve(distRoot, 'index.html'), validIndexHtml);
+
+    await verifyBrowserBuild({ distRoot, installedRoot });
+
+    // 1. Extra top-level importmap key (e.g. scopes) must be rejected.
+    await writeFile(
+      resolve(distRoot, 'index.html'),
+      '<script type="importmap">{"imports":{"@obenno/cdr3po":"./vendor/cdr3po/npm/dist/index.js","@obenno/cdr3po/direct":"./vendor/cdr3po/npm/dist/direct.js","@obenno/cdr3po/worker":"./vendor/cdr3po/npm/dist/worker.js"},"scopes":{"./":{"@obenno/cdr3po":"./other.js"}}}</script><script type="module" src="./assets/app.js"></script>',
+    );
+    await assert.rejects(
+      verifyBrowserBuild({ distRoot, installedRoot }),
+      /browser import map contains unexpected top-level keys/u,
+    );
+    await writeFile(resolve(distRoot, 'index.html'), validIndexHtml);
+
+    // 2. Symlinked distRoot must be rejected.
+    const distLink = resolve(workspace, 'dist-link');
+    await symlink(distRoot, distLink, 'dir');
+    await assert.rejects(
+      verifyBrowserBuild({ distRoot: distLink, installedRoot }),
+      /browser dist root must be a directory/u,
+    );
+
+    // 3. Symlinked installedRoot must be rejected.
+    const installedLink = resolve(workspace, 'installed-link');
+    await symlink(installedRoot, installedLink, 'dir');
+    await assert.rejects(
+      verifyBrowserBuild({ distRoot, installedRoot: installedLink }),
+      /installed package root must be a directory/u,
+    );
+
+    // 4. Symlinked installedRoot/npm/dist must be rejected.
+    const relocatedDist = resolve(workspace, 'relocated-npm-dist');
+    await rename(resolve(installedRoot, 'npm/dist'), relocatedDist);
+    await symlink(relocatedDist, resolve(installedRoot, 'npm/dist'), 'dir');
+    await assert.rejects(
+      verifyBrowserBuild({ distRoot, installedRoot }),
+      /installed package dist root must be a directory/u,
+    );
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

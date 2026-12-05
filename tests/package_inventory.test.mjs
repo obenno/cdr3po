@@ -11,6 +11,7 @@ import {
   readFile,
   readdir,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -20,7 +21,7 @@ import { basename, dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 
 import { createPackClaim } from '../scripts/stage-controlled-package.mjs';
 
@@ -2875,6 +2876,166 @@ test('package inventory checker rejects unexpected empty directories, duplicate 
       ),
       (error) => {
         assert.match(error.stderr, /tarball must not contain symbolic links|ELOOP/);
+        return true;
+      },
+    );
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('package inventory checker rejects tar entries with non-zero data-block padding', async () => {
+  const fixture = await createInventoryFixture('tar-nonzero-padding');
+  try {
+    const packageJsonBytes = await readFile(resolve(fixture.packageRoot, 'package.json'));
+    const payloadBytes = await readFile(resolve(fixture.packageRoot, 'payload.txt'));
+    assert.notEqual(payloadBytes.length % 512, 0, 'payload fixture must have non-empty tar padding');
+    const validTar = gunzipSync(
+      createPackageTarball([
+        { path: 'package.json', bytes: packageJsonBytes },
+        { path: 'payload.txt', bytes: payloadBytes },
+      ]),
+    );
+    const payloadHeaderOffset = 512 + Math.ceil(packageJsonBytes.length / 512) * 512;
+    const payloadPaddingOffset = payloadHeaderOffset + 512 + payloadBytes.length;
+    const corruptedTar = Buffer.from(validTar);
+    corruptedTar[payloadPaddingOffset] = 0x58;
+    const paddedTarball = resolve(fixture.root, 'nonzero-padding.tgz');
+    await writeFile(paddedTarball, gzipSync(corruptedTar, { mtime: 0 }));
+
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [checker, '--package-root', fixture.packageRoot, '--contract', fixture.contractPath, '--tarball', paddedTarball],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /tarball entry has non-zero block padding: package\/payload\.txt/u);
+        return true;
+      },
+    );
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('package inventory checker fails fast on FIFO tarballs and FIFO package files', async (t) => {
+  try {
+    await execFileAsync('which', ['mkfifo']);
+  } catch {
+    t.skip('mkfifo is unavailable');
+    return;
+  }
+  const fixture = await createInventoryFixture('fifo-nonblock');
+  try {
+    const fifoTarball = resolve(fixture.root, 'tarball.fifo');
+    await execFileAsync('mkfifo', [fifoTarball]);
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [checker, '--package-root', fixture.packageRoot, '--contract', fixture.contractPath, '--tarball', fifoTarball],
+        { cwd: root, timeout: 3_000 },
+      ),
+      (error) => {
+        assert.equal(error.killed, false, 'checker must fail fast on FIFO tarball instead of hanging');
+        assert.match(error.stderr, /tarball must be a regular file/u);
+        return true;
+      },
+    );
+
+    const stagingFifo = resolve(fixture.packageRoot, 'staging-fifo.txt');
+    await execFileAsync('mkfifo', [stagingFifo]);
+    const baseContract = JSON.parse(await readFile(fixture.contractPath, 'utf8'));
+    const fifoContract = resolve(fixture.root, 'fifo-contract.json');
+    await writeFile(
+      fifoContract,
+      JSON.stringify({
+        ...baseContract,
+        stagingPaths: ['staging-fifo.txt'],
+        sha256: { ...baseContract.sha256, 'staging-fifo.txt': '0'.repeat(64) },
+      }),
+    );
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [checker, '--package-root', fixture.packageRoot, '--contract', fifoContract],
+        { cwd: root, timeout: 3_000 },
+      ),
+      (error) => {
+        assert.equal(error.killed, false, 'checker must fail fast on FIFO package file instead of hanging');
+        assert.match(error.stderr, /staging-fifo\.txt must be a regular file/u);
+        return true;
+      },
+    );
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('package inventory checker rejects symlinked package.json and invalid UTF-8 in package.json or contract', async () => {
+  const fixture = await createInventoryFixture('metadata-strict');
+  try {
+    const validPackageJson = await readFile(resolve(fixture.packageRoot, 'package.json'));
+
+    // 1. Symlinked package.json must be rejected even when contract.sha256 does not pin package.json.
+    const outsidePackageJson = resolve(fixture.root, 'outside-package.json');
+    await rename(resolve(fixture.packageRoot, 'package.json'), outsidePackageJson);
+    await symlink(outsidePackageJson, resolve(fixture.packageRoot, 'package.json'));
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [checker, '--package-root', fixture.packageRoot, '--contract', fixture.contractPath],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /package\.json must not contain symbolic links/u);
+        return true;
+      },
+    );
+    await rm(resolve(fixture.packageRoot, 'package.json'));
+
+    // 2. Invalid UTF-8 inside package.json string must be rejected fatally.
+    const pkgText = validPackageJson.toString('utf8').trimEnd();
+    await writeFile(
+      resolve(fixture.packageRoot, 'package.json'),
+      Buffer.concat([
+        Buffer.from(`${pkgText.slice(0, -1)},"description":"bad`),
+        Buffer.from([0xff]),
+        Buffer.from('"}\n'),
+      ]),
+    );
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [checker, '--package-root', fixture.packageRoot, '--contract', fixture.contractPath],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /package\.json contains invalid UTF-8/u);
+        return true;
+      },
+    );
+    await writeFile(resolve(fixture.packageRoot, 'package.json'), validPackageJson);
+
+    // 3. Invalid UTF-8 inside contract JSON string must be rejected fatally.
+    const contractText = (await readFile(fixture.contractPath, 'utf8')).trimEnd();
+    const badUtf8Contract = resolve(fixture.root, 'bad-utf8-contract.json');
+    await writeFile(
+      badUtf8Contract,
+      Buffer.concat([
+        Buffer.from(`${contractText.slice(0, -1)},"note":"bad`),
+        Buffer.from([0xff]),
+        Buffer.from('"}\n'),
+      ]),
+    );
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [checker, '--package-root', fixture.packageRoot, '--contract', badUtf8Contract],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /inventory contract contains invalid UTF-8/u);
         return true;
       },
     );
