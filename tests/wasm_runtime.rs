@@ -861,3 +861,47 @@ fn validate_annotation_record_abi_rejects_u32_overflow_unsafe_negative_and_scope
 
     assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
 }
+
+#[test]
+fn validate_annotation_record_abi_rejects_duplicate_json_keys() {
+    let created = create_custom(REFERENCE);
+    let handle = created["handle"].as_u64().expect("runtime handle") as u32;
+    let record = annotate(handle, QUERY.as_bytes());
+    let base_envelope = serde_json::json!({
+        "record": record,
+        "preparedQueryBinding": prepared_query_binding(QUERY.as_bytes()),
+        "runtimeValidation": created["validation"],
+        "scope": { "kind": "unspecified" },
+    });
+    let base_json = serde_json::to_string(&base_envelope).expect("envelope should serialize");
+
+    let validate_raw = |raw: &str| {
+        take_json(unsafe {
+            cdr3po::wasm::cdr3po_validate_annotation_record_json(raw.as_ptr(), raw.len())
+        })
+    };
+
+    let top_level_duplicate = base_json.replacen(
+        "\"scope\":{\"kind\":\"unspecified\"}",
+        "\"scope\":{\"kind\":\"unspecified\"},\"scope\":{\"kind\":\"unspecified\"}",
+        1,
+    );
+    assert_ne!(top_level_duplicate, base_json);
+    let error = validate_raw(&top_level_duplicate);
+    assert_eq!(error["code"], "RESULT_CONTRACT_VIOLATION");
+    assert_eq!(error["details"]["path"], "record");
+    assert_eq!(error["details"]["category"], "json");
+
+    let nested_duplicate = base_json.replacen(
+        "\"engine\":\"trust4-port\"",
+        "\"engine\":\"prototype\",\"engine\":\"trust4-port\"",
+        1,
+    );
+    assert_ne!(nested_duplicate, base_json);
+    let error = validate_raw(&nested_duplicate);
+    assert_eq!(error["code"], "RESULT_CONTRACT_VIOLATION");
+    assert_eq!(error["details"]["path"], "record");
+    assert_eq!(error["details"]["category"], "json");
+
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
+}

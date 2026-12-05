@@ -62,13 +62,23 @@ pub fn global_alignment(target: &[u8], pattern: &[u8]) -> Result<Alignment, Cdr3
         if global_bases_equal(target[0], pattern[0]) {
             return Ok(Alignment {
                 score: SCORE_MATCH,
-                edits: vec![Edit::Match],
+                edits: checked::try_vec_filled(
+                    1,
+                    Edit::Match,
+                    "alignment_trace_bytes",
+                    Cdr3poOperation::Annotation,
+                )?,
             });
         }
 
         return Ok(Alignment {
             score: SCORE_MISMATCH,
-            edits: vec![Edit::Mismatch],
+            edits: checked::try_vec_filled(
+                1,
+                Edit::Mismatch,
+                "alignment_trace_bytes",
+                Cdr3poOperation::Annotation,
+            )?,
         });
     }
 
@@ -848,5 +858,23 @@ mod tests {
                 .expect("one step below boundary has headroom"),
             -2_147_483_640
         );
+    }
+
+    #[test]
+    fn global_alignment_1x1_fast_path_reports_typed_allocation_failure() {
+        for (target, pattern) in [(b"A".as_slice(), b"A".as_slice()), (b"A", b"C")] {
+            let error = {
+                let _failure = checked::inject_allocation_failure("alignment_trace_bytes", 1);
+                global_alignment(target, pattern)
+                    .expect_err("1x1 global_alignment trace allocation failure must be typed")
+            };
+            assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+            assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+            assert_eq!(
+                serde_json::to_value(error).expect("typed error should serialize")["details"]
+                    ["resource"],
+                "alignment_trace_bytes"
+            );
+        }
     }
 }

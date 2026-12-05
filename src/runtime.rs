@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::io::{BufRead, BufReader, Cursor, Read};
 
@@ -15,7 +15,7 @@ use crate::trust4::seq_set::GeneType;
 use crate::{
     annotate_sequence, diagnose_sequence, AirrFields, AnnotationDiagnostics, AnnotationEngine,
     AnnotationOptions, AnnotationResult, GeneCall, GeneSegmentKind, GermlineDatabase,
-    GermlineReferenceAnnotation, GermlineSegment, Junction, PrototypeAnnotationResult,
+    GermlineSegment, Junction, PrototypeAnnotationResult,
 };
 
 pub(crate) mod checked;
@@ -209,6 +209,26 @@ pub struct ReferencePackManifestEntry {
     pub research_only: bool,
 }
 
+fn validate_manifest_entry_u32_counts(
+    entry: &ReferencePackManifestEntry,
+    message: &'static str,
+) -> Result<(), Cdr3poError> {
+    if u32::try_from(entry.compressed.bytes).is_err()
+        || u32::try_from(entry.raw.bytes).is_err()
+        || u32::try_from(entry.raw.records).is_err()
+    {
+        return Err(Cdr3poError::new(
+            Cdr3poErrorCode::ReferenceManifestInvalid,
+            Cdr3poOperation::ReferenceLoad,
+            message,
+            Cdr3poErrorDetails::Manifest {
+                field: "json".to_string(),
+            },
+        ));
+    }
+    Ok(())
+}
+
 impl ReferencePackManifestEntry {
     pub fn from_json(json: &str) -> Result<Self, Cdr3poError> {
         enforce_limit(
@@ -217,7 +237,7 @@ impl ReferencePackManifestEntry {
             RUNTIME_LIMITS_V1.reference_manifest_bytes,
             Cdr3poOperation::ReferenceLoad,
         )?;
-        serde_json::from_str(json).map_err(|_| {
+        let entry: Self = serde_json::from_str(json).map_err(|_| {
             Cdr3poError::new(
                 Cdr3poErrorCode::ReferenceManifestInvalid,
                 Cdr3poOperation::ReferenceLoad,
@@ -226,7 +246,9 @@ impl ReferencePackManifestEntry {
                     field: "json".to_string(),
                 },
             )
-        })
+        })?;
+        validate_manifest_entry_u32_counts(&entry, "reference manifest entry is malformed")?;
+        Ok(entry)
     }
 }
 
@@ -270,6 +292,9 @@ impl ReferencePackManifest {
                 },
             )
         })?;
+        for entry in &manifest.packs {
+            validate_manifest_entry_u32_counts(entry, "reference manifest is malformed")?;
+        }
         if manifest.schema != REFERENCE_MANIFEST_SCHEMA || manifest.packs.is_empty() {
             return Err(Cdr3poError::new(
                 Cdr3poErrorCode::ReferenceManifestInvalid,
@@ -295,6 +320,10 @@ impl ReferencePackManifest {
             || manifest.package.version != manifest.package_version
             || manifest.publication.status.trim().is_empty()
             || manifest.notices.is_empty()
+            || manifest
+                .notices
+                .iter()
+                .any(|notice| notice.trim().is_empty())
         {
             return Err(Cdr3poError::new(
                 Cdr3poErrorCode::ReferenceManifestInvalid,
@@ -1600,10 +1629,9 @@ impl AnnotationRuntime {
             }
         };
         verify_expected_ignored_records(loaded.ignored_records, config.profile)?;
-        let (segments, reference_annotations) = records_to_segments(loaded.parsed_records)?;
+        let segments = records_to_segments(loaded.parsed_records)?;
         Self::from_parts(
             segments,
-            reference_annotations,
             config.profile,
             config.limits,
             loaded.identity,
@@ -1722,12 +1750,11 @@ impl AnnotationRuntime {
         j_fasta: &[u8],
     ) -> Result<Self, Cdr3poError> {
         let parsed = reference_fasta::parse_split(v_fasta, d_fasta, j_fasta, &RUNTIME_LIMITS_V1)?;
-        let (segments, reference_annotations) = records_to_segments(parsed.records)?;
+        let segments = records_to_segments(parsed.records)?;
         let records = segments.len();
         let raw_sha256 = sha256_hex_segments(&[v_fasta, d_fasta, j_fasta]);
         Self::from_parts(
             segments,
-            reference_annotations,
             ProfileSelection::Custom,
             RuntimeLimitPolicyId::RuntimeLimitsV1,
             LoadedReferenceIdentity {
@@ -1745,7 +1772,6 @@ impl AnnotationRuntime {
     #[allow(clippy::too_many_arguments)]
     fn from_parts(
         segments: Vec<GermlineSegment>,
-        reference_annotations: HashMap<String, GermlineReferenceAnnotation>,
         profile: ProfileSelection,
         limits: RuntimeLimitPolicyId,
         reference_identity: LoadedReferenceIdentity,
@@ -1756,9 +1782,9 @@ impl AnnotationRuntime {
     ) -> Result<Self, Cdr3poError> {
         enforce_retained_context_budget(records, total_bases, policy)?;
         let database = if preserve_explicit_gene_types {
-            GermlineDatabase::new_with_explicit_gene_types(segments, reference_annotations)?
+            GermlineDatabase::new_with_explicit_gene_types(segments)?
         } else {
-            GermlineDatabase::new_with_reference_annotations(segments, reference_annotations)?
+            GermlineDatabase::new(segments)?
         };
         let options = AnnotationOptions::default();
         let context = build_trust4_port_context(&database, &options)?;
@@ -1948,8 +1974,108 @@ pub(crate) fn custom_reference_raw_sha256(
     Ok(sha256_hex(&raw))
 }
 
+struct UniqueKeyJsonValue(serde_json::Value);
+
+impl<'de> serde::Deserialize<'de> for UniqueKeyJsonValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct UniqueKeyJsonVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for UniqueKeyJsonVisitor {
+            type Value = serde_json::Value;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON value without duplicate object keys")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(serde_json::Value::Bool(value))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(serde_json::Value::Number(value.into()))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(serde_json::Value::Number(value.into()))
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                serde_json::Number::from_f64(value)
+                    .map(serde_json::Value::Number)
+                    .ok_or_else(|| E::custom("non-finite JSON number"))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(serde_json::Value::String(value.to_owned()))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+                Ok(serde_json::Value::String(value))
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(serde_json::Value::Null)
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(serde_json::Value::Null)
+            }
+
+            fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_any(self)
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut values = Vec::new();
+                while let Some(element) = seq.next_element::<UniqueKeyJsonValue>()? {
+                    values.push(element.0);
+                }
+                Ok(serde_json::Value::Array(values))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut entries = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if entries.contains_key(&key) {
+                        return Err(serde::de::Error::custom("duplicate object key"));
+                    }
+                    let value = map.next_value::<UniqueKeyJsonValue>()?;
+                    entries.insert(key, value.0);
+                }
+                Ok(serde_json::Value::Object(entries))
+            }
+        }
+
+        deserializer.deserialize_any(UniqueKeyJsonVisitor).map(Self)
+    }
+}
+
+pub(crate) fn parse_json_value_rejecting_duplicate_keys(
+    json: &str,
+) -> Result<serde_json::Value, serde_json::Error> {
+    serde_json::from_str::<UniqueKeyJsonValue>(json).map(|parsed| parsed.0)
+}
+
 pub(crate) fn validate_annotation_record_json(json: &str) -> Result<AnnotationRecord, Cdr3poError> {
-    let value: serde_json::Value = serde_json::from_str(json)
+    let value = parse_json_value_rejecting_duplicate_keys(json)
         .map_err(|_| Cdr3poError::result_contract_violation("record", "json"))?;
     validate_annotation_record_input_shape(&value)?;
     let input: AnnotationRecordValidationInput = serde_json::from_value(value)
@@ -3144,7 +3270,11 @@ fn validate_manifest(
         && manifest
             .license_entries
             .iter()
-            .all(|entry| !entry.trim().is_empty());
+            .all(|entry| !entry.trim().is_empty())
+        && manifest
+            .notices
+            .iter()
+            .all(|notice| !notice.trim().is_empty());
     if valid {
         Ok(())
     } else {
@@ -3250,23 +3380,10 @@ fn decode_single_gzip_member(bytes: &[u8], ceiling: usize) -> Result<Vec<u8>, Cd
 
 fn records_to_segments(
     records: Vec<reference_fasta::ParsedReferenceRecord>,
-) -> Result<
-    (
-        Vec<GermlineSegment>,
-        HashMap<String, GermlineReferenceAnnotation>,
-    ),
-    Cdr3poError,
-> {
+) -> Result<Vec<GermlineSegment>, Cdr3poError> {
     let mut segments = checked::try_vec_with_capacity(
         records.len(),
         "reference_segment_bytes",
-        Cdr3poOperation::ReferenceLoad,
-    )?;
-    let mut reference_annotations = HashMap::new();
-    checked::try_hash_map_reserve(
-        &mut reference_annotations,
-        records.len(),
-        "reference_annotation_bytes",
         Cdr3poOperation::ReferenceLoad,
     )?;
 
@@ -3274,27 +3391,20 @@ fn records_to_segments(
         let normalized_sequence = normalize_germline_sequence_checked(&record.sequence)?;
         let annotation =
             crate::infer_reference_annotation(record.kind, &record.sequence, &normalized_sequence);
-        if annotation != GermlineReferenceAnnotation::default() {
-            let identifier = checked::try_string_from_str(
-                &record.identifier,
-                "reference_annotation_bytes",
-                Cdr3poOperation::ReferenceLoad,
-            )?;
-            reference_annotations.insert(identifier, annotation);
-        }
         checked::try_push(
             &mut segments,
             GermlineSegment {
                 id: record.identifier,
                 kind: record.kind,
                 sequence: normalized_sequence,
+                annotation,
             },
             "reference_segment_bytes",
             Cdr3poOperation::ReferenceLoad,
         )?;
     }
 
-    Ok((segments, reference_annotations))
+    Ok(segments)
 }
 
 fn normalize_germline_sequence_checked(sequence: &str) -> Result<String, Cdr3poError> {
@@ -3460,7 +3570,7 @@ mod checked_retained_context_tests {
     }
 
     #[test]
-    fn reference_annotation_key_allocation_failure_is_typed_without_partial_conversion() {
+    fn reference_segment_allocation_failure_is_typed_without_partial_conversion() {
         let records = vec![reference_fasta::ParsedReferenceRecord {
             identifier: "IGHV-test*01".to_string(),
             sequence: format!("{}TGT", "ACG".repeat(104)),
@@ -3468,9 +3578,9 @@ mod checked_retained_context_tests {
         }];
 
         let error = {
-            let _failure = checked::inject_allocation_failure("reference_annotation_bytes", 2);
+            let _failure = checked::inject_allocation_failure("reference_segment_bytes", 1);
             records_to_segments(records)
-                .expect_err("injected reference annotation key allocation must fail")
+                .expect_err("injected reference segment allocation must fail")
         };
 
         assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
@@ -3478,7 +3588,7 @@ mod checked_retained_context_tests {
         assert_eq!(
             serde_json::to_value(error).expect("typed error should serialize")["details"]
                 ["resource"],
-            "reference_annotation_bytes"
+            "reference_segment_bytes"
         );
     }
 
@@ -4208,6 +4318,138 @@ mod checked_retained_context_tests {
             )
         );
         check_valid(status, reason, evidence);
+    }
+
+    #[test]
+    fn duplicate_id_reference_records_keep_distinct_cdr3_anchors_in_trust4_port() {
+        let v_first = format!("{}...{}TGTGCG", "A".repeat(100), "A".repeat(206));
+        let v_second = format!("{}......{}TGTCCC", "C".repeat(100), "C".repeat(203));
+        let j_first = "AAACCCGGGTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
+        let j_second = "GCTACTACATGGACGTCTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
+        let fasta = format!(
+            ">IGHV-dup*01\n{v_first}\n>IGHV-dup*01\n{v_second}\n>IGHJ-dup*01\n{j_first}\n>IGHJ-dup*01\n{j_second}\n"
+        );
+
+        let parsed = reference_fasta::parse_combined(
+            fasta.as_bytes(),
+            "trust4-human-imgt-c-fasta/1",
+            &RUNTIME_LIMITS_V1,
+        )
+        .expect("trust4-human-imgt-c-fasta/1 allows duplicate IDs");
+        let segments = records_to_segments(parsed.records).expect("records should convert");
+        assert_eq!(segments.len(), 4);
+        assert_eq!(segments[0].annotation.v_cdr3_start, Some(306));
+        assert_eq!(segments[1].annotation.v_cdr3_start, Some(303));
+        assert_ne!(
+            segments[2].annotation.j_cdr3_anchor,
+            segments[3].annotation.j_cdr3_anchor
+        );
+
+        let database = GermlineDatabase::new(segments).expect("database should build");
+        let context = build_trust4_port_context(&database, &AnnotationOptions::default())
+            .expect("trust4-port context should build");
+        assert_eq!(context.seqs.len(), 4);
+        assert_eq!(context.seqs[0].name, "IGHV-dup*01");
+        assert_eq!(context.seqs[1].name, "IGHV-dup*01");
+        assert_eq!(context.seqs[0].info[2].start, Some(306));
+        assert_eq!(context.seqs[1].info[2].start, Some(303));
+        assert_eq!(
+            context.seqs[2].info[2].start,
+            database.segments[2].annotation.j_cdr3_anchor
+        );
+        assert_eq!(
+            context.seqs[3].info[2].start,
+            database.segments[3].annotation.j_cdr3_anchor
+        );
+        assert_ne!(context.seqs[2].info[2].start, context.seqs[3].info[2].start);
+    }
+
+    #[test]
+    fn validate_annotation_record_json_rejects_top_level_and_nested_duplicate_keys() {
+        let top_level_duplicate = r#"{"scope":{"kind":"unspecified"},"scope":{"kind":"unspecified"},"record":{},"preparedQueryBinding":{},"runtimeValidation":{}}"#;
+        let error = validate_annotation_record_json(top_level_duplicate)
+            .expect_err("top-level duplicate JSON keys must be rejected");
+        assert_eq!(error.code(), Cdr3poErrorCode::ResultContractViolation);
+        let details = serde_json::to_value(error).expect("error should serialize");
+        assert_eq!(details["details"]["path"], "record");
+        assert_eq!(details["details"]["category"], "json");
+
+        let nested_duplicate = r#"{"scope":{"kind":"unspecified","kind":"unspecified"},"record":{},"preparedQueryBinding":{},"runtimeValidation":{}}"#;
+        let error = validate_annotation_record_json(nested_duplicate)
+            .expect_err("nested duplicate JSON keys must be rejected");
+        assert_eq!(error.code(), Cdr3poErrorCode::ResultContractViolation);
+        let details = serde_json::to_value(error).expect("error should serialize");
+        assert_eq!(details["details"]["path"], "record");
+        assert_eq!(details["details"]["category"], "json");
+
+        let array_nested_duplicate = r#"{"scope":{"kind":"unspecified"},"record":{"items":[{"a":1,"a":2}]},"preparedQueryBinding":{},"runtimeValidation":{}}"#;
+        let error = validate_annotation_record_json(array_nested_duplicate)
+            .expect_err("duplicate JSON keys inside arrays must be rejected");
+        assert_eq!(error.code(), Cdr3poErrorCode::ResultContractViolation);
+        let details = serde_json::to_value(error).expect("error should serialize");
+        assert_eq!(details["details"]["path"], "record");
+        assert_eq!(details["details"]["category"], "json");
+    }
+
+    #[test]
+    fn reference_pack_manifest_rejects_u32_overflow_on_64_bit_native() {
+        let base_manifest: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/references/manifest.json"
+        )))
+        .expect("repository manifest should be valid JSON");
+
+        for (section, field) in [
+            ("compressed", "bytes"),
+            ("raw", "bytes"),
+            ("raw", "records"),
+        ] {
+            let mut mutated_entry = base_manifest["packs"][0].clone();
+            mutated_entry[section][field] = serde_json::json!(4_294_967_296_u64);
+            let error = ReferencePackManifestEntry::from_json(&mutated_entry.to_string())
+                .expect_err("entry count > u32::MAX must fail");
+            assert_eq!(error.code(), Cdr3poErrorCode::ReferenceManifestInvalid);
+            let details = serde_json::to_value(error).expect("error should serialize");
+            assert_eq!(details["details"]["field"], "json");
+
+            let mut mutated_manifest = base_manifest.clone();
+            mutated_manifest["packs"][0][section][field] = serde_json::json!(4_294_967_296_u64);
+            let error = ReferencePackManifest::from_json(&mutated_manifest.to_string())
+                .expect_err("manifest pack count > u32::MAX must fail");
+            assert_eq!(error.code(), Cdr3poErrorCode::ReferenceManifestInvalid);
+            let details = serde_json::to_value(error).expect("error should serialize");
+            assert_eq!(details["details"]["field"], "json");
+        }
+    }
+
+    #[test]
+    fn reference_pack_manifest_rejects_blank_top_level_and_pack_level_notices() {
+        let base_manifest: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/references/manifest.json"
+        )))
+        .expect("repository manifest should be valid JSON");
+
+        for blank_notice in ["", "   ", "\t\n"] {
+            let mut mutated_manifest = base_manifest.clone();
+            mutated_manifest["notices"] = serde_json::json!(["LICENSE", blank_notice]);
+            let error = ReferencePackManifest::from_json(&mutated_manifest.to_string())
+                .expect_err("blank top-level manifest notice must fail");
+            assert_eq!(error.code(), Cdr3poErrorCode::ReferenceManifestInvalid);
+            let details = serde_json::to_value(error).expect("error should serialize");
+            assert_eq!(details["details"]["field"], "package");
+
+            let mut pack_entry: ReferencePackManifestEntry =
+                serde_json::from_value(base_manifest["packs"][0].clone())
+                    .expect("pack entry should deserialize");
+            pack_entry.notices.push(blank_notice.to_string());
+            let definition = compatibility_profile(ProfileId::HumanBcr);
+            let error = validate_manifest(&pack_entry, definition)
+                .expect_err("blank pack-level notice must fail validate_manifest");
+            assert_eq!(error.code(), Cdr3poErrorCode::ReferenceManifestInvalid);
+            let details = serde_json::to_value(error).expect("error should serialize");
+            assert_eq!(details["details"]["field"], "technical_identity");
+        }
     }
 }
 
