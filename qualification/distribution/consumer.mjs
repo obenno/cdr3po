@@ -580,7 +580,7 @@ function consumerImportNames(source, specifier) {
   const names = body.split(',').filter((entry) => entry.trim() !== '').map((entry) => {
     const value = entry.trim().replace(/^type\s+/u, '');
     assert.match(value, /^[A-Za-z_$][\w$]*(?:\s+as\s+[A-Za-z_$][\w$]*)?$/u, `strict consumer import is malformed: ${value}`);
-    return /\s+as\s+/u.test(value) ? value.split(/\s+as\s+/u)[1] : value;
+    return /\s+as\s+/u.test(value) ? value.split(/\s+as\s+/u)[0] : value;
   });
   return Object.freeze([...new Set(names)].sort());
 }

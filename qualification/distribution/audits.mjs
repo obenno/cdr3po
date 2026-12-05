@@ -18,6 +18,10 @@ const PROHIBITED_EXTENSION = /\.(?:map|csv|tsv|fastq|fq|airr|log|pem|key|p12|pfx
 const PROHIBITED_FILENAME = /(?:query\.fa|stderr|comparator|one-query|credential|secret|token|history)/iu;
 const SOURCE_MAP_REFERENCE = /(?:sourceMappingURL\s*=|data:application\/json|data:text\/javascript)/iu;
 const NESTED_ARCHIVE = /\.(?:tgz|tar|zip|7z|rar|gz|bz2|xz)$/iu;
+const CREDENTIAL_PATTERN =
+  /\b(?:BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY|npm_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,})\b/u;
+const KNOWN_TEXT_FILE =
+  /(?:^|\/)(?:NOTICE|LICENSE|trace\.\d+)$|\.(?:js|mjs|cjs|ts|d\.ts|json|md|txt|log|sha256|html|css|svg|toml|yml|yaml)$/iu;
 
 const PROHIBITED_COMMAND_PATTERNS = Object.freeze([
   /\b(?:npm|npm-cli\.js|npm-cli\.cjs)\s+(?:-\S+\s+)*(?:publish|stage\s+publish|dist-tag)\b/iu,
@@ -31,6 +35,35 @@ const PROHIBITED_COMMAND_PATTERNS = Object.freeze([
 ]);
 
 const NPM_CLI_BASENAMES = new Set(['npm', 'npm-cli.js', 'npm-cli.cjs']);
+const NODE_EVAL_FLAGS = new Set(['-e', '--eval', '-p', '--print']);
+const NODE_VALUE_FLAGS = new Set([
+  '-C', '--conditions',
+  '-r', '--require',
+  '--import',
+  '--loader', '--experimental-loader',
+  '--env-file', '--env-file-if-exists',
+  '--input-type',
+  '--redirect-warnings',
+  '--diagnostic-dir',
+  '--report-directory', '--report-filename', '--report-signal',
+  '--cpu-prof-dir', '--cpu-prof-interval', '--cpu-prof-name',
+  '--heap-prof-dir', '--heap-prof-interval', '--heap-prof-name',
+  '--heapsnapshot-signal',
+  '--trace-event-categories', '--trace-event-file-pattern',
+  '--max-http-header-size',
+  '--dns-result-order',
+  '--network-family-autoselection-attempt-timeout',
+  '--openssl-config', '--tls-cipher-list', '--secure-heap', '--secure-heap-min',
+  '--title',
+  '--icu-data-dir',
+  '--experimental-policy', '--policy-integrity',
+  '--watch-path', '--watch-kill-signal',
+  '--test-name-pattern', '--test-reporter', '--test-reporter-destination', '--test-shard', '--test-timeout', '--test-concurrency',
+  '--experimental-default-type', '--experimental-sea-config', '--experimental-specifier-resolution',
+  '--disable-proto', '--security-revert',
+  '--inspect-port', '--inspect-publish-uid', '--debug-port',
+  '--v8-pool-size',
+]);
 const NPM_KNOWN_SUBCOMMANDS = new Set([
   'add', 'ci', 'dist-tag', 'i', 'install', 'pack', 'publish', 'run', 'stage', 'test', 'version',
 ]);
@@ -104,10 +137,12 @@ export function auditCandidateLeaks({ candidatePath, controlledDigestIndexPath, 
       matches.push({ path: relative, rule: 'nested-archive' });
     }
     if (isTextCandidate(relative, bytes)) {
-      const text = decodeUtf8(bytes, `candidate text file ${relative}`);
+      const text = decodeTextForLeakAudit(relative, bytes, `candidate text file ${relative}`, {
+        strictUtf8: isKnownTextFile(relative),
+      });
       if (SOURCE_MAP_REFERENCE.test(text)) matches.push({ path: relative, rule: 'source-map-or-data-url' });
       if (unexpectedEncodedPayload(text)) matches.push({ path: relative, rule: 'unexpected-encoded-payload' });
-      if (/\b(?:BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY|npm_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,})\b/u.test(text)) {
+      if (CREDENTIAL_PATTERN.test(text)) {
         matches.push({ path: relative, rule: 'credential-pattern' });
       }
     }
@@ -142,12 +177,14 @@ export function auditGeneratedEvidence({
   controlledDigestIndex,
   excludedPaths = [],
   excludedFiles = [],
+  scannedFileCache,
 } = {}) {
   const evidenceRoot = path.resolve(root);
   const digestIndexRecord = controlledDigestIndex ?? (controlledDigestIndexPath
     ? readControlledDigestIndex(controlledDigestIndexPath)
     : null);
   const digestIndex = prepareDigestScan(digestIndexRecord?.value ?? { entries: [] });
+  const digestIndexCacheKey = digestIndexRecord?.identity?.sha256 ?? 'none';
   const excluded = new Set(excludedPaths.map((entry) => path.resolve(entry)));
   const excludedFileSet = new Set(excludedFiles.map((entry) => path.resolve(entry)));
   const files = [];
@@ -160,13 +197,23 @@ export function auditGeneratedEvidence({
       scannedBytes += bytes.length;
       const fileSha256 = sha256(bytes);
       files.push({ path: relative, bytes: bytes.length, sha256: fileSha256 });
+      const cacheKey = `${digestIndexCacheKey}\0${relative}\0${bytes.length}\0${fileSha256}`;
+      if (scannedFileCache instanceof Map && scannedFileCache.get(cacheKey) === true) {
+        return;
+      }
+      const matchesBefore = matches.length;
       if (isTextCandidate(relative, bytes)) {
-        const text = decodeUtf8(bytes, `generated evidence text file ${relative}`);
-        if (/\b(?:BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY|npm_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,})\b/u.test(text)) {
+        const text = decodeTextForLeakAudit(relative, bytes, `generated evidence text file ${relative}`, {
+          strictUtf8: false,
+        });
+        if (CREDENTIAL_PATTERN.test(text)) {
           matches.push({ path: relative, rule: 'credential-pattern' });
         }
       }
       scanControlledDigests(digestIndex, bytes, fileSha256, relative, matches, { packageFile: false });
+      if (scannedFileCache instanceof Map && matches.length === matchesBefore) {
+        scannedFileCache.set(cacheKey, true);
+      }
     });
     assert.equal(fs.readlinkSync(descriptorPath(rootFd)), evidenceRoot, 'generated evidence root changed during audit');
   } finally {
@@ -387,7 +434,7 @@ export function auditNoUpload(
       violations.push({ command: index, rule });
     }
     if (isNetworkBootstrapCommand(effectiveArgv)) {
-      const authorized = command.argv.includes('--offline') ||
+      const authorized = hasOfflineOption(effectiveArgv) ||
         (networkBootstrapAuthorization?.status === 'APPROVED' &&
           networkBootstrapAuthorization.commandIndexes?.includes(index));
       if (!authorized) violations.push({ command: index, rule: 'unauthorized-network-bootstrap' });
@@ -442,17 +489,37 @@ export function auditNoUpload(
 export function effectiveCommandArgv(argv) {
   if (!Array.isArray(argv) || argv.length === 0) return [];
   const executable = path.basename(argv[0] ?? '').toLowerCase();
-  if (
-    argv.length >= 3 &&
-    /^(?:node|node\.exe)$/u.test(executable) &&
-    NPM_CLI_BASENAMES.has(path.basename(argv[1]).toLowerCase())
-  ) {
-    return ['npm', ...argv.slice(2)];
+  if (/^(?:node|node\.exe)$/u.test(executable)) {
+    const scriptIndex = findNodeScriptIndex(argv);
+    if (scriptIndex >= 1 && NPM_CLI_BASENAMES.has(path.basename(argv[scriptIndex]).toLowerCase())) {
+      return ['npm', ...argv.slice(scriptIndex + 1)];
+    }
   }
   if (NPM_CLI_BASENAMES.has(executable)) return ['npm', ...argv.slice(1)];
   if (/^(?:bun|bun\.exe)$/u.test(executable)) return ['bun', ...argv.slice(1)];
   if (/^(?:git|git\.exe)$/u.test(executable)) return ['git', ...argv.slice(1)];
   return [executable, ...argv.slice(1)];
+}
+
+function findNodeScriptIndex(argv) {
+  let index = 1;
+  while (index < argv.length) {
+    const token = argv[index];
+    if (token === '--') {
+      return index + 1 < argv.length ? index + 1 : -1;
+    }
+    if (token === '-' || !token.startsWith('-')) {
+      return index;
+    }
+    const equals = token.indexOf('=');
+    const flag = equals >= 0 ? token.slice(0, equals) : token;
+    if (NODE_EVAL_FLAGS.has(flag)) return -1;
+    index += 1;
+    if (equals < 0 && NODE_VALUE_FLAGS.has(flag) && index < argv.length) {
+      index += 1;
+    }
+  }
+  return -1;
 }
 
 export function matchProhibitedCommandArgv(argvInput, { execPath } = {}) {
@@ -578,7 +645,41 @@ function firstPositionalTokens(args, valueFlags, { npmStyle = false } = {}) {
 }
 
 function hasNpmDryRun(args) {
-  return args.some((token) => token === '--dry-run' || token === '--dry-run=true');
+  let dryRun = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index];
+    if (token === '--') break;
+    if (token === '--dry-run' || token === '--dry-run=true') {
+      dryRun = true;
+    } else if (token === '--no-dry-run' || token === '--dry-run=false') {
+      dryRun = false;
+    } else if (NPM_VALUE_FLAGS.has(token) && index + 1 < args.length) {
+      index += 1;
+    }
+  }
+  return dryRun;
+}
+
+function hasOfflineOption(effective) {
+  if (effective.length === 0) return false;
+  const command = effective[0];
+  if (command !== 'npm' && command !== 'bun') return false;
+  const valueFlags = command === 'npm' ? NPM_VALUE_FLAGS : BUN_VALUE_FLAGS;
+  let offline = false;
+  const args = effective.slice(1);
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index];
+    if (token === '--') break;
+    if (token === '--online' || token === '--no-offline' || token === '--offline=false') {
+      return false;
+    }
+    if (token === '--offline' || token === '--offline=true') {
+      offline = true;
+    } else if (valueFlags.has(token) && index + 1 < args.length) {
+      index += 1;
+    }
+  }
+  return offline;
 }
 
 function hasHttpUploadArgs(command, args) {
@@ -743,9 +844,22 @@ function scanControlledDigests(index, bytes, fileSha256, relative, matches, { pa
   for (const { match } of findings) matches.push(match);
 }
 
+function isKnownTextFile(relative) {
+  return KNOWN_TEXT_FILE.test(relative);
+}
+
 function isTextCandidate(relative, bytes) {
-  if (/\.(?:js|mjs|cjs|ts|json|md|txt|d\.ts)$/iu.test(relative)) return true;
-  return bytes.length <= 64 * 1024 && !bytes.includes(0);
+  if (isKnownTextFile(relative)) return true;
+  return !bytes.includes(0);
+}
+
+function decodeTextForLeakAudit(relative, bytes, label, { strictUtf8 = true } = {}) {
+  if (strictUtf8) return decodeUtf8(bytes, label);
+  try {
+    return decodeUtf8(bytes, label);
+  } catch {
+    return bytes.toString('latin1');
+  }
 }
 
 function unexpectedEncodedPayload(text) {

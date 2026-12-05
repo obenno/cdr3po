@@ -20,6 +20,7 @@ import {
   browserInstalledInventory,
   decodeUtf8 as decodeDistributionUtf8,
   inspectCandidateTarball,
+  portableIdentity,
   verifyFinalCandidateBinding,
 } from '../qualification/distribution/binding.mjs';
 import {
@@ -27,6 +28,8 @@ import {
   auditGeneratedEvidence,
   auditMetadataAndRights,
   auditNoUpload,
+  effectiveCommandArgv,
+  matchProhibitedCommandArgv,
 } from '../qualification/distribution/audits.mjs';
 import {
   assertInstalledTypeConsumerCoverage,
@@ -79,8 +82,13 @@ import {
   assertWorkspacePaths,
   checkWorkspacePaths,
   identifyWorkspace,
+  isOutsidePath,
   recheckWorkspace,
 } from '../qualification/distribution/storage-control.mjs';
+import {
+  createEvidenceStaging,
+  sameFile,
+} from '../qualification/controlled-files.mjs';
 
 const CONTROLLED_ROOT = '/data/tmp/opencode';
 const FROZEN_AIRR_FIELDS = Object.freeze([
@@ -1140,7 +1148,7 @@ test('network trace audit requires runtime descendant evidence and rejects forbi
       [
         'execve("/bin/true", ["true"], 0x0) = 0',
         'connect(3, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("8.8.8.8")}, 16) = -1 ENETUNREACH (Network is unreachable)',
-        'connect(4, {sa_family=AF_INET6, sin6_port=htons(443), sin6_addr=inet_pton(AF_INET6, "2001:4860:4860::8888")}, 28) = -1 ENETUNREACH (Network is unreachable)',
+        'connect(4, {sa_family=AF_INET6, sin6_port=htons(443), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2001:4860:4860::8888", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)',
       ].join('\n'),
     );
     const blockedExternalProbe = auditNetworkTrace(prefix);
@@ -1271,7 +1279,7 @@ test('network trace audit requires runtime descendant evidence and rejects forbi
 
     fs.writeFileSync(
       `${prefix}.101`,
-      'execve("/bin/true", ["true"], 0x0) = 0\nconnect(3, {sa_family=AF_INET6, sin6_port=htons(443), sin6_addr=inet_pton(AF_INET6, "2001:db8::7")}, 28) = 0\n',
+      'execve("/bin/true", ["true"], 0x0) = 0\nconnect(3, {sa_family=AF_INET6, sin6_port=htons(443), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2001:db8::7", &sin6_addr), sin6_scope_id=0}, 28) = 0\n',
     );
     assert.throws(() => auditNetworkTrace(prefix), /runtime network audit found 1 violation/);
 
@@ -2303,6 +2311,16 @@ test('completed evidence identity binds the frozen terminal artifact set', () =>
       fs.writeFileSync(file, `${name}\n`);
       artifacts[name] = { path: file, ...measurement(file) };
     }
+    assert.throws(
+      () => buildCompletedEvidenceIdentity({
+        root,
+        candidateSha256: '9'.repeat(64),
+        createdAt: '2026-12-01T12:00:00.000Z',
+        artifacts,
+      }),
+      /must be immutable \(0444\)/,
+    );
+    makeImmutableTree(root);
     const identity = buildCompletedEvidenceIdentity({
       root,
       candidateSha256: '9'.repeat(64),
@@ -2311,29 +2329,23 @@ test('completed evidence identity binds the frozen terminal artifact set', () =>
     });
     validateCompletedEvidenceIdentity(identity, root);
     assert.equal(identity.status, 'DISTRIBUTION_COMPLETION_CORE_READY_TERMINAL_ENVELOPE_PENDING');
+    makeTestTreeWritable(root);
     fs.appendFileSync(artifacts.report.path, 'drift\n');
+    makeImmutableTree(root);
     assert.throws(
       () => validateCompletedEvidenceIdentity(identity, root),
       /completed evidence artifact identity drift: report/,
     );
   } finally {
-    fs.rmSync(root, { force: true, recursive: true });
+    removeFinalCandidateFixture(root);
   }
 });
 
 test('terminal evidence envelope binds completion, freeze, leak audits, and checksum sidecars', () => {
   const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-terminal-evidence-'));
   try {
-    const artifactPaths = [
-      'completed-evidence.json',
-      'evidence-inventory.json',
-      'final-artifact-manifest.json',
-      'freeze-record.json',
-      'post-freeze-attestation.json',
-      'audits/generated-evidence-leak-audit-completed-evidence.json',
-      'audits/generated-evidence-leak-audit-final.json',
-      'audits/generated-evidence-leak-audit-manifest.json',
-    ];
+    const candidateSha256 = 'a'.repeat(64);
+    const createdAt = '2026-12-01T12:00:00.000Z';
     const sidecarTargets = [
       'candidate-binding.json',
       'candidate-reattestations.json',
@@ -2349,24 +2361,61 @@ test('terminal evidence envelope binds completion, freeze, leak audits, and chec
       'audits/generated-evidence-leak-audit-final.json',
       'audits/generated-evidence-leak-audit-manifest.json',
     ];
-    for (const relative of new Set([...artifactPaths, ...sidecarTargets])) {
+    const passedLeakAudit = () => canonicalJson({
+      schema: 'cdr3po.generated-evidence-leak-audit/1',
+      status: 'passed',
+      root,
+      filesScanned: 1,
+      bytesScanned: 10,
+      aggregateSha256: 'b'.repeat(64),
+      controlledDigestIndex: null,
+      excludedPaths: [],
+      excludedFiles: [],
+      rules: ['credential-pattern', 'controlled-exact-digest', 'controlled-chunk-digest'],
+      matches: [],
+    });
+    const identity = (relative) => ({ path: path.join(root, relative), ...measurement(path.join(root, relative)) });
+    for (const relative of sidecarTargets) {
+      if (relative === 'completed-evidence.json') continue;
       const file = path.join(root, relative);
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, `${relative}\n`);
+      if (relative.startsWith('audits/generated-evidence-leak-audit-')) {
+        fs.writeFileSync(file, passedLeakAudit());
+      } else {
+        fs.writeFileSync(file, `${relative}\n`);
+      }
     }
+    const completedEvidence = buildCompletedEvidenceIdentity({
+      root,
+      candidateSha256,
+      createdAt,
+      artifacts: {
+        binding: identity('candidate-binding.json'),
+        evidenceInventory: identity('evidence-inventory.json'),
+        finalArtifactManifest: identity('final-artifact-manifest.json'),
+        finalGeneratedEvidenceLeakAudit: identity('audits/generated-evidence-leak-audit-final.json'),
+        finalManifestLeakAudit: identity('audits/generated-evidence-leak-audit-manifest.json'),
+        freezeRecord: identity('freeze-record.json'),
+        postFreezeAttestation: identity('post-freeze-attestation.json'),
+        reattestations: identity('candidate-reattestations.json'),
+        report: identity('distribution-qualification-report.json'),
+        summary: identity('SUMMARY.md'),
+      },
+      verifyArtifacts: false,
+    });
+    fs.writeFileSync(path.join(root, 'completed-evidence.json'), canonicalJson(completedEvidence));
     for (const relative of sidecarTargets) {
       const file = path.join(root, relative);
       fs.writeFileSync(`${file}.sha256`, `${measurement(file).sha256}  ${path.basename(file)}\n`);
     }
-    const identity = (relative) => ({ path: path.join(root, relative), ...measurement(path.join(root, relative)) });
     const sidecars = Object.fromEntries(sidecarTargets.map((relative) => [
       relative.replaceAll('/', '__').replace(/[^A-Za-z0-9_.-]/gu, '_'),
       identity(`${relative}.sha256`),
     ]));
-    const envelope = buildTerminalEvidenceEnvelope({
+    const buildEnvelope = (overrides = {}) => buildTerminalEvidenceEnvelope({
       root,
-      candidateSha256: 'a'.repeat(64),
-      createdAt: '2026-12-01T12:00:00.000Z',
+      candidateSha256,
+      createdAt,
       completionCore: identity('completed-evidence.json'),
       freeze: {
         evidenceInventory: identity('evidence-inventory.json'),
@@ -2380,40 +2429,44 @@ test('terminal evidence envelope binds completion, freeze, leak audits, and chec
         finalManifest: identity('audits/generated-evidence-leak-audit-manifest.json'),
       },
       checksumSidecars: sidecars,
+      ...overrides,
     });
+
+    // Writable terminal artifacts are rejected by default.
+    assert.throws(() => buildEnvelope(), /must be immutable \(0444\)/);
+    makeImmutableTree(root);
+
+    const envelope = buildEnvelope();
     validateTerminalEvidenceEnvelope(envelope, root);
     assert.equal(envelope.status, 'DISTRIBUTION_QUALIFIED_CONTROLLED_PUBLICATION_BLOCKED');
 
+    // Hard-linked terminal artifacts (nlink > 1) are rejected even when mode is 0444.
+    const hardLinkAlias = path.join(path.dirname(root), `${path.basename(root)}-hardlink`);
+    fs.linkSync(path.join(root, 'freeze-record.json'), hardLinkAlias);
+    try {
+      assert.throws(() => validateTerminalEvidenceEnvelope(envelope, root), /must have one link/);
+    } finally {
+      fs.unlinkSync(hardLinkAlias);
+    }
+
     const freezeChecksum = path.join(root, 'freeze-record.json.sha256');
     const checksumAlias = path.join(root, 'same-checksum-bytes');
+    fs.chmodSync(root, 0o700);
     fs.renameSync(freezeChecksum, checksumAlias);
     fs.symlinkSync(checksumAlias, freezeChecksum);
     assert.throws(() => validateTerminalEvidenceEnvelope(envelope, root), /ELOOP/u);
     fs.unlinkSync(freezeChecksum);
     fs.renameSync(checksumAlias, freezeChecksum);
+    makeTestTreeWritable(root);
 
     const freezeChecksumOriginal = fs.readFileSync(freezeChecksum);
     fs.appendFileSync(freezeChecksum, 'drift\n');
+    makeImmutableTree(root);
     assert.throws(
       () => validateTerminalEvidenceEnvelope(envelope, root),
       /terminal checksum sidecar freeze-record\.json identity drift/,
     );
-    const drifted = buildTerminalEvidenceEnvelope({
-      root,
-      candidateSha256: 'a'.repeat(64),
-      createdAt: '2026-12-01T12:00:00.000Z',
-      completionCore: identity('completed-evidence.json'),
-      freeze: {
-        evidenceInventory: identity('evidence-inventory.json'),
-        finalArtifactManifest: identity('final-artifact-manifest.json'),
-        freezeRecord: identity('freeze-record.json'),
-        postFreezeAttestation: identity('post-freeze-attestation.json'),
-      },
-      terminalLeakAudits: {
-        completedEvidence: identity('audits/generated-evidence-leak-audit-completed-evidence.json'),
-        finalArtifacts: identity('audits/generated-evidence-leak-audit-final.json'),
-        finalManifest: identity('audits/generated-evidence-leak-audit-manifest.json'),
-      },
+    const drifted = buildEnvelope({
       checksumSidecars: {
         ...sidecars,
         'freeze-record.json': identity('freeze-record.json.sha256'),
@@ -2424,41 +2477,28 @@ test('terminal evidence envelope binds completion, freeze, leak audits, and chec
       () => validateTerminalEvidenceEnvelope(drifted, root),
       /terminal checksum sidecar content drift: freeze-record\.json\.sha256/,
     );
+    makeTestTreeWritable(root);
     fs.writeFileSync(freezeChecksum, freezeChecksumOriginal);
 
     const preFreezeChecksum = path.join(root, 'pre-freeze-checks.json.sha256');
     const preFreezeOriginal = fs.readFileSync(preFreezeChecksum);
     fs.appendFileSync(preFreezeChecksum, 'drift\n');
+    makeImmutableTree(root);
     assert.throws(
       () => validateTerminalEvidenceEnvelope(envelope, root),
       /terminal checksum sidecar pre-freeze-checks\.json identity drift/,
     );
+    makeTestTreeWritable(root);
     fs.writeFileSync(preFreezeChecksum, preFreezeOriginal);
+    makeImmutableTree(root);
     const missingPreFreeze = { ...sidecars };
     delete missingPreFreeze['pre-freeze-checks.json'];
     assert.throws(
-      () => buildTerminalEvidenceEnvelope({
-        root,
-        candidateSha256: 'a'.repeat(64),
-        createdAt: '2026-12-01T12:00:00.000Z',
-        completionCore: identity('completed-evidence.json'),
-        freeze: {
-          evidenceInventory: identity('evidence-inventory.json'),
-          finalArtifactManifest: identity('final-artifact-manifest.json'),
-          freezeRecord: identity('freeze-record.json'),
-          postFreezeAttestation: identity('post-freeze-attestation.json'),
-        },
-        terminalLeakAudits: {
-          completedEvidence: identity('audits/generated-evidence-leak-audit-completed-evidence.json'),
-          finalArtifacts: identity('audits/generated-evidence-leak-audit-final.json'),
-          finalManifest: identity('audits/generated-evidence-leak-audit-manifest.json'),
-        },
-        checksumSidecars: missingPreFreeze,
-      }),
+      () => buildEnvelope({ checksumSidecars: missingPreFreeze }),
       /terminal checksum-sidecar identity set drift/,
     );
   } finally {
-    fs.rmSync(root, { force: true, recursive: true });
+    removeFinalCandidateFixture(root);
   }
 });
 
@@ -5097,7 +5137,7 @@ test('parseBunConsumerLock handles trailing commas followed by line or block com
 });
 
 test('auditNetworkTrace rejects npm pack by default and allows it only with allowNpmPack while still rejecting npm publish', () => {
-  const root = fs.mkdtempSync('/data/tmp/opencode/cdr3po-allow-npm-pack-');
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-allow-npm-pack-'));
   try {
     const packPrefix = path.join(root, 'pack');
     fs.writeFileSync(`${packPrefix}.100`, [
@@ -5126,6 +5166,562 @@ test('auditNetworkTrace rejects npm pack by default and allows it only with allo
       () => auditNetworkTrace(publishPrefix, { allowNpmPack: true }),
       /runtime process audit found 1 violation/,
     );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C1/C2: auditNetworkTrace catches strace 6.19 IPv6, unparseable inet addresses, non-loopback IPv4-mapped IPv6, and EINPROGRESS connects', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-net-c1-c2-'));
+  try {
+    const prefix = path.join(root, 'trace');
+    fs.writeFileSync(
+      `${prefix}.100`,
+      'execve("/usr/bin/bwrap", ["bwrap"], 0x0) = 0\nclone(child_stack=NULL, flags=SIGCHLD) = 101\n',
+    );
+
+    // strace 6.19 IPv6 bind("::") is ignored as unspecified; loopback ::1 and valid ::ffff:127.0.0.1 pass.
+    fs.writeFileSync(
+      `${prefix}.101`,
+      [
+        'execve("/bin/true", ["true"], 0x0) = 0',
+        'bind(24, {sa_family=AF_INET6, sin6_port=htons(0), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "::", &sin6_addr), sin6_scope_id=0}, 28) = 0',
+        'connect(25, {sa_family=AF_INET6, sin6_port=htons(443), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "::1", &sin6_addr), sin6_scope_id=0}, 28) = -1 EINPROGRESS (Operation now in progress)',
+        'connect(26, {sa_family=AF_INET6, sin6_port=htons(443), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "::ffff:127.0.0.1", &sin6_addr), sin6_scope_id=0}, 28) = 0',
+      ].join('\n'),
+    );
+    const loopbackAudit = auditNetworkTrace(prefix);
+    assert.equal(loopbackAudit.status, 'passed');
+    assert.equal(loopbackAudit.internetSocketCount, 2);
+
+    // Real strace 6.19 external IPv6, malformed IPv4-mapped IPv6, unparseable address-bearing syscalls, and EINPROGRESS connects all fail.
+    const failingLines = [
+      'connect(23, {sa_family=AF_INET6, sin6_port=htons(443), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700:4700::1111", &sin6_addr), sin6_scope_id=0}, 28) = 0',
+      'connect(23, {sa_family=AF_INET6, sin6_port=htons(443), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "::ffff:127.evil", &sin6_addr), sin6_scope_id=0}, 28) = 0',
+      'connect(23, {sa_family=AF_INET6, sin6_port=htons(443), sin6_flowinfo=htonl(0), sin6_scope_id=0}, 28) = 0',
+      'sendto(23, "hi", 2, 0, {sa_family=AF_INET, sin_port=htons(53)}, 16) = 2',
+      'sendmsg(23, {msg_name={sa_family=AF_INET6, sin6_port=htons(53)}, msg_namelen=28}, 0) = 2',
+      'connect(24, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("203.0.113.7")}, 16) = -1 EINPROGRESS (Operation now in progress)',
+      'connect(24, {sa_family=AF_INET6, sin6_port=htons(443), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700:4700::1111", &sin6_addr), sin6_scope_id=0}, 28) = -1 EINPROGRESS (Operation now in progress)',
+      'connect(24, {sa_family=AF_UNIX, sun_path="/host/socket"}, 110) = -1 EINPROGRESS (Operation now in progress)',
+    ];
+    for (const syscallLine of failingLines) {
+      fs.writeFileSync(`${prefix}.101`, `execve("/bin/true", ["true"], 0x0) = 0\n${syscallLine}\n`);
+      assert.throws(() => auditNetworkTrace(prefix), /runtime network audit found 1 violation/, syscallLine);
+    }
+
+    // Live strace 6.19 integration test: capture real IPv6 bind/connect(=-1 EINPROGRESS) output.
+    const work = path.join(root, 'work');
+    fs.mkdirSync(work);
+    const livePrefix = createNetworkTracePrefix(root);
+    const envRoot = path.resolve('.pixi/envs/default');
+    try {
+      const { confined, result } = runNetworkConfinement(
+        path.join(envRoot, 'bin/node'),
+        [
+          '-e',
+          'const net = require("node:net"); const s = net.createServer(); s.listen(0, "::1", () => { const c = net.connect(s.address().port, "::1", () => { c.end(); s.close(); }); });',
+        ],
+        {
+          tracePrefix: livePrefix,
+          readablePaths: [envRoot],
+          writablePaths: [work],
+          cwd: work,
+          env: { LC_ALL: 'C', TZ: 'UTC' },
+          timeout: 30_000,
+        },
+      );
+      assert.equal(result.status, 0, result.stderr.toString('utf8'));
+      const liveAudit = auditNetworkTrace(livePrefix, { bubblewrapExec: confined.bubblewrapExec });
+      assert.equal(liveAudit.status, 'passed');
+      assert.ok(liveAudit.families.includes('AF_INET6'));
+      assert.ok(liveAudit.internetSocketCount >= 2);
+
+      // Rewriting the captured live strace 6.19 IPv6 loopback address to an external IPv6 fails audit.
+      const traceDir = path.dirname(livePrefix);
+      let rewroteConnect = false;
+      for (const name of fs.readdirSync(traceDir)) {
+        const file = path.join(traceDir, name);
+        const text = fs.readFileSync(file, 'utf8');
+        if (text.includes('connect(') && text.includes('inet_pton(AF_INET6, "::1", &sin6_addr)')) {
+          fs.writeFileSync(
+            file,
+            text.replace(
+              /(connect\([^\n]*inet_pton\(AF_INET6, )"::1"(, &sin6_addr\))/u,
+              '$1"2606:4700:4700::1111"$2',
+            ),
+          );
+          rewroteConnect = true;
+        }
+      }
+      assert.equal(rewroteConnect, true, 'expected live strace 6.19 IPv6 connect line');
+      assert.throws(
+        () => auditNetworkTrace(livePrefix, { bubblewrapExec: confined.bubblewrapExec }),
+        /runtime network audit found 1 violation/,
+      );
+    } finally {
+      removeNetworkTraceFiles(livePrefix);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C3: network confinement and controlled-storage helpers handle ..-prefixed paths and reject symlink escapes', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-c3-boundaries-'));
+  const outside = fs.mkdtempSync(path.join(tmpdir(), 'cdr3po-c3-outside-'));
+  try {
+    // isOutsidePath handles ..-prefixed sibling/descendant names accurately.
+    assert.equal(isOutsidePath('..'), true);
+    assert.equal(isOutsidePath(`..${path.sep}escape`), true);
+    assert.equal(isOutsidePath('/abs/path'), true);
+    assert.equal(isOutsidePath('..trace'), false);
+    assert.equal(isOutsidePath(`..trace${path.sep}trace`), false);
+
+    // portableIdentity allows legitimate ..-prefixed descendant inside sourceRoot.
+    const dotdotChild = path.join(root, '..artifact', 'file.json');
+    const relocated = portableIdentity({ path: dotdotChild, bytes: 1, sha256: '0'.repeat(64) }, path.join(root, 'out'), root);
+    assert.equal(relocated.path, path.join(root, 'out', '..artifact', 'file.json'));
+
+    // ..-prefixed trace directory INSIDE writable confinement dir is rejected.
+    const writable = path.join(root, 'work');
+    const dotdotTraceDir = path.join(writable, '..trace');
+    fs.mkdirSync(dotdotTraceDir, { recursive: true });
+    assert.throws(
+      () => networkConfinementCommand('/bin/true', [], {
+        tracePrefix: path.join(dotdotTraceDir, 'trace'),
+        writablePaths: [writable],
+      }),
+      /network trace must be outside writable confinement paths/,
+    );
+
+    // Symlinked writablePaths pointing to traceDirectory is rejected.
+    const tracePrefix = createNetworkTracePrefix(root);
+    const traceDir = path.dirname(tracePrefix);
+    const symlinkWritable = path.join(root, 'writable-alias');
+    fs.symlinkSync(traceDir, symlinkWritable, 'dir');
+    try {
+      assert.throws(
+        () => networkConfinementCommand('/bin/true', [], {
+          tracePrefix,
+          writablePaths: [symlinkWritable],
+        }),
+        /must not contain symbolic links/,
+      );
+      // Writable subdirectory inside traceDirectory is rejected (disjointness).
+      const nestedWritable = path.join(traceDir, 'nested');
+      fs.mkdirSync(nestedWritable);
+      assert.throws(
+        () => networkConfinementCommand('/bin/true', [], {
+          tracePrefix,
+          writablePaths: [nestedWritable],
+        }),
+        /network trace must be outside writable confinement paths/,
+      );
+    } finally {
+      removeNetworkTraceFiles(tracePrefix);
+    }
+
+    // createNetworkTracePrefix rejects symlinked controlled root BEFORE creating directories outside controlled storage.
+    const symlinkControlled = path.join(root, 'symlink-controlled');
+    fs.symlinkSync(outside, symlinkControlled, 'dir');
+    assert.throws(
+      () => createNetworkTracePrefix(path.join(symlinkControlled, 'nested')),
+      /must not contain symbolic links/,
+    );
+    assert.equal(fs.existsSync(path.join(outside, 'nested')), false);
+
+    // retainNetworkTraceFiles rejects symlinked destination BEFORE creating directories/files outside controlled storage.
+    const realTracePrefix = createNetworkTracePrefix(root);
+    try {
+      fs.writeFileSync(`${realTracePrefix}.100`, 'execve("/usr/bin/bwrap", ["bwrap"], 0x0) = 0\n');
+      assert.throws(
+        () => retainNetworkTraceFiles(realTracePrefix, path.join(symlinkControlled, 'retained')),
+        /must not contain symbolic links/,
+      );
+      assert.equal(fs.existsSync(path.join(outside, 'retained')), false);
+
+      // Symlinked trace source file is rejected by openRegularFilePath.
+      const symlinkSourcePrefix = path.join(root, 'sym-src-trace');
+      fs.symlinkSync(`${realTracePrefix}.100`, `${symlinkSourcePrefix}.100`);
+      assert.throws(
+        () => retainNetworkTraceFiles(symlinkSourcePrefix, path.join(root, 'retained-from-symlink')),
+        /ELOOP|symbolic link/u,
+      );
+    } finally {
+      removeNetworkTraceFiles(realTracePrefix);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('H1: prohibited command and no-upload audits resist Node flags before npm-cli.js and --dry-run/--offline bypasses', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-h1-argv-'));
+  try {
+    // Node CLI flags (including value-taking flags and --) before npm-cli.js normalize to ['npm', ...].
+    assert.deepEqual(
+      effectiveCommandArgv(['/pinned/node', '--no-warnings', '/pinned/npm-cli.js', 'publish']),
+      ['npm', 'publish'],
+    );
+    assert.deepEqual(
+      effectiveCommandArgv(['/pinned/node', '-r', 'dotenv/config', '--import', './hook.mjs', '-C', 'dev', '--loader', './l.mjs', '--env-file', '.env', '--', '/pinned/npm-cli.js', 'pack']),
+      ['npm', 'pack'],
+    );
+    assert.deepEqual(
+      effectiveCommandArgv(['/pinned/node', '-e', 'console.log(1)', 'npm-cli.js', 'publish']),
+      ['node', '-e', 'console.log(1)', 'npm-cli.js', 'publish'],
+    );
+
+    for (const argv of [
+      ['/pinned/node', '--no-warnings', '/pinned/npm-cli.js', 'publish'],
+      ['/pinned/node', '--max-old-space-size=4096', '/pinned/npm-cli.js', 'pack'],
+      ['/pinned/node', '-r', 'preload.cjs', '/pinned/npm-cli.js', 'publish'],
+      ['/pinned/node', '--', '/pinned/npm-cli.js', 'publish'],
+      ['/usr/bin/npm', 'pack', '--dry-run', '--dry-run=false'],
+      ['/usr/bin/npm', 'pack', '--dry-run', '--no-dry-run'],
+      ['/usr/bin/npm', 'pack', '--', '--dry-run'],
+      ['/usr/bin/npm', 'pack', '--prefix', '--dry-run'],
+    ]) {
+      assert.ok(matchProhibitedCommandArgv(argv).length > 0, `expected prohibited: ${argv.join(' ')}`);
+      assert.throws(
+        () => auditNoUpload({
+          commands: [{ argv, cwd: root, environment: { LC_ALL: 'C', TZ: 'UTC' } }],
+          schema: 'cdr3po.distribution-command-manifest/1',
+        }),
+        /no-upload audit found 1 violation/,
+        argv.join(' '),
+      );
+    }
+
+    // Legitimate --dry-run overrides earlier --dry-run=false.
+    assert.deepEqual(matchProhibitedCommandArgv(['/usr/bin/npm', 'pack', '--dry-run=false', '--dry-run']), []);
+
+    // --offline bypasses in auditNoUpload are rejected.
+    for (const argv of [
+      ['/usr/bin/npm', 'install', '--offline', '--online'],
+      ['/usr/bin/npm', 'install', '--offline', '--no-offline'],
+      ['/usr/bin/npm', 'install', '--offline', '--offline=false'],
+      ['/usr/bin/npm', 'install', '--', '--offline'],
+      ['/usr/bin/npm', 'install', '--prefix', '--offline'],
+      ['/usr/bin/npx', 'some-pkg', '--offline'],
+      ['/usr/bin/npx', 'some-pkg', '--', '--offline'],
+      ['/usr/bin/bunx', 'some-pkg', '--offline'],
+      ['/usr/bin/bun', 'install', '--offline', '--online'],
+    ]) {
+      assert.throws(
+        () => auditNoUpload({
+          commands: [{ argv, cwd: root, environment: { LC_ALL: 'C', TZ: 'UTC' } }],
+          schema: 'cdr3po.distribution-command-manifest/1',
+        }),
+        /no-upload audit found 1 violation/,
+        argv.join(' '),
+      );
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('H2: leak audits scan >64 KiB traces, logs, docs, and non-UTF-8 non-NUL files for credentials without crashing', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-h2-creds-'));
+  try {
+    const paddingText = 'ordinary distribution audit line\n'.repeat(2500);
+
+    // >64 KiB trace.101 with npm token is caught.
+    const traceRoot = path.join(root, 'trace-evidence');
+    fs.mkdirSync(traceRoot);
+    fs.writeFileSync(
+      path.join(traceRoot, 'trace.101'),
+      `${paddingText}\nnpm_123456789012345678901234567890\n`,
+    );
+    assert.throws(
+      () => auditGeneratedEvidence({ root: traceRoot }),
+      /generated evidence leak audit found 1 prohibited match/,
+    );
+
+    // >64 KiB .log file with private key header is caught.
+    const logRoot = path.join(root, 'log-evidence');
+    fs.mkdirSync(logRoot);
+    fs.writeFileSync(
+      path.join(logRoot, 'npm-install.log'),
+      `${paddingText}\n-----BEGIN PRIVATE KEY-----\n`,
+    );
+    assert.throws(
+      () => auditGeneratedEvidence({ root: logRoot }),
+      /generated evidence leak audit found 1 prohibited match/,
+    );
+
+    // >64 KiB non-UTF-8 non-NUL file does not crash and still catches ASCII credential patterns.
+    const rawRoot = path.join(root, 'raw-evidence');
+    fs.mkdirSync(rawRoot);
+    const nonUtf8Clean = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.alloc(70 * 1024, 0x41)]);
+    fs.writeFileSync(path.join(rawRoot, 'opaque.dat'), nonUtf8Clean);
+    assert.equal(auditGeneratedEvidence({ root: rawRoot }).status, 'passed');
+    fs.writeFileSync(
+      path.join(rawRoot, 'opaque.dat'),
+      Buffer.concat([nonUtf8Clean, Buffer.from('\nghp_123456789012345678901234567890\n')]),
+    );
+    assert.throws(
+      () => auditGeneratedEvidence({ root: rawRoot }),
+      /generated evidence leak audit found 1 prohibited match/,
+    );
+
+    // >64 KiB NOTICE / .html / .svg in candidate tarball are scanned by auditCandidateLeaks.
+    const fixture = createFinalCandidateFixture();
+    try {
+      const largeNotice = {
+        ...fixture.packageFiles,
+        'NOTICE': `${paddingText}\nnpm_123456789012345678901234567890\n`,
+      };
+      writeTarGzip(fixture.candidatePath, fixture.packageRoot, Object.keys(largeNotice), largeNotice);
+      assert.throws(
+        () => auditCandidateLeaks({ candidatePath: fixture.candidatePath }),
+        /candidate leak audit found 1 prohibited match/,
+      );
+    } finally {
+      removeFinalCandidateFixture(fixture.root);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('H3: validateTerminalEvidenceEnvelope cross-checks parsed completed-evidence.json and terminalLeakAudits', async () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-h3-envelope-'));
+  try {
+    const candidateSha256 = 'c'.repeat(64);
+    const createdAt = '2026-12-01T12:00:00.000Z';
+    const sidecarTargets = [
+      'candidate-binding.json',
+      'candidate-reattestations.json',
+      'completed-evidence.json',
+      'distribution-qualification-report.json',
+      'evidence-inventory.json',
+      'final-artifact-manifest.json',
+      'freeze-record.json',
+      'post-freeze-attestation.json',
+      'pre-freeze-checks.json',
+      'SUMMARY.md',
+      'audits/generated-evidence-leak-audit-completed-evidence.json',
+      'audits/generated-evidence-leak-audit-final.json',
+      'audits/generated-evidence-leak-audit-manifest.json',
+    ];
+    const identity = (relative) => ({ path: path.join(root, relative), ...measurement(path.join(root, relative)) });
+    const writeFixtureTree = ({ completedCandidateSha = candidateSha256, finalAuditStatus = 'passed', finalAuditMatches = [] } = {}) => {
+      if (fs.existsSync(root)) makeTestTreeWritable(root);
+      for (const relative of sidecarTargets) {
+        if (relative === 'completed-evidence.json') continue;
+        const file = path.join(root, relative);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        if (relative.startsWith('audits/generated-evidence-leak-audit-')) {
+          const isFinal = relative.endsWith('final.json');
+          fs.writeFileSync(file, canonicalJson({
+            schema: 'cdr3po.generated-evidence-leak-audit/1',
+            status: isFinal ? finalAuditStatus : 'passed',
+            root,
+            filesScanned: 1,
+            bytesScanned: 10,
+            aggregateSha256: 'd'.repeat(64),
+            controlledDigestIndex: null,
+            excludedPaths: [],
+            excludedFiles: [],
+            rules: ['credential-pattern', 'controlled-exact-digest', 'controlled-chunk-digest'],
+            matches: isFinal ? finalAuditMatches : [],
+          }));
+        } else {
+          fs.writeFileSync(file, `${relative}\n`);
+        }
+      }
+      const completed = buildCompletedEvidenceIdentity({
+        root,
+        candidateSha256: completedCandidateSha,
+        createdAt,
+        artifacts: {
+          binding: identity('candidate-binding.json'),
+          evidenceInventory: identity('evidence-inventory.json'),
+          finalArtifactManifest: identity('final-artifact-manifest.json'),
+          finalGeneratedEvidenceLeakAudit: identity('audits/generated-evidence-leak-audit-final.json'),
+          finalManifestLeakAudit: identity('audits/generated-evidence-leak-audit-manifest.json'),
+          freezeRecord: identity('freeze-record.json'),
+          postFreezeAttestation: identity('post-freeze-attestation.json'),
+          reattestations: identity('candidate-reattestations.json'),
+          report: identity('distribution-qualification-report.json'),
+          summary: identity('SUMMARY.md'),
+        },
+        verifyArtifacts: false,
+      });
+      fs.writeFileSync(path.join(root, 'completed-evidence.json'), canonicalJson(completed));
+      for (const relative of sidecarTargets) {
+        const file = path.join(root, relative);
+        fs.writeFileSync(`${file}.sha256`, `${measurement(file).sha256}  ${path.basename(file)}\n`);
+      }
+      const sidecars = Object.fromEntries(sidecarTargets.map((relative) => [
+        relative.replaceAll('/', '__').replace(/[^A-Za-z0-9_.-]/gu, '_'),
+        identity(`${relative}.sha256`),
+      ]));
+      const envelope = buildTerminalEvidenceEnvelope({
+        root,
+        candidateSha256,
+        createdAt,
+        completionCore: identity('completed-evidence.json'),
+        freeze: {
+          evidenceInventory: identity('evidence-inventory.json'),
+          finalArtifactManifest: identity('final-artifact-manifest.json'),
+          freezeRecord: identity('freeze-record.json'),
+          postFreezeAttestation: identity('post-freeze-attestation.json'),
+        },
+        terminalLeakAudits: {
+          completedEvidence: identity('audits/generated-evidence-leak-audit-completed-evidence.json'),
+          finalArtifacts: identity('audits/generated-evidence-leak-audit-final.json'),
+          finalManifest: identity('audits/generated-evidence-leak-audit-manifest.json'),
+        },
+        checksumSidecars: sidecars,
+        verifyArtifacts: false,
+      });
+      makeImmutableTree(root);
+      return envelope;
+    };
+
+    const mismatchedCandidateEnvelope = writeFixtureTree({ completedCandidateSha: 'e'.repeat(64) });
+    assert.throws(
+      () => validateTerminalEvidenceEnvelope(mismatchedCandidateEnvelope, root),
+      /terminal completion core candidate digest drift/,
+    );
+
+    const failedAuditEnvelope = writeFixtureTree({ finalAuditStatus: 'failed' });
+    assert.throws(
+      () => validateTerminalEvidenceEnvelope(failedAuditEnvelope, root),
+      /terminal leak audit finalArtifacts did not pass/,
+    );
+
+    const matchedAuditEnvelope = writeFixtureTree({
+      finalAuditMatches: [{ path: 'leak.txt', rule: 'credential-pattern' }],
+    });
+    assert.throws(
+      () => validateTerminalEvidenceEnvelope(matchedAuditEnvelope, root),
+      /terminal leak audit finalArtifacts reported prohibited matches/,
+    );
+  } finally {
+    removeFinalCandidateFixture(root);
+  }
+
+  // qualify.mjs asserts status === 'passed' and matches: [] on finalManifestLeakAudit even if auditGeneratedEvidence is mocked.
+  const fixture = createFinalCandidateFixture();
+  try {
+    const run = createDistributionRunFixture(fixture, 'h3-mock-leak-audit');
+    let callCount = 0;
+    await assert.rejects(
+      runDistributionQualification(run.options, {
+        auditGeneratedEvidence(options) {
+          callCount += 1;
+          const result = auditGeneratedEvidence(options);
+          if (callCount === 3) {
+            return Object.freeze({ ...result, status: 'failed' });
+          }
+          return result;
+        },
+        commandNow: monotonicNow(),
+        now: monotonicNow(),
+        runBrowser: markedBrowserStub(),
+        runProcess: markedProcessStub(),
+      }),
+      /final manifest leak audit did not pass/,
+    );
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('M1/M2/M3/M4: scannedFileCache, BigInt sameFile/staging cleanup, aliased consumer imports, and astral Unicode strace strings', () => {
+  // M1: scannedFileCache preserves exact report semantics, invalidates on byte or digest-index changes.
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-m1-m4-'));
+  try {
+    const evidence = path.join(root, 'evidence');
+    fs.mkdirSync(evidence);
+    fs.writeFileSync(path.join(evidence, 'unchanged.txt'), 'clean content\n');
+    const cache = new Map();
+    const first = auditGeneratedEvidence({ root: evidence, scannedFileCache: cache });
+    assert.equal(cache.size, 1);
+    const second = auditGeneratedEvidence({ root: evidence, scannedFileCache: cache });
+    assert.deepEqual(second, first);
+    fs.writeFileSync(path.join(evidence, 'unchanged.txt'), 'npm_123456789012345678901234567890\n');
+    assert.throws(
+      () => auditGeneratedEvidence({ root: evidence, scannedFileCache: cache }),
+      /generated evidence leak audit found 1 prohibited match/,
+    );
+
+    // M2: sameFile handles 64-bit BigInt inodes above Number.MAX_SAFE_INTEGER.
+    const bigInodeA = (1n << 54n) + 1n;
+    const bigInodeB = (1n << 54n) + 2n;
+    assert.equal(sameFile({ dev: 1n, ino: bigInodeA }, { dev: 1n, ino: bigInodeA }), true);
+    assert.equal(sameFile({ dev: 1n, ino: bigInodeA }, { dev: 1n, ino: bigInodeB }), false);
+
+    // M2: createEvidenceStaging removes its newly created staging directory if opening it fails.
+    const stagingParent = path.join(root, 'staging-cleanup');
+    fs.mkdirSync(stagingParent);
+    const originalOpenSync = fs.openSync;
+    let failedStagingOpen = false;
+    fs.openSync = function patchedOpenSync(file, flags, ...rest) {
+      if (typeof file === 'string' && file.includes('.target.staging-')) {
+        failedStagingOpen = true;
+        throw new Error('simulated staging open failure');
+      }
+      return originalOpenSync.call(fs, file, flags, ...rest);
+    };
+    try {
+      assert.throws(
+        () => createEvidenceStaging(path.join(stagingParent, 'target')),
+        /simulated staging open failure/,
+      );
+    } finally {
+      fs.openSync = originalOpenSync;
+    }
+    assert.equal(failedStagingOpen, true);
+    assert.deepEqual(fs.readdirSync(stagingParent), []);
+
+    // M3: consumerImportNames extracts export name [0] rather than local alias [1].
+    const declarations = {
+      '.': 'export declare const Foo: string;\nexport type Bar = number;\n',
+      './direct': 'export declare function createDirect(): void;\n',
+      './worker': 'export declare function createWorker(): void;\n',
+    };
+    const aliasedSource = [
+      'import { Foo as LocalFoo, type Bar as LocalBar } from "@obenno/cdr3po";',
+      'import { createDirect as makeDirect } from "@obenno/cdr3po/direct";',
+      'import { createWorker as makeWorker } from "@obenno/cdr3po/worker";',
+    ].join('\n');
+    assert.equal(assertInstalledTypeConsumerCoverage(aliasedSource, declarations).status, 'passed');
+    const wrongExportAlias = [
+      'import { Other as Foo, type Bar as LocalBar } from "@obenno/cdr3po";',
+      'import { createDirect } from "@obenno/cdr3po/direct";',
+      'import { createWorker } from "@obenno/cdr3po/worker";',
+    ].join('\n');
+    assert.throws(
+      () => assertInstalledTypeConsumerCoverage(wrongExportAlias, declarations),
+      /strict consumer does not import every public declaration export/,
+    );
+
+    // M4: parseStraceString preserves Unicode surrogate pairs (astral code points > U+FFFF).
+    const tracePrefix = path.join(root, 'unicode-trace');
+    const astralFile = path.join(root, 'dir-🧬', 'sample-🧬.fa');
+    fs.writeFileSync(
+      `${tracePrefix}.100`,
+      'execve("/usr/bin/bwrap", ["bwrap"], 0x0) = 0\nclone(child_stack=NULL, flags=SIGCHLD) = 101\n',
+    );
+    fs.writeFileSync(
+      `${tracePrefix}.101`,
+      [
+        'execve("/bin/echo", ["echo", "🧬-ok"], 0x0) = 0',
+        `openat(AT_FDCWD, "${astralFile}", O_RDONLY|O_CLOEXEC) = 3`,
+      ].join('\n'),
+    );
+    const unicodeAudit = auditNetworkTrace(tracePrefix, {
+      monitoredFileReads: [{ id: 'astral-sample', path: astralFile }],
+    });
+    assert.deepEqual(unicodeAudit.executedArgv, [['echo', '🧬-ok']]);
+    assert.equal(unicodeAudit.monitoredFileReads.total, 1);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -8,7 +8,7 @@ import { browserChromeIdentity, parseActualPackOutput } from "../candidate/pack-
 import { MAX_CANDIDATE_TAR_BYTES, readCandidateTarFiles } from "../candidate/pack-tar.mjs";
 import { readSealedPackInput, verifyApprovedPackedWasm, verifyPackProcessOutput, verifySealedPackClaim } from "../candidate/sealed-pack.mjs";
 import { QUALIFICATION_PROCESS_ENVIRONMENT } from "../candidate/subprocess.mjs";
-import { assertWorkspacePaths, identifyWorkspace } from "./storage-control.mjs";
+import { assertWorkspacePaths, identifyWorkspace, isOutsidePath } from "./storage-control.mjs";
 import {
   assertDisjointPaths,
   requireControlledMutationPath,
@@ -70,7 +70,7 @@ export function portableIdentity(identity, outputRoot, sourceRoot) {
   const absolute = path.resolve(identity.path);
   const relation = path.relative(source, absolute);
   assert.ok(
-    relation === "" || (!relation.startsWith("..") && !path.isAbsolute(relation)),
+    relation === "" || !isOutsidePath(relation),
     `identity path is outside its source root: ${absolute}`,
   );
   return Object.freeze({

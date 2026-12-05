@@ -57,8 +57,12 @@ export function assertNoSymlinkComponents(candidateInput, label) {
   }
 }
 
+export function isOutsidePath(relation) {
+  return relation === '..' || relation.startsWith(`..${path.sep}`) || path.isAbsolute(relation);
+}
+
 function assertContained(root, candidate, label) {
   const relation = path.relative(root, candidate);
-  assert.ok(relation && relation !== '..' && !relation.startsWith(`..${path.sep}`) && !path.isAbsolute(relation),
+  assert.ok(relation !== '' && !isOutsidePath(relation),
     `${label} must be below the qualification workspace`);
 }

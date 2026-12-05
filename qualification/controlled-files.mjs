@@ -148,7 +148,7 @@ export function removeDirectoryContents(fd) {
     const childFd = fs.openSync(child, DIR);
     try {
       removeDirectoryContents(childFd);
-      assert.ok(sameFile(fs.fstatSync(childFd), fs.lstatSync(child)), 'rollback directory identity changed');
+      assert.ok(sameFile(fs.fstatSync(childFd, { bigint: true }), fs.lstatSync(child, { bigint: true })), 'rollback directory identity changed');
       fs.rmdirSync(child);
     } finally {
       fs.closeSync(childFd);
@@ -167,6 +167,7 @@ export function createEvidenceStaging(outputPath, { stagingPath, allowEmptyDesti
   const anchoredOutput = path.join(anchoredParent, outputName);
   let emptyDestination;
   let stagingName;
+  let createdStaging = false;
   let fd;
   try {
     assert.equal(fs.readlinkSync(anchoredParent), parentPath, 'evidence parent identity changed');
@@ -176,29 +177,34 @@ export function createEvidenceStaging(outputPath, { stagingPath, allowEmptyDesti
       const target = fs.openSync(anchoredOutput, DIR);
       try {
         assert.equal(fs.readdirSync(descriptorPath(target)).length, 0, 'evidence destination must be empty');
-        emptyDestination = fs.fstatSync(target);
+        emptyDestination = fs.fstatSync(target, { bigint: true });
       } finally {
         fs.closeSync(target);
       }
     }
     if (stagingPath === undefined) {
       stagingName = path.basename(fs.mkdtempSync(path.join(anchoredParent, `.${outputName}.staging-`)));
+      createdStaging = true;
     } else {
       assert.equal(path.dirname(stagingPath), parentPath, 'evidence staging must be a sibling');
       stagingName = path.basename(stagingPath);
       fs.mkdirSync(path.join(anchoredParent, stagingName), { mode: 0o700 });
+      createdStaging = true;
     }
     fd = fs.openSync(path.join(anchoredParent, stagingName), DIR);
   } catch (error) {
+    if (createdStaging && stagingName !== undefined && fd === undefined) {
+      try { fs.rmdirSync(path.join(anchoredParent, stagingName)); } catch {}
+    }
     fs.closeSync(parentFd);
     throw error;
   }
   const anchoredStaging = path.join(anchoredParent, stagingName);
   const staging = path.join(parentPath, stagingName);
-  const identity = fs.fstatSync(fd);
+  const identity = fs.fstatSync(fd, { bigint: true });
   function assertLocation(file, anchored) {
     assert.equal(fs.readlinkSync(anchoredParent), parentPath, 'evidence parent identity changed');
-    assert.ok(sameFile(identity, fs.lstatSync(anchored)), 'evidence directory identity changed');
+    assert.ok(sameFile(identity, fs.lstatSync(anchored, { bigint: true })), 'evidence directory identity changed');
     assert.equal(fs.readlinkSync(descriptorPath(fd)), file, 'evidence directory path changed');
   }
   return {
@@ -238,7 +244,7 @@ export function createEvidenceStaging(outputPath, { stagingPath, allowEmptyDesti
 }
 
 function lstatIfPresent(file) {
-  try { return fs.lstatSync(file); } catch (error) {
+  try { return fs.lstatSync(file, { bigint: true }); } catch (error) {
     if (error.code !== 'ENOENT') throw error;
     return undefined;
   }
