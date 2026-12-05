@@ -211,12 +211,37 @@ async function importRuntimeExportAudit(runtimeFile) {
 
 function installImportSideEffectGuards() {
   const originalInstantiate = WebAssembly.instantiate;
+  const originalInstantiateStreaming = WebAssembly.instantiateStreaming;
+  const originalCompile = WebAssembly.compile;
+  const originalCompileStreaming = WebAssembly.compileStreaming;
+  const originalModule = WebAssembly.Module;
+  const originalInstance = WebAssembly.Instance;
   const originalFetch = globalThis.fetch;
   const originalWorker = globalThis.Worker;
   const counts = { instantiations: 0, fetches: 0, workers: 0 };
   WebAssembly.instantiate = async () => {
     counts.instantiations += 1;
     throw new Error('module import instantiated WebAssembly');
+  };
+  WebAssembly.instantiateStreaming = async () => {
+    counts.instantiations += 1;
+    throw new Error('module import instantiated WebAssembly');
+  };
+  WebAssembly.compile = async () => {
+    counts.instantiations += 1;
+    throw new Error('module import compiled WebAssembly');
+  };
+  WebAssembly.compileStreaming = async () => {
+    counts.instantiations += 1;
+    throw new Error('module import compiled WebAssembly');
+  };
+  WebAssembly.Module = function GuardedWebAssemblyModule() {
+    counts.instantiations += 1;
+    throw new Error('module import constructed a WebAssembly.Module');
+  };
+  WebAssembly.Instance = function GuardedWebAssemblyInstance() {
+    counts.instantiations += 1;
+    throw new Error('module import constructed a WebAssembly.Instance');
   };
   globalThis.fetch = async () => {
     counts.fetches += 1;
@@ -232,6 +257,13 @@ function installImportSideEffectGuards() {
     counts,
     restore() {
       WebAssembly.instantiate = originalInstantiate;
+      if (originalInstantiateStreaming === undefined) delete WebAssembly.instantiateStreaming;
+      else WebAssembly.instantiateStreaming = originalInstantiateStreaming;
+      WebAssembly.compile = originalCompile;
+      if (originalCompileStreaming === undefined) delete WebAssembly.compileStreaming;
+      else WebAssembly.compileStreaming = originalCompileStreaming;
+      WebAssembly.Module = originalModule;
+      WebAssembly.Instance = originalInstance;
       if (originalFetch === undefined) delete globalThis.fetch;
       else globalThis.fetch = originalFetch;
       if (originalWorker === undefined) delete globalThis.Worker;

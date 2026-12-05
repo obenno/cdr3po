@@ -730,6 +730,12 @@ function verifyPreparationReceipt(file, contractFile, contractBytes, contract, c
   }
   validateMeasurement(receipt.package?.manifest, "preparation receipt package manifest identity");
   validateMeasurement(receipt.package?.wasm, "preparation receipt package WASM identity");
+  if (!sameMeasurement(receipt.package.manifest, candidate.inventory.manifest)) {
+    fail("preparation receipt package manifest drift against packed candidate");
+  }
+  if (!sameMeasurement(receipt.package.wasm, candidate.inventory.wasm)) {
+    fail("preparation receipt package WASM drift against packed candidate");
+  }
   if (
     !Number.isSafeInteger(receipt.package?.files) ||
     receipt.package.files <= 0 ||

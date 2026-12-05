@@ -25,6 +25,7 @@ const KNOWN_TEXT_FILE =
 
 const PROHIBITED_COMMAND_PATTERNS = Object.freeze([
   /\b(?:npm|npm-cli\.js|npm-cli\.cjs)\s+(?:-\S+\s+)*(?:publish|stage\s+publish|dist-tags?|unpublish|exec|x)\b/iu,
+  /\b(?:npx(?:\.exe)?|npx-cli\.js|npx-cli\.cjs|bunx(?:\.exe)?)\b/iu,
   /\bbun(?:\.exe)?\s+(?:-\S+\s+)*(?:publish|pm\s+(?:pack|publish)|x)\b/iu,
   /\b(?:git(?:\.exe)?\s+(?:-\S+\s+)*(?:push|lfs\s+push)|gh\s+(?:-\S+\s+)*(?:release|(?:issue|pr)\s+.*(?:attach|upload)))\b/iu,
   /\b(?:docker|podman|oras|skopeo|helm)\s+(?:-\S+\s+)*(?:push|publish)\b/iu,
@@ -34,7 +35,8 @@ const PROHIBITED_COMMAND_PATTERNS = Object.freeze([
   /\b(?:npm|npm-cli\.js|npm-cli\.cjs)\s+(?:-\S+\s+)*pack\b(?:(?![^\n]*\s--dry-run(?:=true)?(?=\s|["'`;|&)]|$))|(?=[^\n]*\s(?:--dry-run=false|--no-dry-run)(?=\s|["'`;|&)]|$)))/iu,
 ]);
 
-const NPM_CLI_BASENAMES = new Set(['npm', 'npm-cli.js', 'npm-cli.cjs']);
+const NPM_CLI_BASENAMES = new Set(['npm', 'npm.exe', 'npm-cli.js', 'npm-cli.cjs']);
+const NPX_CLI_BASENAMES = new Set(['npx', 'npx.exe', 'npx-cli.js', 'npx-cli.cjs']);
 const NODE_EVAL_FLAGS = new Set(['-e', '--eval', '-p', '--print']);
 const NODE_VALUE_FLAGS = new Set([
   '-C', '--conditions',
@@ -71,7 +73,7 @@ const NPM_BOOLEAN_FLAGS = new Set([
   '--all', '--audit', '--dry-run', '--force', '--foreground-scripts', '--fund', '--global', '--help',
   '--ignore-scripts', '--include-workspace-root', '--json', '--legacy-peer-deps', '--long', '--offline',
   '--online', '--package-lock-only', '--parseable', '--prefer-offline', '--quiet', '--save', '--save-dev',
-  '--save-exact', '--silent', '--strict-peer-deps', '--verbose', '--version', '--workspaces', '--yes',
+  '--save-exact', '--silent', '--strict-peer-deps', '--timing', '--verbose', '--version', '--workspaces', '--yes',
   '-d', '-dd', '-ddd', '-f', '-g', '-h', '-l', '-p', '-q', '-s', '-v', '-y',
 ]);
 const NPM_VALUE_FLAGS = new Set([
@@ -83,7 +85,7 @@ const NPM_VALUE_FLAGS = new Set([
 const BUN_BOOLEAN_FLAGS = new Set([
   '--dry-run', '--force', '--frozen-lockfile', '--global', '--help', '--ignore-scripts',
   '--lockfile-only', '--offline', '--online', '--production', '--save-text-lockfile',
-  '--silent', '--verbose', '--version', '--yarn',
+  '--silent', '--smol', '--verbose', '--version', '--yarn',
   '-f', '-g', '-h', '-v', '-y',
 ]);
 const BUN_VALUE_FLAGS = new Set([
@@ -494,31 +496,40 @@ export function effectiveCommandArgv(argv) {
   if (!Array.isArray(argv) || argv.length === 0) return [];
   const executable = path.basename(argv[0] ?? '').toLowerCase();
   if (/^(?:node|node\.exe)$/u.test(executable)) {
-    const scriptIndex = findInterpreterNpmCliIndex(argv, {
+    const cliScript = findInterpreterCliScript(argv, {
       valueFlags: NODE_VALUE_FLAGS,
       evalFlags: NODE_EVAL_FLAGS,
     });
-    if (scriptIndex >= 1) {
-      return ['npm', ...argv.slice(scriptIndex + 1)];
+    if (cliScript !== null) {
+      return [cliScript.command, ...argv.slice(cliScript.index + 1)];
     }
   }
   if (/^(?:bun|bun\.exe)$/u.test(executable)) {
-    const scriptIndex = findInterpreterNpmCliIndex(argv, {
+    const cliScript = findInterpreterCliScript(argv, {
       valueFlags: BUN_VALUE_FLAGS,
       evalFlags: NODE_EVAL_FLAGS,
       allowRunSubcommand: true,
     });
-    if (scriptIndex >= 1) {
-      return ['npm', ...argv.slice(scriptIndex + 1)];
+    if (cliScript !== null) {
+      return [cliScript.command, ...argv.slice(cliScript.index + 1)];
     }
     return ['bun', ...argv.slice(1)];
   }
   if (NPM_CLI_BASENAMES.has(executable)) return ['npm', ...argv.slice(1)];
+  if (NPX_CLI_BASENAMES.has(executable)) return ['npx', ...argv.slice(1)];
+  if (/^(?:bunx|bunx\.exe)$/u.test(executable)) return ['bunx', ...argv.slice(1)];
   if (/^(?:git|git\.exe)$/u.test(executable)) return ['git', ...argv.slice(1)];
   return [executable, ...argv.slice(1)];
 }
 
-function findInterpreterNpmCliIndex(argv, { valueFlags, evalFlags, allowRunSubcommand = false }) {
+function interpreterCliCommand(token) {
+  const base = path.basename(token).toLowerCase();
+  if (NPM_CLI_BASENAMES.has(base)) return 'npm';
+  if (NPX_CLI_BASENAMES.has(base)) return 'npx';
+  return null;
+}
+
+function findInterpreterCliScript(argv, { valueFlags, evalFlags, allowRunSubcommand = false }) {
   let index = 1;
   let pendingUnknownFlagValue = false;
   let consumedRunSubcommand = false;
@@ -526,13 +537,13 @@ function findInterpreterNpmCliIndex(argv, { valueFlags, evalFlags, allowRunSubco
     const token = argv[index];
     if (token === '--') {
       const scriptIndex = index + 1;
-      return scriptIndex < argv.length && NPM_CLI_BASENAMES.has(path.basename(argv[scriptIndex]).toLowerCase())
-        ? scriptIndex
-        : -1;
+      const command = scriptIndex < argv.length ? interpreterCliCommand(argv[scriptIndex]) : null;
+      return command === null ? null : { index: scriptIndex, command };
     }
     if (token === '-' || !token.startsWith('-')) {
-      if (NPM_CLI_BASENAMES.has(path.basename(token).toLowerCase())) {
-        return index;
+      const command = interpreterCliCommand(token);
+      if (command !== null) {
+        return { index, command };
       }
       if (pendingUnknownFlagValue) {
         pendingUnknownFlagValue = false;
@@ -544,11 +555,11 @@ function findInterpreterNpmCliIndex(argv, { valueFlags, evalFlags, allowRunSubco
         index += 1;
         continue;
       }
-      return -1;
+      return null;
     }
     const equals = token.indexOf('=');
     const flag = equals >= 0 ? token.slice(0, equals) : token;
-    if (evalFlags.has(flag)) return -1;
+    if (evalFlags.has(flag)) return null;
     index += 1;
     if (equals < 0) {
       if (valueFlags.has(flag)) {
@@ -559,7 +570,7 @@ function findInterpreterNpmCliIndex(argv, { valueFlags, evalFlags, allowRunSubco
       }
     }
   }
-  return -1;
+  return null;
 }
 
 export function matchProhibitedCommandArgv(argvInput, { execPath } = {}) {
@@ -594,6 +605,10 @@ function prohibitedRulesForEffectiveArgv(effective) {
     else if (sub === 'dist-tag' || sub === 'dist-tags') rules.push('npm-dist-tag');
     else if (sub === 'exec' || sub === 'x') rules.push('npm-exec');
     else if (sub === 'pack' && !hasNpmDryRun(args)) rules.push('npm-pack');
+  } else if (command === 'npx') {
+    rules.push('npx');
+  } else if (command === 'bunx') {
+    rules.push('bunx');
   } else if (command === 'bun') {
     const positionals = firstPositionalTokens(args, BUN_VALUE_FLAGS);
     const sub = positionals[0]?.toLowerCase();
@@ -635,7 +650,6 @@ function isNetworkBootstrapCommand(effective) {
   if (effective.length === 0) return false;
   const command = effective[0];
   const args = effective.slice(1);
-  if (command === 'npx' || command === 'bunx') return true;
   if (command === 'npm') {
     const sub = firstPositionalTokens(args, NPM_VALUE_FLAGS, { npmStyle: true })[0]?.toLowerCase();
     return sub === 'ci' || sub === 'install' || sub === 'i' || sub === 'add';
@@ -706,11 +720,13 @@ function hasNpmDryRun(args) {
       dryRun = true;
     } else if (token === '--no-dry-run' || token === '--dry-run=false') {
       dryRun = false;
-    } else if (
-      (NPM_VALUE_FLAGS.has(token) || isUnknownValueFlag(token, NPM_BOOLEAN_FLAGS)) &&
-      index + 1 < args.length
-    ) {
+    } else if (NPM_VALUE_FLAGS.has(token) && index + 1 < args.length) {
       index += 1;
+    } else if (isUnknownValueFlag(token, NPM_BOOLEAN_FLAGS) && index + 1 < args.length) {
+      const next = args[index + 1];
+      if (!next.startsWith('-') || next === '--dry-run' || next === '--dry-run=true') {
+        index += 1;
+      }
     }
   }
   return dryRun;
@@ -732,11 +748,13 @@ function hasOfflineOption(effective) {
     }
     if (token === '--offline' || token === '--offline=true') {
       offline = true;
-    } else if (
-      (valueFlags.has(token) || isUnknownValueFlag(token, booleanFlags)) &&
-      index + 1 < args.length
-    ) {
+    } else if (valueFlags.has(token) && index + 1 < args.length) {
       index += 1;
+    } else if (isUnknownValueFlag(token, booleanFlags) && index + 1 < args.length) {
+      const next = args[index + 1];
+      if (!next.startsWith('-') || next === '--offline' || next === '--offline=true') {
+        index += 1;
+      }
     }
   }
   return offline;

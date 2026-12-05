@@ -188,14 +188,12 @@ export function verifyFinalCandidateBinding({
 
   const snapshots = new Map();
   const requiredSeals = new Map([[candidateReceipt, "candidate receipt"], [actualPackJson, "raw actual npm pack JSON"]]);
-  const handoffFiles = new Set([candidate, stageReceipt, qualificationContract, preparationReceipt,
-    qualificationReport, qualificationSummary]);
   const requireHandoffSeals = fixtureClaimRoot === undefined || expectedWorkspace !== undefined || checkPath !== undefined;
   const read = (file) => {
     approvePath(file);
     if (!snapshots.has(file)) {
       snapshots.set(file, readSealedPackInput(file, requiredSeals.get(file) ?? "candidate handoff input", {
-        sealed: requiredSeals.has(file) || (requireHandoffSeals && handoffFiles.has(file)),
+        sealed: requiredSeals.has(file) || requireHandoffSeals,
         limit: MAX_CANDIDATE_TAR_BYTES,
       }));
     }
@@ -481,6 +479,18 @@ export function verifyFinalCandidateBinding({
     bytes: packedWasm.bytes,
     sha256: packedWasm.sha256,
   };
+  assert.deepEqual(
+    { bytes: preparation.package.wasm.bytes, sha256: preparation.package.wasm.sha256 },
+    packedWasmIdentity,
+    "preparation receipt WASM drift against packed candidate",
+  );
+  const packedManifest = inventory.files["references/manifest.json"];
+  validateMeasurement(packedManifest, "candidate packed manifest identity");
+  assert.deepEqual(
+    { bytes: preparation.package.manifest.bytes, sha256: preparation.package.manifest.sha256 },
+    { bytes: packedManifest.bytes, sha256: packedManifest.sha256 },
+    "preparation receipt manifest drift against packed candidate",
+  );
   verifyApprovedPackedWasm(receipt, packedWasmIdentity);
   const buildReceipt = verifyPreparedSourceBuild(contract, preparation, preparationReceipt, packedWasmIdentity, { approvePath });
 

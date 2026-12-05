@@ -99,6 +99,7 @@ const BROWSER_NPM_ENVIRONMENT = Object.freeze({
   npm_config_update_notifier: 'false',
 });
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+const MAX_DISTRIBUTION_EXECUTABLE_BYTES = 256 * 1024 * 1024;
 const PROCESS_TIMEOUT_MS = 5 * 60 * 1000;
 const NO_UPLOAD_CONFIGURATION_FILES = Object.freeze([
   path.join(REPOSITORY_ROOT, 'package.json'),
@@ -287,6 +288,7 @@ export async function runDistributionQualification(optionsInput, dependencies = 
   const commands = [];
   const checks = [];
   let storageRootFd;
+  let pinnedDistributionExecutables;
   let candidateFreeze;
   let staging;
   let auditStaging;
@@ -294,6 +296,7 @@ export async function runDistributionQualification(optionsInput, dependencies = 
     storageRootFd = openDirectoryPath(workspace.root);
     assertStorageRootIdentity(workspace, storageRootFd);
     assertWorkspacePaths(workspace, workspacePaths);
+    pinnedDistributionExecutables = openDistributionExecutables();
     // Only the SHA-256 is a release input; the reader compares it with the bytes it parses.
     const controlledDigestIndex = readControlledDigestIndex(options.controlled_digest_index, {
       bytes: fs.lstatSync(options.controlled_digest_index).size,
@@ -378,6 +381,7 @@ export async function runDistributionQualification(optionsInput, dependencies = 
       commands,
       attest,
       executables: DISTRIBUTION_EXECUTABLES,
+      pinnedDistributionExecutables,
       evidenceRoot,
       stagingRoot,
       consumerEvidenceRoot: consumersRoot,
@@ -395,6 +399,7 @@ export async function runDistributionQualification(optionsInput, dependencies = 
       commands,
       attest,
       executables: DISTRIBUTION_EXECUTABLES,
+      pinnedDistributionExecutables,
       evidenceRoot,
       stagingRoot,
       consumerEvidenceRoot: consumersRoot,
@@ -527,6 +532,7 @@ export async function runDistributionQualification(optionsInput, dependencies = 
       stagingRoot,
       auditsRoot,
       evidenceRoot,
+      pinnedDistributionExecutables,
     );
     const commandManifest = commandManifestFor(commands);
     assertExecutedCommandsPlanned(
@@ -951,6 +957,11 @@ export async function runDistributionQualification(optionsInput, dependencies = 
     freezeDirectory(auditStaging.fd);
     const retainedScanIdentity = measurement(stagedScanPath);
     verifyDigestIndex('before publication');
+    verifyPinnedDistributionExecutables(
+      pinnedDistributionExecutables,
+      DISTRIBUTION_EXECUTABLES,
+      'before publication',
+    );
     await recheckWorkspace(workspace, workspacePaths);
     assertStorageRootIdentity(workspace, storageRootFd);
     candidateFreeze.verify();
@@ -1016,6 +1027,7 @@ export async function runDistributionQualification(optionsInput, dependencies = 
     }
     throw error;
   } finally {
+    if (pinnedDistributionExecutables !== undefined) closePinnedFiles(pinnedDistributionExecutables);
     candidateFreeze?.close();
     auditStaging?.close();
     staging?.close();
@@ -1048,6 +1060,7 @@ async function qualifyConsumer({
   commands,
   attest,
   executables,
+  pinnedDistributionExecutables: providedPinnedExecutables,
   evidenceRoot,
   stagingRoot,
   consumerEvidenceRoot,
@@ -1061,7 +1074,8 @@ async function qualifyConsumer({
     assert.equal(actual.bytes, binding.candidate.bytes, `${check}: candidate size drift`);
     candidateChecks.push({ check, bytes: actual.bytes, sha256: actual.sha256, npmIntegrity: actual.integrity });
   };
-  const pinnedDistributionExecutables = openDistributionExecutables();
+  const ownsPinnedExecutables = providedPinnedExecutables === undefined;
+  const pinnedDistributionExecutables = providedPinnedExecutables ?? openDistributionExecutables();
   try {
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const packagePath = path.join(root, 'package.json');
@@ -1176,6 +1190,8 @@ async function qualifyConsumer({
       checkCandidate(`${runtime} ${subpath} installed export import audit`);
       return verifyInstalledExportImportSideEffects({
         runtime,
+        installedRoot,
+        binding,
         runtimeFile,
         subpath,
         runProcess,
@@ -1454,7 +1470,7 @@ async function qualifyConsumer({
   assert.ok(!fs.existsSync(path.join(root, 'node_modules')), `${runtime} node_modules cleanup failed`);
   return evidence;
   } finally {
-    closePinnedFiles(pinnedDistributionExecutables);
+    if (ownsPinnedExecutables) closePinnedFiles(pinnedDistributionExecutables);
   }
 }
 
@@ -1481,6 +1497,11 @@ export async function verifyRootImportSideEffects(
     'let fetches = 0;',
     'let workers = 0;',
     'WebAssembly.instantiate = async () => { instantiations += 1; throw new Error("root import instantiated WASM"); };',
+    'WebAssembly.instantiateStreaming = async () => { instantiations += 1; throw new Error("root import instantiated WASM"); };',
+    'WebAssembly.compile = async () => { instantiations += 1; throw new Error("root import compiled WASM"); };',
+    'WebAssembly.compileStreaming = async () => { instantiations += 1; throw new Error("root import compiled WASM"); };',
+    'WebAssembly.Module = function GuardedWebAssemblyModule() { instantiations += 1; throw new Error("root import constructed WebAssembly.Module"); };',
+    'WebAssembly.Instance = function GuardedWebAssemblyInstance() { instantiations += 1; throw new Error("root import constructed WebAssembly.Instance"); };',
     'globalThis.fetch = async () => { fetches += 1; throw new Error("root import fetched an asset"); };',
     'globalThis.Worker = class { constructor() { workers += 1; throw new Error("root import created a Worker"); } };',
     'const root = await import(rootUrl);',
@@ -1556,7 +1577,7 @@ export async function verifyRootImportSideEffects(
 
 function rootImportReferenceFiles(installedRoot, binding) {
   return Object.freeze((binding.inventory?.paths ?? [])
-    .filter((relative) => relative.startsWith('references/'))
+    .filter((relative) => relative.startsWith('references/') || relative === 'npm/dist/cdr3po.wasm')
     .map((relative) => Object.freeze({
       id: relative,
       path: path.resolve(installedRoot, relative),
@@ -1565,6 +1586,8 @@ function rootImportReferenceFiles(installedRoot, binding) {
 
 async function verifyInstalledExportImportSideEffects({
   runtime,
+  installedRoot,
+  binding,
   runtimeFile,
   subpath,
   runProcess,
@@ -1585,6 +1608,11 @@ async function verifyInstalledExportImportSideEffects({
     'let fetches = 0;',
     'let workers = 0;',
     'WebAssembly.instantiate = async () => { instantiations += 1; throw new Error("export import instantiated WASM"); };',
+    'WebAssembly.instantiateStreaming = async () => { instantiations += 1; throw new Error("export import instantiated WASM"); };',
+    'WebAssembly.compile = async () => { instantiations += 1; throw new Error("export import compiled WASM"); };',
+    'WebAssembly.compileStreaming = async () => { instantiations += 1; throw new Error("export import compiled WASM"); };',
+    'WebAssembly.Module = function GuardedWebAssemblyModule() { instantiations += 1; throw new Error("export import constructed WebAssembly.Module"); };',
+    'WebAssembly.Instance = function GuardedWebAssemblyInstance() { instantiations += 1; throw new Error("export import constructed WebAssembly.Instance"); };',
     'globalThis.fetch = async () => { fetches += 1; throw new Error("export import fetched an asset"); };',
     'globalThis.Worker = class { constructor() { workers += 1; throw new Error("export import created a Worker"); } };',
     'const module = await import(runtimeUrl);',
@@ -1601,17 +1629,29 @@ async function verifyInstalledExportImportSideEffects({
       harnessPath,
       `${pathToFileURL(runtimeFile).href}?distribution=${crypto.randomUUID()}`,
     ];
+    const monitoredFileReads = installedRoot !== undefined && binding !== undefined
+      ? rootImportReferenceFiles(installedRoot, binding)
+      : [];
     const result = runAndRecord(runProcess, commandNow, executable, args, {
       cwd: path.dirname(runtimeFile),
       label: `${runtime} ${subpath} installed export import audit`,
       traceRoot: stagingRoot,
       retainTraceRoot: consumerEvidenceRoot,
       recordedRetainTraceRoot: path.join(evidenceRoot, 'consumers'),
+      monitoredFileReads,
       pinnedFiles: runtime === 'npm'
         ? [pinnedDistributionExecutables.node]
         : [pinnedDistributionExecutables.bun],
     });
     commands.push(result.command);
+    if (monitoredFileReads.length > 0) {
+      const monitoredReads = result.record.networkConfinement?.monitoredFileReads?.total;
+      assert.equal(
+        monitoredReads,
+        0,
+        `${runtime} ${subpath} import read packaged reference or WASM files: ${monitoredReads ?? 'missing trace evidence'}`,
+      );
+    }
     const evidence = parseSingleJson(result.stdout, `${runtime} ${subpath} export import audit output`);
     assert.ok(
       Array.isArray(evidence.runtimeExports) &&
@@ -1900,14 +1940,16 @@ function collectToolchains(
   traceRoot,
   retainTraceRoot,
   evidenceRoot,
+  pinnedDistributionExecutables,
 ) {
   const identities = { ...binding.toolchain };
   const identityCwd = path.join(traceRoot, 'work', 'toolchains');
   fs.mkdirSync(identityCwd, { recursive: true, mode: 0o700 });
-  for (const [name, subjects, invocation] of [
+  for (const [name, subjects, pinnedRoles, invocation] of [
     [
       'nodeDistribution',
       { executable: DISTRIBUTION_EXECUTABLES.node },
+      { executable: 'node' },
       ({ executable }) => [executable, '--version'],
     ],
     [
@@ -1916,11 +1958,13 @@ function collectToolchains(
         executable: DISTRIBUTION_EXECUTABLES.node,
         subject: DISTRIBUTION_EXECUTABLES.npmCli,
       },
+      { executable: 'node', subject: 'npmCli' },
       ({ executable, subject }) => [executable, subject, '--version'],
     ],
     [
       'bunDistribution',
       { executable: DISTRIBUTION_EXECUTABLES.bun },
+      { executable: 'bun' },
       ({ executable }) => [executable, '--version'],
     ],
     [
@@ -1929,10 +1973,13 @@ function collectToolchains(
         executable: DISTRIBUTION_EXECUTABLES.node,
         subject: DISTRIBUTION_EXECUTABLES.tscCli,
       },
+      { executable: 'node', subject: 'typescript' },
       ({ executable, subject }) => [executable, subject, '--version'],
     ],
   ]) {
-    const pinnedSubjects = openPinnedToolchainSubjects(subjects, name);
+    const pinnedSubjects = pinnedDistributionExecutables === undefined
+      ? openPinnedToolchainSubjects(subjects, name)
+      : pinnedToolchainSubjectsFromOpened(pinnedDistributionExecutables, pinnedRoles);
     try {
       const argv = invocation(pinnedSubjects.paths);
       const result = runAndRecord(runProcess, commandNow, argv[0], argv.slice(1), {
@@ -2023,6 +2070,25 @@ function collectToolchains(
   return Object.freeze(identities);
 }
 
+function pinnedToolchainSubjectsFromOpened(pinnedDistributionExecutables, pinnedRoles) {
+  const files = [];
+  const identities = {};
+  const paths = {};
+  for (const [role, key] of Object.entries(pinnedRoles)) {
+    const entry = pinnedDistributionExecutables[key];
+    assert.ok(entry !== undefined, `pinned distribution executable is missing: ${key}`);
+    identities[role] = entry.identity;
+    paths[role] = entry.path;
+    files.push(entry);
+  }
+  return Object.freeze({
+    files: Object.freeze(files),
+    identities: Object.freeze(identities),
+    paths: Object.freeze(paths),
+    close() {},
+  });
+}
+
 function openPinnedToolchainSubjects(subjects, label) {
   const descriptors = [];
   const files = [];
@@ -2031,23 +2097,22 @@ function openPinnedToolchainSubjects(subjects, label) {
   try {
     for (const [role, file] of Object.entries(subjects)) {
       const canonicalPath = fs.realpathSync.native(file);
-      const descriptor = fs.openSync(
-        canonicalPath,
-        fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
-      );
+      const descriptor = openRegularFilePath(canonicalPath);
       descriptors.push(descriptor);
-      const metadata = fs.fstatSync(descriptor);
-      assert.ok(metadata.isFile(), `${label} ${role} must be a regular file`);
-      const bytes = fs.readFileSync(descriptor);
+      const bytes = readBoundedFileDescriptor(
+        descriptor,
+        MAX_DISTRIBUTION_EXECUTABLE_BYTES,
+        `${label} ${role}`,
+      );
       identities[role] = Object.freeze({
         path: canonicalPath,
-        bytes: bytes.length,
-        sha256: sha256(bytes),
+        ...identityForBytes(bytes),
       });
       paths[role] = canonicalPath;
       files.push(Object.freeze({
         descriptor,
         environmentRoot: fs.realpathSync.native(DEFAULT_ENVIRONMENT_ROOT),
+        identity: identities[role],
         kind: distributionPinnedKind(canonicalPath),
         path: canonicalPath,
         sourcePaths: distributionToolchainAliases(canonicalPath, [file]),
@@ -2068,9 +2133,13 @@ function openPinnedToolchainSubjects(subjects, label) {
   });
 }
 
-function openDistributionExecutables() {
+export function openDistributionExecutables(
+  executables = DISTRIBUTION_EXECUTABLES,
+  { environmentRoot = DEFAULT_ENVIRONMENT_ROOT } = {},
+) {
   const opened = {};
   const descriptors = [];
+  const canonicalEnvironmentRoot = fs.realpathSync.native(environmentRoot);
   try {
     for (const [name, kind] of [
       ['node', 'node'],
@@ -2079,22 +2148,27 @@ function openDistributionExecutables() {
       ['typescript', 'typescript'],
     ]) {
       const requestedPath = path.resolve(
-        name === 'typescript' ? DISTRIBUTION_EXECUTABLES.tscCli : DISTRIBUTION_EXECUTABLES[name],
+        name === 'typescript' ? executables.tscCli : executables[name],
       );
       const canonicalPath = fs.realpathSync.native(requestedPath);
-      const descriptor = fs.openSync(
-        canonicalPath,
-        fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
-      );
+      const descriptor = openRegularFilePath(canonicalPath);
       descriptors.push(descriptor);
-      const metadata = fs.fstatSync(descriptor);
-      assert.ok(metadata.isFile(), `pinned distribution ${name} executable must be a regular file`);
+      const bytes = readBoundedFileDescriptor(
+        descriptor,
+        MAX_DISTRIBUTION_EXECUTABLE_BYTES,
+        `pinned distribution ${name} executable`,
+      );
+      const identity = Object.freeze({
+        path: canonicalPath,
+        ...identityForBytes(bytes),
+      });
       opened[name] = Object.freeze({
         descriptor,
-        environmentRoot: fs.realpathSync.native(DEFAULT_ENVIRONMENT_ROOT),
+        environmentRoot: canonicalEnvironmentRoot,
+        identity,
         kind,
         path: canonicalPath,
-        sourcePaths: distributionToolchainAliases(canonicalPath, [requestedPath]),
+        sourcePaths: distributionToolchainAliases(canonicalPath, [requestedPath], executables),
       });
     }
   } catch (error) {
@@ -2104,7 +2178,52 @@ function openDistributionExecutables() {
   return Object.freeze(opened);
 }
 
-function closePinnedFiles(files) {
+export function verifyPinnedDistributionExecutables(
+  pinnedExecutables,
+  executables = DISTRIBUTION_EXECUTABLES,
+  phase = 'before publication',
+) {
+  for (const name of ['node', 'npmCli', 'bun', 'typescript']) {
+    const pinned = pinnedExecutables?.[name];
+    assert.ok(pinned?.identity, `pinned distribution ${name} executable identity is missing`);
+    const pinnedBytes = readBoundedFileDescriptor(
+      pinned.descriptor,
+      MAX_DISTRIBUTION_EXECUTABLE_BYTES,
+      `pinned distribution ${name} executable`,
+    );
+    assert.deepEqual(
+      identityForBytes(pinnedBytes),
+      { bytes: pinned.identity.bytes, sha256: pinned.identity.sha256 },
+      `pinned distribution ${name} executable descriptor drift ${phase}`,
+    );
+    const requestedPath = path.resolve(
+      name === 'typescript' ? executables.tscCli : executables[name],
+    );
+    const canonicalPath = fs.realpathSync.native(requestedPath);
+    assert.equal(
+      canonicalPath,
+      pinned.identity.path,
+      `pinned distribution ${name} executable path drift ${phase}`,
+    );
+    const descriptor = openRegularFilePath(canonicalPath);
+    try {
+      const onDiskBytes = readBoundedFileDescriptor(
+        descriptor,
+        MAX_DISTRIBUTION_EXECUTABLE_BYTES,
+        `on-disk distribution ${name} executable`,
+      );
+      assert.deepEqual(
+        { path: canonicalPath, ...identityForBytes(onDiskBytes) },
+        pinned.identity,
+        `pinned distribution ${name} executable drift ${phase}`,
+      );
+    } finally {
+      fs.closeSync(descriptor);
+    }
+  }
+}
+
+export function closePinnedFiles(files) {
   for (const file of Object.values(files)) fs.closeSync(file.descriptor);
 }
 
@@ -2116,13 +2235,17 @@ function distributionPinnedKind(file) {
   assert.fail(`unsupported pinned distribution toolchain subject: ${file}`);
 }
 
-function distributionToolchainAliases(canonicalPath, requestedPaths = []) {
+function distributionToolchainAliases(
+  canonicalPath,
+  requestedPaths = [],
+  executables = DISTRIBUTION_EXECUTABLES,
+) {
   const aliases = [
     ...requestedPaths,
-    DISTRIBUTION_EXECUTABLES.node,
-    DISTRIBUTION_EXECUTABLES.npmCli,
-    DISTRIBUTION_EXECUTABLES.bun,
-    DISTRIBUTION_EXECUTABLES.tscCli,
+    executables.node,
+    executables.npmCli,
+    executables.bun,
+    executables.tscCli,
   ].map((candidate) => path.resolve(candidate));
   const seen = new Set();
   const supported = [];

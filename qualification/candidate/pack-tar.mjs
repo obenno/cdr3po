@@ -41,6 +41,10 @@ export function readCandidateTarFiles(candidateBytes) {
     const dataStart = offset + BLOCK_BYTES;
     const next = dataStart + Math.ceil(size / BLOCK_BYTES) * BLOCK_BYTES;
     assert.ok(next <= tar.length, `candidate archive entry is truncated: ${archivePath}`);
+    assert.ok(
+      isZeroBlock(tar.subarray(dataStart + size, next)),
+      `candidate archive entry has non-zero block padding: ${archivePath}`,
+    );
     assert.ok(archivePath.startsWith('package/'), `candidate archive path is outside package/: ${archivePath}`);
     const rawRelative = archivePath.slice('package/'.length);
     if (type === 48) {
@@ -71,6 +75,13 @@ export function readCandidateTarFiles(candidateBytes) {
     offset = next;
   }
   throw new Error('candidate tarball end marker is missing');
+}
+
+function isZeroBlock(bytes) {
+  for (let index = 0; index < bytes.length; index += 1) {
+    if (bytes[index] !== 0) return false;
+  }
+  return true;
 }
 
 function assertSafeRelative(relative, archivePath) {
