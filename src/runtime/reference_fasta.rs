@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::runtime::checked;
-use crate::trust4::seq_set::get_chain_type;
+use crate::trust4::seq_set::has_imgt_chain_prefix;
 use crate::GeneSegmentKind;
 
 use super::{
@@ -342,7 +342,7 @@ impl<'a> StrictFastaParser<'a> {
                 "reference FASTA identifier cannot be classified as V, D, J, or C",
             )
         })?;
-        if !matches!(get_chain_type(identifier), 0..=6) {
+        if !has_imgt_chain_prefix(identifier) {
             return Err(format_error(
                 header_line.max(1),
                 "classification",
@@ -492,5 +492,47 @@ mod tests {
         )
         .expect("parser should remain reusable after injected allocation failure");
         assert_eq!(parsed.source_records, 1);
+    }
+
+    #[test]
+    fn combined_fasta_rejects_non_imgt_three_byte_chain_prefixes() {
+        for header in [
+            ">IXHV1*01\nACGT\n",
+            ">T9BD1*01\nACGT\n",
+            ">I1KJ1*01\nACGT\n",
+        ] {
+            let error = match parse_combined(
+                header.as_bytes(),
+                STRICT_CUSTOM_FASTA_POLICY_ID,
+                super::super::runtime_limits_v1(),
+            ) {
+                Ok(_) => panic!("invalid 3-byte prefix {header:?} must be rejected"),
+                Err(error) => error,
+            };
+            assert_eq!(error.code(), Cdr3poErrorCode::ReferenceFormatInvalid);
+            assert_eq!(error.operation(), Cdr3poOperation::ReferenceLoad);
+        }
+
+        let valid = parse_combined(
+            b">IGHV1*01\nACGT\n",
+            STRICT_CUSTOM_FASTA_POLICY_ID,
+            super::super::runtime_limits_v1(),
+        )
+        .expect("valid 3-byte IMGT chain prefix should be accepted");
+        assert_eq!(valid.records.len(), 1);
+    }
+
+    #[test]
+    fn split_fasta_accepts_non_imgt_names_resembling_first_and_third_chain_bytes() {
+        let parsed = parse_split(
+            b">I1H_v1\nACGTACGT\n",
+            b">d1\nACGT\n",
+            b">I1K_j1\nACGTACGT\n",
+            super::super::runtime_limits_v1(),
+        )
+        .expect("split FASTA should accept explicit non-IMGT names");
+        assert_eq!(parsed.records.len(), 3);
+        assert_eq!(parsed.records[0].identifier, "I1H_v1");
+        assert_eq!(parsed.records[2].identifier, "I1K_j1");
     }
 }

@@ -316,11 +316,36 @@ pub fn try_format(
     resource: &str,
     operation: Cdr3poOperation,
 ) -> Result<String, Cdr3poError> {
-    let mut value = try_string_with_capacity(capacity, resource, operation)?;
-    value
-        .write_fmt(arguments)
-        .map_err(|_| allocation_error::<u8>(capacity, resource, operation))?;
-    Ok(value)
+    let value = try_string_with_capacity(capacity, resource, operation)?;
+    let mut writer = CheckedStringWriter {
+        value,
+        resource,
+        operation,
+        error: None,
+    };
+    if writer.write_fmt(arguments).is_err() {
+        return Err(writer
+            .error
+            .unwrap_or_else(|| allocation_error::<u8>(capacity, resource, operation)));
+    }
+    Ok(writer.value)
+}
+
+struct CheckedStringWriter<'a> {
+    value: String,
+    resource: &'a str,
+    operation: Cdr3poOperation,
+    error: Option<Cdr3poError>,
+}
+
+impl fmt::Write for CheckedStringWriter<'_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        if let Err(error) = try_string_push_str(&mut self.value, s, self.resource, self.operation) {
+            self.error = Some(error);
+            return Err(fmt::Error);
+        }
+        Ok(())
+    }
 }
 
 pub fn try_string_push(
@@ -664,5 +689,34 @@ mod tests {
 
         assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
         assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+    }
+
+    #[test]
+    fn checked_try_format_grows_fallibly_past_initial_capacity() {
+        let formatted = try_format(
+            format_args!("{}-{}", "segment", 1234567890u64),
+            1,
+            "annotation_format_bytes",
+            Cdr3poOperation::Annotation,
+        )
+        .expect("try_format should grow cleanly beyond initial capacity");
+        assert_eq!(formatted, "segment-1234567890");
+
+        let _failure = inject_allocation_failure("annotation_format_bytes", 2);
+        let error = try_format(
+            format_args!("{}-{}", "segment", 1234567890u64),
+            1,
+            "annotation_format_bytes",
+            Cdr3poOperation::Annotation,
+        )
+        .expect_err("injected write_str growth allocation must return a typed error");
+
+        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+        assert_eq!(
+            serde_json::to_value(error).expect("typed error should serialize")["details"]
+                ["resource"],
+            "annotation_format_bytes"
+        );
     }
 }

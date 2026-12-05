@@ -154,7 +154,7 @@ runtime.
 | `SeqSet::AnnotateRead` secondary non-D gene overlap reporting | `trust4::seq_set::collect_annotate_read_secondary_gene_overlaps` | Yes |
 | `Annotator.cpp::AnnotationTieBreak` | `trust4::seq_set::annotation_tie_break` | Yes, in batch comparison |
 | `SeqSet::AnnotateRead` orchestration over ported slices | `trust4::seq_set::annotate_read` | Yes |
-| `SeqSet::ExtendOverlap` | `trust4::seq_set::extend_overlap` | Yes |
+| `SeqSet::ExtendOverlap` | `trust4::seq_set::extend_overlap` | Ported and tested; not called by the default orchestrator |
 | `SeqSet::IsBetterGeneMatch` | `trust4::seq_set::is_better_gene_match` | Yes |
 | CDR3 middle-gap guard in `AnnotateRead` | `trust4::seq_set::cdr3_allows_d_gene_annotation` | Ported helper used by the historical prototype; the default orchestrator applies its CDR3 guards during scoring |
 | `SeqSet::AnnotateReadDGene` | `trust4::seq_set::annotate_read_d_gene` | Yes |
