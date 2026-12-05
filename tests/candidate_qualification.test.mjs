@@ -2667,3 +2667,37 @@ test("qualification verifies runtime_libraries contract entries, records them in
   assert.equal(dupResult.status, 1);
   assert.match(dupResult.stderr, /candidate stage receipt files are malformed or duplicated/);
 });
+
+test("H12/M18: qualification rejects dangling symlink evidence roots and accepts ..-prefixed evidence directories", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-qual-h12-m18-"));
+  try {
+    const fixture = buildFixture(workspace);
+
+    // 1. Dangling symlink at evidenceRoot or its parent must be rejected before running surfaces.
+    const danglingLink = path.join(workspace, "dangling-evidence");
+    fs.symlinkSync(path.join(workspace, "missing-target"), danglingLink);
+    const danglingLeaf = runQualification(fixture.contract, danglingLink);
+    assert.equal(danglingLeaf.status, 1);
+    assert.match(danglingLeaf.stderr, /evidence root contains a symbolic-link component/);
+
+    const danglingChild = runQualification(fixture.contract, path.join(danglingLink, "child"));
+    assert.equal(danglingChild.status, 1);
+    assert.match(danglingChild.stderr, /evidence root contains a symbolic-link component/);
+
+    // 2. Legitimate ..-prefixed evidence directory under approved root succeeds.
+    const dotDotEvidence = path.join(workspace, "..evidence-ok");
+    const okResult = runQualification(fixture.contract, dotDotEvidence);
+    assert.equal(okResult.status, 0, okResult.stderr);
+    assert.ok(fs.existsSync(path.join(dotDotEvidence, "qualification-report.json")));
+  } finally {
+    const thaw = (dir) => {
+      if (!fs.existsSync(dir)) return;
+      const stat = fs.lstatSync(dir);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) return;
+      fs.chmodSync(dir, 0o700);
+      for (const name of fs.readdirSync(dir)) thaw(path.join(dir, name));
+    };
+    thaw(workspace);
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});

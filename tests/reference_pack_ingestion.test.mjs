@@ -673,6 +673,86 @@ test('reference-pack ingestion rejects dot-segment and trailing-slash output pat
   }
 });
 
+test('H12: reference-pack ingestion and manifest writer handle ..-prefixed path components properly', async () => {
+  const workspace = await controlledWorkspace('dotdot-prefix');
+  try {
+    // 1. Output containing a ..-prefixed input file must be rejected as overlapping.
+    const output = resolve(workspace, 'out');
+    const nestedInput = resolve(output, '..input.fa');
+    const contract = resolve(workspace, 'contract.json');
+    await mkdir(output, { recursive: true });
+    await writeFile(nestedInput, await readFile(fixturePath));
+    await writeFile(contract, `${JSON.stringify(repositoryFixtureContract(), null, 2)}\n`);
+
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [prepareScript, '--contract', contract, '--input', `repository-test-bcr@1=${nestedInput}`, '--output', output],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /output must not overlap repository-test-bcr@1 input/);
+        return true;
+      },
+    );
+
+    // 2. Pack outputs 'dir' and 'dir/..sub' must be rejected as overlapping.
+    const overlapContract = resolve(workspace, 'overlap-contract.json');
+    const basePack = repositoryFixtureContract().packs[0];
+    await writeFile(
+      overlapContract,
+      `${JSON.stringify({
+        schema: 'cdr3po.reference-ingestion-contract/1',
+        controlledOnly: false,
+        packs: [
+          { ...basePack, id: 'pack-a@1', output: 'dir' },
+          { ...basePack, id: 'pack-b@1', output: 'dir/..sub' },
+        ],
+      }, null, 2)}\n`,
+    );
+    const cleanInput = resolve(workspace, 'clean-input.fa');
+    await writeFile(cleanInput, await readFile(fixturePath));
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [
+          prepareScript,
+          '--contract', overlapContract,
+          '--input', `pack-a@1=${cleanInput}`,
+          '--input', `pack-b@1=${cleanInput}`,
+          '--output', resolve(workspace, 'overlap-out'),
+        ],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /pack-a@1 output must not overlap pack-b@1 output/);
+        return true;
+      },
+    );
+
+    // 3. Legitimate ..-prefixed directory under /data/tmp/opencode is accepted by prepare.mjs and write-manifest.mjs.
+    const dotDotOutput = resolve(workspace, '..prepared-out');
+    await execFileAsync(
+      process.execPath,
+      [prepareScript, '--contract', contract, '--input', `repository-test-bcr@1=${cleanInput}`, '--output', dotDotOutput],
+      { cwd: root },
+    );
+    const receipt = JSON.parse(await readFile(resolve(dotDotOutput, 'ingestion-receipt.json'), 'utf8'));
+    assert.equal(receipt.packs.length, 1);
+
+    const dotDotManifest = resolve(workspace, '..manifest.json');
+    await execFileAsync(
+      process.execPath,
+      [resolve(root, 'qualification/reference-packs/write-manifest.mjs'), '--output', dotDotManifest],
+      { cwd: root },
+    );
+    const writtenManifest = JSON.parse(await readFile(dotDotManifest, 'utf8'));
+    assert.equal(writtenManifest.schema, 'cdr3po.reference-manifest/1');
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 function repositoryFixtureContract() {
   return {
     schema: 'cdr3po.reference-ingestion-contract/1',

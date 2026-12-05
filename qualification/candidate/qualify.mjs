@@ -17,7 +17,7 @@ import { parseActualPackOutput } from "./pack-provenance.mjs";
 import { MAX_CANDIDATE_TAR_BYTES, readCandidateTarFiles } from "./pack-tar.mjs";
 import { assertFrozenSuite, assertNaturalStrata } from "./frozen-suites.mjs";
 import {
-  assertWorkspacePaths, checkWorkspacePaths, recheckWorkspace,
+  assertWorkspacePaths, checkWorkspacePaths, isOutsidePath, recheckWorkspace,
 } from "../distribution/storage-control.mjs";
 import { readSealedPackInput, verifyApprovedPackedWasm, verifyPackProcessOutput, verifySealedPackClaim } from "./sealed-pack.mjs";
 import {
@@ -319,12 +319,12 @@ function assertBoolean(value, label) {
 
 function isPathWithin(candidate, root) {
   const relative = path.relative(root, candidate);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return relative === "" || !isOutsidePath(relative);
 }
 
 function nearestExistingAncestor(candidate) {
   let current = candidate;
-  while (!fs.existsSync(current)) {
+  while (!fs.lstatSync(current, { throwIfNoEntry: false })) {
     const parent = path.dirname(current);
     if (parent === current) fail(`cannot resolve path ancestor: ${candidate}`);
     current = parent;
@@ -337,8 +337,9 @@ function rejectSymlinkComponents(root, candidate, label) {
   let current = root;
   for (const component of relative.split(path.sep).filter(Boolean)) {
     current = path.join(current, component);
-    if (!fs.existsSync(current)) break;
-    if (fs.lstatSync(current).isSymbolicLink()) {
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!stat) break;
+    if (stat.isSymbolicLink()) {
       fail(`${label} contains a symbolic-link component: ${current}`);
     }
   }
@@ -368,8 +369,8 @@ function verifyControlledEvidenceRoot(evidenceRoot, storage) {
   if (!isPathWithin(fs.realpathSync.native(existing), approved.real)) {
     fail(`evidence root escapes its approved controlled root: ${evidenceRoot}`);
   }
-  if (fs.existsSync(evidenceRoot)) {
-    const metadata = fs.lstatSync(evidenceRoot);
+  const metadata = fs.lstatSync(evidenceRoot, { throwIfNoEntry: false });
+  if (metadata) {
     if (metadata.isSymbolicLink()) fail(`evidence root must not be a symbolic link: ${evidenceRoot}`);
     if (!metadata.isDirectory()) fail(`evidence root is not a directory: ${evidenceRoot}`);
     if (fs.readdirSync(evidenceRoot).length > 0) {

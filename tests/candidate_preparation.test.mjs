@@ -1568,3 +1568,54 @@ test("preparation rejects duplicate or mismatched stageReceipt.files entries", (
     );
   }
 });
+
+test("H12/M18: preparation rejects ..-prefixed overlap and dangling symlink output roots while accepting ..-prefixed output directories", () => {
+  // 1. Overlap with ..-prefixed input directory inside output_root must be rejected.
+  const overlapWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-prepare-h12-overlap-"));
+  try {
+    const nestedInputRoot = path.join(overlapWorkspace, "..nested");
+    fs.mkdirSync(nestedInputRoot, { recursive: true });
+    const fixture = createFixture(nestedInputRoot);
+    const overlapResult = spawnSync(process.execPath, dualSuitePrepareArgs(fixture, overlapWorkspace), {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+    assert.equal(overlapResult.status, 1);
+    assert.match(overlapResult.stderr, /preparation output must be disjoint from/);
+
+    // 2. Dangling symlink at output_root or intermediate component must be rejected before running.
+    const danglingLink = path.join(overlapWorkspace, "dangling-out");
+    fs.symlinkSync(path.join(overlapWorkspace, "does-not-exist"), danglingLink);
+    const danglingLeaf = spawnSync(process.execPath, dualSuitePrepareArgs(fixture, danglingLink), {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+    assert.equal(danglingLeaf.status, 1);
+    assert.match(danglingLeaf.stderr, /preparation output contains a symbolic-link component/);
+
+    const danglingChild = spawnSync(process.execPath, dualSuitePrepareArgs(fixture, path.join(danglingLink, "sub")), {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+    assert.equal(danglingChild.status, 1);
+    assert.match(danglingChild.stderr, /preparation output contains a symbolic-link component/);
+
+    // 3. Legitimate ..-prefixed output directory succeeds.
+    const dotDotOutput = path.join(overlapWorkspace, "..prepared-ok");
+    const okResult = spawnSync(process.execPath, dualSuitePrepareArgs(fixture, dotDotOutput), {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+    assert.equal(okResult.status, 0, okResult.stderr);
+  } finally {
+    const thaw = (dir) => {
+      if (!fs.existsSync(dir)) return;
+      const stat = fs.lstatSync(dir);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) return;
+      fs.chmodSync(dir, 0o700);
+      for (const name of fs.readdirSync(dir)) thaw(path.join(dir, name));
+    };
+    thaw(overlapWorkspace);
+    fs.rmSync(overlapWorkspace, { recursive: true, force: true });
+  }
+});

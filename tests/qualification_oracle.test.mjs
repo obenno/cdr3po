@@ -1194,3 +1194,37 @@ test("oracle replay verifyDependencies rejects unexpected extra shared libraries
     assert.match(missingResult.stderr, /unresolved runtime dependency:.*not found/);
   }
 });
+
+test("H12/M18: oracle replay rejects dangling symlink evidence roots and accepts ..-prefixed evidence directories", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-oracle-h12-m18-"));
+  try {
+    const fixture = buildFixture(workspace);
+
+    const danglingLink = path.join(workspace, "dangling-evidence");
+    fs.symlinkSync(path.join(workspace, "missing-target"), danglingLink);
+    for (const target of [danglingLink, path.join(danglingLink, "child")]) {
+      const result = runOracle({
+        contract: fixture.contractPath,
+        corpusRoot: fixture.corpus,
+        evidenceRoot: target,
+        executable: fixture.executable,
+        references: fixture.references,
+      });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /evidence root contains a symbolic-link component/);
+    }
+
+    const dotDotEvidence = path.join(workspace, "..evidence-ok");
+    const okResult = runOracle({
+      contract: fixture.contractPath,
+      corpusRoot: fixture.corpus,
+      evidenceRoot: dotDotEvidence,
+      executable: fixture.executable,
+      references: fixture.references,
+    });
+    assert.equal(okResult.status, 0, okResult.stderr);
+    assert.ok(fs.existsSync(path.join(dotDotEvidence, "oracle-manifest.json")));
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});

@@ -97,6 +97,14 @@ The replay:
 4. requires `productive=T`, `stop_codon=F`, `vj_in_frame=T`, and
    `rev_comp=F`;
 5. removes sequence whitespace, uppercases, and permits only `A/C/G/T/N`;
+   (`replay.mjs` is frozen at `[ACGTN]+` by `selection_implementation_sha256`
+   in `identity.json`, and all 300 selected rows in `qualification-natural-v1`
+   contain only `A/C/G/T`; downstream `acgt-regression` qualification in
+   `qualification/candidate/prepare.mjs` and `qualification/candidate/qualify.mjs`
+   enforces `[ACGT]+`, while IUPAC ambiguity including `N` is covered by the
+   separate `ambiguity-conformance` suite. Any future `--review-new-identity`
+   rotation intended for `acgt-regression` must remain `N`-free or tighten
+   `replay.mjs` to `[ACGT]+` during rotation.)
 6. computes SHA-256 over the normalized sequence and globally deduplicates by
    that digest;
 7. orders candidates by ASCII sequence digest, source filename, one-based

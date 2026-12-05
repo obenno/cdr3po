@@ -24,14 +24,14 @@ const KNOWN_TEXT_FILE =
   /(?:^|\/)(?:NOTICE|LICENSE|trace\.\d+)$|\.(?:js|mjs|cjs|ts|d\.ts|json|md|txt|log|sha256|html|css|svg|toml|yml|yaml)$/iu;
 
 const PROHIBITED_COMMAND_PATTERNS = Object.freeze([
-  /\b(?:npm|npm-cli\.js|npm-cli\.cjs)\s+(?:-\S+\s+)*(?:publish|stage\s+publish|dist-tag)\b/iu,
-  /\bbun(?:\.exe)?\s+(?:-\S+\s+)*(?:publish|pm\s+(?:pack|publish))\b/iu,
+  /\b(?:npm|npm-cli\.js|npm-cli\.cjs)\s+(?:-\S+\s+)*(?:publish|stage\s+publish|dist-tags?|unpublish|exec|x)\b/iu,
+  /\bbun(?:\.exe)?\s+(?:-\S+\s+)*(?:publish|pm\s+(?:pack|publish)|x)\b/iu,
   /\b(?:git(?:\.exe)?\s+(?:-\S+\s+)*(?:push|lfs\s+push)|gh\s+(?:-\S+\s+)*(?:release|(?:issue|pr)\s+.*(?:attach|upload)))\b/iu,
   /\b(?:docker|podman|oras|skopeo|helm)\s+(?:-\S+\s+)*(?:push|publish)\b/iu,
   /\b(?:aws\s+(?:-\S+\s+)*s3(?:api)?|gsutil|rclone|scp|sftp|rsync)\b/iu,
   /\b(?:vercel|netlify|wrangler|firebase|surge)\s+(?:-\S+\s+)*(?:deploy|publish)\b/iu,
-  /\b(?:curl|wget)\b[^\n]*(?:--upload-file(?:=|\s)|-T(?:\s|\S)|--data-binary(?:=|\s+)@|--data(?:=|\s+)@|-d(?:\s+)@|-F(?:\s|\S)|--form(?:=|\s)|--post-file(?:=|\s)|--body-file(?:=|\s))/iu,
-  /\b(?:npm|npm-cli\.js|npm-cli\.cjs)\s+(?:-\S+\s+)*pack\b(?![^\n]*--dry-run(?:\b|=true\b))/iu,
+  /\b(?:curl|wget)\b[^\n]*(?:--upload-file(?:=|\s)|(?:^|\s)-[A-Za-z]*T(?:\s|\S)|--data-binary(?:=|\s+)@|--data-ascii(?:=|\s+)@|--data-urlencode(?:=|\s+)@|--data(?:=|\s+)@|--json(?:=|\s+)@|(?:^|\s)-[A-Za-z]*d(?:\s*)@|(?:^|\s)-[A-Za-z]*F(?:\s|\S)|--form(?:=|\s)|--post-file(?:=|\s)|--post-data(?:=|\s)|--body-file(?:=|\s)|--body-data(?:=|\s))/u,
+  /\b(?:npm|npm-cli\.js|npm-cli\.cjs)\s+(?:-\S+\s+)*pack\b(?:(?![^\n]*\s--dry-run(?:=true)?(?=\s|["'`;|&)]|$))|(?=[^\n]*\s(?:--dry-run=false|--no-dry-run)(?=\s|["'`;|&)]|$)))/iu,
 ]);
 
 const NPM_CLI_BASENAMES = new Set(['npm', 'npm-cli.js', 'npm-cli.cjs']);
@@ -65,12 +65,13 @@ const NODE_VALUE_FLAGS = new Set([
   '--v8-pool-size',
 ]);
 const NPM_KNOWN_SUBCOMMANDS = new Set([
-  'add', 'ci', 'dist-tag', 'i', 'install', 'pack', 'publish', 'run', 'stage', 'test', 'version',
+  'add', 'ci', 'dist-tag', 'dist-tags', 'exec', 'i', 'install', 'pack', 'publish', 'run', 'stage', 'test', 'unpublish', 'version', 'x',
 ]);
 const NPM_BOOLEAN_FLAGS = new Set([
-  '--all', '--dry-run', '--force', '--global', '--help', '--ignore-scripts',
-  '--include-workspace-root', '--json', '--long', '--offline', '--online', '--parseable',
-  '--quiet', '--silent', '--verbose', '--version', '--workspaces', '--yes',
+  '--all', '--audit', '--dry-run', '--force', '--foreground-scripts', '--fund', '--global', '--help',
+  '--ignore-scripts', '--include-workspace-root', '--json', '--legacy-peer-deps', '--long', '--offline',
+  '--online', '--package-lock-only', '--parseable', '--prefer-offline', '--quiet', '--save', '--save-dev',
+  '--save-exact', '--silent', '--strict-peer-deps', '--verbose', '--version', '--workspaces', '--yes',
   '-d', '-dd', '-ddd', '-f', '-g', '-h', '-l', '-p', '-q', '-s', '-v', '-y',
 ]);
 const NPM_VALUE_FLAGS = new Set([
@@ -78,6 +79,12 @@ const NPM_VALUE_FLAGS = new Set([
   '--loglevel', '--noproxy', '--otp', '--pack-destination', '--prefix', '--proxy',
   '--registry', '--scope', '--script-shell', '--tag', '--userconfig', '--workspace',
   '-C', '-L', '-w',
+]);
+const BUN_BOOLEAN_FLAGS = new Set([
+  '--dry-run', '--force', '--frozen-lockfile', '--global', '--help', '--ignore-scripts',
+  '--lockfile-only', '--offline', '--online', '--production', '--save-text-lockfile',
+  '--silent', '--verbose', '--version', '--yarn',
+  '-f', '-g', '-h', '-v', '-y',
 ]);
 const BUN_VALUE_FLAGS = new Set([
   '--backend', '--conditions', '--config', '--cwd', '--define', '--env-file',
@@ -145,6 +152,8 @@ export function auditCandidateLeaks({ candidatePath, controlledDigestIndexPath, 
       if (CREDENTIAL_PATTERN.test(text)) {
         matches.push({ path: relative, rule: 'credential-pattern' });
       }
+    } else if (CREDENTIAL_PATTERN.test(bytes.toString('latin1'))) {
+      matches.push({ path: relative, rule: 'credential-pattern' });
     }
     scanControlledDigests(digestIndex, bytes, sha256(bytes), relative, matches, { packageFile: true });
   }
@@ -202,13 +211,8 @@ export function auditGeneratedEvidence({
         return;
       }
       const matchesBefore = matches.length;
-      if (isTextCandidate(relative, bytes)) {
-        const text = decodeTextForLeakAudit(relative, bytes, `generated evidence text file ${relative}`, {
-          strictUtf8: false,
-        });
-        if (CREDENTIAL_PATTERN.test(text)) {
-          matches.push({ path: relative, rule: 'credential-pattern' });
-        }
+      if (CREDENTIAL_PATTERN.test(bytes.toString('latin1'))) {
+        matches.push({ path: relative, rule: 'credential-pattern' });
       }
       scanControlledDigests(digestIndex, bytes, fileSha256, relative, matches, { packageFile: false });
       if (scannedFileCache instanceof Map && matches.length === matchesBefore) {
@@ -490,33 +494,69 @@ export function effectiveCommandArgv(argv) {
   if (!Array.isArray(argv) || argv.length === 0) return [];
   const executable = path.basename(argv[0] ?? '').toLowerCase();
   if (/^(?:node|node\.exe)$/u.test(executable)) {
-    const scriptIndex = findNodeScriptIndex(argv);
-    if (scriptIndex >= 1 && NPM_CLI_BASENAMES.has(path.basename(argv[scriptIndex]).toLowerCase())) {
+    const scriptIndex = findInterpreterNpmCliIndex(argv, {
+      valueFlags: NODE_VALUE_FLAGS,
+      evalFlags: NODE_EVAL_FLAGS,
+    });
+    if (scriptIndex >= 1) {
       return ['npm', ...argv.slice(scriptIndex + 1)];
     }
   }
+  if (/^(?:bun|bun\.exe)$/u.test(executable)) {
+    const scriptIndex = findInterpreterNpmCliIndex(argv, {
+      valueFlags: BUN_VALUE_FLAGS,
+      evalFlags: NODE_EVAL_FLAGS,
+      allowRunSubcommand: true,
+    });
+    if (scriptIndex >= 1) {
+      return ['npm', ...argv.slice(scriptIndex + 1)];
+    }
+    return ['bun', ...argv.slice(1)];
+  }
   if (NPM_CLI_BASENAMES.has(executable)) return ['npm', ...argv.slice(1)];
-  if (/^(?:bun|bun\.exe)$/u.test(executable)) return ['bun', ...argv.slice(1)];
   if (/^(?:git|git\.exe)$/u.test(executable)) return ['git', ...argv.slice(1)];
   return [executable, ...argv.slice(1)];
 }
 
-function findNodeScriptIndex(argv) {
+function findInterpreterNpmCliIndex(argv, { valueFlags, evalFlags, allowRunSubcommand = false }) {
   let index = 1;
+  let pendingUnknownFlagValue = false;
+  let consumedRunSubcommand = false;
   while (index < argv.length) {
     const token = argv[index];
     if (token === '--') {
-      return index + 1 < argv.length ? index + 1 : -1;
+      const scriptIndex = index + 1;
+      return scriptIndex < argv.length && NPM_CLI_BASENAMES.has(path.basename(argv[scriptIndex]).toLowerCase())
+        ? scriptIndex
+        : -1;
     }
     if (token === '-' || !token.startsWith('-')) {
-      return index;
+      if (NPM_CLI_BASENAMES.has(path.basename(token).toLowerCase())) {
+        return index;
+      }
+      if (pendingUnknownFlagValue) {
+        pendingUnknownFlagValue = false;
+        index += 1;
+        continue;
+      }
+      if (allowRunSubcommand && !consumedRunSubcommand && token.toLowerCase() === 'run') {
+        consumedRunSubcommand = true;
+        index += 1;
+        continue;
+      }
+      return -1;
     }
     const equals = token.indexOf('=');
     const flag = equals >= 0 ? token.slice(0, equals) : token;
-    if (NODE_EVAL_FLAGS.has(flag)) return -1;
+    if (evalFlags.has(flag)) return -1;
     index += 1;
-    if (equals < 0 && NODE_VALUE_FLAGS.has(flag) && index < argv.length) {
-      index += 1;
+    if (equals < 0) {
+      if (valueFlags.has(flag)) {
+        if (index < argv.length) index += 1;
+        pendingUnknownFlagValue = false;
+      } else if (!flag.startsWith('--no-')) {
+        pendingUnknownFlagValue = true;
+      }
     }
   }
   return -1;
@@ -550,7 +590,9 @@ function prohibitedRulesForEffectiveArgv(effective) {
     const sub = positionals[0]?.toLowerCase();
     const next = positionals[1]?.toLowerCase();
     if (sub === 'publish' || (sub === 'stage' && next === 'publish')) rules.push('npm-publish');
-    else if (sub === 'dist-tag') rules.push('npm-dist-tag');
+    else if (sub === 'unpublish') rules.push('npm-unpublish');
+    else if (sub === 'dist-tag' || sub === 'dist-tags') rules.push('npm-dist-tag');
+    else if (sub === 'exec' || sub === 'x') rules.push('npm-exec');
     else if (sub === 'pack' && !hasNpmDryRun(args)) rules.push('npm-pack');
   } else if (command === 'bun') {
     const positionals = firstPositionalTokens(args, BUN_VALUE_FLAGS);
@@ -558,6 +600,7 @@ function prohibitedRulesForEffectiveArgv(effective) {
     const next = positionals[1]?.toLowerCase();
     if (sub === 'publish' || (sub === 'pm' && next === 'publish')) rules.push('bun-publish');
     else if (sub === 'pm' && next === 'pack') rules.push('bun-pm-pack');
+    else if (sub === 'x') rules.push('bun-x');
   } else if (command === 'git') {
     const positionals = firstPositionalTokens(args, GIT_VALUE_FLAGS);
     const sub = positionals[0]?.toLowerCase();
@@ -644,6 +687,16 @@ function firstPositionalTokens(args, valueFlags, { npmStyle = false } = {}) {
   return positionals;
 }
 
+function isUnknownValueFlag(token, booleanFlags) {
+  return (
+    token.startsWith('--') &&
+    token.length > 2 &&
+    !token.includes('=') &&
+    !token.startsWith('--no-') &&
+    !booleanFlags.has(token)
+  );
+}
+
 function hasNpmDryRun(args) {
   let dryRun = false;
   for (let index = 0; index < args.length; index += 1) {
@@ -653,7 +706,10 @@ function hasNpmDryRun(args) {
       dryRun = true;
     } else if (token === '--no-dry-run' || token === '--dry-run=false') {
       dryRun = false;
-    } else if (NPM_VALUE_FLAGS.has(token) && index + 1 < args.length) {
+    } else if (
+      (NPM_VALUE_FLAGS.has(token) || isUnknownValueFlag(token, NPM_BOOLEAN_FLAGS)) &&
+      index + 1 < args.length
+    ) {
       index += 1;
     }
   }
@@ -665,6 +721,7 @@ function hasOfflineOption(effective) {
   const command = effective[0];
   if (command !== 'npm' && command !== 'bun') return false;
   const valueFlags = command === 'npm' ? NPM_VALUE_FLAGS : BUN_VALUE_FLAGS;
+  const booleanFlags = command === 'npm' ? NPM_BOOLEAN_FLAGS : BUN_BOOLEAN_FLAGS;
   let offline = false;
   const args = effective.slice(1);
   for (let index = 0; index < args.length; index += 1) {
@@ -675,7 +732,10 @@ function hasOfflineOption(effective) {
     }
     if (token === '--offline' || token === '--offline=true') {
       offline = true;
-    } else if (valueFlags.has(token) && index + 1 < args.length) {
+    } else if (
+      (valueFlags.has(token) || isUnknownValueFlag(token, booleanFlags)) &&
+      index + 1 < args.length
+    ) {
       index += 1;
     }
   }
@@ -687,30 +747,43 @@ function hasHttpUploadArgs(command, args) {
     const token = args[index];
     const next = args[index + 1] ?? '';
     if (token === '--upload-file' || token.startsWith('--upload-file=')) return true;
-    if (token === '-T' || (token.startsWith('-T') && token.length > 2)) return true;
+    if (/^-[A-Za-z]*T/u.test(token)) return true;
     if (
-      (token === '--data-binary' || token === '--data' || token === '-d' || token === '--data-urlencode') &&
+      (
+        token === '--data-binary' ||
+        token === '--data-ascii' ||
+        token === '--data' ||
+        token === '--data-urlencode' ||
+        token === '--json' ||
+        token === '-d' ||
+        (command === 'curl' && /^-[A-Za-z]*d$/u.test(token))
+      ) &&
       next.startsWith('@')
     ) {
       return true;
     }
     if (
       token.startsWith('--data-binary=@') ||
+      token.startsWith('--data-ascii=@') ||
       token.startsWith('--data=@') ||
       token.startsWith('--data-urlencode=@') ||
-      (token.startsWith('-d@') && token.length > 3)
+      token.startsWith('--json=@') ||
+      (token.startsWith('-d@') && token.length > 3) ||
+      (command === 'curl' && /^-[A-Za-z]*d@.+$/u.test(token))
     ) {
       return true;
     }
     if (command === 'curl') {
-      if (token === '-F' || (token.startsWith('-F') && token.length > 2) || token === '--form' || token.startsWith('--form=')) {
+      if (/^-[A-Za-z]*F/u.test(token) || token === '--form' || token.startsWith('--form=')) {
         return true;
       }
     }
     if (command === 'wget') {
       if (
         token === '--post-file' || token.startsWith('--post-file=') ||
-        token === '--body-file' || token.startsWith('--body-file=')
+        token === '--post-data' || token.startsWith('--post-data=') ||
+        token === '--body-file' || token.startsWith('--body-file=') ||
+        token === '--body-data' || token.startsWith('--body-data=')
       ) {
         return true;
       }
@@ -783,8 +856,9 @@ export function readControlledDigestIndex(file, reviewedIdentity) {
 function visitEvidence(fd, directory, excluded, excludedFiles, visitFile) {
   for (const entry of fs.readdirSync(descriptorPath(fd), { withFileTypes: true })) {
     const absolute = path.join(directory, entry.name);
-    if (excluded.has(absolute) || excludedFiles.has(absolute)) continue;
     assert.ok(entry.isDirectory() || entry.isFile(), 'generated evidence contains an unsupported entry or symlink');
+    if (entry.isDirectory() && excluded.has(absolute)) continue;
+    if (entry.isFile() && excludedFiles.has(absolute)) continue;
     const flags = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW |
       (entry.isDirectory() ? fs.constants.O_DIRECTORY : fs.constants.O_NONBLOCK);
     const child = fs.openSync(path.join(descriptorPath(fd), entry.name), flags);

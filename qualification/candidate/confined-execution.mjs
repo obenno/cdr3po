@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { identityForBytes, openRegularFilePath, readBoundedFileDescriptor } from "../controlled-files.mjs";
 import { auditNetworkTrace, PINNED_RUNTIME_ROOT, runNetworkConfinement } from "../distribution/network-confinement.mjs";
+import { isOutsidePath } from "../distribution/storage-control.mjs";
 import { decodeUtf8, QUALIFICATION_PROCESS_ENVIRONMENT } from "./subprocess.mjs";
 
 const RUNTIME_ROOT = path.join(PINNED_RUNTIME_ROOT, "qualification");
@@ -20,7 +21,7 @@ function compareCodeUnits(left, right) {
 
 function isWithinDirectory(root, candidate) {
   const relation = path.relative(root, candidate);
-  return relation !== "" && !relation.startsWith("..") && !path.isAbsolute(relation);
+  return relation !== "" && !isOutsidePath(relation);
 }
 
 function discoverRuntimeLibraries(executables, libDir, label) {

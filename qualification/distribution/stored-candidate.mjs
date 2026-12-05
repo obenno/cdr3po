@@ -24,7 +24,11 @@ export function freezeStoredCandidate(storage, storageRootFd, candidate, destina
   let staging;
 
   function removeOwnedEmptyParent() {
-    if (!createdParent || candidateParentFd === undefined) return;
+    if (!createdParent) return;
+    if (candidateParentFd === undefined) {
+      try { fs.rmdirSync(anchoredParent); } catch {}
+      return;
+    }
     const metadata = fs.lstatSync(anchoredParent, { bigint: true, throwIfNoEntry: false });
     if (metadata && sameFile(metadata, fs.fstatSync(candidateParentFd, { bigint: true })) &&
         fs.readdirSync(descriptorPath(candidateParentFd)).length === 0) {
