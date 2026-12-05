@@ -68,12 +68,12 @@ pub(crate) struct GermlineSegment {
     pub id: String,
     pub kind: GeneSegmentKind,
     pub sequence: String,
+    pub annotation: GermlineReferenceAnnotation,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct GermlineDatabase {
     pub(crate) segments: Vec<GermlineSegment>,
-    pub(crate) reference_annotations: HashMap<String, GermlineReferenceAnnotation>,
     pub(crate) explicit_gene_types: bool,
 }
 
@@ -83,6 +83,12 @@ pub(crate) struct GermlineReferenceAnnotation {
     pub v_cdr2: Option<(usize, usize)>,
     pub v_cdr3_start: Option<usize>,
     pub j_cdr3_anchor: Option<usize>,
+}
+
+impl GermlineReferenceAnnotation {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -99,6 +105,7 @@ pub(crate) struct AnnotationOptions {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SegmentAssignment {
+    pub segment_idx: usize,
     pub id: String,
     pub kind: GeneSegmentKind,
     pub score: i32,
@@ -180,28 +187,18 @@ impl Default for AnnotationOptions {
 }
 
 impl GermlineDatabase {
-    #[cfg(test)]
     pub(crate) fn new(segments: Vec<GermlineSegment>) -> Result<Self, Cdr3poError> {
-        Self::new_with_reference_annotations(segments, HashMap::new())
-    }
-
-    pub(crate) fn new_with_reference_annotations(
-        segments: Vec<GermlineSegment>,
-        reference_annotations: HashMap<String, GermlineReferenceAnnotation>,
-    ) -> Result<Self, Cdr3poError> {
-        Self::build(segments, reference_annotations, false)
+        Self::build(segments, false)
     }
 
     pub(crate) fn new_with_explicit_gene_types(
         segments: Vec<GermlineSegment>,
-        reference_annotations: HashMap<String, GermlineReferenceAnnotation>,
     ) -> Result<Self, Cdr3poError> {
-        Self::build(segments, reference_annotations, true)
+        Self::build(segments, true)
     }
 
     fn build(
         segments: Vec<GermlineSegment>,
-        reference_annotations: HashMap<String, GermlineReferenceAnnotation>,
         explicit_gene_types: bool,
     ) -> Result<Self, Cdr3poError> {
         if segments.is_empty() {
@@ -234,6 +231,9 @@ impl GermlineDatabase {
                 .iter_mut()
                 .find(|existing| existing.sequence == normalized_sequence)
             {
+                if existing_segment.annotation.is_empty() && !segment.annotation.is_empty() {
+                    existing_segment.annotation = segment.annotation;
+                }
                 if !existing_segment.id.contains(&segment.id) {
                     checked::try_string_push(
                         &mut existing_segment.id,
@@ -257,6 +257,7 @@ impl GermlineDatabase {
                     id: segment.id,
                     kind: segment.kind,
                     sequence: normalized_sequence,
+                    annotation: segment.annotation,
                 },
                 "retained_context_estimated_bytes",
                 Cdr3poOperation::ReferenceLoad,
@@ -271,25 +272,23 @@ impl GermlineDatabase {
 
         Ok(Self {
             segments: normalized_segments,
-            reference_annotations,
             explicit_gene_types,
         })
     }
 
     fn segment_for_assignment(&self, assignment: &SegmentAssignment) -> Option<&GermlineSegment> {
         self.segments
-            .iter()
-            .find(|segment| segment.id == assignment.id && segment.kind == assignment.kind)
+            .get(assignment.segment_idx)
+            .filter(|segment| segment.id == assignment.id && segment.kind == assignment.kind)
     }
 
     fn reference_annotation_for_assignment(
         &self,
         assignment: &SegmentAssignment,
     ) -> Option<&GermlineReferenceAnnotation> {
-        assignment
-            .id
-            .split('|')
-            .find_map(|id| self.reference_annotations.get(id))
+        self.segment_for_assignment(assignment)
+            .map(|segment| &segment.annotation)
+            .filter(|annotation| !annotation.is_empty())
     }
 }
 
@@ -376,12 +375,13 @@ fn collect_non_d_assignments(
         "prototype_assignment_bytes",
         Cdr3poOperation::Annotation,
     )?;
-    for segment in database
+    for (segment_idx, segment) in database
         .segments
         .iter()
-        .filter(|segment| segment.kind != GeneSegmentKind::D)
+        .enumerate()
+        .filter(|(_, segment)| segment.kind != GeneSegmentKind::D)
     {
-        if let Some(assignment) = assign_segment(normalized_query, segment, options)? {
+        if let Some(assignment) = assign_segment(normalized_query, segment_idx, segment, options)? {
             checked::try_push(
                 &mut assignments,
                 assignment,
@@ -403,29 +403,31 @@ fn annotate_from_assignments(
     let tentative_j_call = best_j_call(normalized_query, database, assignments, None, options)?;
     let j_chain = tentative_j_call
         .as_ref()
-        .and_then(|assignment| gene_chain_prefix(&assignment.id));
+        .and_then(|assignment| prototype_chain_prefix(database, &assignment.id));
     let v_call = match tentative_j_call.as_ref() {
         Some(j_call) => {
             // TRUST4 keeps V/J candidates in a 31 nt junction window; do not
             // cap V selection to a tiny tentative J-start offset.
             best_for_kind(
+                database,
                 assignments,
                 GeneSegmentKind::V,
                 j_chain,
                 Some(j_call.query_start.saturating_add(31)),
             )?
             .or(best_for_kind(
+                database,
                 assignments,
                 GeneSegmentKind::V,
                 j_chain,
                 None,
             )?)
         }
-        None => best_for_kind(assignments, GeneSegmentKind::V, None, None)?,
+        None => best_for_kind(database, assignments, GeneSegmentKind::V, None, None)?,
     };
     let v_chain = v_call
         .as_ref()
-        .and_then(|assignment| gene_chain_prefix(&assignment.id));
+        .and_then(|assignment| prototype_chain_prefix(database, &assignment.id));
     let j_call = if let Some(v_chain) = v_chain {
         best_j_call(
             normalized_query,
@@ -748,9 +750,7 @@ fn segment_reference_len(
     assignment: &SegmentAssignment,
 ) -> Option<usize> {
     database
-        .segments
-        .iter()
-        .find(|segment| segment.id == assignment.id && segment.kind == assignment.kind)
+        .segment_for_assignment(assignment)
         .map(|segment| segment.sequence.len())
 }
 
@@ -1309,6 +1309,7 @@ pub(crate) fn normalize_germline_sequence(sequence: &str) -> String {
 
 fn assign_segment(
     query: &str,
+    segment_idx: usize,
     segment: &GermlineSegment,
     options: &AnnotationOptions,
 ) -> Result<Option<SegmentAssignment>, Cdr3poError> {
@@ -1379,6 +1380,7 @@ fn assign_segment(
     )?;
 
     Ok(Some(SegmentAssignment {
+        segment_idx,
         id: checked::try_string_from_str(
             &segment.id,
             "prototype_assignment_bytes",
@@ -2213,6 +2215,7 @@ fn add_score(score: i32, delta: i32, unreachable: i32) -> i32 {
 }
 
 fn best_for_kind(
+    database: &GermlineDatabase,
     assignments: &[SegmentAssignment],
     kind: GeneSegmentKind,
     required_chain: Option<&str>,
@@ -2221,7 +2224,7 @@ fn best_for_kind(
     assignments
         .iter()
         .filter(|assignment| assignment.kind == kind)
-        .filter(|assignment| required_chain.is_none_or(|chain| assignment.id.starts_with(chain)))
+        .filter(|assignment| matches_prototype_chain(database, &assignment.id, required_chain))
         .filter(|assignment| max_query_end.is_none_or(|max_end| assignment.query_end <= max_end))
         .fold(None, |best, assignment| match best {
             Some(best_assignment)
@@ -2266,6 +2269,7 @@ fn clone_segment_assignment(
     assignment: &SegmentAssignment,
 ) -> Result<SegmentAssignment, Cdr3poError> {
     Ok(SegmentAssignment {
+        segment_idx: assignment.segment_idx,
         id: checked::try_string_from_str(
             &assignment.id,
             "prototype_assignment_bytes",
@@ -2315,13 +2319,17 @@ fn best_j_call(
     required_chain: Option<&str>,
     options: &AnnotationOptions,
 ) -> Result<Option<SegmentAssignment>, Cdr3poError> {
-    let Some(initial) = best_for_kind(assignments, GeneSegmentKind::J, required_chain, None)?
+    let Some(initial) = best_for_kind(
+        database,
+        assignments,
+        GeneSegmentKind::J,
+        required_chain,
+        None,
+    )?
     else {
         return Ok(None);
     };
-    let Some(family) = allele_family(&initial.id) else {
-        return Ok(None);
-    };
+    let family = allele_family(&initial.id).unwrap_or(initial.id.as_str());
     let family = checked::try_string_from_str(
         family,
         "prototype_assignment_bytes",
@@ -2335,8 +2343,10 @@ fn best_j_call(
     for assignment in assignments
         .iter()
         .filter(|assignment| assignment.kind == GeneSegmentKind::J)
-        .filter(|assignment| required_chain.is_none_or(|chain| assignment.id.starts_with(chain)))
-        .filter(|assignment| allele_family(&assignment.id) == Some(family.as_str()))
+        .filter(|assignment| matches_prototype_chain(database, &assignment.id, required_chain))
+        .filter(|assignment| {
+            allele_family(&assignment.id).unwrap_or(assignment.id.as_str()) == family.as_str()
+        })
     {
         let candidate = match refined_j_assignment(query, database, assignment, options)? {
             Some(candidate) => candidate,
@@ -2364,14 +2374,13 @@ fn refined_j_assignment(
     options: &AnnotationOptions,
 ) -> Result<Option<SegmentAssignment>, Cdr3poError> {
     let Some(segment) = database
-        .segments
-        .iter()
-        .find(|segment| segment.id == assignment.id && segment.kind == GeneSegmentKind::J)
+        .segment_for_assignment(assignment)
+        .filter(|segment| segment.kind == GeneSegmentKind::J)
     else {
         return Ok(None);
     };
     let Some(concordant_assignment) =
-        assign_j_segment_with_concordant_chain(query, segment, options)?
+        assign_j_segment_with_concordant_chain(query, assignment.segment_idx, segment, options)?
     else {
         return Ok(None);
     };
@@ -2385,6 +2394,7 @@ fn refined_j_assignment(
 
 fn assign_j_segment_with_concordant_chain(
     query: &str,
+    segment_idx: usize,
     segment: &GermlineSegment,
     options: &AnnotationOptions,
 ) -> Result<Option<SegmentAssignment>, Cdr3poError> {
@@ -2448,6 +2458,7 @@ fn assign_j_segment_with_concordant_chain(
     )?;
 
     Ok(Some(SegmentAssignment {
+        segment_idx,
         id: checked::try_string_from_str(
             &segment.id,
             "prototype_assignment_bytes",
@@ -2482,22 +2493,27 @@ fn extended_assignment_score(
     assignment: &SegmentAssignment,
     options: &AnnotationOptions,
 ) -> Result<Option<AlignmentScore>, Cdr3poError> {
-    let Some(segment) = database
-        .segments
-        .iter()
-        .find(|segment| segment.id == assignment.id)
-    else {
+    let Some(segment) = database.segment_for_assignment(assignment) else {
         return Ok(None);
     };
     let mut query_start = assignment.query_start;
     let mut query_end = assignment.query_end;
     let mut reference_start = assignment.reference_start;
     let mut reference_end = assignment.reference_end;
+    let Some(query_tail) = query.len().checked_sub(query_end) else {
+        return Ok(None);
+    };
+    let Some(reference_tail) = segment.sequence.len().checked_sub(reference_end) else {
+        return Ok(None);
+    };
+    if query_start > query_end || reference_start > reference_end {
+        return Ok(None);
+    }
     let left_extension = query_start.min(reference_start);
     query_start -= left_extension;
     reference_start -= left_extension;
 
-    let right_extension = (query.len() - query_end).min(segment.sequence.len() - reference_end);
+    let right_extension = query_tail.min(reference_tail);
     query_end += right_extension;
     reference_end += right_extension;
 
@@ -2619,22 +2635,19 @@ fn rescue_terminal_c_call(
     };
     let query_start = j_call.query_end.min(query.len());
     let query_tail = &query[query_start..];
-    let anchor_chain = gene_chain_prefix(&j_call.id);
+    let anchor_chain = prototype_chain_prefix(database, &j_call.id);
 
     if query_tail.len() < TRUST4_HIT_LENGTH_REQUIRED {
         return Ok(None);
     }
 
     let mut best: Option<SegmentAssignment> = None;
-    for segment in database
+    for (segment_idx, segment) in database
         .segments
         .iter()
-        .filter(|segment| segment.kind == GeneSegmentKind::C)
-        .filter(|segment| {
-            anchor_chain
-                .as_deref()
-                .is_none_or(|chain| segment.id.starts_with(chain))
-        })
+        .enumerate()
+        .filter(|(_, segment)| segment.kind == GeneSegmentKind::C)
+        .filter(|(_, segment)| matches_prototype_chain(database, &segment.id, anchor_chain))
     {
         let match_len = matching_prefix_len(query_tail.as_bytes(), segment.sequence.as_bytes());
         let seed_count = match_len
@@ -2669,6 +2682,7 @@ fn rescue_terminal_c_call(
             )
         })?;
         let candidate = SegmentAssignment {
+            segment_idx,
             id: checked::try_string_from_str(
                 &segment.id,
                 "prototype_assignment_bytes",
@@ -2765,22 +2779,20 @@ fn d_candidates(
     let j_start = j_call.query_start;
     let query_start = junction.query_start.min(query.len());
     let query_end = junction.query_end.min(query.len()).max(query_start);
-    let anchor_chain = gene_chain_prefix(&v_call.id).or_else(|| gene_chain_prefix(&j_call.id));
+    let anchor_chain = prototype_chain_prefix(database, &v_call.id)
+        .or_else(|| prototype_chain_prefix(database, &j_call.id));
 
     let mut candidates = checked::try_vec_with_capacity(
         database.segments.len(),
         "prototype_assignment_bytes",
         Cdr3poOperation::Annotation,
     )?;
-    for segment in database
+    for (segment_idx, segment) in database
         .segments
         .iter()
-        .filter(|segment| segment.kind == GeneSegmentKind::D)
-        .filter(|segment| {
-            anchor_chain
-                .as_deref()
-                .is_none_or(|chain| segment.id.starts_with(chain))
-        })
+        .enumerate()
+        .filter(|(_, segment)| segment.kind == GeneSegmentKind::D)
+        .filter(|(_, segment)| matches_prototype_chain(database, &segment.id, anchor_chain))
     {
         let Some(alignment) = score_local_overlap(
             &query[query_start..query_end],
@@ -2817,6 +2829,7 @@ fn d_candidates(
         checked::try_push(
             &mut candidates,
             SegmentAssignment {
+                segment_idx,
                 id: checked::try_string_from_str(
                     &segment.id,
                     "prototype_assignment_bytes",
@@ -2855,6 +2868,25 @@ fn gene_chain_prefix(id: &str) -> Option<&str> {
     id.get(..3)
 }
 
+fn prototype_chain_prefix<'a>(database: &GermlineDatabase, id: &'a str) -> Option<&'a str> {
+    if database.explicit_gene_types && !trust4::seq_set::has_imgt_chain_prefix(id) {
+        return None;
+    }
+    gene_chain_prefix(id)
+}
+
+fn matches_prototype_chain(
+    database: &GermlineDatabase,
+    id: &str,
+    required_chain: Option<&str>,
+) -> bool {
+    let Some(chain) = required_chain else {
+        return true;
+    };
+    (database.explicit_gene_types && !trust4::seq_set::has_imgt_chain_prefix(id))
+        || id.starts_with(chain)
+}
+
 fn alignment_similarity(assignment: &SegmentAssignment) -> f64 {
     let denominator = (assignment.reference_end - assignment.reference_start)
         + (assignment.query_end - assignment.query_start);
@@ -2877,16 +2909,19 @@ mod tests {
                 id: "IGHV-toy*01".to_string(),
                 kind: GeneSegmentKind::V,
                 sequence: "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHD1-toy*01".to_string(),
                 kind: GeneSegmentKind::D,
                 sequence: "GGGACGTT".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHJ-toy*01".to_string(),
                 kind: GeneSegmentKind::J,
                 sequence: "TGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG".to_string(),
+                annotation: Default::default(),
             },
         ])
         .expect("toy database should be valid")
@@ -2964,11 +2999,13 @@ mod tests {
                 id: "IGHD-duplicate-a*01".to_string(),
                 kind: GeneSegmentKind::D,
                 sequence: "ACTGACTG".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHD-duplicate-b*01".to_string(),
                 kind: GeneSegmentKind::D,
                 sequence: "actgactg".to_string(),
+                annotation: Default::default(),
             },
         ])
         .expect("duplicate database should be valid");
@@ -2987,11 +3024,13 @@ mod tests {
                 id: "IGHV3/OR16-9*01".to_string(),
                 kind: GeneSegmentKind::V,
                 sequence: "ATGGCTACTGGATCTGGCTTCAGT".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHD2/OR15-2a*01".to_string(),
                 kind: GeneSegmentKind::D,
                 sequence: "ACTGACTG".to_string(),
+                annotation: Default::default(),
             },
         ])
         .expect("database should keep D OR genes");
@@ -3007,11 +3046,13 @@ mod tests {
                 id: "IGHV-cross-duplicate*01".to_string(),
                 kind: GeneSegmentKind::V,
                 sequence: "ATGGCTACTGGATCTGGCTTCAGT".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHJ-cross-duplicate*01".to_string(),
                 kind: GeneSegmentKind::J,
                 sequence: "ATGGCTACTGGATCTGGCTTCAGT".to_string(),
+                annotation: Default::default(),
             },
         ])
         .expect("cross-kind duplicate database should be valid");
@@ -3087,16 +3128,19 @@ mod tests {
                 id: "IGHV-overlap*01".to_string(),
                 kind: GeneSegmentKind::V,
                 sequence: "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHD1-overlap*01".to_string(),
                 kind: GeneSegmentKind::D,
                 sequence: "GGGAGCTACTAC".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHJ-overlap*01".to_string(),
                 kind: GeneSegmentKind::J,
                 sequence: "TCTACTACATGGACGTCTGGGGCAAAGGGACCACGGTCACCGTCTCCTCAG".to_string(),
+                annotation: Default::default(),
             },
         ])
         .expect("overlap database should be valid");
@@ -3116,16 +3160,19 @@ mod tests {
                 id: "IGHV-contained-d*01".to_string(),
                 kind: GeneSegmentKind::V,
                 sequence: "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTGGGAGTCTACTAC".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHD1-contained-d*01".to_string(),
                 kind: GeneSegmentKind::D,
                 sequence: "GGGAGTCTACTAC".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHJ-contained-d*01".to_string(),
                 kind: GeneSegmentKind::J,
                 sequence: "TCTACTACATGGACGTCTGGGGCAAAGGGACCACGGTCACCGTCTCCTCAG".to_string(),
+                annotation: Default::default(),
             },
         ])
         .expect("contained D database should be valid");
@@ -3144,10 +3191,12 @@ mod tests {
             id: "IGHD1-gap-guard*01".to_string(),
             kind: GeneSegmentKind::D,
             sequence: "GGGACGTT".to_string(),
+            annotation: Default::default(),
         }])
         .expect("database should be valid");
         let query = "AAATGTNNGGGACGTTAAATGGCCC";
         let v_call = SegmentAssignment {
+            segment_idx: 0,
             id: "IGHV-gap-guard*01".to_string(),
             kind: GeneSegmentKind::V,
             score: 0,
@@ -3160,6 +3209,7 @@ mod tests {
             alignment_length: 6,
         };
         let j_call = SegmentAssignment {
+            segment_idx: 0,
             id: "IGHJ-gap-guard*01".to_string(),
             kind: GeneSegmentKind::J,
             score: 0,
@@ -3198,21 +3248,25 @@ mod tests {
                 id: "IGHV-realish*01".to_string(),
                 kind: GeneSegmentKind::V,
                 sequence: "GTCTGGGGCTGAGGTGAAGAAGCCTGGGGCCTCAGTGAAGGTTTCCTGCAAGGCTTCTGGATACACCTTCACTAGCTATGCTATGCATTGGGTGCGCCAGGCCCCCGGACAAAGGCTTGAGTGGATGGGATGGATCAACGCTGGCAATGGTAACACAAAATATTCACAGAAGTTCCAGGGCAGAGTCACCATTACCAGGGACACATCCGCGAGCACAGCCTACATGGAGCTGAGCAGCCTGAGATCTGAAGACACGGCTGTGTATTACTGTGCGAGAGA".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHD1-26*01".to_string(),
                 kind: GeneSegmentKind::D,
                 sequence: "GGTATAGTGGGAGCTACTAC".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHD4-17*01".to_string(),
                 kind: GeneSegmentKind::D,
                 sequence: "TGACTACGGTGACTAC".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHJ-realish*01".to_string(),
                 kind: GeneSegmentKind::J,
                 sequence: "CTACTACTACTACTACATGGACGTCTGGGGCAAAGGGACCACGGTCACCGTCTCCTCA".to_string(),
+                annotation: Default::default(),
             },
         ])
         .expect("database should be valid");
@@ -3230,16 +3284,19 @@ mod tests {
                 id: "IGHV-overextended*01".to_string(),
                 kind: GeneSegmentKind::V,
                 sequence: "GGGCCCCTTTTGGGGCCAAGGGACCAC".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHD1-fallback*01".to_string(),
                 kind: GeneSegmentKind::D,
                 sequence: "GGGACGTT".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHJ-fallback*01".to_string(),
                 kind: GeneSegmentKind::J,
                 sequence: "TGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG".to_string(),
+                annotation: Default::default(),
             },
         ])
         .expect("database should be valid");
@@ -3254,6 +3311,7 @@ mod tests {
     #[test]
     fn skips_v_only_junction_when_v_call_consumes_read() {
         let v_call = SegmentAssignment {
+            segment_idx: 0,
             id: "IGHV-full-span*01".to_string(),
             kind: GeneSegmentKind::V,
             score: 42,
@@ -3269,6 +3327,7 @@ mod tests {
             id: v_call.id.clone(),
             kind: GeneSegmentKind::V,
             sequence: "A".repeat(30),
+            annotation: Default::default(),
         }])
         .expect("database should be valid");
 
@@ -3286,6 +3345,7 @@ mod tests {
     #[test]
     fn skips_v_only_junction_when_v_call_misses_reference_end() {
         let v_call = SegmentAssignment {
+            segment_idx: 0,
             id: "IGHV-partial*01".to_string(),
             kind: GeneSegmentKind::V,
             score: 42,
@@ -3301,6 +3361,7 @@ mod tests {
             id: v_call.id.clone(),
             kind: GeneSegmentKind::V,
             sequence: "A".repeat(100),
+            annotation: Default::default(),
         }])
         .expect("database should be valid");
 
@@ -3340,16 +3401,19 @@ mod tests {
                 id: "IGHV-testA*01".to_string(),
                 kind: GeneSegmentKind::V,
                 sequence: v_a.to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHV-testB*01".to_string(),
                 kind: GeneSegmentKind::V,
                 sequence: v_b.to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHJ-test*01".to_string(),
                 kind: GeneSegmentKind::J,
                 sequence: j_reference,
+                annotation: Default::default(),
             },
         ])
         .expect("database should be valid");
@@ -3368,16 +3432,19 @@ mod tests {
                 id: "IGHV-contained*01".to_string(),
                 kind: GeneSegmentKind::V,
                 sequence: "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACT".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHD1-contained*01".to_string(),
                 kind: GeneSegmentKind::D,
                 sequence: "TGGGGCCA".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHJ-contained*01".to_string(),
                 kind: GeneSegmentKind::J,
                 sequence: "TGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG".to_string(),
+                annotation: Default::default(),
             },
         ])
         .expect("database should be valid");
@@ -3398,16 +3465,19 @@ mod tests {
                     id: "IGHV1-3*01".to_string(),
                     kind: GeneSegmentKind::V,
                     sequence: "GTCTGGGGCTGAGGTGAAGAAGCCTGGGGCCTCAGTGAAGGTTTCCTGCAAGGCTTCTGGATACACCTTCACTAGCTATGCTATGCATTGGGTGCGCCAGGCCCCCGGACAAAGGCTTGAGTGGATGGGATGGATCAACGCTGGCAATGGTAACACAAAATATTCACAGAAGTTCCAGGGCAGAGTCACCATTACCAGGGACACATCCGCGAGCACAGCCTACATGGAGCTGAGCAGCCTGAGATCTGAAGACACGGCTGTGTATTACTGTGCGAGAGA".to_string(),
+                    annotation: Default::default(),
                 },
                 GermlineSegment {
                     id: "IGHD1-26*01".to_string(),
                     kind: GeneSegmentKind::D,
                     sequence: "GGTATAGTGGGAGCTACTAC".to_string(),
+                    annotation: Default::default(),
                 },
                 GermlineSegment {
                     id: "IGHJ6*03".to_string(),
                     kind: GeneSegmentKind::J,
                     sequence: "CTACTACTACTACTACATGGACGTCTGGGGCAAAGGGACCACGGTCACCGTCTCCTCA".to_string(),
+                    annotation: Default::default(),
                 },
             ])
             .expect("database should be valid"),
@@ -3449,21 +3519,25 @@ mod tests {
                 id: "IGHV-c*01".to_string(),
                 kind: GeneSegmentKind::V,
                 sequence: "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACT".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHD1-c*01".to_string(),
                 kind: GeneSegmentKind::D,
                 sequence: "GGGACGTT".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHJ-c*01".to_string(),
                 kind: GeneSegmentKind::J,
                 sequence: "TGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHM".to_string(),
                 kind: GeneSegmentKind::C,
                 sequence: "GGGGAGTGCATCCGCCCAACCCT".to_string(),
+                annotation: Default::default(),
             },
         ])
         .expect("database should be valid");
@@ -3480,10 +3554,12 @@ mod tests {
             id: "IGHM".to_string(),
             kind: GeneSegmentKind::C,
             sequence: "GGGAGTGCATCCGCCCCAA".to_string(),
+            annotation: Default::default(),
         }])
         .expect("database should be valid");
         let query = "NNNGGGAGTGCATCCGCCCCAA";
         let j_call = SegmentAssignment {
+            segment_idx: 0,
             id: "IGHJ-c*01".to_string(),
             kind: GeneSegmentKind::J,
             score: 0,
@@ -3517,16 +3593,19 @@ mod tests {
                 id: "IGHM-first".to_string(),
                 kind: GeneSegmentKind::C,
                 sequence: format!("{query_tail}A"),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHM-last".to_string(),
                 kind: GeneSegmentKind::C,
                 sequence: format!("{query_tail}C"),
+                annotation: Default::default(),
             },
         ])
         .expect("database should be valid");
         let query = format!("NNN{query_tail}");
         let j_call = SegmentAssignment {
+            segment_idx: 0,
             id: "IGHJ-c*01".to_string(),
             kind: GeneSegmentKind::J,
             score: 0,
@@ -3626,6 +3705,7 @@ mod tests {
             id: "IGHV-only*01".to_string(),
             kind: GeneSegmentKind::V,
             sequence: "ATGGCTACTGGATCTGGCTTCAG".to_string(),
+            annotation: Default::default(),
         }])
         .expect("database should be valid");
         let result = annotate_sequence(
@@ -3672,6 +3752,7 @@ mod tests {
     #[test]
     fn compare_gene_assignments_is_total_order_for_tied_paralog_like_candidates() {
         let make = |id: &str, matches: usize, q_end: usize, r_end: usize| SegmentAssignment {
+            segment_idx: 0,
             id: id.to_string(),
             kind: GeneSegmentKind::V,
             score: matches as i32 * 2,
@@ -3725,6 +3806,7 @@ mod tests {
     fn compare_d_assignments_is_strict_total_order_for_former_three_cycle() {
         let make = |id: &str, q_start: usize, q_end: usize, r_end: usize, matches: usize| {
             SegmentAssignment {
+                segment_idx: 0,
                 id: id.to_string(),
                 kind: GeneSegmentKind::D,
                 score: matches as i32 * 2,
@@ -3795,11 +3877,13 @@ mod tests {
                 id: "IGHV1-3*01".to_string(),
                 kind: GeneSegmentKind::V,
                 sequence: "GTCTGGGGCTGAGGTGAAGAAGCCTGGGGCCTCAGTGAAGGTTTCCTGCAAGGCTTCTGGATACACCTTCACTAGCTATGCTATGCATTGGGTGCGCCAGGCCCCCGGACAAAGGCTTGAGTGGATGGGATGGATCAACGCTGGCAATGGTAACACAAAATATTCACAGAAGTTCCAGGGCAGAGTCACCATTACCAGGGACACATCCGCGAGCACAGCCTACATGGAGCTGAGCAGCCTGAGATCTGAAGACACGGCTGTGTATTACTGTGCGAGAGA".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHJ6*03".to_string(),
                 kind: GeneSegmentKind::J,
                 sequence: "CTACTACTACTACTACATGGACGTCTGGGGCAAAGGGACCACGGTCACCGTCTCCTCA".to_string(),
+                annotation: Default::default(),
             },
         ])
         .expect("database should be valid");
@@ -3815,5 +3899,198 @@ mod tests {
             .expect("prototype reverse IUPAC query should produce a junction");
         assert!(!junction.sequence.contains('\0'));
         assert!(junction.sequence.contains('N'));
+    }
+
+    #[test]
+    fn prototype_duplicate_id_j_segments_of_different_lengths_score_assigned_segment_without_panic()
+    {
+        let short_j = "TGGGGCCAAGGGACCACGGTCA";
+        let long_j = "CTACTACTACATGGACGTCTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
+        let v_seq = "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT";
+        let query = format!("{v_seq}{long_j}");
+        let database = GermlineDatabase::new(vec![
+            GermlineSegment {
+                id: "IGHV-dup*01".to_string(),
+                kind: GeneSegmentKind::V,
+                sequence: v_seq.to_string(),
+                annotation: Default::default(),
+            },
+            GermlineSegment {
+                id: "IGHJ-dup*01".to_string(),
+                kind: GeneSegmentKind::J,
+                sequence: short_j.to_string(),
+                annotation: GermlineReferenceAnnotation {
+                    j_cdr3_anchor: Some(0),
+                    ..Default::default()
+                },
+            },
+            GermlineSegment {
+                id: "IGHJ-dup*01".to_string(),
+                kind: GeneSegmentKind::J,
+                sequence: long_j.to_string(),
+                annotation: GermlineReferenceAnnotation {
+                    j_cdr3_anchor: Some(19),
+                    ..Default::default()
+                },
+            },
+        ])
+        .expect("database with duplicate-ID J segments should be valid");
+
+        let result = annotate_sequence(&query, &database, &AnnotationOptions::default())
+            .expect("duplicate-ID J segments must not panic on subtraction underflow");
+        let j_call = result.j_call.expect("J call should be assigned");
+        assert_eq!(j_call.id, "IGHJ-dup*01");
+        assert_eq!(j_call.segment_idx, 2);
+        assert_eq!(j_call.reference_end, long_j.len());
+        assert_eq!(
+            database
+                .reference_annotation_for_assignment(&j_call)
+                .and_then(|annotation| annotation.j_cdr3_anchor),
+            Some(19)
+        );
+    }
+
+    #[test]
+    fn prototype_reference_id_containing_pipe_retains_its_anchors() {
+        let mut raw_v = "A".repeat(309);
+        raw_v.push_str("TGTGCGAGA");
+        let normalized_v = normalize_germline_sequence(&raw_v);
+        let v_annotation = infer_reference_annotation(GeneSegmentKind::V, &raw_v, &normalized_v);
+        assert_eq!(v_annotation.v_cdr3_start, Some(309));
+
+        let raw_j = "CTACTACTGGGGCAAAGGGACCACGGTCACCGTCTCCTCAG";
+        let normalized_j = normalize_germline_sequence(raw_j);
+        let j_annotation = infer_reference_annotation(GeneSegmentKind::J, raw_j, &normalized_j);
+        assert!(j_annotation.j_cdr3_anchor.is_some());
+
+        let database = GermlineDatabase::new(vec![
+            GermlineSegment {
+                id: "IGHV1-2*01|custom_tag".to_string(),
+                kind: GeneSegmentKind::V,
+                sequence: normalized_v.clone(),
+                annotation: v_annotation.clone(),
+            },
+            GermlineSegment {
+                id: "IGHJ4*02|custom_tag".to_string(),
+                kind: GeneSegmentKind::J,
+                sequence: normalized_j.clone(),
+                annotation: j_annotation.clone(),
+            },
+        ])
+        .expect("pipe-ID database should be valid");
+
+        let query = format!("{normalized_v}{normalized_j}");
+        let result = annotate_sequence(&query, &database, &AnnotationOptions::default())
+            .expect("prototype annotation with pipe IDs should succeed");
+        let v_call = result.v_call.expect("V call");
+        let j_call = result.j_call.expect("J call");
+        assert_eq!(v_call.id, "IGHV1-2*01|custom_tag");
+        assert_eq!(j_call.id, "IGHJ4*02|custom_tag");
+        assert_eq!(
+            database.reference_annotation_for_assignment(&v_call),
+            Some(&v_annotation)
+        );
+        assert_eq!(
+            database.reference_annotation_for_assignment(&j_call),
+            Some(&j_annotation)
+        );
+        assert!(result.junction.is_some());
+    }
+
+    #[test]
+    fn germline_database_build_keeps_first_non_default_annotation_when_merging_identical_sequences()
+    {
+        let first_annotation = GermlineReferenceAnnotation {
+            v_cdr3_start: Some(12),
+            ..Default::default()
+        };
+        let second_annotation = GermlineReferenceAnnotation {
+            v_cdr3_start: Some(24),
+            ..Default::default()
+        };
+
+        let merged_first_wins = GermlineDatabase::new(vec![
+            GermlineSegment {
+                id: "IGHV1-1*01".to_string(),
+                kind: GeneSegmentKind::V,
+                sequence: "ATGGCTACTGGATCTGGCTTCAGT".to_string(),
+                annotation: first_annotation.clone(),
+            },
+            GermlineSegment {
+                id: "IGHV1-2*01".to_string(),
+                kind: GeneSegmentKind::V,
+                sequence: "atggctactggatctggcttcagt".to_string(),
+                annotation: second_annotation.clone(),
+            },
+        ])
+        .expect("merged database should be valid");
+        assert_eq!(merged_first_wins.segments.len(), 1);
+        assert_eq!(merged_first_wins.segments[0].annotation, first_annotation);
+
+        let merged_second_fills_default = GermlineDatabase::new(vec![
+            GermlineSegment {
+                id: "IGHV1-1*01".to_string(),
+                kind: GeneSegmentKind::V,
+                sequence: "ATGGCTACTGGATCTGGCTTCAGT".to_string(),
+                annotation: Default::default(),
+            },
+            GermlineSegment {
+                id: "IGHV1-2*01".to_string(),
+                kind: GeneSegmentKind::V,
+                sequence: "ATGGCTACTGGATCTGGCTTCAGT".to_string(),
+                annotation: second_annotation.clone(),
+            },
+        ])
+        .expect("merged database should fill default annotation");
+        assert_eq!(merged_second_fills_default.segments.len(), 1);
+        assert_eq!(
+            merged_second_fills_default.segments[0].annotation,
+            second_annotation
+        );
+    }
+
+    #[test]
+    fn prototype_explicit_gene_types_annotates_split_fasta_non_imgt_ids_without_star() {
+        let v_seq = "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT";
+        let d_seq = "GGGACGTT";
+        let j_seq = "TGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
+        let c_seq = "GGGAGTGCATCCGCCCCAA";
+        let query = format!("{v_seq}AACC{d_seq}TTT{j_seq}{c_seq}");
+
+        let database = GermlineDatabase::new_with_explicit_gene_types(vec![
+            GermlineSegment {
+                id: "v_1".to_string(),
+                kind: GeneSegmentKind::V,
+                sequence: v_seq.to_string(),
+                annotation: Default::default(),
+            },
+            GermlineSegment {
+                id: "d_1".to_string(),
+                kind: GeneSegmentKind::D,
+                sequence: d_seq.to_string(),
+                annotation: Default::default(),
+            },
+            GermlineSegment {
+                id: "j_1".to_string(),
+                kind: GeneSegmentKind::J,
+                sequence: j_seq.to_string(),
+                annotation: Default::default(),
+            },
+            GermlineSegment {
+                id: "c_1".to_string(),
+                kind: GeneSegmentKind::C,
+                sequence: c_seq.to_string(),
+                annotation: Default::default(),
+            },
+        ])
+        .expect("explicit non-IMGT split-FASTA database should be valid");
+
+        let result = annotate_sequence(&query, &database, &AnnotationOptions::default())
+            .expect("prototype annotation should succeed for explicit non-IMGT IDs");
+        assert_eq!(result.v_call.as_ref().expect("V call").id, "v_1");
+        assert_eq!(result.d_call.as_ref().expect("D call").id, "d_1");
+        assert_eq!(result.j_call.as_ref().expect("J call").id, "j_1");
+        assert_eq!(result.c_call.as_ref().expect("C call").id, "c_1");
+        assert!(result.junction.is_some());
     }
 }

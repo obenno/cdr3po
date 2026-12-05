@@ -58,25 +58,20 @@ pub fn build_trust4_port_context(
         Cdr3poOperation::ReferenceLoad,
     )?;
     for segment in &database.segments {
-        let annotation = database.reference_annotations.get(&segment.id).or_else(|| {
-            segment
-                .id
-                .split('|')
-                .find_map(|id| database.reference_annotations.get(id))
-        });
-        let cdr3_anchor = annotation.and_then(|annotation| match segment.kind {
+        let annotation = &segment.annotation;
+        let cdr3_anchor = match segment.kind {
             GeneSegmentKind::V => annotation.v_cdr3_start,
             GeneSegmentKind::J => annotation.j_cdr3_anchor,
             GeneSegmentKind::D | GeneSegmentKind::C => None,
-        });
-        let cdr1 = annotation.and_then(|annotation| match segment.kind {
+        };
+        let cdr1 = match segment.kind {
             GeneSegmentKind::V => annotation.v_cdr1,
             GeneSegmentKind::D | GeneSegmentKind::J | GeneSegmentKind::C => None,
-        });
-        let cdr2 = annotation.and_then(|annotation| match segment.kind {
+        };
+        let cdr2 = match segment.kind {
             GeneSegmentKind::V => annotation.v_cdr2,
             GeneSegmentKind::D | GeneSegmentKind::J | GeneSegmentKind::C => None,
-        });
+        };
 
         let cdr3_end = cdr3_anchor
             .map(|start| {
@@ -551,16 +546,19 @@ mod tests {
                 id: "IGHV-port*01".to_string(),
                 kind: GeneSegmentKind::V,
                 sequence: "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHD1-port*01".to_string(),
                 kind: GeneSegmentKind::D,
                 sequence: "GGGACGTT".to_string(),
+                annotation: Default::default(),
             },
             GermlineSegment {
                 id: "IGHJ-port*01".to_string(),
                 kind: GeneSegmentKind::J,
                 sequence: "TGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG".to_string(),
+                annotation: Default::default(),
             },
         ])
         .expect("toy database should be valid")

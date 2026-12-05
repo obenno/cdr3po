@@ -240,17 +240,18 @@ impl AnnotationResult {
         prepared_query: &str,
         engine: AnnotationEngine,
     ) -> Result<Self, AnnotationResultError> {
-        let value: serde_json::Value = serde_json::from_str(json).map_err(|error| {
-            AnnotationResultError::new(
-                AnnotationResultErrorCode::MalformedJson,
-                format!("annotation result JSON is malformed: {error}"),
-            )
-        })?;
+        let value =
+            crate::runtime::parse_json_value_rejecting_duplicate_keys(json).map_err(|_| {
+                AnnotationResultError::new(
+                    AnnotationResultErrorCode::MalformedJson,
+                    "annotation result JSON is malformed",
+                )
+            })?;
         validate_json_envelope(&value, engine)?;
-        let result: Self = serde_json::from_value(value).map_err(|error| {
+        let result: Self = serde_json::from_value(value).map_err(|_| {
             AnnotationResultError::new(
                 AnnotationResultErrorCode::MalformedJson,
-                format!("annotation result JSON is malformed: {error}"),
+                "annotation result JSON is malformed",
             )
         })?;
         result.validate_for_prepared_query(prepared_query, engine)?;
@@ -379,7 +380,7 @@ fn validate_json_envelope(
     if engine != expected_engine.as_str() {
         return Err(AnnotationResultError::new(
             AnnotationResultErrorCode::EngineMismatch,
-            format!("annotation engine mismatch: expected {expected_engine}, received {engine}"),
+            "annotation engine mismatch",
         ));
     }
 
@@ -894,5 +895,95 @@ mod tests {
             AnnotationResultError::from(terminated).code(),
             AnnotationResultErrorCode::MalformedResult
         );
+    }
+
+    #[test]
+    fn from_json_for_prepared_query_rejects_top_level_and_nested_duplicate_keys() {
+        let top_level_duplicate = VALID_RESULT_JSON.replacen(
+            "\"engine\": \"trust4-port\",",
+            "\"engine\": \"prototype\", \"engine\": \"trust4-port\",",
+            1,
+        );
+        let error = AnnotationResult::from_json_for_prepared_query(
+            &top_level_duplicate,
+            "A",
+            AnnotationEngine::Trust4Port,
+        )
+        .expect_err("top-level duplicate JSON keys must be rejected");
+        assert_eq!(error.code(), AnnotationResultErrorCode::MalformedJson);
+
+        let nested_duplicate = VALID_RESULT_JSON.replacen(
+            "\"sequence\": \"A\",",
+            "\"sequence\": \"G\", \"sequence\": \"A\",",
+            1,
+        );
+        let error = AnnotationResult::from_json_for_prepared_query(
+            &nested_duplicate,
+            "A",
+            AnnotationEngine::Trust4Port,
+        )
+        .expect_err("nested duplicate JSON keys must be rejected");
+        assert_eq!(error.code(), AnnotationResultErrorCode::MalformedJson);
+
+        let array_nested_duplicate = VALID_RESULT_JSON.replacen(
+            "\"warnings\": []",
+            "\"warnings\": [{\"k\": 1, \"k\": 2}]",
+            1,
+        );
+        let error = AnnotationResult::from_json_for_prepared_query(
+            &array_nested_duplicate,
+            "A",
+            AnnotationEngine::Trust4Port,
+        )
+        .expect_err("duplicate JSON keys inside arrays must be rejected");
+        assert_eq!(error.code(), AnnotationResultErrorCode::MalformedJson);
+    }
+
+    #[test]
+    fn from_json_for_prepared_query_does_not_echo_untrusted_input_in_errors() {
+        const SENTINEL: &str = "SECRET_UNTRUSTED_SENTINEL_9f3c";
+
+        let syntax_error = AnnotationResult::from_json_for_prepared_query(
+            &format!("{{\"broken\": {SENTINEL}}}"),
+            "A",
+            AnnotationEngine::Trust4Port,
+        )
+        .expect_err("malformed JSON syntax must fail");
+        assert_eq!(
+            syntax_error.code(),
+            AnnotationResultErrorCode::MalformedJson
+        );
+        assert!(!syntax_error.to_string().contains(SENTINEL));
+
+        let bad_engine = VALID_RESULT_JSON.replacen(
+            "\"engine\": \"trust4-port\"",
+            &format!("\"engine\": \"{SENTINEL}\""),
+            1,
+        );
+        let engine_error = AnnotationResult::from_json_for_prepared_query(
+            &bad_engine,
+            "A",
+            AnnotationEngine::Trust4Port,
+        )
+        .expect_err("unknown engine must fail");
+        assert_eq!(
+            engine_error.code(),
+            AnnotationResultErrorCode::EngineMismatch
+        );
+        assert!(!engine_error.to_string().contains(SENTINEL));
+
+        let bad_typed_field = VALID_RESULT_JSON.replacen(
+            "\"queryLength\": 1",
+            &format!("\"queryLength\": \"{SENTINEL}\""),
+            1,
+        );
+        let field_error = AnnotationResult::from_json_for_prepared_query(
+            &bad_typed_field,
+            "A",
+            AnnotationEngine::Trust4Port,
+        )
+        .expect_err("wrongly typed queryLength must fail");
+        assert_eq!(field_error.code(), AnnotationResultErrorCode::MalformedJson);
+        assert!(!field_error.to_string().contains(SENTINEL));
     }
 }

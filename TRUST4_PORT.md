@@ -124,7 +124,7 @@ runtime.
 | `SeqSet::GetAlignStats` | `trust4::align_algo::get_align_stats` / `update_align_stats` | Yes |
 | `SeqSet::GetGeneType` | `trust4::seq_set::get_gene_type` | Yes |
 | `SeqSet::GetChainType` | `trust4::seq_set::get_chain_type` | Yes |
-| `SeqSet::IsSameGeneAllele` | `trust4::seq_set::is_same_gene_allele` | Yes |
+| `SeqSet::IsSameGeneAllele` | `trust4::seq_set::is_same_gene_allele` | Yes (intentionally preserves upstream `4032f90` prefix-termination at either operand's `'*'` or end-of-string verbatim) |
 | `SeqSet::IsSameChainType` | `trust4::seq_set::is_same_chain_type` | Yes |
 | `KmerIndex::BuildIndexFromRead` | `trust4::seq_set::KmerIndex::build_index_from_read` | Yes |
 | `SeqSet::GetHitsFromRead` | `trust4::seq_set::get_hits_from_read` | Yes |

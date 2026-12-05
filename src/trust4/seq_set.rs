@@ -460,7 +460,13 @@ pub fn has_imgt_chain_prefix(name: &str) -> bool {
     )
 }
 
-/// TRUST4 `SeqSet::IsSameGeneAllele`.
+/// TRUST4 `v1.1.10` (`4032f90`) `SeqSet.hpp::IsSameGeneAllele`.
+///
+/// Upstream compares bytes only until either operand reaches `'*'` or end-of-string
+/// (`for (i = 0; name[i] && name2[i] && name[i] != '*' && name2[i] != '*'; ++i)`),
+/// returning `true` when one name's pre-`'*'` prefix terminates before the other's
+/// (for example `"IGHV1-2*01"` vs `"IGHV1-20*01"` or `"IGHV1-2"` vs `"IGHV1-20*01"`).
+/// This prefix-termination behavior is intentionally preserved verbatim for TRUST4 parity.
 pub fn is_same_gene_allele(left: &str, right: &str) -> bool {
     for (left_base, right_base) in left.bytes().zip(right.bytes()) {
         if left_base == b'*' || right_base == b'*' {
@@ -10346,5 +10352,19 @@ mod tests {
             "expected HashMap capacity capped near 4^3=64, got {}",
             index.entries.capacity()
         );
+    }
+
+    #[test]
+    fn is_same_gene_allele_preserves_trust4_prefix_termination_verbatim() {
+        assert!(is_same_gene_allele("IGHV1-2*01", "IGHV1-2*02"));
+        assert!(!is_same_gene_allele("IGHV1-2*01", "IGHV1-3*01"));
+        // TRUST4 4032f90 SeqSet.hpp::IsSameGeneAllele terminates at either operand's
+        // '*' or NUL byte, so shorter matching prefixes return true in both orders.
+        assert!(is_same_gene_allele("IGHV1-2*01", "IGHV1-20*01"));
+        assert!(is_same_gene_allele("IGHV1-20*01", "IGHV1-2*01"));
+        assert!(is_same_gene_allele("IGHV1-2", "IGHV1-20*01"));
+        assert!(is_same_gene_allele("IGHV1-20*01", "IGHV1-2"));
+        assert!(!is_same_gene_allele("IGHV1-2", "IGHV1-3*01"));
+        assert!(is_same_gene_allele("", "IGHV1-2*01"));
     }
 }
