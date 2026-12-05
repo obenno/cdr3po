@@ -23,7 +23,7 @@ import {
   openRegularFilePath,
   readBoundedFileDescriptor,
 } from '../controlled-files.mjs';
-import { assertWorkspacePaths, identifyWorkspace } from './storage-control.mjs';
+import { assertWorkspacePaths, identifyWorkspace, isOutsidePath } from './storage-control.mjs';
 
 export const DISTRIBUTION_REPORT_SCHEMA = 'cdr3po.distribution-qualification/1';
 export const DISTRIBUTION_REPORT_STATUS =
@@ -1290,6 +1290,7 @@ export function buildCompletedEvidenceIdentity({
   createdAt,
   artifacts,
   verifyArtifacts = true,
+  requireImmutable = true,
 }) {
   const identity = {
     schema: COMPLETED_EVIDENCE_IDENTITY_SCHEMA,
@@ -1303,14 +1304,14 @@ export function buildCompletedEvidenceIdentity({
         .map(([name, value]) => [name, Object.freeze({ ...value })]),
     )),
   };
-  validateCompletedEvidenceIdentity(identity, root, { verifyArtifacts });
+  validateCompletedEvidenceIdentity(identity, root, { verifyArtifacts, requireImmutable });
   return Object.freeze(identity);
 }
 
 export function validateCompletedEvidenceIdentity(
   identity,
   root = identity?.root,
-  { verifyArtifacts = true } = {},
+  { verifyArtifacts = true, requireImmutable = true } = {},
 ) {
   assert.deepEqual(
     Object.keys(identity ?? {}).sort(),
@@ -1354,7 +1355,7 @@ export function validateCompletedEvidenceIdentity(
     assertContainedOrEqual(identity.root, artifact.path, `${name} completed evidence artifact path`);
     if (verifyArtifacts) {
       assert.deepEqual(
-        terminalMeasurement(artifact.path),
+        terminalMeasurement(artifact.path, { requireImmutable }),
         { bytes: artifact.bytes, sha256: artifact.sha256 },
         `completed evidence artifact identity drift: ${name}`,
       );
@@ -1388,6 +1389,7 @@ export function buildTerminalEvidenceEnvelope({
   terminalLeakAudits,
   checksumSidecars,
   verifyArtifacts = true,
+  requireImmutable = true,
 }) {
   const envelope = {
     schema: TERMINAL_EVIDENCE_ENVELOPE_SCHEMA,
@@ -1412,14 +1414,14 @@ export function buildTerminalEvidenceEnvelope({
         .map(([name, value]) => [name, Object.freeze({ ...value })]),
     )),
   };
-  validateTerminalEvidenceEnvelope(envelope, root, { verifyArtifacts });
+  validateTerminalEvidenceEnvelope(envelope, root, { verifyArtifacts, requireImmutable });
   return Object.freeze(envelope);
 }
 
 export function validateTerminalEvidenceEnvelope(
   envelope,
   root = envelope?.root,
-  { verifyArtifacts = true } = {},
+  { verifyArtifacts = true, requireImmutable = true } = {},
 ) {
   assert.deepEqual(
     Object.keys(envelope ?? {}).sort(),
@@ -1450,7 +1452,7 @@ export function validateTerminalEvidenceEnvelope(
     envelope.completionCore,
     path.join(envelope.root, 'completed-evidence.json'),
     'terminal completion core',
-    verifyArtifacts,
+    { verifyArtifact: verifyArtifacts, requireImmutable },
   );
   const requiredFreeze = {
     evidenceInventory: path.join(envelope.root, 'evidence-inventory.json'),
@@ -1464,7 +1466,10 @@ export function validateTerminalEvidenceEnvelope(
     'terminal freeze identity set drift',
   );
   for (const [name, expectedPath] of Object.entries(requiredFreeze)) {
-    validateTerminalIdentity(envelope.freeze[name], expectedPath, `terminal freeze ${name}`, verifyArtifacts);
+    validateTerminalIdentity(envelope.freeze[name], expectedPath, `terminal freeze ${name}`, {
+      verifyArtifact: verifyArtifacts,
+      requireImmutable,
+    });
   }
   const requiredAudits = {
     completedEvidence: path.join(
@@ -1484,7 +1489,7 @@ export function validateTerminalEvidenceEnvelope(
       envelope.terminalLeakAudits[name],
       expectedPath,
       `terminal leak audit ${name}`,
-      verifyArtifacts,
+      { verifyArtifact: verifyArtifacts, requireImmutable },
     );
   }
   const requiredSidecars = Object.fromEntries(TERMINAL_CHECKSUM_SIDECAR_TARGETS.map((relative) => [
@@ -1501,7 +1506,7 @@ export function validateTerminalEvidenceEnvelope(
       envelope.checksumSidecars[name],
       expectedPath,
       `terminal checksum sidecar ${name}`,
-      verifyArtifacts,
+      { verifyArtifact: verifyArtifacts, requireImmutable },
     );
   }
   if (verifyArtifacts) {
@@ -1509,13 +1514,78 @@ export function validateTerminalEvidenceEnvelope(
       validateChecksumSidecarBinding(
         path.join(envelope.root, relative),
         path.join(envelope.root, `${relative}.sha256`),
+        { requireImmutable },
+      );
+    }
+    const completedEvidence = readTerminalJson(
+      envelope.completionCore.path,
+      'terminal completion core',
+      { requireImmutable },
+    );
+    validateCompletedEvidenceIdentity(completedEvidence, envelope.root, {
+      verifyArtifacts: true,
+      requireImmutable,
+    });
+    assert.equal(
+      completedEvidence.candidateSha256,
+      envelope.candidateSha256,
+      'terminal completion core candidate digest drift',
+    );
+    assert.deepEqual(
+      completedEvidence.artifacts.evidenceInventory,
+      envelope.freeze.evidenceInventory,
+      'terminal completion core evidence inventory drift',
+    );
+    assert.deepEqual(
+      completedEvidence.artifacts.finalArtifactManifest,
+      envelope.freeze.finalArtifactManifest,
+      'terminal completion core final artifact manifest drift',
+    );
+    assert.deepEqual(
+      completedEvidence.artifacts.freezeRecord,
+      envelope.freeze.freezeRecord,
+      'terminal completion core freeze record drift',
+    );
+    assert.deepEqual(
+      completedEvidence.artifacts.postFreezeAttestation,
+      envelope.freeze.postFreezeAttestation,
+      'terminal completion core post-freeze attestation drift',
+    );
+    assert.deepEqual(
+      completedEvidence.artifacts.finalGeneratedEvidenceLeakAudit,
+      envelope.terminalLeakAudits.finalArtifacts,
+      'terminal completion core final leak audit drift',
+    );
+    assert.deepEqual(
+      completedEvidence.artifacts.finalManifestLeakAudit,
+      envelope.terminalLeakAudits.finalManifest,
+      'terminal completion core manifest leak audit drift',
+    );
+    for (const [name, expectedPath] of Object.entries(requiredAudits)) {
+      const leakAudit = readTerminalJson(expectedPath, `terminal leak audit ${name}`, { requireImmutable });
+      assert.equal(
+        leakAudit?.schema,
+        'cdr3po.generated-evidence-leak-audit/1',
+        `terminal leak audit ${name} schema drift`,
+      );
+      assert.equal(leakAudit.status, 'passed', `terminal leak audit ${name} did not pass`);
+      assert.deepEqual(leakAudit.matches, [], `terminal leak audit ${name} reported prohibited matches`);
+      assert.equal(
+        path.resolve(leakAudit.root ?? ''),
+        envelope.root,
+        `terminal leak audit ${name} root drift`,
       );
     }
   }
   return envelope;
 }
 
-function validateTerminalIdentity(identity, expectedPath, label, verifyArtifact) {
+function validateTerminalIdentity(
+  identity,
+  expectedPath,
+  label,
+  { verifyArtifact, requireImmutable = true },
+) {
   assert.deepEqual(
     Object.keys(identity ?? {}).sort(),
     ['bytes', 'path', 'sha256'],
@@ -1527,7 +1597,7 @@ function validateTerminalIdentity(identity, expectedPath, label, verifyArtifact)
   assert.match(identity.sha256 ?? '', /^[0-9a-f]{64}$/u, `${label} digest drift`);
   if (verifyArtifact) {
     assert.deepEqual(
-      terminalMeasurement(identity.path),
+      terminalMeasurement(identity.path, { requireImmutable }),
       { bytes: identity.bytes, sha256: identity.sha256 },
       `${label} identity drift`,
     );
@@ -1538,22 +1608,43 @@ function terminalSidecarName(relative) {
   return relative.replaceAll('/', '__').replace(/[^A-Za-z0-9_.-]/gu, '_');
 }
 
-function validateChecksumSidecarBinding(target, sidecar) {
-  const text = decodeUtf8(readTerminalFile(sidecar, 4096), `terminal checksum sidecar ${path.basename(sidecar)}`);
+function validateChecksumSidecarBinding(target, sidecar, { requireImmutable = true } = {}) {
+  const text = decodeUtf8(
+    readTerminalFile(sidecar, 4096, { requireImmutable }),
+    `terminal checksum sidecar ${path.basename(sidecar)}`,
+  );
   assert.equal(
     text,
-    `${terminalMeasurement(target).sha256}  ${path.basename(target)}\n`,
+    `${terminalMeasurement(target, { requireImmutable }).sha256}  ${path.basename(target)}\n`,
     `terminal checksum sidecar content drift: ${path.basename(sidecar)}`,
   );
 }
 
-function terminalMeasurement(file) {
-  return identityForBytes(readTerminalFile(file, 64 * 1024 * 1024));
+function terminalMeasurement(file, { requireImmutable = true } = {}) {
+  return identityForBytes(readTerminalFile(file, MAX_EVIDENCE_FILE_BYTES, { requireImmutable }));
 }
 
-function readTerminalFile(file, limit) {
+function readTerminalJson(file, label, { requireImmutable = true } = {}) {
+  const bytes = readTerminalFile(file, MAX_EVIDENCE_FILE_BYTES, { requireImmutable });
+  try {
+    return JSON.parse(decodeUtf8(bytes, label));
+  } catch {
+    throw new Error(`${label} must be valid UTF-8 JSON`);
+  }
+}
+
+function readTerminalFile(file, limit, { requireImmutable = true } = {}) {
   const fd = openRegularFilePath(file);
   try {
+    if (requireImmutable) {
+      const stat = fs.fstatSync(fd, { bigint: true });
+      assert.ok(stat.isFile() && stat.nlink === 1n, `distribution terminal evidence must have one link: ${file}`);
+      assert.equal(
+        Number(stat.mode & 0o7777n),
+        0o444,
+        `distribution terminal evidence must be immutable (0444): ${file}`,
+      );
+    }
     return readBoundedFileDescriptor(fd, limit, 'distribution terminal evidence');
   } finally {
     fs.closeSync(fd);
@@ -1802,7 +1893,7 @@ function assertContained(rootInput, candidateInput, label) {
   const candidate = path.resolve(candidateInput);
   const relation = path.relative(root, candidate);
   assert.ok(
-    relation !== '' && !relation.startsWith('..') && !path.isAbsolute(relation),
+    relation !== '' && !isOutsidePath(relation),
     `${label} must be below its recorded root`,
   );
 }
@@ -1812,7 +1903,7 @@ function assertContainedOrEqual(rootInput, candidateInput, label) {
   const candidate = path.resolve(candidateInput);
   const relation = path.relative(root, candidate);
   assert.ok(
-    relation === '' || (!relation.startsWith('..') && !path.isAbsolute(relation)),
+    relation === '' || !isOutsidePath(relation),
     `${label} must be within the final artifact root`,
   );
 }

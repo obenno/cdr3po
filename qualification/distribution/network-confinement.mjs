@@ -5,10 +5,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { decodeUtf8 } from '../candidate/subprocess.mjs';
-import { identityForBytes, openRegularFilePath, readBoundedFileDescriptor } from '../controlled-files.mjs';
+import {
+  descriptorPath,
+  identityForBytes,
+  openDirectoryPath,
+  openRegularFilePath,
+  readBoundedFileDescriptor,
+} from '../controlled-files.mjs';
 import { matchProhibitedCommandArgv } from './audits.mjs';
+import { assertNoSymlinkComponents, isOutsidePath } from './storage-control.mjs';
 
 const NETWORK_SYSCALL = /^(?:socket|socketpair|bind|listen|accept|accept4|connect|sendto|sendmsg|sendmmsg|recvfrom|recvmsg|recvmmsg|getsockname|getpeername|shutdown)\(/u;
+const ADDRESS_BEARING_INET_SYSCALL = /^(?:connect|bind|sendto|sendmsg|sendmmsg)\(/u;
 const SUCCESSFUL_FILE_OPEN = /^(?:open|openat|openat2)\(.*\) = (?:0|[1-9]\d*)$/u;
 const PROCESS_SYSCALL = /^(?:execve|execveat|clone|clone3|fork|vfork)\(/u;
 const PROCESS_CREATION_SYSCALL = /^(?:clone|clone3|fork|vfork)\(/u;
@@ -16,9 +24,11 @@ const SUCCESSFUL_EXEC = /^(?:execve|execveat)\(.*\) = 0$/u;
 const AF_UNIX_OPERATION = /^(?:socket|socketpair|bind|listen|accept|accept4|connect|sendto|sendmsg|sendmmsg|recvfrom|recvmsg|recvmmsg|shutdown)\(/u;
 const AF_UNIX_EXTERNAL_OPERATION = /^(?:bind|listen|accept|accept4|connect|sendto|sendmsg|sendmmsg|recvfrom|recvmsg|recvmmsg|shutdown)\(/u;
 const IPV4_ADDRESS = /sin_addr=inet_addr\("([^"]+)"\)/u;
-const IPV6_ADDRESS = /sin6_addr=inet_pton\([^,]+,\s*"([^"]+)"\)/u;
+const IPV6_ADDRESS = /\binet_pton\(\s*AF_INET6\s*,\s*"([^"]+)"\s*(?:,\s*[^)]+)?\)/u;
 const UNIX_PATH = /sun_path="([^"]+)"/u;
 const LOOPBACK_IPV4 = /^127(?:\.\d{1,3}){3}$/u;
+const LOOPBACK_IPV4_MAPPED_IPV6 = /^::ffff:127(?:\.\d{1,3}){3}$/u;
+const MAX_TRACE_FILE_BYTES = 64 * 1024 * 1024;
 export const NETWORK_CONFINEMENT_EXECUTABLES = Object.freeze({
   bubblewrap: '/usr/bin/bwrap',
   strace: '/usr/bin/strace',
@@ -57,6 +67,7 @@ export function networkConfinementCommand(
   assert.ok(typeof tracePrefix === 'string' && tracePrefix.length > 0, 'network trace prefix is required');
   const trace = path.resolve(tracePrefix);
   const traceDirectory = path.dirname(trace);
+  assertNoSymlinkComponents(traceDirectory, 'network trace directory');
   assert.equal(
     fs.realpathSync.native(traceDirectory),
     traceDirectory,
@@ -69,11 +80,14 @@ export function networkConfinementCommand(
   );
   const writableBinds = writablePaths.map((candidate) => {
     const writable = path.resolve(candidate);
-    const metadata = fs.statSync(writable);
+    assertNoSymlinkComponents(writable, `writable confinement path ${writable}`);
+    const metadata = fs.lstatSync(writable);
     assert.ok(metadata.isDirectory() || metadata.isFile(), `writable confinement path is unsupported: ${writable}`);
-    const traceRelation = path.relative(writable, trace);
+    const canonicalWritable = fs.realpathSync.native(writable);
+    const traceRelation = path.relative(canonicalWritable, trace);
+    const writableRelation = path.relative(traceDirectory, canonicalWritable);
     assert.ok(
-      traceRelation.startsWith('..') || path.isAbsolute(traceRelation),
+      isOutsidePath(traceRelation) && isOutsidePath(writableRelation),
       `network trace must be outside writable confinement paths: ${trace}`,
     );
     return Object.freeze(['--bind', writable, writable]);
@@ -289,25 +303,32 @@ export function createNetworkTracePrefix(controlledRootInput) {
     'controlled network trace root is required',
   );
   const controlledRoot = path.resolve(controlledRootInput);
+  const controlledRelation = path.relative('/data/tmp/opencode', controlledRoot);
   assert.ok(
-    controlledRoot.startsWith('/data/tmp/opencode/'),
+    controlledRelation !== '' && !isOutsidePath(controlledRelation),
     'network trace root is outside controlled storage',
   );
+  assertNoSymlinkComponents(controlledRoot, 'network trace root');
   const networkTraceRoot = path.join(controlledRoot, NETWORK_TRACE_DIRECTORY_NAME);
-  fs.mkdirSync(networkTraceRoot, { recursive: true, mode: 0o700 });
-  assert.equal(
-    fs.realpathSync.native(networkTraceRoot),
-    networkTraceRoot,
-    'network trace root must be canonical',
-  );
-  assert.equal(
-    fs.lstatSync(networkTraceRoot).isSymbolicLink(),
-    false,
-    'network trace root must not be a symbolic link',
-  );
-  const directory = fs.mkdtempSync(path.join(networkTraceRoot, 'run-'));
-  fs.chmodSync(directory, 0o700);
-  return path.join(directory, 'trace');
+  assertNoSymlinkComponents(networkTraceRoot, 'network trace root');
+  const traceRootFd = openDirectoryPath(networkTraceRoot, { create: true });
+  try {
+    assert.equal(
+      fs.realpathSync.native(networkTraceRoot),
+      networkTraceRoot,
+      'network trace root must be canonical',
+    );
+    assert.equal(
+      fs.lstatSync(networkTraceRoot).isSymbolicLink(),
+      false,
+      'network trace root must not be a symbolic link',
+    );
+    const anchoredDirectory = fs.mkdtempSync(path.join(descriptorPath(traceRootFd), 'run-'));
+    fs.chmodSync(anchoredDirectory, 0o700);
+    return path.join(networkTraceRoot, path.basename(anchoredDirectory), 'trace');
+  } finally {
+    fs.closeSync(traceRootFd);
+  }
 }
 
 export function confinementExecutableIdentities() {
@@ -365,9 +386,11 @@ export function auditNetworkTrace(
   const traceFiles = networkTraceFiles(prefix);
   assert.ok(traceFiles.length > 0, `network trace is missing: ${prefix}`);
   const traces = traceFiles.map((file) => {
-    const contents = decodeUtf8(fs.readFileSync(file), `network trace ${path.basename(file)}`);
+    const bytes = readRegularTraceFile(file);
+    const contents = decodeUtf8(bytes, `network trace ${path.basename(file)}`);
     return Object.freeze({
       file,
+      bytes,
       contents,
       lines: Object.freeze(contents.split('\n')),
       processId: traceProcessId(prefix, file),
@@ -439,7 +462,7 @@ export function auditNetworkTrace(
          runtimeStarted &&
          family === 'AF_UNIX' &&
          AF_UNIX_EXTERNAL_OPERATION.test(line) &&
-         syscallSucceeded(line) &&
+         syscallInitiatedOrSucceeded(line) &&
          !isPrivateUnixSocketOperation(line, privateRuntimePaths)
        ) {
         violations.push({ file: path.basename(file), rule: 'af-unix-forbidden' });
@@ -447,9 +470,16 @@ export function auditNetworkTrace(
       if (
         runtimeStarted &&
         (family === 'AF_INET' || family === 'AF_INET6') &&
-        syscallSucceeded(line)
+        syscallInitiatedOrSucceeded(line)
       ) {
-        const value = IPV4_ADDRESS.exec(line)?.[1] ?? IPV6_ADDRESS.exec(line)?.[1] ?? '';
+        const value = family === 'AF_INET'
+          ? (IPV4_ADDRESS.exec(line)?.[1] ?? '')
+          : (IPV6_ADDRESS.exec(line)?.[1] ?? '');
+        if (value === '' && ADDRESS_BEARING_INET_SYSCALL.test(line)) {
+          internetSocketCount += 1;
+          violations.push({ file: path.basename(file), rule: 'unparseable-inet-address' });
+          continue;
+        }
         if (line.startsWith('bind(') && isUnspecifiedAddress(value, family)) continue;
         internetSocketCount += 1;
         if (value !== '' && !isLoopbackAddress(value, family)) {
@@ -510,14 +540,11 @@ export function auditNetworkTrace(
       privateRuntimePaths: Object.freeze(privateRuntimePaths.map((candidate) => path.resolve(candidate))),
     }),
     namespace: Object.freeze({ externalInterfaces: false, loopbackOnly: true }),
-    traceFiles: Object.freeze(traceFiles.map((file) => {
-      const bytes = fs.readFileSync(file);
-      return Object.freeze({
-        name: path.basename(file),
-        bytes: bytes.length,
-        sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
-      });
-    })),
+    traceFiles: Object.freeze(traces.map(({ file, bytes }) => Object.freeze({
+      name: path.basename(file),
+      bytes: bytes.length,
+      sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+    }))),
     retainedTraces,
     descendantProcessTraceCount: processIds.size - 1,
     nonemptyDescendantTraceCount,
@@ -551,37 +578,64 @@ export function retainNetworkTraceFiles(
   const destinationRoot = path.resolve(destinationRootInput);
   const recordedRoot = path.resolve(recordedRootInput);
   const files = filesInput ?? networkTraceFiles(prefix);
+  const destinationRelation = path.relative('/data/tmp/opencode', destinationRoot);
   assert.ok(
-    destinationRoot.startsWith('/data/tmp/opencode/'),
+    destinationRelation !== '' && !isOutsidePath(destinationRelation),
     'retained network traces are outside controlled storage',
   );
+  const recordedRelation = path.relative('/data/tmp/opencode', recordedRoot);
   assert.ok(
-    recordedRoot.startsWith('/data/tmp/opencode/'),
+    recordedRelation !== '' && !isOutsidePath(recordedRelation),
     'recorded retained network traces are outside controlled storage',
   );
-  fs.mkdirSync(destinationRoot, { recursive: true, mode: 0o700 });
-  const identities = [];
-  for (const file of files) {
-    const destination = path.join(destinationRoot, path.basename(file));
-    fs.copyFileSync(file, destination, fs.constants.COPYFILE_EXCL);
-    fs.chmodSync(destination, 0o600);
-    const bytes = fs.readFileSync(destination);
-    const identity = {
-      path: path.join(recordedRoot, path.basename(file)),
-      bytes: bytes.length,
-      sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
-    };
-    Object.defineProperty(identity, 'physicalPath', {
-      enumerable: false,
-      value: destination,
+  assertNoSymlinkComponents(destinationRoot, 'retained network trace directory');
+  assertNoSymlinkComponents(recordedRoot, 'recorded retained network trace directory');
+  const destinationFd = openDirectoryPath(destinationRoot, { create: true });
+  try {
+    const identities = [];
+    for (const file of files) {
+      const name = path.basename(file);
+      const bytes = readRegularTraceFile(file);
+      const anchoredDestination = path.join(descriptorPath(destinationFd), name);
+      const outFd = fs.openSync(
+        anchoredDestination,
+        fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+        0o600,
+      );
+      try {
+        fs.writeFileSync(outFd, bytes);
+      } finally {
+        fs.closeSync(outFd);
+      }
+      const destination = path.join(destinationRoot, name);
+      const identity = {
+        path: path.join(recordedRoot, name),
+        bytes: bytes.length,
+        sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+      };
+      Object.defineProperty(identity, 'physicalPath', {
+        enumerable: false,
+        value: destination,
+      });
+      identities.push(Object.freeze(identity));
+    }
+    return Object.freeze({
+      schema: 'cdr3po.retained-network-traces/1',
+      root: recordedRoot,
+      files: Object.freeze(identities),
     });
-    identities.push(Object.freeze(identity));
+  } finally {
+    fs.closeSync(destinationFd);
   }
-  return Object.freeze({
-    schema: 'cdr3po.retained-network-traces/1',
-    root: recordedRoot,
-    files: Object.freeze(identities),
-  });
+}
+
+function readRegularTraceFile(file) {
+  const fd = openRegularFilePath(file);
+  try {
+    return readBoundedFileDescriptor(fd, MAX_TRACE_FILE_BYTES, `network trace ${path.basename(file)}`);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function auditBootstrapReexec(traces, executable, isRuntimeExec, inheritedRuntimeProcessIds) {
@@ -627,6 +681,10 @@ function runtimeDescendantProcessIds(traces, isRuntimeExec) {
 
 function syscallSucceeded(line) {
   return /\) = (?:0|[1-9]\d*)$/u.test(line);
+}
+
+function syscallInitiatedOrSucceeded(line) {
+  return syscallSucceeded(line) || (line.startsWith('connect(') && /\) = -1 EINPROGRESS\b/u.test(line));
 }
 
 function isPrivateUnixSocketOperation(line, writablePaths) {
@@ -776,9 +834,14 @@ function parseStraceString(token) {
     const character = trimmed[index];
     if (character === '"') return undefined;
     if (character !== '\\') {
-      const code = character.charCodeAt(0);
-      if (code < 0x80) bytes.push(code);
-      else bytes.push(...Buffer.from(character, 'utf8'));
+      const codePoint = trimmed.codePointAt(index);
+      if (codePoint < 0x80) {
+        bytes.push(codePoint);
+      } else {
+        const width = codePoint > 0xffff ? 2 : 1;
+        bytes.push(...Buffer.from(trimmed.slice(index, index + width), 'utf8'));
+        if (width === 2) index += 1;
+      }
       continue;
     }
     index += 1;
@@ -804,7 +867,10 @@ function parseStraceString(token) {
       bytes.push(Number.parseInt(octal, 8) & 0xff);
       index += octal.length - 1;
     } else {
-      bytes.push(...Buffer.from(escape, 'utf8'));
+      const codePoint = trimmed.codePointAt(index);
+      const width = codePoint > 0xffff ? 2 : 1;
+      bytes.push(...Buffer.from(trimmed.slice(index, index + width), 'utf8'));
+      if (width === 2) index += 1;
     }
   }
   return Buffer.from(bytes).toString('utf8');
@@ -896,12 +962,12 @@ function compareCodeUnits(left, right) {
 
 function isContainedPath(root, candidate) {
   const relation = path.relative(root, candidate);
-  return relation !== '' && !relation.startsWith('..') && !path.isAbsolute(relation);
+  return relation !== '' && !isOutsidePath(relation);
 }
 
 function isWithinOrEqualPath(root, candidate) {
   const relation = path.relative(root, candidate);
-  return relation === '' || (!relation.startsWith('..') && !path.isAbsolute(relation));
+  return relation === '' || !isOutsidePath(relation);
 }
 
 function networkTraceFiles(prefix, required = true) {
@@ -928,7 +994,7 @@ function traceProcessId(prefix, file) {
 function isLoopbackAddress(value, family) {
   if (family === 'AF_INET') return LOOPBACK_IPV4.test(value);
   const normalized = value.toLowerCase().split('%', 1)[0];
-  return normalized === '::1' || normalized.startsWith('::ffff:127.');
+  return normalized === '::1' || LOOPBACK_IPV4_MAPPED_IPV6.test(normalized);
 }
 
 function isUnspecifiedAddress(value, family) {

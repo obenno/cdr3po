@@ -55,7 +55,7 @@ import {
   validateTerminalEvidenceEnvelope,
   writeCanonicalFile,
 } from './report.mjs';
-import { assertNoSymlinkComponents, assertWorkspacePaths, identifyWorkspace, recheckWorkspace } from './storage-control.mjs';
+import { assertNoSymlinkComponents, assertWorkspacePaths, identifyWorkspace, isOutsidePath, recheckWorkspace } from './storage-control.mjs';
 import {
   auditNetworkTrace,
   createNetworkTracePrefix,
@@ -543,10 +543,12 @@ export async function runDistributionQualification(optionsInput, dependencies = 
       networkBootstrapAuthorization: null,
     }), evidenceRoot, stagingRoot, { externalPaths: true });
     writeCanonicalFile(path.join(auditsRoot, 'no-upload-audit.json'), noUploadAudit);
+    const intermediateLeakScanCache = new Map();
     const generatedEvidenceLeakAudit = portableEvidenceValue(auditGenerated({
       root: stagingRoot,
       controlledDigestIndex,
       excludedPaths: [workRoot],
+      scannedFileCache: intermediateLeakScanCache,
     }), evidenceRoot, stagingRoot);
     verifyDigestIndex('after generated-evidence audit');
     writeCanonicalFile(
@@ -736,7 +738,13 @@ export async function runDistributionQualification(optionsInput, dependencies = 
         path.join(auditsRoot, 'generated-evidence-leak-audit.json'),
         finalGeneratedEvidenceLeakAuditPath,
       ],
+      scannedFileCache: intermediateLeakScanCache,
     }), evidenceRoot, stagingRoot);
+    assert.equal(
+      finalGeneratedEvidenceLeakAudit.status,
+      'passed',
+      'final generated-evidence leak audit did not pass',
+    );
     assert.deepEqual(
       finalGeneratedEvidenceLeakAudit.matches,
       [],
@@ -778,7 +786,14 @@ export async function runDistributionQualification(optionsInput, dependencies = 
         finalManifestLeakAuditPath,
         completedEvidenceLeakAuditPath,
       ],
+      scannedFileCache: intermediateLeakScanCache,
     }), evidenceRoot, stagingRoot);
+    assert.equal(finalManifestLeakAudit.status, 'passed', 'final manifest leak audit did not pass');
+    assert.deepEqual(
+      finalManifestLeakAudit.matches,
+      [],
+      'final manifest leak audit found prohibited matches',
+    );
     writeCanonicalFile(finalManifestLeakAuditPath, finalManifestLeakAudit);
     writeChecksumSidecar(finalManifestLeakAuditPath);
     const completedEvidence = buildCompletedEvidenceIdentity({
@@ -810,7 +825,18 @@ export async function runDistributionQualification(optionsInput, dependencies = 
         finalManifestLeakAuditPath,
         completedEvidenceLeakAuditPath,
       ],
+      scannedFileCache: intermediateLeakScanCache,
     }), evidenceRoot, stagingRoot);
+    assert.equal(
+      completedEvidenceLeakAudit.status,
+      'passed',
+      'completed evidence leak audit did not pass',
+    );
+    assert.deepEqual(
+      completedEvidenceLeakAudit.matches,
+      [],
+      'completed evidence leak audit found prohibited matches',
+    );
     writeCanonicalFile(completedEvidenceLeakAuditPath, completedEvidenceLeakAudit);
     writeChecksumSidecar(completedEvidenceLeakAuditPath);
     const terminalEvidenceEnvelope = buildTerminalEvidenceEnvelope({
@@ -952,6 +978,7 @@ export async function runDistributionQualification(optionsInput, dependencies = 
         ...finalManifestIdentity,
         path: path.resolve(evidenceRoot, path.relative(stagingRoot, finalManifestPath)),
       }),
+      completedEvidence,
       terminalEvidenceEnvelope,
     });
     verifyImmutableEvidenceTree(evidenceRoot);
@@ -1002,7 +1029,7 @@ function removeDistributionWorkspace(staging) {
   const fd = fs.openSync(work, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
   try {
     removeDirectoryContents(fd);
-    assert.ok(sameFile(fs.fstatSync(fd), fs.lstatSync(work)), 'distribution workspace identity changed during cleanup');
+    assert.ok(sameFile(fs.fstatSync(fd, { bigint: true }), fs.lstatSync(work, { bigint: true })), 'distribution workspace identity changed during cleanup');
     fs.rmdirSync(work);
   } finally {
     fs.closeSync(fd);
@@ -2764,7 +2791,7 @@ function portableEvidenceValue(
 function externalEvidencePath(value) {
   const absolute = path.resolve(value);
   const repositoryRelation = path.relative(REPOSITORY_ROOT, absolute);
-  if (repositoryRelation === '' || (!repositoryRelation.startsWith('..') && !path.isAbsolute(repositoryRelation))) {
+  if (repositoryRelation === '' || !isOutsidePath(repositoryRelation)) {
     return `<repository>/${repositoryRelation.split(path.sep).join('/')}`;
   }
   return '<controlled-input>';
@@ -2826,6 +2853,7 @@ function verifyPublishedEvidence({
   evidenceInventory,
   freezeRecord,
   finalManifestIdentity,
+  completedEvidence,
   terminalEvidenceEnvelope,
 }) {
   const reportPath = path.join(evidenceRoot, 'distribution-qualification-report.json');
@@ -3011,10 +3039,35 @@ function verifyPublishedEvidence({
       `final artifact manifest stale identity: ${name}`,
     );
   }
-  validateCompletedEvidenceIdentity(
-    readCanonicalJson(completedEvidencePath, 'published completed evidence identity'),
-    evidenceRoot,
+  const publishedCompletedEvidence = readCanonicalJson(
+    completedEvidencePath,
+    'published completed evidence identity',
   );
+  assert.deepEqual(
+    publishedCompletedEvidence,
+    completedEvidence,
+    'published completed evidence identity contract drift',
+  );
+  assert.equal(
+    publishedCompletedEvidence.candidateSha256,
+    binding.candidate.sha256,
+    'published completed evidence candidate binding drift',
+  );
+  validateCompletedEvidenceIdentity(publishedCompletedEvidence, evidenceRoot);
+  for (const [label, relative] of [
+    ['final generated-evidence leak audit', 'audits/generated-evidence-leak-audit-final.json'],
+    ['final manifest leak audit', 'audits/generated-evidence-leak-audit-manifest.json'],
+    ['completed evidence leak audit', 'audits/generated-evidence-leak-audit-completed-evidence.json'],
+  ]) {
+    const publishedAudit = readCanonicalJson(path.join(evidenceRoot, relative), `published ${label}`);
+    assert.equal(
+      publishedAudit.schema,
+      'cdr3po.generated-evidence-leak-audit/1',
+      `published ${label} schema drift`,
+    );
+    assert.equal(publishedAudit.status, 'passed', `published ${label} did not pass`);
+    assert.deepEqual(publishedAudit.matches, [], `published ${label} reported prohibited matches`);
+  }
   const publishedTerminalEvidenceEnvelope = readCanonicalJson(
     terminalEvidenceEnvelopePath,
     'published terminal evidence envelope',
@@ -3023,6 +3076,11 @@ function verifyPublishedEvidence({
     publishedTerminalEvidenceEnvelope,
     terminalEvidenceEnvelope,
     'published terminal evidence envelope contract drift',
+  );
+  assert.equal(
+    publishedTerminalEvidenceEnvelope.candidateSha256,
+    binding.candidate.sha256,
+    'published terminal evidence envelope candidate binding drift',
   );
   validateTerminalEvidenceEnvelope(publishedTerminalEvidenceEnvelope, evidenceRoot);
 }
@@ -3381,7 +3439,7 @@ function buildCommandReadAudit(commands, { stagingRoot, candidatePath }) {
 
 function isWithinOrEqual(rootInput, candidateInput) {
   const relation = path.relative(path.resolve(rootInput), path.resolve(candidateInput));
-  return relation === '' || (!relation.startsWith('..') && !path.isAbsolute(relation));
+  return relation === '' || !isOutsidePath(relation);
 }
 
 function pathsOverlap(left, right) {
