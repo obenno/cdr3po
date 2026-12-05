@@ -321,9 +321,9 @@
       "version": "v24.22.3"
     },
     "source": {
-      "bytes": 39440,
+      "bytes": 42897,
       "path": "qualification/oracle/replay.mjs",
-      "sha256": "741adb1cf4e9e2eed3774f57e5a0e66c92afdee4a6a763ff1ccda1e4d246480b"
+      "sha256": "a1e0edb50e25c0a6db7c9b7c1013e19ab906eb8d25c7a26393f7b2fd236786c6"
     }
   },
   "schema": "cdr3po.trust4-oracle-contract/1",

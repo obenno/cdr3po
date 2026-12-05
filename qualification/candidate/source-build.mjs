@@ -47,10 +47,15 @@ function assertAbsolutePath(value, label) {
   assert.ok(typeof value === "string" && path.isAbsolute(value) && path.normalize(value) === value, `${label} is malformed`);
 }
 
-function readRegularFile(file) {
+const MAX_EVIDENCE_BYTES = 64 * 1024 * 1024;
+const MAX_EXECUTABLE_BYTES = 128 * 1024 * 1024;
+const MAX_SHARED_LIBRARY_BYTES = 256 * 1024 * 1024;
+const SHARED_LIBRARY_NAME = /^lib.*\.so(?:\.|$)/u;
+
+function readRegularFile(file, limit = MAX_EVIDENCE_BYTES) {
   const fd = openRegularFilePath(file);
   try {
-    return readBoundedFileDescriptor(fd, 64 * 1024 * 1024, "source build evidence");
+    return readBoundedFileDescriptor(fd, limit, "source build evidence");
   } finally {
     fs.closeSync(fd);
   }
@@ -76,7 +81,7 @@ export function attestBuildReceipt(file, source, artifacts, buildContext) {
 
 function verifyBuildProvenance(
   receipt,
-  { toolchain, toolchainExact, toolingRoot, preparedRoot, archivedRoot, buildRoot, approvePath },
+  { toolchain, toolchainExact, runtimeLibraries, toolingRoot, preparedRoot, archivedRoot, buildRoot, approvePath },
 ) {
   assert.deepEqual(receipt.process_environment, QUALIFICATION_PROCESS_ENVIRONMENT, "source build receipt environment drift");
   assert.equal(receipt.commands?.length, 3, "source build receipt command count drift");
@@ -108,6 +113,11 @@ function verifyBuildProvenance(
     assertMeasurement(executable, `source build receipt ${name} identity`);
     const pinnedPath = fs.realpathSync.native(path.join(toolingEnvironment, relative));
     assert.equal(executable.path, pinnedPath, `source build receipt ${name} path drift`);
+    assert.deepEqual(
+      measurement(readRegularFile(pinnedPath, MAX_EXECUTABLE_BYTES)),
+      measuredFields(executable),
+      `source build receipt ${name} digest drift against disk`,
+    );
   }
   if (toolchainExact !== undefined) {
     for (const [receiptKey, exactKey] of [["node", "node"], ["npm_cli", "npmCli"]]) {
@@ -130,6 +140,35 @@ function verifyBuildProvenance(
   const pixi = receipt.pixi_executable;
   assertMeasurement(pixi, "source build receipt Pixi identity");
   assertAbsolutePath(pixi.path, "source build receipt Pixi path");
+  assert.deepEqual(
+    measurement(readRegularFile(pixi.path, MAX_EXECUTABLE_BYTES)),
+    measuredFields(pixi),
+    "source build receipt Pixi digest drift against disk",
+  );
+  if (receipt.runtime_libraries !== undefined || runtimeLibraries !== undefined) {
+    assert.ok(Array.isArray(receipt.runtime_libraries), "source build receipt runtime_libraries must be an array");
+    const seenLibraries = new Set();
+    for (const entry of receipt.runtime_libraries) {
+      assert.ok(entry && typeof entry === "object" && !Array.isArray(entry), "source build receipt runtime library entry is malformed");
+      assert.deepEqual(Object.keys(entry).sort(), ["bytes", "name", "path", "sha256"], "source build receipt runtime library fields drift");
+      assert.ok(
+        typeof entry.name === "string" && entry.name === path.basename(entry.name) && SHARED_LIBRARY_NAME.test(entry.name),
+        `source build receipt runtime library name is malformed: ${entry.name}`,
+      );
+      assert.ok(!seenLibraries.has(entry.name), `source build receipt duplicate runtime library: ${entry.name}`);
+      seenLibraries.add(entry.name);
+      assertAbsolutePath(entry.path, `source build receipt runtime library path ${entry.name}`);
+      assertMeasurement(entry, `source build receipt runtime library ${entry.name}`);
+      assert.deepEqual(
+        measurement(readRegularFile(entry.path, MAX_SHARED_LIBRARY_BYTES)),
+        measuredFields(entry),
+        `source build receipt runtime library digest drift against disk: ${entry.name}`,
+      );
+    }
+    if (runtimeLibraries !== undefined) {
+      assert.deepEqual(receipt.runtime_libraries, runtimeLibraries, "source build receipt runtime_libraries drift");
+    }
+  }
   for (const name of ["cargo", "node", "npm", "pixi", "rustc"]) {
     const declared = toolchain?.[name];
     const version = typeof declared === "string"
@@ -213,6 +252,7 @@ export function verifyPreparedSourceBuild(contract, preparation, preparationPath
     approvePath,
     archivedRoot: path.join(preparedRoot, "source"),
     preparedRoot,
+    runtimeLibraries: contract.runtime_libraries,
     toolchain: contract.toolchain,
     toolchainExact: contract.toolchain_exact,
   });

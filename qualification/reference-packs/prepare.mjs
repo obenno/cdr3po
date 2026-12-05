@@ -297,13 +297,9 @@ function assertSafeRelativePath(path, label) {
   const normalized = path.replaceAll('\\', '/');
   assert.ok(!isAbsolute(path), `${label} must be a safe relative path`);
   assert.ok(
-    normalized !== '' &&
-      normalized !== '.' &&
-      normalized !== '..' &&
+    normalized.length > 0 &&
       !normalized.startsWith('/') &&
-      !normalized.startsWith('../') &&
-      !normalized.includes('/../') &&
-      !normalized.endsWith('/..'),
+      normalized.split('/').every((part) => part.length > 0 && part !== '.' && part !== '..'),
     `${label} must be a safe relative path`,
   );
 }

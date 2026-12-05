@@ -220,6 +220,7 @@ test("builds and records exact native qualification artifacts through pinned Pix
     },
   });
   assert.deepEqual(receipt.process_environment, { LC_ALL: "C", TZ: "UTC" });
+  assert.deepEqual(receipt.runtime_libraries, []);
   assert.deepEqual(receipt.pixi_executable, {
     path: fs.realpathSync.native(fakePixi),
     ...measurement(fakePixi),
@@ -238,6 +239,9 @@ for (const [label, options, message] of [
     assert.match(result.stderr, message);
     assert.doesNotMatch(result.stderr, /unexpectedly contacted a service/);
     assert.equal(fs.existsSync(path.join(output, "build-receipt.json")), false);
+    assert.equal(fs.existsSync(path.join(output, "bin", "cdr3po")), false);
+    assert.equal(fs.existsSync(path.join(output, "lib", "libcdr3po.rlib")), false);
+    assert.equal(fs.existsSync(path.join(output, "wasm", "cdr3po.wasm")), false);
   });
 }
 
@@ -251,5 +255,42 @@ for (const [label, options] of [
     assert.equal(result.status, 1);
     assert.match(result.stderr, /stderr contains invalid UTF-8/);
     assert.equal(fs.existsSync(path.join(output, "build-receipt.json")), false);
+    assert.equal(fs.existsSync(path.join(output, "bin", "cdr3po")), false);
   });
 }
+
+test("rejects a symbolic-link output root pointing to an empty directory", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-native-build-link-"));
+  const source = path.join(workspace, "source");
+  const targetDir = path.join(workspace, "real-empty");
+  const symlinkOutput = path.join(workspace, "build-link");
+  const harness = path.join(workspace, "rust-library-runner.rs");
+  const fakePixi = path.join(workspace, "pixi");
+  fs.mkdirSync(source);
+  fs.mkdirSync(targetDir);
+  fs.symlinkSync(targetDir, symlinkOutput, "dir");
+  fs.writeFileSync(path.join(source, "pixi.toml"), "[workspace]\nname='fixture'\nchannels=[]\nplatforms=['linux-64']\n");
+  fs.writeFileSync(path.join(source, "pixi.lock"), "fixture lock\n");
+  fs.writeFileSync(path.join(source, "Cargo.toml"), "[package]\nname='cdr3po'\nversion='0.1.0'\n");
+  fs.writeFileSync(path.join(source, "Cargo.lock"), "# fixture lock\n");
+  fs.writeFileSync(harness, "fn main() {}\n");
+  fs.writeFileSync(fakePixi, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+  const result = spawnSync(
+    process.execPath,
+    [
+      BUILD,
+      "--source-root", source,
+      "--output-root", symlinkOutput,
+      "--harness-source", harness,
+      "--pixi-executable", fakePixi,
+      "--source-commit", "a".repeat(40),
+      "--source-tree", "b".repeat(40),
+    ],
+    { cwd: ROOT, encoding: "utf8" },
+  );
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /native build output must be an empty directory/);
+  assert.deepEqual(fs.readdirSync(targetDir), []);
+});

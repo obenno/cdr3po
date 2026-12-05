@@ -582,7 +582,15 @@ test("repository-safe ambiguity contract binds the controlled contract without c
   assert.equal(contract.controlled_contract.bytes >= 0, true);
   assert.match(contract.controlled_contract.sha256, /^[0-9a-f]{64}$/);
   assert.deepEqual(contract.generator.source, measurement(GENERATOR));
+  assert.deepEqual(contract.generator.frozen_evidence_source, {
+    bytes: 14862,
+    sha256: "2de2db75b132b533bb0b4652db8f51862adf1f9a57dc3cee4f1f5e8a0ee4f440",
+  });
   assert.deepEqual(contract.replay.source, measurement(REPLAY));
+  assert.deepEqual(contract.replay.frozen_evidence_source, {
+    bytes: 46434,
+    sha256: "771ad112c70f1db03f9ac5ae06c3c1a9ac2035b27e0869a944d9618c446bbd1c",
+  });
   assert.deepEqual(contract.coverage.codes, AMBIGUITY_CODES);
   assert.deepEqual(contract.coverage.organism_locus_strata, ORGANISM_LOCUS_STRATA);
   assert.deepEqual(contract.coverage.placement_classes, PLACEMENT_CLASSES);
@@ -1052,6 +1060,89 @@ test("ambiguity corpus generator and replay reject unknown CLI flags, approved r
     const reorderedReplay = runReplay(fixture, path.join(workspace, "ev-reordered"));
     assert.equal(reorderedReplay.status, 1);
     assert.match(reorderedReplay.stderr, /coverage or ordering mismatch/);
+
+    // Path-traversal row ID rejected before creating any job directory (H3).
+    const badIdDir = path.join(workspace, "bad-id-case");
+    fs.mkdirSync(badIdDir, { recursive: true });
+    const badIdFixture = buildFixture(badIdDir);
+    const badManifest = JSON.parse(fs.readFileSync(badIdFixture.manifestPath, "utf8"));
+    badManifest.rows[0].id = "../../escaped";
+    const badFasta = path.join(badIdFixture.corpusRoot, "human-igh.fa");
+    fs.writeFileSync(badFasta, badManifest.rows.map((row) => `>${row.id}\n${row.sequence}\n`).join(""));
+    badManifest.files["human-igh.fa"] = measurement(badFasta);
+    refreshCorpusMeasurements(badIdFixture, badManifest);
+    const badIdentity = JSON.parse(fs.readFileSync(badIdFixture.identityPath, "utf8"));
+    badIdentity.files["human-igh.fa"] = measurement(badFasta);
+    writeJson(badIdFixture.identityPath, badIdentity);
+    refreshAmbiguityOracleContract(badIdFixture, (contract) => {
+      contract.corpus.files["human-igh.fa"] = measurement(badFasta);
+      contract.corpus.identity = { ...measurement(badIdFixture.identityPath), path: badIdFixture.identityPath };
+    });
+    const badIdReplay = runReplay(badIdFixture, path.join(workspace, "bad-id-case", "ev-bad-id"));
+    assert.equal(badIdReplay.status, 1);
+    assert.match(badIdReplay.stderr, /invalid row ID/);
+    assert.equal(fs.existsSync(path.join(workspace, "escaped")), false);
+
+    // verifyDependencies rejects unexpected extra shared libraries and unresolved not-found libraries (M5).
+    const trueReal = fs.realpathSync.native("/usr/bin/true");
+    const lddTrue = spawnSync("/usr/bin/ldd", [trueReal], { encoding: "utf8" });
+    assert.equal(lddTrue.status, 0);
+    const libcMatch = lddTrue.stdout.match(/libc\.so\.6\s+=>\s+(\/\S+)\s+\(/);
+    assert.ok(libcMatch, "expected libc.so.6 in ldd /usr/bin/true");
+    const libcPath = libcMatch[1];
+    const depsDir = path.join(workspace, "deps-case");
+    fs.mkdirSync(depsDir, { recursive: true });
+    const depFixture = buildFixture(depsDir);
+    refreshAmbiguityOracleContract(depFixture, (contract) => {
+      contract.oracle.executable = measurement(trueReal);
+      contract.reverse_result_unavailability.oracle.executable = contract.oracle.executable;
+      contract.oracle.environment.dependencies = [
+        { name: "libc.so.6", soname: "libc.so.6", ...measurement(libcPath) },
+      ];
+    });
+    const extraDepReplay = spawnSync(
+      process.execPath,
+      [
+        REPLAY,
+        "--contract", depFixture.contractPath,
+        "--corpus-root", depFixture.corpusRoot,
+        "--evidence-root", path.join(workspace, "deps-case", "ev-extra"),
+        "--executable", trueReal,
+        "--human-reference", depFixture.references.human,
+      ],
+      { cwd: ROOT, encoding: "utf8" },
+    );
+    assert.equal(extraDepReplay.status, 1);
+    assert.match(extraDepReplay.stderr, /unexpected runtime dependency/);
+
+    const nodeReal = fs.realpathSync.native(process.execPath);
+    const nodeLdd = spawnSync("/usr/bin/ldd", [nodeReal], { encoding: "utf8" });
+    if (nodeLdd.status === 0 && /libnode\.so\./.test(nodeLdd.stdout)) {
+      const isolatedBin = path.join(workspace, "deps-case", "isolated-node");
+      fs.copyFileSync(nodeReal, isolatedBin);
+      fs.chmodSync(isolatedBin, 0o755);
+      refreshAmbiguityOracleContract(depFixture, (contract) => {
+        contract.oracle.executable = measurement(isolatedBin);
+        contract.reverse_result_unavailability.oracle.executable = contract.oracle.executable;
+        contract.oracle.environment.dependencies = [
+          { name: "libc.so.6", soname: "libc.so.6", ...measurement(libcPath) },
+        ];
+      });
+      const missingDepReplay = spawnSync(
+        process.execPath,
+        [
+          REPLAY,
+          "--contract", depFixture.contractPath,
+          "--corpus-root", depFixture.corpusRoot,
+          "--evidence-root", path.join(workspace, "deps-case", "ev-missing"),
+          "--executable", isolatedBin,
+          "--human-reference", depFixture.references.human,
+        ],
+        { cwd: ROOT, encoding: "utf8" },
+      );
+      assert.equal(missingDepReplay.status, 1);
+      assert.match(missingDepReplay.stderr, /unresolved runtime dependency:.*not found/);
+    }
   } finally {
     fs.rmSync(workspace, { force: true, recursive: true });
   }
