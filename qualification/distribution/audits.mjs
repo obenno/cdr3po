@@ -32,7 +32,7 @@ const PROHIBITED_COMMAND_PATTERNS = Object.freeze([
   /\b(?:aws\s+(?:-\S+\s+)*s3(?:api)?|gsutil|rclone|scp|sftp|rsync)\b/iu,
   /\b(?:vercel|netlify|wrangler|firebase|surge)\s+(?:-\S+\s+)*(?:deploy|publish)\b/iu,
   /\b(?:curl|wget)\b[^\n]*(?:--upload-file(?:=|\s)|(?:^|\s)-[A-Za-z]*T(?:\s|\S)|--data-binary(?:=|\s+)@|--data-ascii(?:=|\s+)@|--data-urlencode(?:=|\s+)@|--data(?:=|\s+)@|--json(?:=|\s+)@|(?:^|\s)-[A-Za-z]*d(?:\s*)@|(?:^|\s)-[A-Za-z]*F(?:\s|\S)|--form(?:=|\s)|--post-file(?:=|\s)|--post-data(?:=|\s)|--body-file(?:=|\s)|--body-data(?:=|\s))/u,
-  /\b(?:npm|npm-cli\.js|npm-cli\.cjs)\s+(?:-\S+\s+)*pack\b(?:(?![^\n]*\s--dry-run(?:=true)?(?=\s|["'`;|&)]|$))|(?=[^\n]*\s(?:--dry-run=false|--no-dry-run)(?=\s|["'`;|&)]|$)))/iu,
+  /\b(?:npm|npm-cli\.js|npm-cli\.cjs)\s+(?:-\S+\s+)*pack\b(?:(?![^\n"'`;|&)]*\s--dry-run(?:=true)?(?=\s|["'`;|&)]|$))|(?=[^\n"'`;|&)]*\s(?:--dry-run(?:=false|\s+false)|--no-dry-run(?:=[^\s"'`;|&)]+)?)(?=\s|["'`;|&)]|$)))/iu,
 ]);
 
 const NPM_CLI_BASENAMES = new Set(['npm', 'npm.exe', 'npm-cli.js', 'npm-cli.cjs']);
@@ -579,7 +579,9 @@ export function matchProhibitedCommandArgv(argvInput, { execPath } = {}) {
     candidates.push(effectiveCommandArgv(argvInput));
     if (typeof execPath === 'string' && execPath.length > 0) {
       const execEffective = effectiveCommandArgv([execPath, ...argvInput.slice(1)]);
-      if (execEffective[0] !== candidates[0][0]) candidates.push(execEffective);
+      const same = execEffective.length === candidates[0].length &&
+        execEffective.every((token, index) => token === candidates[0][index]);
+      if (!same) candidates.push(execEffective);
     }
   } else if (typeof execPath === 'string' && execPath.length > 0) {
     candidates.push(effectiveCommandArgv([execPath]));
@@ -656,7 +658,7 @@ function isNetworkBootstrapCommand(effective) {
   }
   if (command === 'bun') {
     const sub = firstPositionalTokens(args, BUN_VALUE_FLAGS)[0]?.toLowerCase();
-    return sub === 'install' || sub === 'i' || sub === 'add';
+    return sub === 'install' || sub === 'i' || sub === 'add' || sub === 'a';
   }
   return false;
 }
@@ -681,6 +683,13 @@ function firstPositionalTokens(args, valueFlags, { npmStyle = false } = {}) {
       if (equals < 0) {
         if (valueFlags.has(flag)) {
           if (index < args.length) index += 1;
+        } else if (
+          npmStyle &&
+          (NPM_BOOLEAN_FLAGS.has(flag) || flag.startsWith('--no-'))
+        ) {
+          if (index < args.length && (args[index] === 'true' || args[index] === 'false')) {
+            index += 1;
+          }
         } else if (
           npmStyle &&
           flag.startsWith('--') &&
@@ -716,10 +725,23 @@ function hasNpmDryRun(args) {
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index];
     if (token === '--') break;
-    if (token === '--dry-run' || token === '--dry-run=true') {
+    if (token === '--dry-run') {
+      if (args[index + 1] === 'false') {
+        dryRun = false;
+        index += 1;
+      } else if (args[index + 1] === 'true') {
+        dryRun = true;
+        index += 1;
+      } else {
+        dryRun = true;
+      }
+    } else if (token === '--dry-run=true') {
       dryRun = true;
-    } else if (token === '--no-dry-run' || token === '--dry-run=false') {
+    } else if (token === '--no-dry-run' || token.startsWith('--no-dry-run=') || token === '--dry-run=false') {
       dryRun = false;
+      if (token === '--no-dry-run' && (args[index + 1] === 'true' || args[index + 1] === 'false')) {
+        index += 1;
+      }
     } else if (NPM_VALUE_FLAGS.has(token) && index + 1 < args.length) {
       index += 1;
     } else if (isUnknownValueFlag(token, NPM_BOOLEAN_FLAGS) && index + 1 < args.length) {
@@ -743,10 +765,20 @@ function hasOfflineOption(effective) {
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index];
     if (token === '--') break;
-    if (token === '--online' || token === '--no-offline' || token === '--offline=false') {
+    if (
+      token === '--online' ||
+      token.startsWith('--online=') ||
+      token === '--no-offline' ||
+      token.startsWith('--no-offline=') ||
+      token === '--offline=false'
+    ) {
       return false;
     }
-    if (token === '--offline' || token === '--offline=true') {
+    if (token === '--offline') {
+      if (command === 'npm' && args[index + 1] === 'false') return false;
+      if (command === 'npm' && args[index + 1] === 'true') index += 1;
+      offline = true;
+    } else if (token === '--offline=true') {
       offline = true;
     } else if (valueFlags.has(token) && index + 1 < args.length) {
       index += 1;

@@ -1488,89 +1488,92 @@ export async function verifyRootImportSideEffects(
 ) {
   const ownsPinnedExecutables = pinnedDistributionExecutables === undefined;
   const activePinnedExecutables = pinnedDistributionExecutables ?? openDistributionExecutables();
-  const harnessPath = path.join(path.dirname(installedRoot), '.root-import-audit.mjs');
-  const rootModulePath = path.join(installedRoot, 'npm/dist/index.js');
-  const allowedReads = [harnessPath, ...rootImportRuntimeFiles(installedRoot, binding)];
-  const harness = [
-    'const [rootUrl, packageName, version, publicationStatus, queryPolicy, limitPolicy] = process.argv.slice(2);',
-    'let instantiations = 0;',
-    'let fetches = 0;',
-    'let workers = 0;',
-    'WebAssembly.instantiate = async () => { instantiations += 1; throw new Error("root import instantiated WASM"); };',
-    'WebAssembly.instantiateStreaming = async () => { instantiations += 1; throw new Error("root import instantiated WASM"); };',
-    'WebAssembly.compile = async () => { instantiations += 1; throw new Error("root import compiled WASM"); };',
-    'WebAssembly.compileStreaming = async () => { instantiations += 1; throw new Error("root import compiled WASM"); };',
-    'WebAssembly.Module = function GuardedWebAssemblyModule() { instantiations += 1; throw new Error("root import constructed WebAssembly.Module"); };',
-    'WebAssembly.Instance = function GuardedWebAssemblyInstance() { instantiations += 1; throw new Error("root import constructed WebAssembly.Instance"); };',
-    'globalThis.fetch = async () => { fetches += 1; throw new Error("root import fetched an asset"); };',
-    'globalThis.Worker = class { constructor() { workers += 1; throw new Error("root import created a Worker"); } };',
-    'const root = await import(rootUrl);',
-    'if (root.PACKAGE_NAME !== packageName) throw new Error("root package drift");',
-    'if (root.VERSION !== version) throw new Error("root version drift");',
-    'if (root.PACKAGE_METADATA.publicationStatus !== publicationStatus) throw new Error("root publication drift");',
-    'if (root.COMPATIBILITY_PROFILES[0].queryPreparationPolicy !== queryPolicy) throw new Error("root query policy drift");',
-    'if (root.COMPATIBILITY_PROFILES[0].runtimeLimitPolicy !== limitPolicy) throw new Error("root limit policy drift");',
-    'process.stdout.write(`${JSON.stringify({ status: "passed", instantiations, fetches, workers })}\\n`);',
-    '',
-  ].join('\n');
-  fs.writeFileSync(harnessPath, harness, { flag: 'wx', mode: 0o600 });
   try {
-    assert.ok(runtime === 'npm' || runtime === 'bun', 'root import runtime must be npm or bun');
-    const executable = runtime === 'npm'
-      ? DISTRIBUTION_EXECUTABLES.node
-      : DISTRIBUTION_EXECUTABLES.bun;
-    const args = [
-      ...(runtime === 'npm'
-        ? ['--permission', ...allowedReads.map((allowed) => `--allow-fs-read=${allowed}`)]
-        : ['--no-install']),
-      harnessPath,
-      `${pathToFileURL(rootModulePath).href}?root=${crypto.randomUUID()}`,
-      binding.candidate.package,
-      binding.candidate.version,
-      binding.policy.publicationStatus,
-      binding.policy.queryPreparationPolicy,
-      binding.policy.runtimeLimitPolicy,
-    ];
-    const result = runAndRecord(
-      runProcess,
-      commandNow,
-      executable,
-      args,
-      {
-        cwd: path.dirname(harnessPath),
-        label: 'root import side-effect audit',
-        traceRoot,
-        retainTraceRoot,
-        recordedRetainTraceRoot: path.join(evidenceRoot, 'consumers'),
-        monitoredFileReads: rootImportReferenceFiles(installedRoot, binding),
-        pinnedFiles: runtime === 'npm'
-          ? [activePinnedExecutables.node]
-          : [activePinnedExecutables.bun],
-      },
-    );
-    commands.push(result.command);
-    const output = parseSingleJson(result.stdout, 'root import side-effect audit output');
-    assert.deepEqual(
-      output,
-      { status: 'passed', instantiations: 0, fetches: 0, workers: 0 },
-      'root import side-effect evidence drift',
-    );
-    const referenceFileReads = result.record.networkConfinement?.monitoredFileReads?.total;
-    assert.equal(
-      referenceFileReads,
-      0,
-      `root import read packaged reference files: ${referenceFileReads ?? 'missing trace evidence'}`,
-    );
-    return Object.freeze({
-      ...output,
-      referenceFileReads,
-      referenceFileReadEvidence: result.record.networkConfinement.monitoredFileReads,
-      mode: runtime === 'npm'
-        ? 'node-permission-subprocess'
-        : 'bun-no-install-confinement-subprocess',
-    });
+    const harnessPath = path.join(path.dirname(installedRoot), '.root-import-audit.mjs');
+    const rootModulePath = path.join(installedRoot, 'npm/dist/index.js');
+    const allowedReads = [harnessPath, ...rootImportRuntimeFiles(installedRoot, binding)];
+    const harness = [
+      'const [rootUrl, packageName, version, publicationStatus, queryPolicy, limitPolicy] = process.argv.slice(2);',
+      'let instantiations = 0;',
+      'let fetches = 0;',
+      'let workers = 0;',
+      'WebAssembly.instantiate = async () => { instantiations += 1; throw new Error("root import instantiated WASM"); };',
+      'WebAssembly.instantiateStreaming = async () => { instantiations += 1; throw new Error("root import instantiated WASM"); };',
+      'WebAssembly.compile = async () => { instantiations += 1; throw new Error("root import compiled WASM"); };',
+      'WebAssembly.compileStreaming = async () => { instantiations += 1; throw new Error("root import compiled WASM"); };',
+      'WebAssembly.Module = function GuardedWebAssemblyModule() { instantiations += 1; throw new Error("root import constructed WebAssembly.Module"); };',
+      'WebAssembly.Instance = function GuardedWebAssemblyInstance() { instantiations += 1; throw new Error("root import constructed WebAssembly.Instance"); };',
+      'globalThis.fetch = async () => { fetches += 1; throw new Error("root import fetched an asset"); };',
+      'globalThis.Worker = class { constructor() { workers += 1; throw new Error("root import created a Worker"); } };',
+      'const root = await import(rootUrl);',
+      'if (root.PACKAGE_NAME !== packageName) throw new Error("root package drift");',
+      'if (root.VERSION !== version) throw new Error("root version drift");',
+      'if (root.PACKAGE_METADATA.publicationStatus !== publicationStatus) throw new Error("root publication drift");',
+      'if (root.COMPATIBILITY_PROFILES[0].queryPreparationPolicy !== queryPolicy) throw new Error("root query policy drift");',
+      'if (root.COMPATIBILITY_PROFILES[0].runtimeLimitPolicy !== limitPolicy) throw new Error("root limit policy drift");',
+      'process.stdout.write(`${JSON.stringify({ status: "passed", instantiations, fetches, workers })}\\n`);',
+      '',
+    ].join('\n');
+    fs.writeFileSync(harnessPath, harness, { flag: 'wx', mode: 0o600 });
+    try {
+      assert.ok(runtime === 'npm' || runtime === 'bun', 'root import runtime must be npm or bun');
+      const executable = runtime === 'npm'
+        ? DISTRIBUTION_EXECUTABLES.node
+        : DISTRIBUTION_EXECUTABLES.bun;
+      const args = [
+        ...(runtime === 'npm'
+          ? ['--permission', ...allowedReads.map((allowed) => `--allow-fs-read=${allowed}`)]
+          : ['--no-install']),
+        harnessPath,
+        `${pathToFileURL(rootModulePath).href}?root=${crypto.randomUUID()}`,
+        binding.candidate.package,
+        binding.candidate.version,
+        binding.policy.publicationStatus,
+        binding.policy.queryPreparationPolicy,
+        binding.policy.runtimeLimitPolicy,
+      ];
+      const result = runAndRecord(
+        runProcess,
+        commandNow,
+        executable,
+        args,
+        {
+          cwd: path.dirname(harnessPath),
+          label: 'root import side-effect audit',
+          traceRoot,
+          retainTraceRoot,
+          recordedRetainTraceRoot: path.join(evidenceRoot, 'consumers'),
+          monitoredFileReads: rootImportReferenceFiles(installedRoot, binding),
+          pinnedFiles: runtime === 'npm'
+            ? [activePinnedExecutables.node]
+            : [activePinnedExecutables.bun],
+        },
+      );
+      commands.push(result.command);
+      const output = parseSingleJson(result.stdout, 'root import side-effect audit output');
+      assert.deepEqual(
+        output,
+        { status: 'passed', instantiations: 0, fetches: 0, workers: 0 },
+        'root import side-effect evidence drift',
+      );
+      const referenceFileReads = result.record.networkConfinement?.monitoredFileReads?.total;
+      assert.equal(
+        referenceFileReads,
+        0,
+        `root import read packaged reference files: ${referenceFileReads ?? 'missing trace evidence'}`,
+      );
+      return Object.freeze({
+        ...output,
+        referenceFileReads,
+        referenceFileReadEvidence: result.record.networkConfinement.monitoredFileReads,
+        mode: runtime === 'npm'
+          ? 'node-permission-subprocess'
+          : 'bun-no-install-confinement-subprocess',
+      });
+    } finally {
+      fs.rmSync(harnessPath, { force: true });
+    }
   } finally {
-    fs.rmSync(harnessPath, { force: true });
     if (ownsPinnedExecutables) closePinnedFiles(activePinnedExecutables);
   }
 }

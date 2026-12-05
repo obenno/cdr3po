@@ -9,7 +9,14 @@ import { createEvidenceStaging, descriptorPath, freezeDirectory, sameFile } from
 
 export function storedCandidatePath(storage, candidate) {
   assert.match(candidate.sha256, /^[0-9a-f]{64}$/u, 'candidate digest is malformed');
-  assert.equal(path.basename(candidate.filename), candidate.filename, 'candidate filename must be a basename');
+  assert.ok(
+    typeof candidate.filename === 'string' &&
+      candidate.filename !== '' &&
+      candidate.filename !== '.' &&
+      candidate.filename !== '..' &&
+      path.basename(candidate.filename) === candidate.filename,
+    'candidate filename must be a single path component',
+  );
   const destination = path.join(storage.root, 'candidate', candidate.sha256, candidate.filename);
   assertWorkspacePaths(storage, { 'controlled candidate destination': destination });
   return destination;

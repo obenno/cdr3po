@@ -93,6 +93,7 @@ import {
   createEvidenceStaging,
   sameFile,
 } from '../qualification/controlled-files.mjs';
+import { storedCandidatePath } from '../qualification/distribution/stored-candidate.mjs';
 
 const CONTROLLED_ROOT = '/data/tmp/opencode';
 const FROZEN_AIRR_FIELDS = Object.freeze([
@@ -6534,6 +6535,408 @@ test('Review4 Low #22: import side-effect guards catch WebAssembly.compile*, ins
     }
   } finally {
     removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('Review5 Domain D H-1: matchProhibitedCommandArgv and auditNetworkTrace catch spoofed argv[0] "npm" with node/bun execPath', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-r5-h1-'));
+  try {
+    assert.ok(
+      matchProhibitedCommandArgv(['npm', '/pinned/npm-cli.js', 'publish'], { execPath: '/usr/bin/node' }).includes('npm-publish'),
+    );
+    assert.ok(
+      matchProhibitedCommandArgv(['npm', '/pinned/npm-cli.js', 'publish'], { execPath: '/usr/bin/bun' }).includes('npm-publish'),
+    );
+    assert.ok(
+      matchProhibitedCommandArgv(['npm', '/pinned/npm-cli.js', 'pack'], { execPath: '/usr/bin/node' }).includes('npm-pack'),
+    );
+    assert.ok(
+      matchProhibitedCommandArgv(['npm', 'run', '/pinned/npm-cli.js', 'unpublish', 'pkg@1.0.0'], { execPath: '/usr/bin/bun' }).includes('npm-unpublish'),
+    );
+    assert.ok(
+      matchProhibitedCommandArgv(['npm', '/pinned/npx-cli.js', 'evil'], { execPath: '/usr/bin/node' }).includes('npx'),
+    );
+
+    for (const [label, execLine] of [
+      ['node-spoofed-npm', 'execve("/usr/bin/node", ["npm", "/pinned/npm-cli.js", "publish"], 0x0) = 0'],
+      ['bun-spoofed-npm', 'execve("/usr/bin/bun", ["npm", "/pinned/npm-cli.js", "publish"], 0x0) = 0'],
+    ]) {
+      const traceDir = path.join(root, `trace-${label}`);
+      fs.mkdirSync(traceDir);
+      const prefix = path.join(traceDir, 'trace');
+      fs.writeFileSync(`${prefix}.100`, 'execve("/usr/bin/bwrap", ["/usr/bin/bwrap", "--", "/usr/bin/node", "-e", "1"], 0x0) = 0\n');
+      fs.writeFileSync(`${prefix}.101`, `${execLine}\n`);
+      assert.throws(
+        () => auditNetworkTrace(prefix),
+        /runtime process audit found 1 violation/,
+        label,
+      );
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Review5 Domain D H-2: npm nopt space-separated boolean operands and --no-*=/--online= forms cannot bypass command or offline audits', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-r5-h2-'));
+  try {
+    const prohibited = [
+      [['/usr/bin/npm', '--force', 'true', 'publish'], 'npm-publish'],
+      [['/usr/bin/npm', '-f', 'true', 'publish'], 'npm-publish'],
+      [['/usr/bin/npm', '--yes', 'true', 'exec', 'evil'], 'npm-exec'],
+      [['/usr/bin/npm', '-y', 'true', 'exec', 'evil'], 'npm-exec'],
+      [['/usr/bin/npm', '--no-fund', 'true', 'publish'], 'npm-publish'],
+      [['/usr/bin/npm', '--dry-run', 'false', 'pack'], 'npm-pack'],
+      [['/usr/bin/npm', '--no-dry-run', 'true', 'pack'], 'npm-pack'],
+      [['/usr/bin/npm', 'pack', '--dry-run', 'false'], 'npm-pack'],
+      [['/usr/bin/npm', 'pack', '--dry-run', '--no-dry-run=true'], 'npm-pack'],
+      [['/usr/bin/npm', 'pack', '--dry-run', '--no-dry-run', 'true'], 'npm-pack'],
+      [['/usr/bin/npm', 'pack', '--dry-run', '--no-dry-run=false'], 'npm-pack'],
+    ];
+    for (const [argv, expectedRule] of prohibited) {
+      assert.ok(
+        matchProhibitedCommandArgv(argv).includes(expectedRule),
+        `expected ${expectedRule}: ${argv.join(' ')}`,
+      );
+      assert.throws(
+        () => auditNoUpload({
+          commands: [{ argv, cwd: root, environment: { LC_ALL: 'C', TZ: 'UTC' } }],
+          schema: 'cdr3po.distribution-command-manifest/1',
+        }),
+        /no-upload audit found 1 violation/,
+        argv.join(' '),
+      );
+    }
+
+    // Legitimate --dry-run true remains allowed.
+    for (const argv of [
+      ['/usr/bin/npm', 'pack', '--dry-run', 'true'],
+      ['/usr/bin/npm', '--dry-run', 'true', 'pack'],
+    ]) {
+      assert.deepEqual(matchProhibitedCommandArgv(argv), [], argv.join(' '));
+      assert.equal(
+        auditNoUpload({
+          commands: [{ argv, cwd: root, environment: { LC_ALL: 'C', TZ: 'UTC' } }],
+          schema: 'cdr3po.distribution-command-manifest/1',
+        }).status,
+        'passed',
+        argv.join(' '),
+      );
+    }
+
+    // Unauthorized network bootstrap forms via space-separated false or --no-offline=/--online=.
+    for (const argv of [
+      ['/usr/bin/npm', '--offline', 'false', 'ci'],
+      ['/usr/bin/npm', 'ci', '--offline', 'false'],
+      ['/usr/bin/npm', 'ci', '--offline', '--no-offline=true'],
+      ['/usr/bin/npm', 'ci', '--offline', '--no-offline=false'],
+      ['/usr/bin/npm', 'ci', '--offline', '--online=true'],
+      ['/usr/bin/npm', 'ci', '--offline', '--online=false'],
+      ['/usr/bin/bun', 'install', '--offline', '--no-offline=true'],
+      ['/usr/bin/bun', 'install', '--offline', '--online=true'],
+    ]) {
+      assert.throws(
+        () => auditNoUpload({
+          commands: [{ argv, cwd: root, environment: { LC_ALL: 'C', TZ: 'UTC' } }],
+          schema: 'cdr3po.distribution-command-manifest/1',
+        }),
+        /no-upload audit found 1 violation/,
+        argv.join(' '),
+      );
+    }
+
+    // Legitimate --offline true remains allowed.
+    for (const argv of [
+      ['/usr/bin/npm', '--offline', 'true', 'ci'],
+      ['/usr/bin/npm', 'ci', '--offline', 'true'],
+    ]) {
+      assert.equal(
+        auditNoUpload({
+          commands: [{ argv, cwd: root, environment: { LC_ALL: 'C', TZ: 'UTC' } }],
+          schema: 'cdr3po.distribution-command-manifest/1',
+        }).status,
+        'passed',
+        argv.join(' '),
+      );
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Review5 Domain D H-3: verifyRootImportSideEffects closes owned pinned executable FDs on early throw and preserves pre-existing harness on EEXIST', async () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-r5-h3-'));
+  try {
+    const countOpenFds = () => fs.readdirSync('/proc/self/fd').length;
+
+    // 1. Early throw in rootImportRuntimeFiles must not leak pinned FDs.
+    const fdsBeforeEmpty = countOpenFds();
+    await assert.rejects(
+      verifyRootImportSideEffects(
+        path.join(root, 'missing-installed'),
+        { inventory: { paths: [] } },
+        () => {},
+        () => new Date('2026-12-05T00:00:00Z'),
+        [],
+      ),
+      /root import runtime inventory is missing/,
+    );
+    assert.equal(countOpenFds(), fdsBeforeEmpty, 'pinned executable FDs leaked on early inventory validation throw');
+
+    // 2. Early throw in fs.writeFileSync (EEXIST) must not leak pinned FDs and must not delete pre-existing file.
+    const installedRoot = path.join(root, 'installed');
+    fs.mkdirSync(path.join(installedRoot, 'npm/dist'), { recursive: true });
+    fs.writeFileSync(path.join(installedRoot, 'npm/dist/index.js'), 'export {};\n');
+    const preExistingHarness = path.join(root, '.root-import-audit.mjs');
+    fs.writeFileSync(preExistingHarness, '// pre-existing sentinel\n');
+    const fdsBeforeEexist = countOpenFds();
+    await assert.rejects(
+      verifyRootImportSideEffects(
+        installedRoot,
+        { inventory: { paths: ['npm/dist/index.js'] } },
+        () => {},
+        () => new Date('2026-12-05T00:00:00Z'),
+        [],
+      ),
+      { code: 'EEXIST' },
+    );
+    assert.equal(countOpenFds(), fdsBeforeEexist, 'pinned executable FDs leaked on harness EEXIST');
+    assert.equal(
+      fs.readFileSync(preExistingHarness, 'utf8'),
+      '// pre-existing sentinel\n',
+      'pre-existing harness file must not be removed when writeFileSync fails with EEXIST',
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Review5 Domain D M-1: configuration file npm pack regex bounds per-command scan and catches --dry-run false / --no-dry-run=*', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-r5-m1-'));
+  try {
+    const unsafeConfigs = [
+      'npm pack && echo --dry-run\n',
+      'npm pack; npm pack --dry-run\n',
+      '{"scripts":{"a":"npm pack","b":"npm pack --dry-run"}}\n',
+      'npm pack --dry-run false\n',
+      'npm pack --dry-run --no-dry-run=true\n',
+      'npm pack --dry-run --no-dry-run=false\n',
+      'npm pack | tee --dry-run\n',
+      '(npm pack) && echo --dry-run\n',
+    ];
+    for (const [index, text] of unsafeConfigs.entries()) {
+      const cfg = path.join(root, `unsafe-${index}.txt`);
+      fs.writeFileSync(cfg, text);
+      assert.throws(
+        () => auditNoUpload(
+          { commands: [], schema: 'cdr3po.distribution-command-manifest/1' },
+          { configurationFiles: [cfg] },
+        ),
+        /no-upload audit found 1 violation/,
+        text.trim(),
+      );
+    }
+
+    const safeConfigs = [
+      JSON.stringify({ scripts: { a: 'npm pack --dry-run', b: 'npm pack --dry-run=true', c: 'npm pack --dry-run true' } }),
+      'npm pack --dry-run && echo --no-dry-run\n',
+    ];
+    for (const [index, text] of safeConfigs.entries()) {
+      const cfg = path.join(root, `safe-${index}.txt`);
+      fs.writeFileSync(cfg, text);
+      assert.equal(
+        auditNoUpload(
+          { commands: [], schema: 'cdr3po.distribution-command-manifest/1' },
+          { configurationFiles: [cfg] },
+        ).status,
+        'passed',
+        text.trim(),
+      );
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Review5 Domain D M-2: buildEvidenceInventory validates symlinks before exclusion and only excludes regular files', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-r5-m2-'));
+  try {
+    // 1. Symlink matching exclude path must still be rejected.
+    const symlinkDir = path.join(root, 'symlink-case');
+    fs.mkdirSync(symlinkDir);
+    const linkPath = path.join(symlinkDir, 'SUMMARY.md');
+    fs.symlinkSync('/etc/passwd', linkPath);
+    assert.throws(
+      () => buildEvidenceInventory(symlinkDir, { exclude: [linkPath] }),
+      /distribution evidence contains a symlink/,
+    );
+
+    // 2. Directory matching exclude path must NOT be skipped; its files must be inventoried.
+    const dirCase = path.join(root, 'dir-case');
+    const disguisedDir = path.join(dirCase, 'SUMMARY.md');
+    fs.mkdirSync(disguisedDir, { recursive: true });
+    fs.writeFileSync(path.join(disguisedDir, 'hidden.txt'), 'secret-evidence\n');
+    const dirInventory = buildEvidenceInventory(dirCase, { exclude: [disguisedDir] });
+    assert.deepEqual(
+      dirInventory.files.map((entry) => entry.path),
+      ['SUMMARY.md/hidden.txt'],
+    );
+
+    // 3. Regular file matching exclude path is still excluded.
+    const fileCase = path.join(root, 'file-case');
+    fs.mkdirSync(fileCase);
+    const excludedFile = path.join(fileCase, 'SUMMARY.md');
+    fs.writeFileSync(excludedFile, 'summary\n');
+    fs.writeFileSync(path.join(fileCase, 'keep.txt'), 'keep\n');
+    const fileInventory = buildEvidenceInventory(fileCase, { exclude: [excludedFile] });
+    assert.deepEqual(
+      fileInventory.files.map((entry) => entry.path),
+      ['keep.txt'],
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Review5 Domain D M-3: validateDistributionReport enforces exact binding of invalidation.nodes.gates against toolchains.gateSources', () => {
+  const fixture = createFinalCandidateFixture();
+  try {
+    const binding = verifyFinalCandidateBinding(fixture);
+    const storageRoot = fixture.root;
+    const evidenceRoot = path.join(storageRoot, 'evidence');
+    fs.mkdirSync(evidenceRoot, { recursive: true });
+    const workspace = identifyWorkspace(storageRoot);
+    const storedPath = path.join(storageRoot, 'candidate', binding.candidate.sha256, path.basename(fixture.candidatePath));
+    fs.mkdirSync(path.dirname(storedPath), { recursive: true });
+    fs.copyFileSync(fixture.candidatePath, storedPath);
+    const storedCandidate = {
+      path: storedPath,
+      filename: path.basename(fixture.candidatePath),
+      bytes: binding.candidate.bytes,
+      sha1: binding.candidate.sha1,
+      sha256: binding.candidate.sha256,
+      sha512: binding.candidate.sha512,
+      integrity: binding.candidate.integrity,
+    };
+    const cargoManifestPath = path.join(fixture.root, 'Cargo.toml');
+    fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.0.0"\n');
+    const freezeRecordPath = path.join(evidenceRoot, 'freeze-record.json');
+    const postFreezeAttestationPath = path.join(evidenceRoot, 'post-freeze-attestation.json');
+    fs.writeFileSync(freezeRecordPath, '{}\n');
+    fs.writeFileSync(postFreezeAttestationPath, '{}\n');
+    const inventory = buildEvidenceInventory(evidenceRoot, { recordedRoot: evidenceRoot });
+    const metadataAndRightsAudit = auditMetadataAndRights(binding, cargoManifestPath);
+    const report = buildDistributionReport({
+      binding,
+      bindingRecord: { path: path.join(storageRoot, 'candidate-binding.json'), bytes: 1, sha256: '1'.repeat(64) },
+      storageControl: workspace,
+      storageFreeze: storageFreezePlan({
+        binding,
+        evidenceInventory: inventory,
+        storedCandidate,
+        freezeRecord: { path: freezeRecordPath, ...measurement(freezeRecordPath) },
+        postFreezeAttestation: { path: postFreezeAttestationPath, ...measurement(postFreezeAttestationPath) },
+      }),
+      commands: [distributionCommandResultFixture(storageRoot)],
+      commandReadAudit: distributionCommandReadAuditFixture(),
+      consumers: { npm: { status: 'passed' }, bun: { status: 'passed' } },
+      browser: {
+        status: 'passed',
+        npmCacheSeed: browserNpmCacheSeedFixture(),
+        installInputs: {
+          before: { packageJson: { bytes: 1, sha256: 'c'.repeat(64) }, packageLock: { bytes: 1, sha256: 'd'.repeat(64) } },
+          after: { packageJson: { bytes: 1, sha256: 'c'.repeat(64) }, packageLock: { bytes: 1, sha256: 'd'.repeat(64) } },
+        },
+        liveInputs: {
+          fixture: { bytes: 1, sha256: '6'.repeat(64) },
+          queries: { 'human-igh.fa': { bytes: 1, sha256: '7'.repeat(64) }, 'mouse-igh.fa': { bytes: 1, sha256: '8'.repeat(64) } },
+          tooling: {
+            'browser_example_playwright.py': { bytes: 1, sha256: '9'.repeat(64) },
+            'browser_example_smoke.mjs': { bytes: 1, sha256: 'a'.repeat(64) },
+            'serve-browser-example.mjs': { bytes: 1, sha256: 'b'.repeat(64) },
+          },
+        },
+      },
+      inventory: { status: 'passed' },
+      leakAudit: { status: 'passed' },
+      metadataAndRightsAudit,
+      noUploadAudit: { status: 'passed' },
+      generatedEvidenceLeakAudit: { status: 'passed' },
+      toolchains: distributionToolchainFixture(),
+      checks: distributionPhaseChecks(binding),
+      startedAt: '2026-11-28T12:00:00.000Z',
+      checksCompletedAt: '2026-11-28T12:01:00.000Z',
+    });
+
+    const baseline = JSON.parse(JSON.stringify(report));
+    assert.doesNotThrow(() => validateDistributionReport(baseline));
+
+    const forged = JSON.parse(JSON.stringify(report));
+    forged.invalidation.nodes.gates = { schema: 'forged', files: { 'fake.mjs': {} } };
+    assert.throws(
+      () => validateDistributionReport(forged),
+      /distribution invalidation gates binding drift/,
+    );
+
+    const schemaDrifted = JSON.parse(JSON.stringify(report));
+    schemaDrifted.invalidation.nodes.gates.schema = 'cdr3po.distribution-gate-source-identities/999';
+    assert.throws(
+      () => validateDistributionReport(schemaDrifted),
+      /distribution invalidation gates binding drift/,
+    );
+
+    const filesDrifted = JSON.parse(JSON.stringify(report));
+    const firstGate = Object.keys(filesDrifted.invalidation.nodes.gates.files)[0];
+    filesDrifted.invalidation.nodes.gates.files[firstGate].sha256 = '0'.repeat(64);
+    assert.throws(
+      () => validateDistributionReport(filesDrifted),
+      /distribution invalidation gates binding drift/,
+    );
+  } finally {
+    removeFinalCandidateFixture(fixture.root);
+  }
+});
+
+test('Review5 Domain D L-1: auditNoUpload catches bun a alias as unauthorized network bootstrap', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-r5-l1-'));
+  try {
+    assert.throws(
+      () => auditNoUpload({
+        commands: [{ argv: ['/usr/bin/bun', 'a', 'left-pad'], cwd: root, environment: { LC_ALL: 'C', TZ: 'UTC' } }],
+        schema: 'cdr3po.distribution-command-manifest/1',
+      }),
+      /no-upload audit found 1 violation/,
+    );
+    assert.equal(
+      auditNoUpload({
+        commands: [{ argv: ['/usr/bin/bun', 'a', '--offline', 'left-pad'], cwd: root, environment: { LC_ALL: 'C', TZ: 'UTC' } }],
+        schema: 'cdr3po.distribution-command-manifest/1',
+      }).status,
+      'passed',
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Review5 Domain D L-2: storedCandidatePath rejects empty, dot, dot-dot, and multi-component filenames', () => {
+  const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-r5-l2-'));
+  try {
+    const workspace = identifyWorkspace(root);
+    const sha256 = 'a'.repeat(64);
+    for (const filename of ['', '.', '..', 'sub/pkg.tgz', '/abs.tgz', null]) {
+      assert.throws(
+        () => storedCandidatePath(workspace, { sha256, filename }),
+        /candidate filename must be a single path component/,
+        String(filename),
+      );
+    }
+    assert.equal(
+      storedCandidatePath(workspace, { sha256, filename: 'obenno-cdr3po-1.0.0.tgz' }),
+      path.join(workspace.root, 'candidate', sha256, 'obenno-cdr3po-1.0.0.tgz'),
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
