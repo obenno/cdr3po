@@ -35,10 +35,10 @@ try {
   await writeFile(resolve(workspace, 'worker-harness.mjs'), workerHarnessSource(), 'utf8');
 
   if (runtime === 'npm') {
-    await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-save', tarball]);
+    await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-save', '--offline', tarball]);
     await run('node', ['consumer.mjs'], consumerEnvironment());
   } else {
-    await run('bun', ['add', '--ignore-scripts', '--no-progress', '--no-save', tarball]);
+    await run('bun', ['add', '--ignore-scripts', '--no-progress', '--no-save', '--offline', tarball]);
     await run('bun', ['consumer.mjs'], consumerEnvironment());
   }
 } finally {
@@ -440,15 +440,27 @@ async function withWorkerRuntime(run) {
     await run();
     return;
   }
+  const terminationPromises = [];
+  const activeWorkers = new Set();
   class NodeBrowserWorker {
     #worker;
     #listeners = new Map();
+    #terminationRequested = false;
 
     constructor(moduleUrl) {
       this.#worker = new NodeWorker(new URL('./worker-harness.mjs', import.meta.url), {
         type: 'module',
         workerData: { moduleUrl: String(moduleUrl) },
       });
+      activeWorkers.add(this.#worker);
+      terminationPromises.push(
+        new Promise((resolveTermination) => {
+          this.#worker.once('exit', () => {
+            activeWorkers.delete(this.#worker);
+            resolveTermination();
+          });
+        }),
+      );
       this.#worker.on('message', (data) => this.#emit('message', { data }));
       this.#worker.on('messageerror', (error) => this.#emit('messageerror', { data: error }));
       this.#worker.on('error', (error) =>
@@ -472,6 +484,8 @@ async function withWorkerRuntime(run) {
     }
 
     terminate() {
+      if (this.#terminationRequested) return;
+      this.#terminationRequested = true;
       void this.#worker.terminate();
     }
 
@@ -486,6 +500,8 @@ async function withWorkerRuntime(run) {
   } finally {
     if (original === undefined) delete globalThis.Worker;
     else globalThis.Worker = original;
+    for (const worker of activeWorkers) void worker.terminate();
+    await Promise.all(terminationPromises);
   }
 }
 

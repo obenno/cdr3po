@@ -682,12 +682,7 @@ async function exerciseInstalledProtocolFailure(packageRoot, referenceBytes) {
     'post({ schema: WORKER_PROTOCOL_SCHEMA, type: "result", id: message.id, record: null, binding });',
   );
   assert.notEqual(mutatedRuntime, originalRuntime, 'installed Worker protocol mutation seam drift');
-  const mutantPackageRoot = path.join(
-    projectRoot,
-    'node_modules',
-    '@obenno',
-    '.cdr3po-protocol-package',
-  );
+  const mutantPackageRoot = path.join(mutationRoot, 'protocol-package');
   fs.rmSync(mutantPackageRoot, { recursive: true, force: true });
   fs.cpSync(packageRoot, mutantPackageRoot, { recursive: true, errorOnExist: true, force: false });
   fs.writeFileSync(path.join(mutantPackageRoot, 'npm/dist/worker-runtime.js'), mutatedRuntime);

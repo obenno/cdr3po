@@ -184,15 +184,27 @@ await import(workerData.moduleUrl);
 `,
     'utf8',
   );
+  const terminationPromises = [];
+  const activeWorkers = new Set();
   class NodeBrowserWorker {
     #worker;
     #listeners = new Map();
+    #terminationRequested = false;
 
     constructor(moduleUrl) {
       this.#worker = new NodeWorker(pathToFileURL(harness), {
         type: 'module',
         workerData: { moduleUrl: String(moduleUrl) },
       });
+      activeWorkers.add(this.#worker);
+      terminationPromises.push(
+        new Promise((resolveTermination) => {
+          this.#worker.once('exit', () => {
+            activeWorkers.delete(this.#worker);
+            resolveTermination();
+          });
+        }),
+      );
       this.#worker.on('message', (data) => this.#emit('message', { data }));
       this.#worker.on('messageerror', (error) => this.#emit('messageerror', { data: error }));
       this.#worker.on('error', (error) =>
@@ -216,6 +228,8 @@ await import(workerData.moduleUrl);
     }
 
     terminate() {
+      if (this.#terminationRequested) return;
+      this.#terminationRequested = true;
       void this.#worker.terminate();
     }
 
@@ -230,6 +244,8 @@ await import(workerData.moduleUrl);
   } finally {
     if (original === undefined) delete globalThis.Worker;
     else globalThis.Worker = original;
+    for (const worker of activeWorkers) void worker.terminate();
+    await Promise.all(terminationPromises);
   }
 }
 

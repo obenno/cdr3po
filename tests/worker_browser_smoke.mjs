@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { constants as fsConstants } from 'node:fs';
 import { createServer } from 'node:http';
-import { lstat, readFile, readlink, realpath, rm, stat } from 'node:fs/promises';
+import { lstat, open, readFile, readlink, realpath, rm, stat } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
+
+const MAX_SERVED_FILE_BYTES = 64 * 1024 * 1024;
 
 const [packageRootInput, fixtureInput] = process.argv.slice(2);
 assert.ok(packageRootInput, 'installed package root is required');
@@ -11,6 +14,22 @@ const packageRoot = resolve(packageRootInput);
 const fixturePath = resolve(fixtureInput);
 const exactProfileInput = process.argv[4];
 const exactProfile = exactProfileInput === undefined ? null : JSON.parse(exactProfileInput);
+if (exactProfile !== null) {
+  assert.ok(
+    typeof exactProfile.queryFile === 'string' &&
+      exactProfile.queryFile.length > 0 &&
+      exactProfile.queryFile !== '.' &&
+      exactProfile.queryFile !== '..' &&
+      !exactProfile.queryFile.includes('/') &&
+      !exactProfile.queryFile.includes('\\') &&
+      !exactProfile.queryFile.includes('\0'),
+    'exactProfile.queryFile must be a single safe filename component',
+  );
+  assert.ok(
+    typeof exactProfile.queryRoot === 'string' && exactProfile.queryRoot.length > 0,
+    'exactProfile.queryRoot is required',
+  );
+}
 const chromePath = process.env.CHROME_PATH ?? '/usr/bin/google-chrome';
 const profile = process.env.CDR3PO_CHROME_PROFILE ?? `/data/tmp/opencode/cdr3po-ticket8-chrome-${process.pid}`;
 await requireControlledMutationPath(profile, 'Chrome profile');
@@ -20,27 +39,34 @@ if (exactProfile !== null) {
   await assertDisjointPaths(profile, exactProfile.queryRoot, 'Chrome profile must not overlap exact query root');
 }
 await rm(profile, { recursive: true, force: true });
-const packagedDist = await stat(resolve(packageRoot, 'npm/dist/worker.js')).then(
+const canonicalPackageRoot = await realpath(packageRoot);
+const canonicalFixturePath = await realpath(fixturePath);
+const canonicalQueryRoot = exactProfile === null ? null : await realpath(exactProfile.queryRoot);
+const packagedDist = await stat(resolve(canonicalPackageRoot, 'npm/dist/worker.js')).then(
   () => 'npm/dist/',
   () => '',
 );
 
 const server = createServer(async (request, response) => {
   try {
-    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const rawUrl = request.url ?? '/';
+    if (!rawUrl.startsWith('/') || rawUrl.startsWith('//')) {
+      return response.writeHead(400).end('bad request');
+    }
+    const url = new URL(rawUrl, 'http://127.0.0.1');
     if (url.pathname === '/') return serveHtml(response);
-    if (url.pathname === '/fixture.fa') return serveFile(response, fixturePath);
+    if (url.pathname === '/fixture.fa') return await serveFile(response, canonicalFixturePath);
     if (url.pathname.startsWith('/query/')) {
       if (exactProfile === null || url.pathname !== `/query/${exactProfile.queryFile}`) {
         return response.writeHead(404).end('not found');
       }
-      return serveFile(response, resolve(exactProfile.queryRoot, exactProfile.queryFile));
+      const queryFilePath = resolve(canonicalQueryRoot, exactProfile.queryFile);
+      return await serveContainedFile(response, canonicalQueryRoot, queryFilePath);
     }
     if (url.pathname.startsWith('/package/')) {
-      const relative = url.pathname.slice('/package/'.length);
-      const file = resolve(packageRoot, relative);
-      if (!file.startsWith(`${packageRoot}/`)) throw new Error('invalid path');
-      return serveFile(response, file);
+      const requested = decodeURIComponent(url.pathname.slice('/package/'.length));
+      const file = resolve(canonicalPackageRoot, requested);
+      return await serveContainedFile(response, canonicalPackageRoot, file);
     }
     response.writeHead(404).end('not found');
   } catch (error) {
@@ -186,11 +212,33 @@ async function waitForBrowserStatus(page) {
 async function connectDevTools(url) {
   const socket = new WebSocket(url);
   await new Promise((resolveOpen, rejectOpen) => {
-    socket.addEventListener('open', resolveOpen, { once: true });
-    socket.addEventListener('error', rejectOpen, { once: true });
+    const onOpen = () => {
+      socket.removeEventListener('error', onError);
+      socket.removeEventListener('close', onClose);
+      resolveOpen();
+    };
+    const onError = (event) => {
+      socket.removeEventListener('open', onOpen);
+      socket.removeEventListener('close', onClose);
+      rejectOpen(new Error(`DevTools socket error: ${event?.message ?? 'connection failed'}`));
+    };
+    const onClose = (event) => {
+      socket.removeEventListener('open', onOpen);
+      socket.removeEventListener('error', onError);
+      rejectOpen(new Error(`DevTools socket closed before open (${event.code})`));
+    };
+    socket.addEventListener('open', onOpen, { once: true });
+    socket.addEventListener('error', onError, { once: true });
+    socket.addEventListener('close', onClose, { once: true });
   });
   let nextId = 1;
+  let closedError = null;
   const pending = new Map();
+  const failPending = (reason) => {
+    if (closedError === null) closedError = reason;
+    for (const request of pending.values()) request.reject(closedError);
+    pending.clear();
+  };
   socket.addEventListener('message', (event) => {
     const message = JSON.parse(event.data);
     const request = pending.get(message.id);
@@ -199,30 +247,86 @@ async function connectDevTools(url) {
     if (message.error) request.reject(new Error(JSON.stringify(message.error)));
     else request.resolve(message.result);
   });
+  socket.addEventListener('close', (event) => {
+    failPending(new Error(`DevTools socket closed (${event.code}${event.reason ? `: ${event.reason}` : ''})`));
+  });
+  socket.addEventListener('error', (event) => {
+    failPending(new Error(`DevTools socket error: ${event?.message ?? 'connection failed'}`));
+  });
   return {
     call(method, params = {}) {
+      if (closedError !== null) return Promise.reject(closedError);
+      if (socket.readyState !== WebSocket.OPEN) {
+        return Promise.reject(new Error(`DevTools socket is not open (readyState=${socket.readyState})`));
+      }
       return new Promise((resolveCall, rejectCall) => {
         const id = nextId++;
         pending.set(id, { resolve: resolveCall, reject: rejectCall });
-        socket.send(JSON.stringify({ id, method, params }));
+        try {
+          socket.send(JSON.stringify({ id, method, params }));
+        } catch (error) {
+          pending.delete(id);
+          rejectCall(error);
+        }
       });
     },
     close() {
+      failPending(new Error('DevTools socket closed by client'));
       socket.close();
     },
   };
 }
 
-async function serveFile(response, path) {
-  await stat(path);
+async function serveContainedFile(response, allowedRoot, targetPath) {
+  const lexicalRelation = relative(allowedRoot, targetPath);
+  assert.ok(lexicalRelation !== '' && !isOutsidePath(lexicalRelation), 'invalid path');
+  const canonical = await realpath(targetPath);
+  const canonicalRelation = relative(allowedRoot, canonical);
+  assert.ok(canonicalRelation !== '' && !isOutsidePath(canonicalRelation), 'invalid path');
+  return await serveFile(response, canonical);
+}
+
+async function serveFile(response, canonicalPath) {
+  let handle;
+  let body;
+  try {
+    handle = await open(
+      canonicalPath,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
+    const metadata = await handle.stat();
+    assert.ok(metadata.isFile(), 'not a regular file');
+    assert.ok(metadata.size <= MAX_SERVED_FILE_BYTES, 'file too large');
+    body = await readBoundedHandle(handle, MAX_SERVED_FILE_BYTES);
+  } finally {
+    await handle?.close();
+  }
   const contentType =
-    extname(path) === '.js'
+    extname(canonicalPath) === '.js'
       ? 'text/javascript; charset=utf-8'
-      : extname(path) === '.wasm'
+      : extname(canonicalPath) === '.wasm'
         ? 'application/wasm'
         : 'application/octet-stream';
   response.writeHead(200, { 'content-type': contentType, 'cache-control': 'no-store' });
-  response.end(await readFile(path));
+  response.end(body);
+}
+
+async function readBoundedHandle(handle, maxBytes) {
+  const chunks = [];
+  let total = 0;
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  while (true) {
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+    if (bytesRead === 0) break;
+    total += bytesRead;
+    assert.ok(total <= maxBytes, 'file too large');
+    chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
+  }
+  return Buffer.concat(chunks, total);
+}
+
+function jsString(value) {
+  return JSON.stringify(value).replace(/</gu, '\\u003c');
 }
 
 function serveHtml(response) {
@@ -231,10 +335,12 @@ function serveHtml(response) {
     'content-security-policy':
       "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'",
   });
+  const wasmUrlLiteral = jsString(`/package/${packagedDist}cdr3po.wasm`);
+  const workerModuleLiteral = jsString(`/package/${packagedDist}worker.js`);
   const profileSource = exactProfile === null
     ? ''
     : `
-  const profileQueryText = await fetch('/query/${exactProfile.queryFile}').then((response) => response.text());
+  const profileQueryText = await fetch(${jsString(`/query/${exactProfile.queryFile}`)}).then((response) => response.text());
   const profileQueryLines = profileQueryText.split(/\\r?\\n/);
   const profileQueryParts = [];
   let profileQueryStarted = false;
@@ -249,26 +355,26 @@ function serveHtml(response) {
   const profileQuery = profileQueryParts.join('');
   const profileAssets = [];
   const profileAnnotator = await createWorkerAnnotator({
-    reference: { kind: 'profile', profile: ${JSON.stringify(exactProfile.profile)} },
+    reference: { kind: 'profile', profile: ${jsString(exactProfile.profile)} },
     locateAsset(asset) {
       profileAssets.push(asset);
       const path = asset === 'wasm'
-        ? '/package/${packagedDist}cdr3po.wasm'
+        ? ${wasmUrlLiteral}
         : '/package/references/' + asset + '.fa.gz';
       return new URL(path, location.href);
     },
   });
   const profileRecord = await profileAnnotator.annotate({
     sequence: profileQuery,
-    scope: { kind: 'known', organism: ${JSON.stringify(exactProfile.organism)}, locus: 'IGH' },
+    scope: { kind: 'known', organism: ${jsString(exactProfile.organism)}, locus: 'IGH' },
   });
-  if (profileRecord.provenance.reference.packId !== ${JSON.stringify(exactProfile.pack)}) {
+  if (profileRecord.provenance.reference.packId !== ${jsString(exactProfile.pack)}) {
     throw new Error('wrong profile pack');
   }
   if (profileRecord.provenance.qualification.reason !== 'PROFILE_NOT_QUALIFIED') {
     throw new Error('wrong profile qualification');
   }
-  if (JSON.stringify(profileAssets) !== JSON.stringify(['wasm', ${JSON.stringify(exactProfile.pack)}])) {
+  if (JSON.stringify(profileAssets) !== JSON.stringify(['wasm', ${jsString(exactProfile.pack)}])) {
     throw new Error('wrong profile assets');
   }
   profileAnnotator.dispose();`;
@@ -276,12 +382,12 @@ function serveHtml(response) {
 <html data-status="running">
 <body><pre id="result">running</pre>
 <script type="module">
-import { createWorkerAnnotator } from '/package/${packagedDist}worker.js';
+import { createWorkerAnnotator } from ${workerModuleLiteral};
 try {
   const fixture = await fetch('/fixture.fa').then((response) => response.arrayBuffer());
   const annotator = await createWorkerAnnotator({
     reference: { kind: 'custom', bytes: fixture },
-    locateAsset: () => new URL('/package/${packagedDist}cdr3po.wasm', location.href),
+    locateAsset: () => new URL(${wasmUrlLiteral}, location.href),
   });
   const record = await annotator.annotate('ATGC');
   if (record.schema !== 'cdr3po.annotation/2') throw new Error('wrong record schema');
@@ -303,7 +409,7 @@ async function requireControlledMutationPath(path, label) {
   for (const candidate of [lexical, canonical]) {
     const relation = relative(approvedRoot, candidate);
     assert.ok(
-      relation !== '' && !relation.startsWith('..') && !isAbsolute(relation),
+      relation !== '' && !isOutsidePath(relation),
       `${label} must be under ${approvedRoot}`,
     );
   }
@@ -334,14 +440,13 @@ async function assertDisjointPaths(first, second, message) {
     for (const secondIdentity of new Set([resolve(second), resolvedSecond])) {
       const relation = relative(firstIdentity, secondIdentity);
       const reverse = relative(secondIdentity, firstIdentity);
-      assert.ok(
-        relation !== '' &&
-          !(!relation.startsWith('..') && !isAbsolute(relation)) &&
-          !(!reverse.startsWith('..') && !isAbsolute(reverse)),
-        message,
-      );
+      assert.ok(isOutsidePath(relation) && isOutsidePath(reverse), message);
     }
   }
+}
+
+function isOutsidePath(relation) {
+  return relation === '..' || relation.startsWith(`..${sep}`) || isAbsolute(relation);
 }
 
 async function canonicalCandidate(path) {
