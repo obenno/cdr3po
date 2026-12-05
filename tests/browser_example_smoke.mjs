@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, readdir, rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -31,7 +31,10 @@ const tempRoot = process.env.TMPDIR;
 assert.ok(tempRoot && tempRoot.startsWith('/'), 'TMPDIR must name the controlled browser temp directory');
 assert.equal(process.env.PYTHONDONTWRITEBYTECODE, '1', 'Python bytecode writes must be disabled');
 
-await rm(evidenceRoot, { recursive: true, force: true });
+await mkdir(evidenceRoot, { recursive: true, mode: 0o700 });
+for (const entry of await readdir(evidenceRoot)) {
+  await rm(resolve(evidenceRoot, entry), { recursive: true, force: true });
+}
 await mkdir(playwrightRoot, { recursive: true, mode: 0o700 });
 
 const server = spawn(
@@ -77,7 +80,9 @@ try {
   );
   console.log('localhost browser example smoke passed');
 } catch (error) {
-  throw new Error(`${error?.stderr ?? error}\nserver output:\n${serverOutput}`);
+  const stderr = typeof error?.stderr === 'string' && error.stderr.length > 0 ? error.stderr : '';
+  const detail = stderr ? `${error.message}\n${stderr}` : String(error?.message ?? error);
+  throw new Error(`${detail}\nserver output:\n${serverOutput}`);
 } finally {
   await terminateChild(server);
 }

@@ -43,12 +43,12 @@ try {
   await requirePackageRoot(packageRoot);
   await preflightPaths(options, packageRoot);
   const contract = options.contractPath
-    ? JSON.parse(await readFileAsync(options.contractPath, 'utf8'))
+    ? JSON.parse(decodeUtf8(await readFileAsync(options.contractPath), 'inventory contract'))
     : defaultContract();
   validateContract(contract);
+  await verifyPackageMetadata(packageRoot, contract);
   const report = await packReport(packageRoot);
   verifyReport(report, contract);
-  await verifyPackageMetadata(packageRoot, contract);
   for (const [path, expected] of Object.entries(contract.sha256 ?? {})) {
     const actual = sha256(await readContainedRegularFile(packageRoot, path));
     assert.equal(actual, expected, `${path} SHA-256 mismatch`);
@@ -133,7 +133,7 @@ async function verifyUnpackedTarball(tarballPath, contract) {
 async function readBoundedRegularFile(filePath, maxBytes, label) {
   let handle;
   try {
-    handle = await open(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    handle = await open(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
     const metadata = await handle.stat();
     assert.ok(metadata.isFile(), `${label} must be a regular file`);
     assert.ok(metadata.size <= maxBytes, `${label} exceeds maximum byte limit`);
@@ -186,6 +186,10 @@ function readTarArchive(tarballBytes) {
     const dataStart = offset + TAR_BLOCK_BYTES;
     const next = dataStart + Math.ceil(size / TAR_BLOCK_BYTES) * TAR_BLOCK_BYTES;
     assert.ok(next <= tar.length, `tarball entry is truncated: ${archivePath}`);
+    assert.ok(
+      tar.subarray(dataStart + size, next).every((byte) => byte === 0),
+      `tarball entry has non-zero block padding: ${archivePath}`,
+    );
     if (type === 48) {
       assert.ok(archivePath.startsWith('package/'), `unsafe tarball entry: ${archivePath}`);
       const rawRelative = archivePath.slice('package/'.length);
@@ -276,7 +280,9 @@ function decodeUtf8(bytes, label) {
 }
 
 async function verifyPackageMetadata(packageRoot, contract) {
-  const packageJson = JSON.parse(await readFileAsync(resolve(packageRoot, 'package.json'), 'utf8'));
+  const packageJson = JSON.parse(
+    decodeUtf8(await readContainedRegularFile(packageRoot, 'package.json'), 'package.json'),
+  );
   assert.equal(packageJson.name, contract.package.name);
   assert.equal(packageJson.version, contract.package.version);
   assert.equal(packageJson.license, contract.package.license);
@@ -463,7 +469,7 @@ async function readContainedRegularFile(rootDir, relativePath) {
   assert.ok(relation !== '' && !isOutsidePath(relation), `${relativePath} escapes package root`);
   let handle;
   try {
-    handle = await open(canonicalTarget, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    handle = await open(canonicalTarget, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
     const metadata = await handle.stat();
     assert.ok(metadata.isFile(), `${relativePath} must be a regular file`);
     return await handle.readFile();

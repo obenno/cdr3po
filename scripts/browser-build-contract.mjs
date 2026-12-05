@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, readdir, stat } from 'node:fs/promises';
+import { lstat, readFile, readdir } from 'node:fs/promises';
 import { extname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -14,10 +14,17 @@ const exactRelocatedCopies = Object.freeze([
 export async function verifyBrowserBuild({ distRoot: distRootInput, installedRoot: installedRootInput }) {
   const distRoot = resolve(distRootInput);
   const installedRoot = resolve(installedRootInput);
-  assert.ok((await stat(distRoot)).isDirectory(), 'browser dist root must exist');
-  assert.ok((await stat(installedRoot)).isDirectory(), 'installed package root must exist');
+  const distMeta = await lstat(distRoot);
+  assert.ok(!distMeta.isSymbolicLink() && distMeta.isDirectory(), 'browser dist root must be a directory');
+  const installedMeta = await lstat(installedRoot);
+  assert.ok(!installedMeta.isSymbolicLink() && installedMeta.isDirectory(), 'installed package root must be a directory');
+  const installedNpmMeta = await lstat(resolve(installedRoot, 'npm'));
+  assert.ok(!installedNpmMeta.isSymbolicLink() && installedNpmMeta.isDirectory(), 'installed package npm root must be a directory');
+  const installedDistRoot = resolve(installedRoot, 'npm/dist');
+  const installedDistMeta = await lstat(installedDistRoot);
+  assert.ok(!installedDistMeta.isSymbolicLink() && installedDistMeta.isDirectory(), 'installed package dist root must be a directory');
 
-  const installedDistFiles = await listFiles(resolve(installedRoot, 'npm/dist'));
+  const installedDistFiles = await listFiles(installedDistRoot);
   const vendorDistFiles = await listFiles(resolve(distRoot, 'vendor/cdr3po/npm/dist'));
   assert.deepEqual(
     vendorDistFiles,
@@ -61,6 +68,11 @@ export async function verifyBrowserBuild({ distRoot: distRootInput, installedRoo
       typeof importMap.imports === 'object' &&
       !Array.isArray(importMap.imports),
     'browser import map must define an imports object',
+  );
+  assert.deepEqual(
+    Object.keys(importMap),
+    ['imports'],
+    'browser import map contains unexpected top-level keys',
   );
   const expectedImports = Object.freeze({
     '@obenno/cdr3po': './vendor/cdr3po/npm/dist/index.js',
