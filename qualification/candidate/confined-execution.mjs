@@ -14,6 +14,10 @@ const LDD_EXECUTABLE = "/usr/bin/ldd";
 const MAX_SHARED_LIBRARY_BYTES = 256 * 1024 * 1024;
 const SHARED_LIBRARY_NAME = /^lib.*\.so(?:\.|$)/u;
 
+function compareCodeUnits(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 function isWithinDirectory(root, candidate) {
   const relation = path.relative(root, candidate);
   return relation !== "" && !relation.startsWith("..") && !path.isAbsolute(relation);
@@ -66,8 +70,52 @@ function discoverRuntimeLibraries(executables, libDir, label) {
     }
   }
   return [...discovered.entries()]
-    .sort(([left], [right]) => left.localeCompare(right))
+    .sort(([left], [right]) => compareCodeUnits(left, right))
     .map(([name, target]) => ({ name, target }));
+}
+
+export function measureRuntimeLibraries(executables, libDir, label) {
+  const required = discoverRuntimeLibraries(executables, libDir, label);
+  const measured = [];
+  for (const { name, target } of required) {
+    const fd = openRegularFilePath(target);
+    try {
+      const bytes = readBoundedFileDescriptor(fd, MAX_SHARED_LIBRARY_BYTES, `${label} shared library ${name}`);
+      measured.push({ name, path: target, ...identityForBytes(bytes) });
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  return measured;
+}
+
+function indexExpectedRuntimeLibraries(expectedRuntimeLibraries, label) {
+  if (expectedRuntimeLibraries === undefined) return undefined;
+  assert.ok(Array.isArray(expectedRuntimeLibraries), `${label} expected runtime libraries must be an array`);
+  const expectedByName = new Map();
+  for (const entry of expectedRuntimeLibraries) {
+    assert.ok(
+      entry && typeof entry === "object" && !Array.isArray(entry),
+      `${label} expected shared library entry is malformed`,
+    );
+    assert.ok(
+      typeof entry.name === "string" && entry.name === path.basename(entry.name) && SHARED_LIBRARY_NAME.test(entry.name),
+      `${label} expected shared library name is malformed: ${entry.name}`,
+    );
+    assert.ok(!expectedByName.has(entry.name), `${label} duplicate expected shared library: ${entry.name}`);
+    assert.ok(
+      Number.isSafeInteger(entry.bytes) && entry.bytes >= 0 && typeof entry.sha256 === "string" && /^[0-9a-f]{64}$/u.test(entry.sha256),
+      `${label} expected shared library identity is malformed: ${entry.name}`,
+    );
+    if (entry.path !== undefined) {
+      assert.ok(
+        typeof entry.path === "string" && path.isAbsolute(entry.path) && path.normalize(entry.path) === entry.path,
+        `${label} expected shared library path is malformed: ${entry.name}`,
+      );
+    }
+    expectedByName.set(entry.name, entry);
+  }
+  return expectedByName;
 }
 
 export function runConfinedQualification({
@@ -107,9 +155,7 @@ export function runConfinedQualification({
       lib,
       label,
     );
-    const expectedByName = expectedRuntimeLibraries === undefined
-      ? undefined
-      : new Map(expectedRuntimeLibraries.map((entry) => [entry.name, entry]));
+    const expectedByName = indexExpectedRuntimeLibraries(expectedRuntimeLibraries, label);
     const runtimeLibraries = [];
     for (const { name, target } of requiredLibraries) {
       const fd = openRegularFilePath(target);
@@ -120,6 +166,9 @@ export function runConfinedQualification({
       if (expectedByName !== undefined) {
         const expected = expectedByName.get(name);
         assert.ok(expected !== undefined, `${label} unexpected shared library ${name}`);
+        if (expected.path !== undefined) {
+          assert.equal(target, expected.path, `${label} shared library path drift: ${name}`);
+        }
         assert.deepEqual(
           measured,
           { bytes: expected.bytes, sha256: expected.sha256 },

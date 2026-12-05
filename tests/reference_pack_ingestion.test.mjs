@@ -158,7 +158,11 @@ test('reference-pack ingestion reserves its receipt and requires pairwise-disjoi
         (error) => {
           assert.match(
             error.stderr,
-            layout === 'receipt' ? /output must not overlap ingestion receipt/ : /output must not overlap .* output/,
+            layout === 'receipt'
+              ? /output must not overlap ingestion receipt/
+              : layout === 'normalized'
+                ? /pack output must be a safe relative path/
+                : /output must not overlap .* output/,
           );
           return true;
         },
@@ -630,6 +634,40 @@ test('reference manifest writer rejects uncontrolled and symlinked output paths'
       }
     } finally {
       await rm(external, { force: true });
+      await rm(workspace, { recursive: true, force: true });
+    }
+  }
+});
+
+test('reference-pack ingestion rejects dot-segment and trailing-slash output paths at preflight', async () => {
+  for (const unsafeOutput of ['./', 'foo/.', 'foo/bar/', 'foo//bar']) {
+    const workspace = await controlledWorkspace('unsafe-relative-segment');
+    try {
+      const output = resolve(workspace, 'output');
+      const contract = resolve(workspace, 'contract.json');
+      const mutated = repositoryFixtureContract();
+      mutated.packs[0].output = unsafeOutput;
+      await writeFile(contract, `${JSON.stringify(mutated, null, 2)}\n`);
+
+      await assert.rejects(
+        execFileAsync(
+          process.execPath,
+          [
+            prepareScript,
+            '--contract', contract,
+            '--input', `repository-test-bcr@1=${resolve(workspace, 'missing-input.fa')}`,
+            '--output', output,
+          ],
+          { cwd: root },
+        ),
+        (error) => {
+          assert.match(error.stderr, /must be a safe relative path/);
+          return true;
+        },
+        unsafeOutput,
+      );
+      await assert.rejects(readFile(resolve(output, 'ingestion-receipt.json')), (error) => error?.code === 'ENOENT');
+    } finally {
       await rm(workspace, { recursive: true, force: true });
     }
   }

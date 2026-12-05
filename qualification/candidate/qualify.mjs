@@ -11,7 +11,7 @@ import {
   openRegularFilePath,
   readBoundedFileDescriptor,
 } from "../controlled-files.mjs";
-import { runConfinedQualification } from "./confined-execution.mjs";
+import { measureRuntimeLibraries, runConfinedQualification } from "./confined-execution.mjs";
 import { verifyPreparedSourceBuild } from "./source-build.mjs";
 import { parseActualPackOutput } from "./pack-provenance.mjs";
 import { MAX_CANDIDATE_TAR_BYTES, readCandidateTarFiles } from "./pack-tar.mjs";
@@ -421,8 +421,9 @@ function validateContract(contract) {
   }
   validateSourceReconciliation(contract.source_reconciliation, contract.source);
   validateReferenceContract(contract.references, contract.profiles, contract.policy);
-  validateToolchainContract(contract.toolchain);
+  validateToolchainContract(contract.toolchain, contract.fixture === true);
   validateRuntimeContract(contract.runtime);
+  validateRuntimeLibrariesContract(contract.runtime_libraries, contract.fixture === true);
   validateAdapterMutationContract(contract.adapter_mutation_matrix);
   validateProfileContracts(contract.profiles);
   validateFinalLineage(contract.lineage, contract);
@@ -1122,7 +1123,7 @@ function validateReferenceContract(references, profiles, policy) {
   }
 }
 
-function validateToolchainContract(toolchain) {
+function validateToolchainContract(toolchain, fixture) {
   if (!toolchain || typeof toolchain !== "object" || Array.isArray(toolchain)) {
     fail("qualification toolchain contract is missing");
   }
@@ -1130,6 +1131,57 @@ function validateToolchainContract(toolchain) {
     assertString(toolchain[name], `qualification toolchain ${name}`);
   }
   validateGitIdentity(toolchain.git, "qualification Git identity");
+  if (!fixture || toolchain.tar !== undefined) {
+    assertExactKeys(toolchain.tar, ["bytes", "path", "sha256"], "qualification tar identity");
+    validateMeasurement(toolchain.tar, "qualification tar identity");
+    if (!path.isAbsolute(toolchain.tar.path)) fail("qualification tar identity path must be absolute");
+  }
+}
+
+function validateRuntimeLibrariesContract(libraries, fixture) {
+  if (libraries === undefined) {
+    if (!fixture) fail("qualification runtime_libraries contract is missing");
+    return;
+  }
+  if (!Array.isArray(libraries)) {
+    fail("qualification runtime_libraries contract must be an array");
+  }
+  const seen = new Set();
+  for (const entry of libraries) {
+    assertExactKeys(entry, ["bytes", "name", "path", "sha256"], "qualification runtime library");
+    if (
+      typeof entry.name !== "string" ||
+      entry.name !== path.basename(entry.name) ||
+      !/^lib.*\.so(?:\.|$)/u.test(entry.name)
+    ) {
+      fail(`qualification runtime library name is malformed: ${entry.name}`);
+    }
+    if (seen.has(entry.name)) {
+      fail(`qualification runtime_libraries contains duplicate library: ${entry.name}`);
+    }
+    seen.add(entry.name);
+    if (typeof entry.path !== "string" || !path.isAbsolute(entry.path) || path.normalize(entry.path) !== entry.path) {
+      fail(`qualification runtime library path is malformed: ${entry.name}`);
+    }
+    validateMeasurement(entry, `qualification runtime library ${entry.name}`);
+  }
+}
+
+function verifyRuntimeLibraries(contract) {
+  if (contract.runtime_libraries === undefined) return [];
+  for (const entry of contract.runtime_libraries) {
+    verifyMeasurement(entry.path, entry, `qualification runtime library ${entry.name}`);
+  }
+  if (contract.fixture !== true) {
+    const nodePath = contract.toolchain_exact?.node?.path;
+    assertString(nodePath, "qualification exact Node path");
+    const libDir = path.join(path.dirname(path.dirname(nodePath)), "lib");
+    const discovered = measureRuntimeLibraries([nodePath], libDir, "qualification Node runtime");
+    if (!sameValue(discovered, contract.runtime_libraries)) {
+      fail("qualification runtime_libraries do not match live Node runtime libraries");
+    }
+  }
+  return contract.runtime_libraries;
 }
 
 function validateRuntimeContract(runtime) {
@@ -1443,17 +1495,54 @@ function contractFixturePackClaim(receipt) {
   };
 }
 
-function verifyPackedInventory(candidateBytes, stageReceipt, receipt) {
-  const entries = readCandidateTarFiles(candidateBytes);
-  const expectedPaths = stageReceipt.paths;
-  if (!Array.isArray(expectedPaths) || !Array.isArray(stageReceipt.files)) {
+function isSafeRelativeStagePath(value) {
+  if (typeof value !== "string" || value.length === 0 || value.includes("\\") || value.startsWith("/")) {
+    return false;
+  }
+  return value.split("/").every((part) => part.length > 0 && part !== "." && part !== "..");
+}
+
+function indexStageReceiptFiles(stageReceipt) {
+  if (
+    !Array.isArray(stageReceipt.paths) ||
+    !Array.isArray(stageReceipt.stagingPaths) ||
+    !Array.isArray(stageReceipt.files)
+  ) {
     fail("candidate stage receipt inventory is malformed");
   }
+  const stagePaths = [...stageReceipt.paths, ...stageReceipt.stagingPaths];
+  if (new Set(stagePaths).size !== stagePaths.length || !stagePaths.every(isSafeRelativeStagePath)) {
+    fail("candidate stage receipt paths are malformed or duplicated");
+  }
+  const expectedFiles = new Map();
+  for (const entry of stageReceipt.files) {
+    if (
+      !entry ||
+      typeof entry !== "object" ||
+      !isSafeRelativeStagePath(entry.path) ||
+      expectedFiles.has(entry.path)
+    ) {
+      fail("candidate stage receipt files are malformed or duplicated");
+    }
+    expectedFiles.set(entry.path, entry);
+  }
+  if (
+    expectedFiles.size !== stagePaths.length ||
+    !stagePaths.every((relative) => expectedFiles.has(relative))
+  ) {
+    fail("candidate stage receipt file inventory does not match its paths");
+  }
+  return expectedFiles;
+}
+
+function verifyPackedInventory(candidateBytes, stageReceipt, receipt) {
+  const entries = readCandidateTarFiles(candidateBytes);
+  const expectedFiles = indexStageReceiptFiles(stageReceipt);
+  const expectedPaths = stageReceipt.paths;
   const actualPaths = [...entries.keys()].sort();
   if (!sameValue(actualPaths, [...expectedPaths].sort())) {
     fail("candidate packed path inventory drift");
   }
-  const expectedFiles = new Map(stageReceipt.files.map((entry) => [entry.path, entry]));
   for (const packedPath of expectedPaths) {
     const expected = expectedFiles.get(packedPath);
     if (!expected) fail(`candidate stage receipt lacks digest for packed path: ${packedPath}`);
@@ -1997,11 +2086,16 @@ function confinedRun(contract, suite, surface, argv, traceDirectory, label, node
     ].includes(role));
   readInputs.push({ path: suite.corpus.manifest_path, ...suite.corpus.manifest });
   fs.mkdirSync(traceDirectory, { mode: 0o700 });
-  return runConfinedQualification({
+  const result = runConfinedQualification({
     node, native, nodeExecutions, args: argv.slice(1), inputs: readInputs,
+    runtimeLibraries: contract.runtime_libraries,
     tracePrefix: path.join(traceDirectory, "trace"), label,
     maxBuffer: CHILD_OUTPUT_MAX_BYTES, timeout: CHILD_TIMEOUT_MS,
   });
+  if (!sameValue(result.runtimeLibraries, contract.runtime_libraries)) {
+    fail(`${label} runtime shared libraries drifted from qualification contract`);
+  }
+  return result;
 }
 
 function runAdapterMutationMatrix(contract, suite, stagingRoot) {
@@ -2120,6 +2214,7 @@ function runAdapterMutationMatrix(contract, suite, stagingRoot) {
     cases: output.cases,
     evidence: measurement(outputFile),
     passed: true,
+    runtime_libraries: result.runtimeLibraries,
     surfaces: output.surfaces,
     survivors: 0,
     total_executions: output.total_executions,
@@ -2165,6 +2260,7 @@ function runSurface(contract, suite, corpus, oracle, surface, runNumber, surface
     records,
     recordsMeasurement: { bytes: recordsBytes.length, sha256: sha256(recordsBytes) },
     runMeasurement: { bytes: canonicalOutput.length, sha256: sha256(canonicalOutput) },
+    runtimeLibraries: result.runtimeLibraries,
   };
 }
 
@@ -2493,11 +2589,20 @@ function compareSurfaceRuns(surface, first, second) {
   if (!first.canonicalOutput.equals(second.canonicalOutput)) {
     fail(`${surface} repeated execution is nondeterministic`);
   }
+  if (!sameValue(first.runtimeLibraries ?? null, second.runtimeLibraries ?? null)) {
+    fail(`${surface} repeated execution runtime shared libraries drifted`);
+  }
 }
 
 function compareSurfaces(surfaces, rows) {
   const baseline = surfaces[0].runs[0].output.records;
+  const baselineRuntimeLibraries = surfaces[0].runs[0].runtimeLibraries ?? null;
   for (const surface of surfaces.slice(1)) {
+    for (const run of surface.runs) {
+      if (!sameValue(run.runtimeLibraries ?? null, baselineRuntimeLibraries)) {
+        fail(`runtime shared libraries drifted between ${surfaces[0].name} and ${surface.name}`);
+      }
+    }
     const records = surface.runs[0].output.records;
     for (let index = 0; index < rows.length; index += 1) {
       if (!canonicalBytes(baseline[index].record).equals(canonicalBytes(records[index].record))) {
@@ -2548,6 +2653,7 @@ function buildSuiteReport(
           record_aggregate: run.recordsMeasurement,
           run: index + 1,
           run_output: run.runMeasurement,
+          ...(run.runtimeLibraries === undefined ? {} : { runtime_libraries: run.runtimeLibraries }),
         })),
       },
     ]),
@@ -2632,6 +2738,7 @@ function buildReport(
   suiteReports,
   surfaceInputs,
   adapterMutationMatrix,
+  runtimeLibraries,
 ) {
   const fixture = contract.fixture === true;
   const suiteEntries = Object.entries(suiteReports);
@@ -2641,6 +2748,19 @@ function buildReport(
     (total, [, suite]) => total + suite.totals.known_warning_occurrences,
     0,
   );
+  const observedResultWarnings = {};
+  for (const [, suite] of suiteEntries) {
+    for (const [warning, count] of Object.entries(suite.warning_policy.observed_result_warnings)) {
+      observedResultWarnings[warning] = (observedResultWarnings[warning] ?? 0) + count;
+    }
+  }
+  const mergedWarningOccurrences = Object.values(observedResultWarnings).reduce(
+    (total, count) => total + count,
+    0,
+  );
+  if (mergedWarningOccurrences !== knownWarningOccurrences) {
+    fail("qualification observed result warnings do not reconcile with known warning occurrences");
+  }
   const fieldComparisons = suiteEntries.reduce(
     (total, [, suite]) => total + suite.totals.field_comparisons,
     0,
@@ -2704,6 +2824,7 @@ function buildReport(
     reverse_result_unavailability:
       suiteReports["ambiguity-conformance"].reverse_result_unavailability,
     runtime: contract.runtime,
+    runtime_libraries: runtimeLibraries,
     schema: fixture
       ? "cdr3po.candidate-qualification-fixture-evidence/1"
       : "cdr3po.candidate-qualification-evidence/1",
@@ -2741,7 +2862,7 @@ function buildReport(
     },
     warning_policy: {
       allowed_result_warnings: ALLOWED_RESULT_WARNINGS,
-      observed_result_warnings: primary.warning_policy.observed_result_warnings,
+      observed_result_warnings: observedResultWarnings,
       unknown_warnings: [],
     },
   };
@@ -2795,8 +2916,12 @@ function humanSummary(report, reportSha256) {
     .map((warning) => `\`${warning}\``)
     .join(", ");
   const observedWarnings = Object.entries(report.warning_policy.observed_result_warnings)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
     .map(([warning, count]) => `\`${warning}\`=${count}`)
     .join(", ");
+  const runtimeLibrariesSummary = report.runtime_libraries.length > 0
+    ? report.runtime_libraries.map((lib) => `\`${lib.name}\` (\`${lib.sha256}\`)`).join(", ")
+    : "none";
   const suiteSections = Object.values(report.suites)
     .map((suite) => {
       const suiteStrata = suite.corpus.strata
@@ -2871,6 +2996,7 @@ ${toolchains}
 - cdr3po runtime version: \`${report.runtime.cdr3po_version}\`
 - Algorithm: \`${report.runtime.algorithm.id}\`, source baseline \`${report.runtime.algorithm.source_baseline_version}\` / \`${report.runtime.algorithm.source_baseline_commit}\`
 - Query preparation: \`${report.runtime.query_preparation_policy}\`; runtime limits: \`${report.runtime.runtime_limit_policy}\`
+- Runtime shared libraries: ${runtimeLibrariesSummary}
 
 ## TRUST4 oracle
 
@@ -3085,6 +3211,7 @@ function validateHumanSummary(report, summary, reportSha256) {
     ),
     ...report.warning_policy.allowed_result_warnings,
     ...Object.entries(report.warning_policy.observed_result_warnings).flat(),
+    ...report.runtime_libraries.flatMap((lib) => [lib.name, lib.sha256]),
     String(report.totals.rows),
     String(report.totals.surfaces),
     String(report.totals.runs_per_surface),
@@ -3161,6 +3288,7 @@ async function main() {
   verifyEvidenceModes(contract);
   verifyCurrentSourceReconciliation(contract.source_reconciliation, contract.source);
   const surfaceInputsBefore = verifySurfaceInputs(contract);
+  const runtimeLibrariesBefore = verifyRuntimeLibraries(contract);
   const sourceBuild = verifyPreparedSourceBuild(
     contract, preparationReceipt.value, args.preparationReceipt, candidateBefore.inventory.wasm, { approvePath },
   );
@@ -3192,6 +3320,20 @@ async function main() {
       contract.suites["acgt-regression"],
       stagingRoot,
     );
+    if (production) {
+      for (const [suiteName, suiteReport] of Object.entries(suiteReports)) {
+        for (const [surfaceName, surfaceReport] of Object.entries(suiteReport.surfaces)) {
+          for (const runReport of surfaceReport.runs) {
+            if (!sameValue(runReport.runtime_libraries, runtimeLibrariesBefore)) {
+              fail(`${suiteName}/${surfaceName} run ${runReport.run} runtime shared libraries drifted`);
+            }
+          }
+        }
+      }
+      if (!sameValue(adapterMutationMatrix.runtime_libraries, runtimeLibrariesBefore)) {
+        fail("sealed adapter mutation matrix runtime shared libraries drifted");
+      }
+    }
     staging.assertStaged();
     for (const inputs of suiteInputs) reattestSuiteInputs(...inputs);
     const contractIdentity = { bytes: contractRead.bytes.length, sha256: sha256(contractRead.bytes) };
@@ -3199,6 +3341,10 @@ async function main() {
     const surfaceInputsAfter = verifySurfaceInputs(contract);
     if (!sameValue(surfaceInputsBefore, surfaceInputsAfter)) {
       fail("qualification surface input identity changed during execution");
+    }
+    const runtimeLibrariesAfter = verifyRuntimeLibraries(contract);
+    if (!sameValue(runtimeLibrariesBefore, runtimeLibrariesAfter)) {
+      fail("qualification runtime shared library identity changed during execution");
     }
     const candidateAfter = verifyCandidate(contract, storage);
     if (!sameValue(candidateBefore, candidateAfter)) fail("sealed candidate identity changed during qualification");
@@ -3230,6 +3376,7 @@ async function main() {
       suiteReports,
       surfaceInputsBefore,
       adapterMutationMatrix,
+      runtimeLibrariesBefore,
     );
     const reportBytes = canonicalBytes(report);
     const reportSha256 = sha256(reportBytes);

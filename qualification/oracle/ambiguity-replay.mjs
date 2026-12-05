@@ -77,11 +77,18 @@ const NEED_REVERSE_COMPLEMENT_INVOCATION_ARGUMENTS = [
   "{output_prefix}",
 ];
 const ORACLE_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
+const SAFE_ROW_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 
 function fail(message) {
   throw new Error(message);
+}
+
+function validateRowId(id, label) {
+  if (typeof id !== "string" || !SAFE_ROW_ID.test(id) || id === "." || id === "..") {
+    fail(`${label} has an invalid row ID`);
+  }
 }
 
 function parseArgs(argv) {
@@ -504,16 +511,45 @@ function verifyDependencies(executable, expectedDependencies) {
   const ldd = runSystemInspection("/usr/bin/ldd", [executable], "executable dependency check");
   if (ldd.status !== 0) fail(`failed to inspect executable dependencies: ${ldd.stderr}`);
   const resolved = new Map();
-  for (const line of ldd.stdout.split("\n")) {
-    const arrow = line.match(/^\s*(\S+)\s+=>\s+(\/\S+)\s+\(/);
-    if (arrow) resolved.set(arrow[1], arrow[2]);
-    const loader = line.match(/^\s*(\/\S+)\s+\(/);
-    if (loader) resolved.set(path.basename(loader[1]), loader[1]);
+  for (const rawLine of ldd.stdout.split("\n")) {
+    const line = rawLine.trim();
+    if (line.length === 0) continue;
+    if (/=>\s+not found\b/u.test(line)) {
+      fail(`unresolved runtime dependency: ${line}`);
+    }
+    const arrow = line.match(/^(\S+)\s+=>\s+(\/\S+)\s+\(/u);
+    if (arrow) {
+      if (resolved.has(arrow[1])) {
+        fail(`duplicate runtime dependency reported by ldd: ${arrow[1]}`);
+      }
+      resolved.set(arrow[1], arrow[2]);
+      continue;
+    }
+    const loader = line.match(/^(\/\S+)\s+\(/u);
+    if (loader) {
+      const soname = path.basename(loader[1]);
+      if (resolved.has(soname)) {
+        fail(`duplicate runtime loader reported by ldd: ${soname}`);
+      }
+      resolved.set(soname, loader[1]);
+      continue;
+    }
+    if (/^(?:linux-vdso|linux-gate)\S*\s+\(/u.test(line)) continue;
+    fail(`unexpected ldd dependency output line: ${line}`);
   }
+  const matched = new Set();
   for (const expected of expectedDependencies) {
-    const candidate = resolved.get(expected.soname ?? expected.name) ?? resolved.get(expected.name);
-    if (!candidate) fail(`runtime dependency is not resolved: ${expected.name}`);
-    verifyMeasurement(candidate, expected, `runtime dependency ${expected.name}`);
+    const soname = expected.soname ?? expected.name;
+    const key = resolved.has(soname) ? soname : resolved.has(expected.name) ? expected.name : undefined;
+    if (key === undefined) fail(`runtime dependency is not resolved: ${expected.name}`);
+    if (matched.has(key)) fail(`duplicate expected runtime dependency: ${key}`);
+    matched.add(key);
+    verifyMeasurement(resolved.get(key), expected, `runtime dependency ${expected.name}`);
+  }
+  for (const soname of resolved.keys()) {
+    if (!matched.has(soname)) {
+      fail(`unexpected runtime dependency: ${soname}`);
+    }
   }
 }
 
@@ -624,6 +660,7 @@ function parseFasta(file) {
       if (current) records.push(current);
       const id = line.slice(1);
       if (!id || /\s/.test(id)) fail(`corpus FASTA has an invalid header: ${line}`);
+      validateRowId(id, "corpus FASTA");
       current = { id, sequence: "" };
     } else {
       if (!current || !/^[ACGTRYSWKMBDHVN]+$/.test(line)) {
@@ -709,6 +746,7 @@ function loadCorpus(args, contract) {
     ) {
       fail("ambiguity corpus has a malformed row");
     }
+    validateRowId(row.id, "ambiguity corpus manifest");
     if (rowsById.has(row.id)) fail(`ambiguity corpus contains duplicate row ID: ${row.id}`);
     validateAmbiguityCase(row.case, row.id);
     validateRowBinding(row);
@@ -869,11 +907,15 @@ function deterministicIdentity(run) {
 }
 
 function runOne(args, contract, jobs, runRoot, runNumber) {
-  const jobsRoot = path.join(runRoot, "jobs");
+  const jobsRoot = path.resolve(path.join(runRoot, "jobs"));
   fs.mkdirSync(jobsRoot, { mode: 0o700 });
   const rows = [];
   for (const job of jobs) {
-    const jobRoot = path.join(jobsRoot, job.id);
+    validateRowId(job.id, "ambiguity replay job");
+    const jobRoot = path.resolve(jobsRoot, job.id);
+    if (path.dirname(jobRoot) !== jobsRoot) {
+      fail(`ambiguity replay job ID escapes jobs directory: ${job.id}`);
+    }
     fs.mkdirSync(jobRoot, { mode: 0o700 });
     rows.push(runJob(args, contract, job, jobRoot));
   }
@@ -934,6 +976,11 @@ function runJob(args, contract, job, jobRoot) {
   writeControlledFile(path.join(jobRoot, "stderr.raw.log"), stderr);
   if (result.error) {
     fail(`ambiguity oracle process failed for ${job.id}; child diagnostics retained in controlled storage`);
+  }
+  if (result.signal) {
+    fail(
+      `ambiguity oracle process terminated by signal ${result.signal} for ${job.id}; stdout SHA-256 ${sha256(stdout)}; stderr SHA-256 ${sha256(stderr)}; child diagnostics retained in controlled storage`,
+    );
   }
   if (result.status !== 0) {
     fail(

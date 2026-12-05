@@ -735,6 +735,17 @@ test("prepares independently identified ambiguity-conformance and ACGT-regressio
   );
   assert.equal(contract.schema, "cdr3po.candidate-qualification-contract/2");
   assert.equal(preparationReceipt.schema, "cdr3po.candidate-qualification-preparation/2");
+  assert.ok(Array.isArray(contract.runtime_libraries));
+  const nodeReal = fs.realpathSync.native(process.execPath);
+  const nodeLibDir = path.join(path.dirname(path.dirname(nodeReal)), "lib");
+  if (nodeReal.includes("/.pixi/envs/") || (fs.existsSync(nodeLibDir) && fs.readdirSync(nodeLibDir).some((name) => name.startsWith("libnode.so.")))) {
+    assert.ok(contract.runtime_libraries.length > 0, "pinned Pixi Node must persist runtime_libraries");
+    assert.ok(contract.runtime_libraries.some((lib) => lib.name.startsWith("libnode.so.")));
+  }
+  assert.deepEqual(contract.toolchain.tar, {
+    path: "/usr/bin/tar",
+    ...measurement("/usr/bin/tar"),
+  });
   assert.deepEqual(contract.candidate.actual_pack, measurement(fixture.actualPackJson));
   const buildReceiptPath = path.join(output, "build", "build-receipt.json");
   const buildReceipt = JSON.parse(fs.readFileSync(buildReceiptPath, "utf8"));
@@ -1481,4 +1492,79 @@ test("preparation rejects candidate tarballs with trailing hidden entries and st
   });
   assert.equal(stageResult.status, 1);
   assert.match(stageResult.stderr, /candidate stage receipt identity drift/);
+});
+
+test("preparation uses canonical key-order comparison for strata/coverage and rejects unsafe ambiguity FASTA names in fixture mode", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-prepare-canon-fasta-"));
+  const fixture = createFixture(workspace);
+  // Reorder JSON keys in regression corpus identity strata and ambiguity corpus identity coverage.
+  const regressionIdentity = JSON.parse(fs.readFileSync(fixture.corpusIdentity, "utf8"));
+  regressionIdentity.strata = Object.fromEntries(Object.entries(regressionIdentity.strata).reverse());
+  fs.writeFileSync(fixture.corpusIdentity, `${JSON.stringify(regressionIdentity, null, 2)}\n`);
+  const regressionOracle = JSON.parse(fs.readFileSync(fixture.oracle, "utf8"));
+  regressionOracle.corpus.identity = measurement(fixture.corpusIdentity);
+  writeJson(fixture.oracle, regressionOracle);
+
+  const ambiguityIdentity = JSON.parse(fs.readFileSync(fixture.ambiguityIdentity, "utf8"));
+  ambiguityIdentity.coverage = Object.fromEntries(Object.entries(ambiguityIdentity.coverage).reverse());
+  fs.writeFileSync(fixture.ambiguityIdentity, `${JSON.stringify(ambiguityIdentity, null, 2)}\n`);
+  const ambiguityOracle = JSON.parse(fs.readFileSync(fixture.ambiguityOracle, "utf8"));
+  ambiguityOracle.corpus.identity = measurement(fixture.ambiguityIdentity);
+  writeJson(fixture.ambiguityOracle, ambiguityOracle);
+
+  const okOutput = path.join(workspace, "prepared-ok");
+  const okResult = spawnSync(process.execPath, dualSuitePrepareArgs(fixture, okOutput), { cwd: ROOT, encoding: "utf8" });
+  assert.equal(okResult.status, 0, okResult.stderr);
+
+  // Inject an unsafe FASTA filename key in fixture mode (must be rejected unconditionally).
+  const unsafeWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-prepare-unsafe-fasta-"));
+  const unsafeFixture = createFixture(unsafeWorkspace);
+  const unsafeManifest = JSON.parse(fs.readFileSync(unsafeFixture.ambiguityManifest, "utf8"));
+  unsafeManifest.files["../escape.fa"] = { bytes: 1, sha256: "0".repeat(64) };
+  writeJson(unsafeFixture.ambiguityManifest, unsafeManifest);
+  const unsafeIdentity = JSON.parse(fs.readFileSync(unsafeFixture.ambiguityIdentity, "utf8"));
+  unsafeIdentity.files["manifest.json"] = measurement(unsafeFixture.ambiguityManifest);
+  unsafeIdentity.files["../escape.fa"] = { bytes: 1, sha256: "0".repeat(64) };
+  writeJson(unsafeFixture.ambiguityIdentity, unsafeIdentity);
+  const unsafeOracle = JSON.parse(fs.readFileSync(unsafeFixture.ambiguityOracle, "utf8"));
+  unsafeOracle.corpus.manifest = measurement(unsafeFixture.ambiguityManifest);
+  unsafeOracle.corpus.identity = measurement(unsafeFixture.ambiguityIdentity);
+  writeJson(unsafeFixture.ambiguityOracle, unsafeOracle);
+
+  const unsafeResult = spawnSync(process.execPath, dualSuitePrepareArgs(unsafeFixture, path.join(unsafeWorkspace, "prepared")), {
+    cwd: ROOT,
+    encoding: "utf8",
+  });
+  assert.equal(unsafeResult.status, 1);
+  assert.match(unsafeResult.stderr, /ambiguity conformance corpus FASTA path is malformed/);
+});
+
+test("preparation rejects duplicate or mismatched stageReceipt.files entries", () => {
+  for (const mode of ["duplicate-file", "extra-file"]) {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), `cdr3po-prepare-stage-dup-${mode}-`));
+    const fixture = createFixture(workspace);
+    const stage = JSON.parse(fs.readFileSync(fixture.stageReceipt, "utf8"));
+    if (mode === "duplicate-file") {
+      stage.files.push({ ...stage.files[0] });
+    } else {
+      stage.files.push({ path: "unlisted-extra.txt", bytes: 1, sha256: "0".repeat(64) });
+    }
+    writeJson(fixture.stageReceipt, stage);
+    const receipt = JSON.parse(fs.readFileSync(fixture.receipt, "utf8"));
+    receipt.staging.receiptSha256 = measurement(fixture.stageReceipt).sha256;
+    writeJson(fixture.receipt, receipt);
+
+    const result = spawnSync(process.execPath, dualSuitePrepareArgs(fixture, path.join(workspace, "prepared")), {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1, mode);
+    assert.match(
+      result.stderr,
+      mode === "duplicate-file"
+        ? /candidate stage receipt files are malformed or duplicated/
+        : /candidate stage receipt file inventory does not match its paths/,
+      mode,
+    );
+  }
 });

@@ -9,6 +9,7 @@ import test from "node:test";
 const ROOT = path.resolve(import.meta.dirname, "..");
 const ORACLE = path.join(ROOT, "qualification", "oracle", "replay.mjs");
 const CONTRACT = path.join(ROOT, "qualification", "oracle", "contract.json");
+const REGRESSION_IDENTITY = path.join(ROOT, "qualification", "oracle", "regression-evidence-identity.json");
 
 const AIRR_COLUMNS = [
   "sequence_id",
@@ -395,7 +396,21 @@ test("pins the production oracle contract and frozen 20-field mapping", () => {
   assert.equal(contract.references["mouse-bcr@1"].sha256.length, 64);
   assert.match(contract.replay.runtime.version, /^v24\./);
   assert.equal(contract.replay.runtime.executable.sha256.length, 64);
-  assert.equal(contract.replay.source.sha256.length, 64);
+  assert.deepEqual(contract.replay.source, {
+    ...measurement(ORACLE),
+    path: "qualification/oracle/replay.mjs",
+  });
+  const regressionIdentity = JSON.parse(fs.readFileSync(REGRESSION_IDENTITY, "utf8"));
+  const historicalContractBytes = Buffer.from(
+    `${JSON.stringify(canonical({
+      ...contract,
+      replay: { ...contract.replay, source: regressionIdentity.frozen_replay_source },
+    }), null, 2)}\n`,
+  );
+  assert.deepEqual(
+    { bytes: historicalContractBytes.length, sha256: sha256(historicalContractBytes) },
+    regressionIdentity.contract,
+  );
   assert.equal(contract.limitations.trust4_oracle_parity_established, false);
   assert.equal(contract.limitations.publication_authorized, false);
 });
@@ -822,7 +837,8 @@ test("rejects unknown warning text and preserves warning order", () => {
   });
 
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /stderr line is not allowlisted.*fixture mouse reference warning/);
+  assert.match(result.stderr, /stderr line is not allowlisted for mouse-bcr@1/);
+  assert.doesNotMatch(result.stderr, /fixture mouse reference warning/);
 });
 
 test("rejects noncanonical or malformed decimal identities", () => {
@@ -877,6 +893,7 @@ test("rejects timestamp mutations instead of deleting semantic stderr prefixes",
 
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /stderr line lacks the pinned TRUST4 timestamp prefix/);
+  assert.doesNotMatch(result.stderr, /not-a-TRUST4-timestamp/);
 });
 
 test("detects deliberate between-run AIRR and stderr mutations", () => {
@@ -1056,4 +1073,124 @@ test("oracle replay rejects unknown CLI flags, invalid UTF-8 contracts, approved
   });
   assert.equal(dupResult.status, 1);
   assert.match(dupResult.stderr, /duplicates row ID/);
+});
+
+test("oracle replay rejects path-traversal row IDs in manifest and FASTA", () => {
+  for (const badId of ["../../escaped", "../escape", "sub/id", "."]) {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-oracle-bad-id-"));
+    const fixture = buildFixture(workspace);
+    const manifestPath = path.join(fixture.corpus, "manifest.json");
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    manifest.rows[0].id = badId;
+    writeCanonicalJson(manifestPath, manifest);
+    const humanIgh = path.join(fixture.corpus, "human-igh.fa");
+    fs.writeFileSync(humanIgh, `>${badId}\n${manifest.rows[0].sequence}\n`);
+    const contract = JSON.parse(fs.readFileSync(fixture.contractPath, "utf8"));
+    const identityPath = contract.corpus.identity.path;
+    const identity = JSON.parse(fs.readFileSync(identityPath, "utf8"));
+    contract.corpus.manifest = measurement(manifestPath);
+    contract.corpus.files["human-igh.fa"] = measurement(humanIgh);
+    identity.files["manifest.json"] = contract.corpus.manifest;
+    identity.files["human-igh.fa"] = contract.corpus.files["human-igh.fa"];
+    writeCanonicalJson(identityPath, identity);
+    contract.corpus.identity = { path: identityPath, ...measurement(identityPath) };
+    writeCanonicalJson(fixture.contractPath, contract);
+
+    const result = runOracle({
+      contract: fixture.contractPath,
+      corpusRoot: fixture.corpus,
+      evidenceRoot: path.join(workspace, "ev-bad-id"),
+      executable: fixture.executable,
+      references: fixture.references,
+    });
+    assert.equal(result.status, 1, badId);
+    assert.match(result.stderr, /invalid row ID/, badId);
+    assert.equal(fs.existsSync(path.join(workspace, "escaped")), false, badId);
+  }
+});
+
+test("oracle replay redacts failed child stderr and handles signal termination without TypeError", () => {
+  for (const mode of ["exit", "signal"]) {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), `cdr3po-oracle-child-${mode}-`));
+    const fixture = buildFixture(workspace);
+    const sentinel = "CONTROLLED_QUERY_STDERR_SECRET_ACGT";
+    fs.writeFileSync(
+      fixture.executable,
+      mode === "exit"
+        ? `#!${process.execPath}\nprocess.stderr.write(${JSON.stringify(sentinel + "\n")});\nprocess.exit(7);\n`
+        : `#!${process.execPath}\nprocess.stderr.write(${JSON.stringify(sentinel + "\n")});\nprocess.kill(process.pid, "SIGTERM");\n`,
+      { mode: 0o755 },
+    );
+    rewriteExecutableContract(fixture);
+
+    const result = runOracle({
+      contract: fixture.contractPath,
+      corpusRoot: fixture.corpus,
+      evidenceRoot: path.join(workspace, "evidence"),
+      executable: fixture.executable,
+      references: fixture.references,
+    });
+    assert.equal(result.status, 1, mode);
+    assert.match(
+      result.stderr,
+      mode === "exit"
+        ? /oracle process exited 7 for .*stdout SHA-256 [0-9a-f]{64}; stderr SHA-256 [0-9a-f]{64}/
+        : /oracle process terminated by signal SIGTERM for .*stdout SHA-256 [0-9a-f]{64}; stderr SHA-256 [0-9a-f]{64}/,
+      mode,
+    );
+    assert.doesNotMatch(result.stderr, new RegExp(sentinel), mode);
+    assert.doesNotMatch(result.stderr, /TypeError/, mode);
+  }
+});
+
+test("oracle replay verifyDependencies rejects unexpected extra shared libraries and unresolved not-found libraries", () => {
+  // 1) Real ELF binary (/usr/bin/true) with only libc.so.6 declared (missing ld-linux-x86-64.so.2).
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-oracle-deps-"));
+  const fixture = buildFixture(workspace);
+  const trueReal = fs.realpathSync.native("/usr/bin/true");
+  const lddTrue = spawnSync("/usr/bin/ldd", [trueReal], { encoding: "utf8" });
+  assert.equal(lddTrue.status, 0);
+  const libcMatch = lddTrue.stdout.match(/libc\.so\.6\s+=>\s+(\/\S+)\s+\(/);
+  assert.ok(libcMatch, "expected libc.so.6 in ldd /usr/bin/true");
+  const libcPath = libcMatch[1];
+  const contract = JSON.parse(fs.readFileSync(fixture.contractPath, "utf8"));
+  contract.oracle.executable = measurement(trueReal);
+  contract.oracle.environment.dependencies = [
+    { name: "libc.so.6", soname: "libc.so.6", ...measurement(libcPath) },
+  ];
+  writeCanonicalJson(fixture.contractPath, contract);
+
+  const extraResult = runOracle({
+    contract: fixture.contractPath,
+    corpusRoot: fixture.corpus,
+    evidenceRoot: path.join(workspace, "ev-extra"),
+    executable: trueReal,
+    references: fixture.references,
+  });
+  assert.equal(extraResult.status, 1);
+  assert.match(extraResult.stderr, /unexpected runtime dependency/);
+
+  // 2) Unresolved "=> not found" dependency when a dynamically linked Pixi node stub is copied without ../lib.
+  const nodeReal = fs.realpathSync.native(process.execPath);
+  const nodeLdd = spawnSync("/usr/bin/ldd", [nodeReal], { encoding: "utf8" });
+  if (nodeLdd.status === 0 && /libnode\.so\./.test(nodeLdd.stdout)) {
+    const isolatedBin = path.join(workspace, "isolated-node");
+    fs.copyFileSync(nodeReal, isolatedBin);
+    fs.chmodSync(isolatedBin, 0o755);
+    const missingContract = JSON.parse(fs.readFileSync(fixture.contractPath, "utf8"));
+    missingContract.oracle.executable = measurement(isolatedBin);
+    missingContract.oracle.environment.dependencies = [
+      { name: "libc.so.6", soname: "libc.so.6", ...measurement(libcPath) },
+    ];
+    writeCanonicalJson(fixture.contractPath, missingContract);
+    const missingResult = runOracle({
+      contract: fixture.contractPath,
+      corpusRoot: fixture.corpus,
+      evidenceRoot: path.join(workspace, "ev-missing"),
+      executable: isolatedBin,
+      references: fixture.references,
+    });
+    assert.equal(missingResult.status, 1);
+    assert.match(missingResult.stderr, /unresolved runtime dependency:.*not found/);
+  }
 });

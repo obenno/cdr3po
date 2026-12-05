@@ -4,7 +4,9 @@ import crypto from "node:crypto";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
+import { measureRuntimeLibraries } from "./confined-execution.mjs";
 import {
   attestBuildReceipt,
   BUILD_ARTIFACTS,
@@ -56,7 +58,7 @@ const SOURCE_BASELINE_VERSION = "v1.1.10";
 const QUERY_PREPARATION_POLICY = "iupac-query-preparation/1";
 const RUNTIME_LIMIT_POLICY = "runtime-limits/1";
 const PROFILE_REVISION = 2;
-const PRODUCTION_BUILDER = path.join(path.dirname(new URL(import.meta.url).pathname), "build-native.mjs");
+const PRODUCTION_BUILDER = path.join(path.dirname(fileURLToPath(import.meta.url)), "build-native.mjs");
 const PREPARATION_RECEIPT_SCHEMA = "cdr3po.candidate-qualification-preparation/2";
 const FINAL_LINEAGE_SCHEMA = "cdr3po.final-candidate-lineage/1";
 const FINAL_HANDOFF_POLICY = "issue-13-exact-candidate-to-issue-14-distribution/1";
@@ -119,7 +121,9 @@ const AMBIGUITY_REQUIRED_PLACEMENT_CLASSES = [
 const ACGT_PRODUCTION_ROWS = 300;
 const AMBIGUITY_PRODUCTION_ROWS = 264;
 const PINNED_GIT_EXECUTABLE = "/usr/bin/git";
+const PINNED_TAR_EXECUTABLE = "/usr/bin/tar";
 let pinnedGit;
+let pinnedTar;
 
 function fail(message) {
   throw new Error(message);
@@ -258,7 +262,13 @@ function run(command, args, options = {}) {
   if (options.env !== undefined) fail("qualification subprocess environment overrides are unsupported");
   const result = runQualificationProcess(command, args, {
     cwd: options.cwd,
-    expected: options.expected ?? (command === PINNED_GIT_EXECUTABLE ? pinnedGit : undefined),
+    expected:
+      options.expected ??
+      (command === PINNED_GIT_EXECUTABLE
+        ? pinnedGit
+        : command === PINNED_TAR_EXECUTABLE
+          ? pinnedTar
+          : undefined),
     input: options.input,
     label: options.label ?? command,
     maxBuffer: options.maxBuffer ?? 256 * 1024 * 1024,
@@ -314,6 +324,18 @@ function pinnedGitIdentity() {
 function assertGitIdentity(expected) {
   const actual = pinnedGitIdentity();
   if (!sameValue(actual, expected)) fail("pinned Git executable identity drift");
+}
+
+function pinnedTarIdentity() {
+  if (!path.isAbsolute(PINNED_TAR_EXECUTABLE) || !fs.existsSync(PINNED_TAR_EXECUTABLE)) {
+    fail(`pinned tar executable is missing: ${PINNED_TAR_EXECUTABLE}`);
+  }
+  return Object.freeze({ ...executableIdentity(PINNED_TAR_EXECUTABLE) });
+}
+
+function assertTarIdentity(expected) {
+  const actual = pinnedTarIdentity();
+  if (!sameValue(actual, expected)) fail("pinned tar executable identity drift");
 }
 
 function isWithin(candidate, root) {
@@ -1030,6 +1052,43 @@ function verifySourceReconciliation(args, candidateSource, repository, stageRece
   };
 }
 
+function isSafeRelativeStagePath(value) {
+  if (typeof value !== "string" || value.length === 0 || value.includes("\\") || value.startsWith("/")) {
+    return false;
+  }
+  return value.split("/").every((part) => part.length > 0 && part !== "." && part !== "..");
+}
+
+function indexStageReceiptFiles(stageReceipt) {
+  if (
+    !Array.isArray(stageReceipt.paths) ||
+    !Array.isArray(stageReceipt.stagingPaths) ||
+    !Array.isArray(stageReceipt.files)
+  ) {
+    fail("candidate stage receipt inventory is malformed");
+  }
+  const stagePaths = [...stageReceipt.paths, ...stageReceipt.stagingPaths];
+  if (new Set(stagePaths).size !== stagePaths.length || !stagePaths.every(isSafeRelativeStagePath)) {
+    fail("candidate stage receipt paths are malformed or duplicated");
+  }
+  const expected = new Map();
+  for (const entry of stageReceipt.files) {
+    if (
+      !entry ||
+      typeof entry !== "object" ||
+      !isSafeRelativeStagePath(entry.path) ||
+      expected.has(entry.path)
+    ) {
+      fail("candidate stage receipt files are malformed or duplicated");
+    }
+    expected.set(entry.path, entry);
+  }
+  if (expected.size !== stagePaths.length || !stagePaths.every((relative) => expected.has(relative))) {
+    fail("candidate stage receipt file inventory does not match its paths");
+  }
+  return expected;
+}
+
 function extractCandidate(candidateBytes, stageReceipt, outputRoot) {
   let entries;
   try {
@@ -1040,12 +1099,12 @@ function extractCandidate(candidateBytes, stageReceipt, outputRoot) {
     }
     throw error;
   }
+  const expected = indexStageReceiptFiles(stageReceipt);
   const expectedPaths = [...stageReceipt.paths].sort();
   const actualPaths = [...entries.keys()].sort();
   if (JSON.stringify(actualPaths) !== JSON.stringify(expectedPaths)) {
     fail("candidate packed path inventory drift");
   }
-  const expected = new Map(stageReceipt.files.map((entry) => [entry.path, entry]));
   for (const relative of expectedPaths) {
     const contract = expected.get(relative);
     const { bytes } = entries.get(relative);
@@ -1071,12 +1130,16 @@ function archiveSource(repository, commit, tree, destination, scratchRoot) {
   run(PINNED_GIT_EXECUTABLE, ["-C", repository, "archive", "--format=tar", "--output", archive, commit], {
     label: "exact source archive",
   });
-  run("/usr/bin/tar", ["-xf", archive, "-C", destination], { label: "exact source extraction" });
+  run(
+    PINNED_TAR_EXECUTABLE,
+    ["--no-same-owner", "--no-same-permissions", "-xf", archive, "-C", destination],
+    { expected: pinnedTar, label: "exact source extraction" },
+  );
   fs.rmSync(archive);
   return { commit: actualCommit, tree: actualTree };
 }
 
-function invokeBuilder(args, sourceRoot, buildRoot, sourceIdentity, toolchain) {
+function invokeBuilder(args, sourceRoot, buildRoot, sourceIdentity, toolchain, runtimeLibraries) {
   const builder = args.fixture ? args.fixture_builder : PRODUCTION_BUILDER;
   if (!fs.existsSync(builder)) fail(`qualification builder is missing: ${builder}`);
   const harness = path.join(
@@ -1123,6 +1186,7 @@ function invokeBuilder(args, sourceRoot, buildRoot, sourceIdentity, toolchain) {
     args.fixture ? undefined : {
       archivedRoot: sourceRoot,
       buildRoot,
+      runtimeLibraries,
       toolchain: toolchain.versions,
       toolchainExact: toolchain.exact,
       toolingRoot: args.tooling_root,
@@ -1197,7 +1261,7 @@ function verifyRegressionCorpusIdentities(inputs, corpus) {
     identity.schema !== "cdr3po.qualification-corpus-identity/1" ||
     identity.corpus_id !== corpus.corpus_id ||
     identity.records !== corpus.summary.records ||
-    JSON.stringify(identity.strata) !== JSON.stringify(corpus.summary.strata) ||
+    !sameValue(identity.strata, corpus.summary.strata) ||
     identity.source_manifest_sha256 !== measurement(inputs.sources).sha256 ||
     identity.selection_implementation_sha256 !== measurement(inputs.selection).sha256 ||
     corpus.selection?.source_manifest_sha256 !== identity.source_manifest_sha256 ||
@@ -1394,7 +1458,7 @@ function loadAmbiguityCorpus(file, fixture) {
     result_orientation_classes: [...manifest.coverage.result_orientation_classes].sort(),
     run_classes: [...manifest.coverage.run_classes].sort(),
   };
-  if (JSON.stringify(observedCoverage) !== JSON.stringify(declaredCoverage)) {
+  if (!sameValue(observedCoverage, declaredCoverage)) {
     fail("ambiguity conformance corpus coverage metadata drift");
   }
   if (JSON.stringify(manifest.coverage.codes) !== JSON.stringify(AMBIGUITY_CODES)) {
@@ -1424,12 +1488,15 @@ function verifyAmbiguityCorpusIdentity(file, corpus) {
     identity.schema !== "cdr3po.ambiguity-conformance-identity/1" ||
     identity.corpus_id !== corpus.corpus_id ||
     identity.records !== corpus.summary.records ||
-    JSON.stringify(identity.coverage) !== JSON.stringify(corpus.coverage) ||
+    !sameValue(identity.coverage, corpus.coverage) ||
     !sameMeasurement(identity.files?.["manifest.json"], measurement(corpus.manifest_path))
   ) {
     fail("ambiguity conformance corpus identity drift");
   }
   for (const [filename, expected] of Object.entries(corpus.files ?? {})) {
+    if (filename !== path.basename(filename) || !filename.endsWith(".fa")) {
+      fail(`ambiguity conformance corpus FASTA path is malformed: ${filename}`);
+    }
     const fasta = path.join(path.dirname(corpus.manifest_path), filename);
     if (!sameMeasurement(expected, measurement(fasta))) {
       fail(`ambiguity conformance corpus FASTA identity drift: ${filename}`);
@@ -1463,7 +1530,7 @@ function loadAmbiguityOracle(file, inputs, corpus, fixture) {
     evidence.corpus?.id !== corpus.corpus_id ||
     !sameMeasurement(evidence.corpus?.identity, measurement(inputs.identity)) ||
     !sameMeasurement(evidence.oracle_contract, measurement(inputs.oracle_contract)) ||
-    JSON.stringify(evidence.corpus?.coverage) !== JSON.stringify(corpus.coverage) ||
+    !sameValue(evidence.corpus?.coverage, corpus.coverage) ||
     evidence.totals?.rows !== corpus.summary.records ||
     evidence.totals?.runs < 2 ||
     evidence.totals?.unknown_warnings !== 0 ||
@@ -1904,6 +1971,7 @@ function buildContract(context) {
       runtime_limit_policy: RUNTIME_LIMIT_POLICY,
       trust4_baseline: { commit: SOURCE_BASELINE_COMMIT, version: SOURCE_BASELINE_VERSION },
     },
+    runtime_libraries: context.runtimeLibraries,
     adapter_mutation_matrix: {
       cases: ADAPTER_MUTATION_CASES,
       schema: "cdr3po.adapter-mutation-matrix-contract/1",
@@ -2001,6 +2069,7 @@ function buildContract(context) {
       preparation_script: measurement(path.resolve(process.argv[1])),
       qualification_builder: measurement(build.builder),
       subprocess_helper: measurement(build.subprocessHelper),
+      tar: context.tarIdentity,
     },
     ...(!args.fixture ? { toolchain_exact: candidate.receipt.toolchainExact } : {}),
   };
@@ -2016,7 +2085,14 @@ async function main() {
   verifyPaths(args);
   const gitIdentity = pinnedGitIdentity();
   pinnedGit = gitIdentity;
+  const tarIdentity = pinnedTarIdentity();
+  pinnedTar = tarIdentity;
   const candidate = verifyCandidate(args, storage);
+  const runtimeNodePath = args.fixture
+    ? fs.realpathSync.native(process.execPath)
+    : path.join(fs.realpathSync.native(path.join(args.tooling_root, ".pixi/envs/default")), "bin", "node");
+  const runtimeLibDir = path.join(path.dirname(path.dirname(runtimeNodePath)), "lib");
+  const runtimeLibraries = measureRuntimeLibraries([runtimeNodePath], runtimeLibDir, "qualification Node runtime");
   const suiteBundle = loadSuites(args, storage);
   if (storage) {
     for (const suite of Object.values(suiteBundle.suites)) assertFrozenSuite(suiteContract(args, suite));
@@ -2051,7 +2127,18 @@ async function main() {
     const build = invokeBuilder(args, sourceRoot, buildRoot, source, {
       versions: candidate.receipt.toolchain,
       exact: candidate.receipt.toolchainExact,
-    });
+    }, runtimeLibraries);
+    if (!args.fixture) {
+      for (const [role, artifactPath] of [
+        ["native CLI", build.artifacts.native],
+        ["Rust library runner", build.artifacts.rust_harness],
+      ]) {
+        const surfaceLibs = measureRuntimeLibraries([runtimeNodePath, artifactPath], runtimeLibDir, `qualification ${role}`);
+        if (!sameValue(surfaceLibs, runtimeLibraries)) {
+          fail(`qualification ${role} shared library set drifted from Node runtime libraries`);
+        }
+      }
+    }
     staging.assertStaged();
     const packedWasm = path.join(packageRoot, PACKED_WASM_PATH);
     const packedWasmIdentity = measurement(packedWasm);
@@ -2071,12 +2158,14 @@ async function main() {
       references,
       lineage,
       gitIdentity,
+      runtimeLibraries,
       source,
       sourceReconciliation,
       stageReceipt: candidate.stageReceipt,
       stagingRoot,
       suiteBundle,
       storage,
+      tarIdentity,
     };
     const contract = buildContract(context);
     if (storage) {
@@ -2135,6 +2224,10 @@ async function main() {
       },
     };
     assertGitIdentity(gitIdentity);
+    assertTarIdentity(tarIdentity);
+    if (!sameValue(measureRuntimeLibraries([runtimeNodePath], runtimeLibDir, "qualification Node runtime"), runtimeLibraries)) {
+      fail("qualification Node runtime libraries changed during preparation");
+    }
     writeJson(path.join(stagingRoot, "preparation-receipt.json"), preparationReceipt);
     freezeDirectory(staging.fd, { executables: true });
     staging.promote({ executables: true });

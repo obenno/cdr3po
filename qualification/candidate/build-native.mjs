@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
+import { measureRuntimeLibraries } from "./confined-execution.mjs";
 import {
   decodeUtf8,
   executableIdentity,
@@ -145,7 +146,12 @@ function toolIdentities(args) {
     npm_cli: executableIdentity(path.join(environment, "lib", "node_modules", "npm", "bin", "npm-cli.js")),
     rustc: executableIdentity(path.join(environment, "bin", "rustc")),
   };
-  return { executables, pixiIdentity: executableIdentity(args.pixiExecutable) };
+  const runtimeLibraries = measureRuntimeLibraries(
+    [executables.node.path],
+    path.join(environment, "lib"),
+    "build Node runtime",
+  );
+  return { executables, pixiIdentity: executableIdentity(args.pixiExecutable), runtimeLibraries };
 }
 
 function normalizeVersion(name, output) {
@@ -190,8 +196,9 @@ function ensureInputs(args) {
   if (fs.lstatSync(path.join(args.sourceRoot, "target"), { throwIfNoEntry: false })) {
     fail("source build requires a fresh Cargo target directory");
   }
-  if (fs.existsSync(args.outputRoot)) {
-    if (!fs.statSync(args.outputRoot).isDirectory() || fs.readdirSync(args.outputRoot).length > 0) {
+  const outputStat = fs.lstatSync(args.outputRoot, { throwIfNoEntry: false });
+  if (outputStat !== undefined) {
+    if (outputStat.isSymbolicLink() || !outputStat.isDirectory() || fs.readdirSync(args.outputRoot).length > 0) {
       fail(`native build output must be an empty directory: ${args.outputRoot}`);
     }
   }
@@ -213,7 +220,7 @@ function main() {
   const args = parseArgs(process.argv.slice(2));
   ensureInputs(args);
   const identities = toolIdentities(args);
-  const { executables, pixiIdentity } = identities;
+  const { executables, pixiIdentity, runtimeLibraries } = identities;
   const pixi = pixiIdentity.path;
   const toolchain = {
     pixi: verifyVersion(
@@ -291,79 +298,92 @@ function main() {
   );
   if (!fs.existsSync(nativeSource)) fail(`native CLI build artifact is missing: ${nativeSource}`);
   if (!fs.existsSync(wasmSource)) fail(`WASM build artifact is missing: ${wasmSource}`);
-  fs.mkdirSync(path.join(args.outputRoot, "bin"), { recursive: true, mode: 0o700 });
-  fs.mkdirSync(path.join(args.outputRoot, "lib"), { recursive: true, mode: 0o700 });
-  fs.mkdirSync(path.join(args.outputRoot, "wasm"), { recursive: true, mode: 0o700 });
-  const native = path.join(args.outputRoot, "bin", "cdr3po");
-  const rlib = path.join(args.outputRoot, "lib", "libcdr3po.rlib");
-  fs.copyFileSync(nativeSource, native);
-  fs.chmodSync(native, 0o700);
-  fs.copyFileSync(rlibSource, rlib);
-  fs.chmodSync(rlib, 0o600);
-  const wasm = path.join(args.outputRoot, "wasm", "cdr3po.wasm");
-  fs.copyFileSync(wasmSource, wasm);
-  fs.chmodSync(wasm, 0o600);
+  const outputExisted = fs.lstatSync(args.outputRoot, { throwIfNoEntry: false }) !== undefined;
+  try {
+    fs.mkdirSync(path.join(args.outputRoot, "bin"), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.join(args.outputRoot, "lib"), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.join(args.outputRoot, "wasm"), { recursive: true, mode: 0o700 });
+    const native = path.join(args.outputRoot, "bin", "cdr3po");
+    const rlib = path.join(args.outputRoot, "lib", "libcdr3po.rlib");
+    fs.copyFileSync(nativeSource, native);
+    fs.chmodSync(native, 0o700);
+    fs.copyFileSync(rlibSource, rlib);
+    fs.chmodSync(rlib, 0o600);
+    const wasm = path.join(args.outputRoot, "wasm", "cdr3po.wasm");
+    fs.copyFileSync(wasmSource, wasm);
+    fs.chmodSync(wasm, 0o600);
 
-  const harness = path.join(args.outputRoot, "bin", "rust-library-runner");
-  const rustcArgs = [
-    "--edition=2021",
-    args.harnessSource,
-    "-O",
-    "-L",
-    `dependency=${path.join(args.sourceRoot, "target", "release", "deps")}`,
-    "--extern",
-    `cdr3po=${rlibSource}`,
-    "-o",
-    harness,
-  ];
-  const harnessBuild = pixiCommand(args.toolingRoot, executables.rustc.path, rustcArgs);
-  const harnessResult = run(pixi, harnessBuild, {
-    cwd: args.sourceRoot,
-    expected: pixiIdentity,
-    label: "Rust library qualification harness build",
-    requireEmptyStderr: false,
-    validateStderr: validateBuildDiagnostics,
-  });
-  commands.push({ argv: [pixi, ...harnessBuild], cwd: args.sourceRoot });
-  fs.chmodSync(harness, 0o700);
+    const harness = path.join(args.outputRoot, "bin", "rust-library-runner");
+    const rustcArgs = [
+      "--edition=2021",
+      args.harnessSource,
+      "-O",
+      "-L",
+      `dependency=${path.join(args.sourceRoot, "target", "release", "deps")}`,
+      "--extern",
+      `cdr3po=${rlibSource}`,
+      "-o",
+      harness,
+    ];
+    const harnessBuild = pixiCommand(args.toolingRoot, executables.rustc.path, rustcArgs);
+    const harnessResult = run(pixi, harnessBuild, {
+      cwd: args.sourceRoot,
+      expected: pixiIdentity,
+      label: "Rust library qualification harness build",
+      requireEmptyStderr: false,
+      validateStderr: validateBuildDiagnostics,
+    });
+    commands.push({ argv: [pixi, ...harnessBuild], cwd: args.sourceRoot });
+    fs.chmodSync(harness, 0o700);
 
-  if (!isDeepStrictEqual(toolIdentities(args), identities)) {
-    fail("build executable identity changed during the build");
+    if (!isDeepStrictEqual(toolIdentities(args), identities)) {
+      fail("build executable identity changed during the build");
+    }
+    const receipt = {
+      artifacts: {
+        native_cli: measurement(native),
+        rust_library_harness: measurement(harness),
+        rust_library_rlib: measurement(rlib),
+        wasm: measurement(wasm),
+      },
+      commands,
+      diagnostics: {
+        native_release_build: cargoResult.diagnostics,
+        rust_library_harness_build: harnessResult.diagnostics,
+        wasm_release_build: wasmResult.diagnostics,
+      },
+      executables,
+      inputs: {
+        cargo_lock: measurement(path.join(args.sourceRoot, "Cargo.lock")),
+        cargo_manifest: measurement(path.join(args.sourceRoot, "Cargo.toml")),
+        harness_source: measurement(args.harnessSource),
+        pixi_lock: measurement(path.join(args.sourceRoot, "pixi.lock")),
+        pixi_manifest: measurement(path.join(args.sourceRoot, "pixi.toml")),
+        tooling_pixi_lock: measurement(path.join(args.toolingRoot, "pixi.lock")),
+        tooling_pixi_manifest: measurement(path.join(args.toolingRoot, "pixi.toml")),
+      },
+      pixi_executable: pixiIdentity,
+      process_environment: QUALIFICATION_PROCESS_ENVIRONMENT,
+      runtime_libraries: runtimeLibraries,
+      schema: "cdr3po.candidate-native-build/1",
+      source,
+      toolchain,
+    };
+    fs.writeFileSync(
+      path.join(args.outputRoot, "build-receipt.json"),
+      `${JSON.stringify(canonical(receipt), null, 2)}\n`,
+      { mode: 0o600 },
+    );
+  } catch (error) {
+    if (outputExisted) {
+      for (const entry of fs.readdirSync(args.outputRoot)) {
+        fs.rmSync(path.join(args.outputRoot, entry), { force: true, recursive: true });
+      }
+    } else {
+      fs.rmSync(args.outputRoot, { force: true, recursive: true });
+    }
+    throw error;
   }
-  const receipt = {
-    artifacts: {
-      native_cli: measurement(native),
-      rust_library_harness: measurement(harness),
-      rust_library_rlib: measurement(rlib),
-      wasm: measurement(wasm),
-    },
-    commands,
-    diagnostics: {
-      native_release_build: cargoResult.diagnostics,
-      rust_library_harness_build: harnessResult.diagnostics,
-      wasm_release_build: wasmResult.diagnostics,
-    },
-    executables,
-    inputs: {
-      cargo_lock: measurement(path.join(args.sourceRoot, "Cargo.lock")),
-      cargo_manifest: measurement(path.join(args.sourceRoot, "Cargo.toml")),
-      harness_source: measurement(args.harnessSource),
-      pixi_lock: measurement(path.join(args.sourceRoot, "pixi.lock")),
-      pixi_manifest: measurement(path.join(args.sourceRoot, "pixi.toml")),
-      tooling_pixi_lock: measurement(path.join(args.toolingRoot, "pixi.lock")),
-      tooling_pixi_manifest: measurement(path.join(args.toolingRoot, "pixi.toml")),
-    },
-    pixi_executable: pixiIdentity,
-    process_environment: QUALIFICATION_PROCESS_ENVIRONMENT,
-    schema: "cdr3po.candidate-native-build/1",
-    source,
-    toolchain,
-  };
-  fs.writeFileSync(
-    path.join(args.outputRoot, "build-receipt.json"),
-    `${JSON.stringify(canonical(receipt), null, 2)}\n`,
-    { mode: 0o600 },
-  );
   process.stdout.write("built exact native and WASM qualification artifacts\n");
 }
 

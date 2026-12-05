@@ -2529,9 +2529,141 @@ test("verifyPreparedSourceBuild verifies toolchain_exact digests and tooling man
     /source build receipt node digest drift against toolchain_exact/,
   );
 
+  // M8: Re-verify cargo, rustc, and pixi executable digests against disk.
+  const cargoBackup = fs.readFileSync(executables.cargo.path);
+  fs.writeFileSync(executables.cargo.path, "tampered cargo\n");
+  assert.throws(
+    () => verifyPreparedSourceBuild(ok.contract, ok.preparation, path.join(preparedRoot, "preparation-receipt.json"), ok.packedWasm),
+    /source build receipt cargo digest drift against disk/,
+  );
+  fs.writeFileSync(executables.cargo.path, cargoBackup);
+
+  const rustcBackup = fs.readFileSync(executables.rustc.path);
+  fs.writeFileSync(executables.rustc.path, "tampered rustc\n");
+  assert.throws(
+    () => verifyPreparedSourceBuild(ok.contract, ok.preparation, path.join(preparedRoot, "preparation-receipt.json"), ok.packedWasm),
+    /source build receipt rustc digest drift against disk/,
+  );
+  fs.writeFileSync(executables.rustc.path, rustcBackup);
+
+  const pixiBackup = fs.readFileSync(pixi.path);
+  fs.writeFileSync(pixi.path, "tampered pixi\n");
+  assert.throws(
+    () => verifyPreparedSourceBuild(ok.contract, ok.preparation, path.join(preparedRoot, "preparation-receipt.json"), ok.packedWasm),
+    /source build receipt Pixi digest drift against disk/,
+  );
+  fs.writeFileSync(pixi.path, pixiBackup);
+
+  // H1: runtime_libraries binding between build-receipt.json and qualification-contract.json.
+  const fakeLibPath = path.join(envDir, "lib/libnode.so.137");
+  fs.mkdirSync(path.dirname(fakeLibPath), { recursive: true });
+  fs.writeFileSync(fakeLibPath, "fake libnode bytes\n");
+  const runtimeLibraries = [{ name: "libnode.so.137", path: fs.realpathSync.native(fakeLibPath), ...measurement(fakeLibPath) }];
+  writeReceipt((receipt) => { receipt.runtime_libraries = runtimeLibraries; });
+  const withLibs = makeContext(validExact);
+  withLibs.contract.runtime_libraries = runtimeLibraries;
+  verifyPreparedSourceBuild(withLibs.contract, withLibs.preparation, path.join(preparedRoot, "preparation-receipt.json"), withLibs.packedWasm);
+
+  const driftedLibs = makeContext(validExact);
+  driftedLibs.contract.runtime_libraries = [{ ...runtimeLibraries[0], sha256: "a".repeat(64) }];
+  assert.throws(
+    () => verifyPreparedSourceBuild(driftedLibs.contract, driftedLibs.preparation, path.join(preparedRoot, "preparation-receipt.json"), driftedLibs.packedWasm),
+    /source build receipt runtime_libraries drift/,
+  );
+
   fs.writeFileSync(path.join(toolingRoot, "pixi.lock"), "tampered tooling lock\n");
   assert.throws(
     () => verifyPreparedSourceBuild(ok.contract, ok.preparation, path.join(preparedRoot, "preparation-receipt.json"), ok.packedWasm),
     /source build receipt tooling_pixi_lock drift/,
   );
+});
+
+test("qualification merges allowlisted result warnings across both suites in report and SUMMARY.md", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-dual-suite-warnings-"));
+  const fixture = buildFixture(workspace);
+  const output = path.join(workspace, "evidence");
+  const warningA = "no D segment assigned between V and J calls";
+  const warningB = "no J segment passed the seed threshold";
+  const runnerText = fs.readFileSync(fixture.surfaceRunner, "utf8");
+  const mutatedRunner = runnerText.replace(
+    'const records = recordSets[JSON.parse(fs.readFileSync(args.get("--corpus-manifest"), "utf8")).corpus_id];',
+    `const corpusId = JSON.parse(fs.readFileSync(args.get("--corpus-manifest"), "utf8")).corpus_id;
+const records = recordSets[corpusId].map((entry, idx) =>
+  corpusId === "qualification-fixture-v1" && idx === 0
+    ? { ...entry, result: { ...entry.result, warnings: [${JSON.stringify(warningA)}] } }
+    : corpusId === "ambiguity-fixture-v1" && idx === 0
+      ? { ...entry, result: { ...entry.result, warnings: [${JSON.stringify(warningA)}, ${JSON.stringify(warningB)}] } }
+      : entry
+);`,
+  );
+  assert.notEqual(mutatedRunner, runnerText);
+  fs.writeFileSync(fixture.surfaceRunner, mutatedRunner, { mode: 0o755 });
+  updateFixtureContract(fixture, (contract) => {
+    for (const surface of Object.values(contract.surfaces)) {
+      const runnerInput = surface.inputs.find((input) => input.role === "surface-runner");
+      Object.assign(runnerInput, measurement(fixture.surfaceRunner));
+    }
+  });
+
+  const result = runQualification(fixture.contract, output);
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(fs.readFileSync(path.join(output, "qualification-report.json"), "utf8"));
+  const summary = fs.readFileSync(path.join(output, "SUMMARY.md"), "utf8");
+
+  // 4 surfaces x 2 runs: regression has 1x warningA (8), ambiguity has 1x warningA + 1x warningB (16).
+  assert.equal(report.suites["acgt-regression"].totals.known_warning_occurrences, 8);
+  assert.deepEqual(report.suites["acgt-regression"].warning_policy.observed_result_warnings, { [warningA]: 8 });
+  assert.equal(report.suites["ambiguity-conformance"].totals.known_warning_occurrences, 16);
+  assert.deepEqual(report.suites["ambiguity-conformance"].warning_policy.observed_result_warnings, {
+    [warningA]: 8,
+    [warningB]: 8,
+  });
+  assert.equal(report.totals.known_warning_occurrences, 24);
+  assert.deepEqual(report.warning_policy.observed_result_warnings, {
+    [warningA]: 16,
+    [warningB]: 8,
+  });
+  assert.match(summary, new RegExp(`Observed cdr3po result warnings: \`${warningA}\`=16, \`${warningB}\`=8`));
+  assert.match(summary, /Known warning occurrences: 24; unknown warnings: 0/);
+});
+
+test("qualification verifies runtime_libraries contract entries, records them in report, and rejects stageReceipt.files duplicates", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-qual-runtime-libs-stage-"));
+  const fixture = buildFixture(workspace);
+  const fakeLib = path.join(workspace, "libnode.so.137");
+  fs.writeFileSync(fakeLib, "fixture shared library bytes\n");
+  const libEntry = { name: "libnode.so.137", path: fs.realpathSync.native(fakeLib), ...measurement(fakeLib) };
+  updateFixtureContract(fixture, (contract) => {
+    contract.runtime_libraries = [libEntry];
+  });
+  const okOutput = path.join(workspace, "evidence-ok");
+  const okResult = runQualification(fixture.contract, okOutput);
+  assert.equal(okResult.status, 0, okResult.stderr);
+  const report = JSON.parse(fs.readFileSync(path.join(okOutput, "qualification-report.json"), "utf8"));
+  const summary = fs.readFileSync(path.join(okOutput, "SUMMARY.md"), "utf8");
+  assert.deepEqual(report.runtime_libraries, [libEntry]);
+  assert.ok(summary.includes(libEntry.name) && summary.includes(libEntry.sha256));
+
+  // Mutating the shared library on disk must fail qualification.
+  fs.writeFileSync(fakeLib, "tampered shared library bytes\n");
+  const tamperedResult = runQualification(fixture.contract, path.join(workspace, "evidence-tampered"));
+  assert.equal(tamperedResult.status, 1);
+  assert.match(tamperedResult.stderr, /qualification runtime library libnode\.so\.137 identity drift/);
+
+  // Duplicate stageReceipt.files path must be rejected in qualify.mjs (M6).
+  const dupWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-qual-stage-dup-"));
+  const dupFixture = buildFixture(dupWorkspace);
+  const stage = JSON.parse(fs.readFileSync(dupFixture.stageReceipt, "utf8"));
+  stage.files.push({ ...stage.files[0] });
+  writeCanonicalJson(dupFixture.stageReceipt, stage);
+  const receipt = JSON.parse(fs.readFileSync(dupFixture.receipt, "utf8"));
+  receipt.staging.receiptSha256 = measurement(dupFixture.stageReceipt).sha256;
+  writeCanonicalJson(dupFixture.receipt, receipt);
+  updateFixtureContract(dupFixture, (contract) => {
+    contract.candidate.receipt = measurement(dupFixture.receipt);
+    contract.candidate.stage_receipt = measurement(dupFixture.stageReceipt);
+  });
+  const dupResult = runQualification(dupFixture.contract, path.join(dupWorkspace, "evidence"));
+  assert.equal(dupResult.status, 1);
+  assert.match(dupResult.stderr, /candidate stage receipt files are malformed or duplicated/);
 });

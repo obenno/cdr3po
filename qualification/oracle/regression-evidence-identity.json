@@ -10,5 +10,10 @@
   },
   "deterministic_aggregate": {
     "sha256": "8021bedd8192affa4d8fffb51a8ef3e33d0484b39d2fee56abcca1a69d5843a7"
+  },
+  "frozen_replay_source": {
+    "bytes": 39440,
+    "path": "qualification/oracle/replay.mjs",
+    "sha256": "741adb1cf4e9e2eed3774f57e5a0e66c92afdee4a6a763ff1ccda1e4d246480b"
   }
 }

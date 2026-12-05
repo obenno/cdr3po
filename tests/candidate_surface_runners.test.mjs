@@ -987,8 +987,26 @@ process.stdout.write("ok\\n");`);
   });
   assert.equal(first.stdout.toString("utf8"), "ok\n");
   assert.ok(Array.isArray(first.runtimeLibraries));
+  const libDir = path.join(path.dirname(path.dirname(node)), "lib");
+  const isPinnedPixiNode = node.includes("/.pixi/envs/") || fs.existsSync(libDir) && fs.readdirSync(libDir).some((name) => name.startsWith("libnode.so."));
+  if (isPinnedPixiNode) {
+    assert.ok(first.runtimeLibraries.length > 0, "pinned Pixi Node must report runtime shared libraries");
+  }
+  const names = first.runtimeLibraries.map((lib) => lib.name);
+  assert.deepEqual(names, [...names].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)));
   if (first.runtimeLibraries.length > 0) {
     assert.ok(first.runtimeLibraries.some((lib) => lib.name.startsWith("libnode.so.")));
+    const exact = runConfinedQualification({
+      node: { path: node, ...measurement(node) },
+      args: [script],
+      inputs,
+      runtimeLibraries: first.runtimeLibraries,
+      tracePrefix: path.join(workspace, "trace-exact"),
+      label: "library exact check",
+      timeout: 30_000,
+      maxBuffer: 1024 * 1024,
+    });
+    assert.deepEqual(exact.runtimeLibraries, first.runtimeLibraries);
     const tampered = first.runtimeLibraries.map((lib, index) =>
       index === 0 ? { ...lib, sha256: "0".repeat(64) } : lib,
     );
@@ -1005,7 +1023,48 @@ process.stdout.write("ok\\n");`);
       }),
       /shared library identity drift/,
     );
+    assert.throws(
+      () => runConfinedQualification({
+        node: { path: node, ...measurement(node) },
+        args: [script],
+        inputs,
+        runtimeLibraries: [...first.runtimeLibraries, first.runtimeLibraries[0]],
+        tracePrefix: path.join(workspace, "trace-dup"),
+        label: "library duplicate check",
+        timeout: 30_000,
+        maxBuffer: 1024 * 1024,
+      }),
+      /duplicate expected shared library/,
+    );
+    assert.throws(
+      () => runConfinedQualification({
+        node: { path: node, ...measurement(node) },
+        args: [script],
+        inputs,
+        runtimeLibraries: first.runtimeLibraries.map((lib, index) =>
+          index === 0 ? { ...lib, path: "/nonexistent/libfake.so.1" } : lib,
+        ),
+        tracePrefix: path.join(workspace, "trace-path"),
+        label: "library path drift check",
+        timeout: 30_000,
+        maxBuffer: 1024 * 1024,
+      }),
+      /shared library path drift/,
+    );
   }
+  assert.throws(
+    () => runConfinedQualification({
+      node: { path: node, ...measurement(node) },
+      args: [script],
+      inputs,
+      runtimeLibraries: [...first.runtimeLibraries, { name: "libextra.so.1", bytes: 1, sha256: "0".repeat(64) }],
+      tracePrefix: path.join(workspace, "trace-extra"),
+      label: "library extra check",
+      timeout: 30_000,
+      maxBuffer: 1024 * 1024,
+    }),
+    /shared library set drift/,
+  );
 });
 
 test("subprocess hardening validates stdio, normalizes pinned path checks, and rejects execArgv flags", () => {
