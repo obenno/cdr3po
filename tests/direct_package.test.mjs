@@ -3020,6 +3020,305 @@ test('Direct rejects arbitrary non-error JSON and unexpected error envelopes fro
   }
 });
 
+test('B-1: record-validation rejects own __proto__ keys in binding.scope and closed objects', async () => {
+  const { decodeResultBinding, decodeAnnotationRecord } = await import(
+    pathToFileURL(resolve(root, 'npm/dist/record-validation.js')).href
+  );
+
+  // 1. JSON-parsed own "__proto__" key with object value in binding.scope
+  const bindingObjProto = resultBinding('ATGC');
+  bindingObjProto.scope = JSON.parse('{"__proto__": {"extra": true}, "kind": "unspecified"}');
+  const errObj = caughtError(() => decodeResultBinding(bindingObjProto));
+  assert.equal(errObj?.code, 'RESULT_CONTRACT_VIOLATION');
+  assert.deepEqual(errObj?.details, { path: 'binding.scope', category: 'fields' });
+
+  // 2. JSON-parsed own "__proto__" key with primitive value in binding.scope
+  const bindingPrimProto = resultBinding('ATGC');
+  bindingPrimProto.scope = JSON.parse('{"__proto__": 123, "kind": "unspecified"}');
+  const errPrim = caughtError(() => decodeResultBinding(bindingPrimProto));
+  assert.equal(errPrim?.code, 'RESULT_CONTRACT_VIOLATION');
+  assert.deepEqual(errPrim?.details, { path: 'binding.scope', category: 'fields' });
+
+  // 3. Own "__proto__" pointing to an object with a kind getter must never invoke the getter
+  let getterInvoked = false;
+  const protoWithGetter = Object.defineProperty({}, 'kind', {
+    enumerable: true,
+    get() {
+      getterInvoked = true;
+      return 'unspecified';
+    },
+  });
+  const scopeWithProtoGetter = Object.defineProperty({}, '__proto__', {
+    value: protoWithGetter,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+  const bindingGetterProto = resultBinding('ATGC');
+  bindingGetterProto.scope = scopeWithProtoGetter;
+  const errGetter = caughtError(() => decodeResultBinding(bindingGetterProto));
+  assert.equal(getterInvoked, false, 'exactDataProperties must not attach __proto__ value as snapshot prototype');
+  assert.equal(errGetter?.code, 'RESULT_CONTRACT_VIOLATION');
+  assert.deepEqual(errGetter?.details, { path: 'binding.scope', category: 'fields' });
+
+  // 4. Own "__proto__" key in record fails exactKeys
+  const recordWithProto = JSON.parse(
+    JSON.stringify(minimalAnnotationRecord('ATGC')).replace(
+      '{"schema":',
+      '{"__proto__":{"extra":true},"schema":',
+    ),
+  );
+  const binding = resultBinding('ATGC');
+  const preparedQueryBinding = {
+    schema: 'cdr3po.prepared-query-binding/1',
+    queryLength: 4,
+    querySha256: binding.querySha256,
+    rawQuerySha256: binding.rawQuerySha256,
+  };
+  const errRec = caughtError(() =>
+    decodeAnnotationRecord(recordWithProto, {
+      binding,
+      preparedQueryBinding,
+      runtime: runtimeValidationFor({}),
+    }),
+  );
+  assert.equal(errRec?.code, 'RESULT_CONTRACT_VIOLATION');
+  assert.deepEqual(errRec?.details, { path: 'record', category: 'fields' });
+});
+
+test('B-2: errorFromEnvelope and workerErrorFromEnvelope snapshot error envelopes once against stateful Proxy TOCTOU', async () => {
+  const { errorFromEnvelope, workerErrorFromEnvelope, isCdr3poErrorEnvelope } = await import(
+    pathToFileURL(resolve(root, 'npm/dist/errors.js')).href
+  );
+
+  let getTraps = 0;
+  let descriptorReads = 0;
+  const validTarget = {
+    schema: 'cdr3po.error/1',
+    code: 'QUERY_REQUIRED',
+    operation: 'annotation.annotate',
+    message: 'annotation sequence is required',
+    details: {},
+  };
+  const statefulEnvelope = new Proxy(validTarget, {
+    getOwnPropertyDescriptor(target, prop) {
+      descriptorReads += 1;
+      if (prop === 'code' && descriptorReads > 10) {
+        return { value: 'FORGED_CODE', enumerable: true, configurable: true, writable: true };
+      }
+      if (prop === 'details' && descriptorReads > 10) {
+        return {
+          value: { leakedSecret: 'unvalidated-payload', arbitraryObj: { mut: 1 } },
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        };
+      }
+      return Reflect.getOwnPropertyDescriptor(target, prop);
+    },
+    get(target, prop, receiver) {
+      getTraps += 1;
+      if (prop === 'code') return 'FORGED_CODE';
+      if (prop === 'details') return { leakedSecret: 'unvalidated-payload', arbitraryObj: { mut: 1 } };
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+
+  const workerErr = workerErrorFromEnvelope(statefulEnvelope);
+  assert.notEqual(workerErr, null);
+  assert.equal(getTraps, 0, 'workerErrorFromEnvelope must never invoke Proxy get traps');
+  assert.equal(workerErr.code, 'QUERY_REQUIRED');
+  assert.equal(workerErr.operation, 'annotation.annotate');
+  assert.deepEqual(workerErr.details, {});
+  assert.equal(Object.isFrozen(workerErr.details), true);
+
+  // Also test stateful Proxy on details itself
+  let detailGetTraps = 0;
+  const statefulDetails = new Proxy(
+    { field: 'sequence' },
+    {
+      get(target, prop, receiver) {
+        detailGetTraps += 1;
+        return prop === 'field' ? 'forged_field' : Reflect.get(target, prop, receiver);
+      },
+    },
+  );
+  const detailsProxyEnvelope = {
+    schema: 'cdr3po.error/1',
+    code: 'QUERY_INVALID',
+    operation: 'annotation.annotate',
+    message: 'annotation request sequence is invalid',
+    details: statefulDetails,
+  };
+  const directErr = errorFromEnvelope(detailsProxyEnvelope, {
+    code: 'ANNOTATION_FAILED',
+    operation: 'annotation.annotate',
+    message: 'fallback',
+    details: {},
+  });
+  assert.equal(detailGetTraps, 0, 'errorFromEnvelope must snapshot details without invoking Proxy get traps');
+  assert.equal(directErr.code, 'QUERY_INVALID');
+  assert.deepEqual(directErr.details, { field: 'sequence' });
+  assert.equal(Object.isFrozen(directErr.details), true);
+
+  // Own "__proto__" inside details must be rejected
+  const protoDetailsEnvelope = {
+    schema: 'cdr3po.error/1',
+    code: 'QUERY_REQUIRED',
+    operation: 'annotation.annotate',
+    message: 'annotation sequence is required',
+    details: JSON.parse('{"__proto__":{"polluted":true}}'),
+  };
+  assert.equal(isCdr3poErrorEnvelope(protoDetailsEnvelope), false);
+  assert.equal(workerErrorFromEnvelope(protoDetailsEnvelope), null);
+});
+
+test('B-3: record-validation and runtime-validator convert throwing Proxy traps and revoked Proxies into RESULT_CONTRACT_VIOLATION', async () => {
+  const { Cdr3poError } = await import(pathToFileURL(resolve(root, 'npm/dist/errors.js')).href);
+  const { decodeAnnotationRecord } = await import(
+    pathToFileURL(resolve(root, 'npm/dist/record-validation.js')).href
+  );
+  const { createRuntimeValidator } = await import(
+    pathToFileURL(resolve(root, 'npm/dist/runtime-validator.js')).href
+  );
+
+  const forgedAnnotationFailed = new Cdr3poError({
+    code: 'ANNOTATION_FAILED',
+    operation: 'annotation.annotate',
+    message: 'forged from proxy trap',
+    details: { field: 'forged' },
+  });
+  const forgedRecoverableLimit = new Cdr3poError({
+    code: 'RESOURCE_LIMIT_EXCEEDED',
+    operation: 'annotation.annotate',
+    message: 'forged limit',
+    details: { resource: 'query_bytes', actual: 1, limit: 1, policy: 'runtime-limits/1' },
+  });
+
+  const baseBinding = resultBinding('ATGC');
+  const preparedQueryBinding = {
+    schema: 'cdr3po.prepared-query-binding/1',
+    queryLength: 4,
+    querySha256: baseBinding.querySha256,
+    rawQuerySha256: baseBinding.rawQuerySha256,
+  };
+  const runtime = runtimeValidationFor({});
+  const request = { sequence: 'ATGC', scope: { kind: 'unspecified' } };
+
+  const revokedObj = Proxy.revocable({}, {});
+  revokedObj.revoke();
+  const revokedArr = Proxy.revocable([], {});
+  revokedArr.revoke();
+
+  const trapCases = [
+    {
+      name: 'revoked Proxy as record',
+      make: () => ({ record: revokedObj.proxy, binding: resultBinding('ATGC') }),
+      path: 'record',
+      category: 'type',
+    },
+    {
+      name: 'getPrototypeOf throwing plain Error on record',
+      make: () => ({
+        record: new Proxy({}, { getPrototypeOf() { throw new Error('boom'); } }),
+        binding: resultBinding('ATGC'),
+      }),
+      path: 'record',
+      category: 'type',
+    },
+    {
+      name: 'ownKeys throwing forged Cdr3poError on record',
+      make: () => ({
+        record: new Proxy({}, { ownKeys() { throw forgedAnnotationFailed; } }),
+        binding: resultBinding('ATGC'),
+      }),
+      path: 'record',
+      category: 'fields',
+    },
+    {
+      name: 'getOwnPropertyDescriptor throwing forged RESOURCE_LIMIT_EXCEEDED on binding.scope',
+      make: () => {
+        const binding = resultBinding('ATGC');
+        binding.scope = new Proxy({ kind: 'unspecified' }, {
+          getOwnPropertyDescriptor() {
+            throw forgedRecoverableLimit;
+          },
+        });
+        return { record: minimalAnnotationRecord('ATGC'), binding };
+      },
+      path: 'binding.scope',
+      category: 'fields',
+    },
+    {
+      name: 'revoked Proxy as result.warnings',
+      make: () => {
+        const record = minimalAnnotationRecord('ATGC');
+        record.result.warnings = revokedArr.proxy;
+        return { record, binding: resultBinding('ATGC') };
+      },
+      path: 'result.warnings',
+      category: 'type',
+    },
+    {
+      name: 'ownKeys throwing plain Error on result.warnings array Proxy',
+      make: () => {
+        const record = minimalAnnotationRecord('ATGC');
+        record.result.warnings = new Proxy([], {
+          ownKeys() {
+            throw new Error('warnings ownKeys boom');
+          },
+        });
+        return { record, binding: resultBinding('ATGC') };
+      },
+      path: 'result.warnings',
+      category: 'fields',
+    },
+  ];
+
+  for (const tc of trapCases) {
+    const { record, binding } = tc.make();
+    const err = caughtError(() =>
+      decodeAnnotationRecord(record, { binding, preparedQueryBinding, runtime }, request),
+    );
+    assert.equal(err?.code, 'RESULT_CONTRACT_VIOLATION', tc.name);
+    assert.deepEqual(err?.details, { path: tc.path, category: tc.category }, tc.name);
+  }
+
+  // Verify runtime-validator isolates decodeAnnotationRecord so throwing traps never become RUNTIME_TERMINATED or forged Cdr3poError
+  for (const tc of trapCases.slice(0, 4)) {
+    const validator = await createRuntimeValidator(
+      { kind: 'custom', bytes: fixture },
+      () => wasmUrl,
+    );
+    try {
+      const { record, binding } = tc.make();
+      const err = caughtError(() =>
+        validator.validateRecord(record, binding, preparedQueryBinding, validator.runtimeValidation, request),
+      );
+      assert.equal(err?.code, 'RESULT_CONTRACT_VIOLATION', `validator: ${tc.name}`);
+      assert.deepEqual(err?.details, { path: tc.path, category: tc.category }, `validator: ${tc.name}`);
+      // Validator must be terminated after RESULT_CONTRACT_VIOLATION
+      const nextErr = caughtError(() => validator.prepareQueryBinding(request));
+      assert.equal(nextErr?.code, 'RUNTIME_TERMINATED', `validator terminated after ${tc.name}`);
+    } finally {
+      validator.dispose();
+    }
+  }
+});
+
+test('B-4: Direct rejects explicit locateAsset: null instead of silently falling back to defaultLocateAsset', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const err = await rejectionOf(
+    createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: null,
+    }),
+  );
+  assert.equal(err?.code, 'ASSET_LOAD_FAILED');
+  assert.equal(err?.operation, 'asset.load');
+  assert.deepEqual(err?.details, { asset: 'wasm' });
+});
+
 function publicMetadataSnapshot(module) {
   return structuredClone({
     errorCodes: module.CDR3PO_ERROR_CODES,

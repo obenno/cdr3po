@@ -36,8 +36,8 @@ let queue: Promise<void> = Promise.resolve();
 
 scope.addEventListener("message", (event: MessageEvent<unknown>) => {
   try {
-    const message = event.data;
-    if (!isClientRequest(message)) {
+    const message = snapshotClientRequest(event.data);
+    if (message === null) {
       failTerminal(protocolError("worker received a malformed request"), null);
       return;
     }
@@ -182,12 +182,15 @@ function fixedLocateAsset(locations: ReadonlyMap<AssetId, URL>): LocateAsset {
 function resolvedLocations(values: readonly ResolvedAssetLocation[]): ReadonlyMap<AssetId, URL> {
   const locations = new Map<AssetId, URL>();
   for (const value of values) {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    if (typeof value !== "object" || value === null) {
       throw protocolError("worker asset locations are invalid");
     }
     let asset: unknown;
     let href: unknown;
     try {
+      if (Array.isArray(value)) {
+        throw new Error("asset location must not be an array");
+      }
       asset = value.asset;
       href = value.href;
     } catch {
@@ -207,26 +210,58 @@ function resolvedLocations(values: readonly ResolvedAssetLocation[]): ReadonlyMa
   return locations;
 }
 
-function isClientRequest(value: unknown): value is WorkerClientRequest {
+function snapshotClientRequest(value: unknown): WorkerClientRequest | null {
   try {
-    if (typeof value !== "object" || value === null || !("schema" in value) || value.schema !== WORKER_PROTOCOL_SCHEMA) {
-      return false;
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      Array.isArray(value) ||
+      Object.getPrototypeOf(value) !== Object.prototype
+    ) {
+      return null;
     }
-    if (!("type" in value)) return false;
-    if (value.type === "initialize") {
-      return "reference" in value && "assets" in value && Array.isArray(value.assets);
+    const ownKeys = Reflect.ownKeys(value);
+    if (ownKeys.some((key) => typeof key !== "string")) return null;
+    const raw = Object.create(null) as Record<string, unknown>;
+    for (const key of ownKeys as string[]) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (descriptor === undefined || !("value" in descriptor) || descriptor.enumerable !== true) {
+        return null;
+      }
+      raw[key] = descriptor.value;
     }
-    return (
-      value.type === "annotate" &&
-      "id" in value &&
-      typeof value.id === "number" &&
-      Number.isSafeInteger(value.id) &&
-      value.id > 0 &&
-      "request" in value
-    );
+    const keys = [...(ownKeys as string[])].sort();
+    if (raw.schema !== WORKER_PROTOCOL_SCHEMA) return null;
+    if (raw.type === "initialize") {
+      if (!sameSortedKeys(keys, ["assets", "reference", "schema", "type"])) return null;
+      if (!Array.isArray(raw.assets)) return null;
+      const assets = Array.from(raw.assets) as ResolvedAssetLocation[];
+      return {
+        schema: WORKER_PROTOCOL_SCHEMA,
+        type: "initialize",
+        reference: raw.reference as WorkerInitializeRequest["reference"],
+        assets
+      };
+    }
+    if (raw.type === "annotate") {
+      if (!sameSortedKeys(keys, ["id", "request", "schema", "type"])) return null;
+      const id = raw.id;
+      if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) return null;
+      return {
+        schema: WORKER_PROTOCOL_SCHEMA,
+        type: "annotate",
+        id,
+        request: raw.request as WorkerAnnotateRequest["request"]
+      };
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function sameSortedKeys(actual: readonly string[], expected: readonly string[]): boolean {
+  return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
 }
 
 function isTerminalDirectError(error: Cdr3poError): boolean {

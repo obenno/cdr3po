@@ -10,9 +10,9 @@ import type { CreateDirectAnnotatorOptions } from "./direct.js";
 import { createRuntimeValidator, type RuntimeValidator } from "./runtime-validator.js";
 import {
   Cdr3poError,
-  isCdr3poErrorEnvelope,
   safeContractViolationDetails,
   safeDetailValue,
+  snapshotErrorEnvelope,
   workerErrorFromEnvelope
 } from "./errors.js";
 import {
@@ -24,6 +24,7 @@ import {
   decodeRuntimeValidationContract,
   sameRuntimeValidationContract,
   type PreparedQueryBinding,
+  type ResultBinding,
   type RuntimeValidationContract
 } from "./record-validation.js";
 import { annotationRequestSequence, normalizeAnnotationRequest } from "./request.js";
@@ -115,8 +116,8 @@ export async function createWorkerAnnotator(
   const onMessage = (event: MessageEvent<unknown>): void => {
     if (state === "disposed" || state === "terminal") return;
     try {
-      const message = event.data;
-      if (!isHostResponse(message)) {
+      const message = snapshotHostResponse(event.data);
+      if (message === null) {
         terminate(protocolError("worker returned a malformed response"));
         return;
       }
@@ -439,7 +440,9 @@ function snapshotWorkerOptions(options: unknown): {
       details: Object.freeze({ field: "maxPending" })
     });
   }
-  const maxPending = validateMaxPending((rawMaxPending ?? DEFAULT_MAX_PENDING) as number);
+  const maxPending = validateMaxPending(
+    (rawMaxPending === undefined ? DEFAULT_MAX_PENDING : rawMaxPending) as number
+  );
   let rawLocateAsset: unknown;
   try {
     rawLocateAsset = (options as { readonly locateAsset?: unknown }).locateAsset;
@@ -451,7 +454,7 @@ function snapshotWorkerOptions(options: unknown): {
       details: Object.freeze({})
     });
   }
-  const locateAsset = (rawLocateAsset ?? defaultLocateAsset) as LocateAsset;
+  const locateAsset = (rawLocateAsset === undefined ? defaultLocateAsset : rawLocateAsset) as LocateAsset;
   return { reference, maxPending, locateAsset };
 }
 
@@ -686,62 +689,81 @@ function fixedLocateAsset(
   };
 }
 
-function isHostResponse(value: unknown): value is WorkerHostResponse {
-  if (!isPlainDataObject(value) || !exactResponseKeysForKnownType(value)) {
-    return false;
-  }
-  const type = Object.getOwnPropertyDescriptor(value, "type")!.value;
-  const schema = Object.getOwnPropertyDescriptor(value, "schema")!.value;
-  if (schema !== WORKER_PROTOCOL_SCHEMA) return false;
-  if (type === "initialized") {
-    return (
-      exactResponseKeys(value, ["schema", "type", "validation"]) &&
-      "validation" in value
-    );
-  }
-  if (type === "terminated") {
-    return exactResponseKeys(value, ["error", "schema", "type"]) &&
-      "error" in value && isCdr3poErrorEnvelope(value.error);
-  }
-  const id = Object.getOwnPropertyDescriptor(value, "id")?.value;
-  if (id !== null && (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0)) return false;
-  if (type === "result") {
-    return value.id !== null &&
-      exactResponseKeys(value, ["binding", "id", "record", "schema", "type"]) &&
-      "record" in value && "binding" in value;
-  }
-  return type === "error" &&
-    exactResponseKeys(value, ["error", "id", "schema", "type"]) &&
-    "error" in value && isCdr3poErrorEnvelope(value.error);
-}
-
-function exactResponseKeysForKnownType(value: object): boolean {
-  const type = Object.getOwnPropertyDescriptor(value, "type");
-  const schema = Object.getOwnPropertyDescriptor(value, "schema");
-  return type !== undefined && "value" in type && type.enumerable === true &&
-    schema !== undefined && "value" in schema && schema.enumerable === true;
-}
-
-function exactResponseKeys(value: object, expected: readonly string[]): boolean {
-  const ownKeys = Reflect.ownKeys(value);
-  if (ownKeys.some((key) => typeof key !== "string")) return false;
-  const actual = (ownKeys as string[]).sort();
-  const sortedExpected = [...expected].sort();
-  return actual.length === sortedExpected.length &&
-    actual.every((key, index) => {
+function snapshotHostResponse(value: unknown): WorkerHostResponse | null {
+  try {
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      Array.isArray(value) ||
+      Object.getPrototypeOf(value) !== Object.prototype
+    ) {
+      return null;
+    }
+    const ownKeys = Reflect.ownKeys(value);
+    if (ownKeys.some((key) => typeof key !== "string")) return null;
+    const raw = Object.create(null) as Record<string, unknown>;
+    for (const key of ownKeys as string[]) {
       const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      return key === sortedExpected[index] &&
-        descriptor !== undefined &&
-        "value" in descriptor &&
-        descriptor.enumerable === true;
-    });
+      if (descriptor === undefined || !("value" in descriptor) || descriptor.enumerable !== true) {
+        return null;
+      }
+      raw[key] = descriptor.value;
+    }
+    const keys = [...(ownKeys as string[])].sort();
+    if (raw.schema !== WORKER_PROTOCOL_SCHEMA) return null;
+    if (raw.type === "initialized") {
+      if (!sameSortedKeys(keys, ["schema", "type", "validation"])) return null;
+      return {
+        schema: WORKER_PROTOCOL_SCHEMA,
+        type: "initialized",
+        validation: raw.validation as RuntimeValidationContract
+      };
+    }
+    if (raw.type === "terminated") {
+      if (!sameSortedKeys(keys, ["error", "schema", "type"])) return null;
+      const error = snapshotErrorEnvelope(raw.error);
+      if (error === null) return null;
+      return {
+        schema: WORKER_PROTOCOL_SCHEMA,
+        type: "terminated",
+        error
+      };
+    }
+    if (raw.type === "result") {
+      if (!sameSortedKeys(keys, ["binding", "id", "record", "schema", "type"])) return null;
+      const id = raw.id;
+      if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) return null;
+      return {
+        schema: WORKER_PROTOCOL_SCHEMA,
+        type: "result",
+        id,
+        record: raw.record as AnnotationRecord,
+        binding: raw.binding as ResultBinding
+      };
+    }
+    if (raw.type === "error") {
+      if (!sameSortedKeys(keys, ["error", "id", "schema", "type"])) return null;
+      const id = raw.id;
+      if (id !== null && (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0)) {
+        return null;
+      }
+      const error = snapshotErrorEnvelope(raw.error);
+      if (error === null) return null;
+      return {
+        schema: WORKER_PROTOCOL_SCHEMA,
+        type: "error",
+        id,
+        error
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
-function isPlainDataObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    Object.getPrototypeOf(value) === Object.prototype;
+function sameSortedKeys(actual: readonly string[], expected: readonly string[]): boolean {
+  return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
 }
 
 function rejectAll(pending: Map<number, PendingRequest>, error: Cdr3poError): void {

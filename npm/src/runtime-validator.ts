@@ -8,7 +8,13 @@ import type {
   DirectReferenceSource,
   ReferenceEncoding
 } from "./direct.js";
-import { Cdr3poError, errorFromEnvelope, isCdr3poError, safeDetailValue } from "./errors.js";
+import {
+  Cdr3poError,
+  errorFromEnvelope,
+  isCdr3poError,
+  safeContractViolationDetails,
+  safeDetailValue
+} from "./errors.js";
 import {
   INTERNAL_QUERY_PREPARATION_POLICY_ID,
   INTERNAL_RUNTIME_ALGORITHM,
@@ -172,12 +178,31 @@ export async function createRuntimeValidator(
       request: Required<AnnotationRequest>
     ): AnnotationRecord {
       requireReady(state);
+      let decoded: AnnotationRecord;
       try {
-        const decoded = decodeAnnotationRecord(record, {
+        decoded = decodeAnnotationRecord(record, {
           binding,
           preparedQueryBinding,
           runtime: validation
         }, request);
+      } catch (error) {
+        state = "terminated";
+        if (isCdr3poError(error) && error.code === "RESULT_CONTRACT_VIOLATION") {
+          throw new Cdr3poError({
+            code: "RESULT_CONTRACT_VIOLATION",
+            operation: "annotation.annotate",
+            message: "annotation runtime returned an invalid Annotation Record",
+            details: safeContractViolationDetails(error.details)
+          });
+        }
+        throw new Cdr3poError({
+          code: "RESULT_CONTRACT_VIOLATION",
+          operation: "annotation.annotate",
+          message: "annotation runtime returned an invalid Annotation Record",
+          details: Object.freeze({ path: "record", category: "value" })
+        });
+      }
+      try {
         const input = encoder.encode(JSON.stringify({
           record: decoded,
           preparedQueryBinding,

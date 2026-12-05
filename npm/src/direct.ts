@@ -355,7 +355,7 @@ function snapshotDirectOptions(options: unknown): {
   } catch {
     throw lifecycleError("INITIALIZATION_FAILED", "direct annotator asset locator could not be read");
   }
-  const locateAsset = (rawLocateAsset ?? defaultLocateAsset) as LocateAsset;
+  const locateAsset = (rawLocateAsset === undefined ? defaultLocateAsset : rawLocateAsset) as LocateAsset;
   return { reference, locateAsset };
 }
 
