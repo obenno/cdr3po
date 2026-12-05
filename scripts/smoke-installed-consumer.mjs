@@ -160,6 +160,7 @@ try {
           return record;
         }),
       ];
+      for (const queued of accepted) queued.catch(() => {});
       const capacityFailure = await captureAsyncError(
         worker.annotate('ATGCAA'),
         'WORKER_CAPACITY_EXCEEDED',
@@ -196,6 +197,7 @@ try {
       const accepted = Array.from({ length: 64 }, (_, index) =>
         worker.annotate(index % 2 === 0 ? 'ATGC' : 'ATGCA'),
       );
+      for (const queued of accepted) queued.catch(() => {});
       await assert.rejects(
         worker.annotate('ATGCAA'),
         (error) =>
@@ -238,8 +240,7 @@ try {
       'REFERENCE_INTEGRITY_MISMATCH',
     ));
 
-  workerProtocolFailure = await withWorkerRuntime(runtime, () =>
-    exerciseInstalledProtocolFailure(installedRoot, fixture));
+  workerProtocolFailure = await exerciseInstalledProtocolFailure(runtime, installedRoot, fixture);
 } finally {
   fs.rmSync(mutationRoot, { recursive: true, force: true });
   cleanupMutationRoot = null;
@@ -469,6 +470,8 @@ function assertPublicMetadataImmutability(rootModule) {
 }
 
 async function withWorkerRuntime(runtimeName, callback) {
+  const scopedActiveWorkers = new Set();
+  const scopedTerminationPromises = [];
   if (runtimeName === 'bun') {
     assert.equal(typeof globalThis.Worker, 'function', 'Bun must expose native Worker');
     const OriginalWorker = globalThis.Worker;
@@ -484,19 +487,28 @@ async function withWorkerRuntime(runtimeName, callback) {
         const markTerminated = () => {
           if (terminated) return;
           terminated = true;
+          scopedActiveWorkers.delete(worker);
           workerResources.active -= 1;
           workerResources.terminated += 1;
           resolveTermination();
         };
+        scopedActiveWorkers.add(worker);
         workerResources.created += 1;
         workerResources.active += 1;
+        scopedTerminationPromises.push(termination);
         workerTerminationPromises.push(termination);
         worker.addEventListener('close', markTerminated, { once: true });
         Object.defineProperty(worker, 'terminate', {
           configurable: true,
           value() {
             const result = terminate();
-            markTerminated();
+            if (
+              result !== null &&
+              (typeof result === 'object' || typeof result === 'function') &&
+              typeof result.then === 'function'
+            ) {
+              void Promise.resolve(result).finally(markTerminated);
+            }
             return result;
           },
         });
@@ -504,10 +516,18 @@ async function withWorkerRuntime(runtimeName, callback) {
       }
     }
     globalThis.Worker = TrackedBunWorker;
+    let callbackFailed = false;
     try {
       return await callback();
+    } catch (error) {
+      callbackFailed = true;
+      throw error;
     } finally {
       globalThis.Worker = OriginalWorker;
+      if (callbackFailed) {
+        for (const worker of scopedActiveWorkers) worker.terminate();
+      }
+      await Promise.all(scopedTerminationPromises);
     }
   }
   class NodeBrowserWorker {
@@ -521,15 +541,18 @@ async function withWorkerRuntime(runtimeName, callback) {
         type: 'module',
         workerData: { moduleUrl: String(moduleUrl) },
       });
+      scopedActiveWorkers.add(this);
       workerResources.created += 1;
       workerResources.active += 1;
       this.#termination = new Promise((resolveTermination) => {
         this.#worker.once('exit', () => {
+          scopedActiveWorkers.delete(this);
           workerResources.active -= 1;
           workerResources.terminated += 1;
           resolveTermination();
         });
       });
+      scopedTerminationPromises.push(this.#termination);
       workerTerminationPromises.push(this.#termination);
       this.#worker.on('message', (data) => this.#emit('message', { data }));
       this.#worker.on('messageerror', (error) => this.#emit('messageerror', { data: error }));
@@ -563,11 +586,19 @@ async function withWorkerRuntime(runtimeName, callback) {
   }
   const original = globalThis.Worker;
   globalThis.Worker = NodeBrowserWorker;
+  let callbackFailed = false;
   try {
     return await callback();
+  } catch (error) {
+    callbackFailed = true;
+    throw error;
   } finally {
     if (original === undefined) delete globalThis.Worker;
     else globalThis.Worker = original;
+    if (callbackFailed) {
+      for (const worker of scopedActiveWorkers) worker.terminate();
+    }
+    await Promise.all(scopedTerminationPromises);
   }
 }
 
@@ -674,7 +705,7 @@ function createResourceTracker() {
   });
 }
 
-async function exerciseInstalledProtocolFailure(packageRoot, referenceBytes) {
+async function exerciseInstalledProtocolFailure(runtimeName, packageRoot, referenceBytes) {
   const workerRuntime = path.join(packageRoot, 'npm/dist/worker-runtime.js');
   const originalRuntime = fs.readFileSync(workerRuntime, 'utf8');
   const mutatedRuntime = originalRuntime.replace(
@@ -687,30 +718,32 @@ async function exerciseInstalledProtocolFailure(packageRoot, referenceBytes) {
   fs.cpSync(packageRoot, mutantPackageRoot, { recursive: true, errorOnExist: true, force: false });
   fs.writeFileSync(path.join(mutantPackageRoot, 'npm/dist/worker-runtime.js'), mutatedRuntime);
   try {
-    const { createWorkerAnnotator: createMutatedWorker } = await import(
-      `${pathToFileURL(path.join(mutantPackageRoot, 'npm/dist/worker.js')).href}?protocol-mutant=${Date.now()}`
-    );
-    const annotator = resourceTracker.trackWorker(await createMutatedWorker({
-      reference: { kind: 'custom', bytes: referenceBytes },
-    }));
-    try {
-      const triggering = annotator.annotate(query);
-      const pending = annotator.annotate('ATGC');
-      const triggeringError = await triggering.catch((error) => error);
-      const pendingError = await pending.catch((error) => error);
-      assert.equal(triggeringError?.code, 'WORKER_PROTOCOL_ERROR');
-      assert.equal(triggeringError?.operation, 'worker.protocol');
-      assert.strictEqual(pendingError, triggeringError);
-      const futureError = await annotator.annotate('ATGC').catch((error) => error);
-      assert.strictEqual(futureError, triggeringError);
-      return Object.freeze({
-        triggering: errorEnvelope(triggeringError),
-        pendingShared: pendingError === triggeringError,
-        futureShared: futureError === triggeringError,
-      });
-    } finally {
-      annotator.dispose();
-    }
+    return await withWorkerRuntime(runtimeName, async () => {
+      const { createWorkerAnnotator: createMutatedWorker } = await import(
+        `${pathToFileURL(path.join(mutantPackageRoot, 'npm/dist/worker.js')).href}?protocol-mutant=${Date.now()}`
+      );
+      const annotator = resourceTracker.trackWorker(await createMutatedWorker({
+        reference: { kind: 'custom', bytes: referenceBytes },
+      }));
+      try {
+        const triggering = annotator.annotate(query);
+        const pending = annotator.annotate('ATGC');
+        const triggeringError = await triggering.catch((error) => error);
+        const pendingError = await pending.catch((error) => error);
+        assert.equal(triggeringError?.code, 'WORKER_PROTOCOL_ERROR');
+        assert.equal(triggeringError?.operation, 'worker.protocol');
+        assert.strictEqual(pendingError, triggeringError);
+        const futureError = await annotator.annotate('ATGC').catch((error) => error);
+        assert.strictEqual(futureError, triggeringError);
+        return Object.freeze({
+          triggering: errorEnvelope(triggeringError),
+          pendingShared: pendingError === triggeringError,
+          futureShared: futureError === triggeringError,
+        });
+      } finally {
+        annotator.dispose();
+      }
+    });
   } finally {
     fs.rmSync(mutantPackageRoot, { recursive: true, force: true });
   }

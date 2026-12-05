@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
 import {
   chmod,
   copyFile,
@@ -20,6 +21,8 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
+
+import { createPackClaim } from '../scripts/stage-controlled-package.mjs';
 
 const execFileAsync = promisify(execFile);
 const root = resolve(import.meta.dirname, '..');
@@ -605,8 +608,8 @@ test('controlled candidate pack preflight rejects writable staged bytes before s
 });
 
 test('controlled candidate pack preflight measures and launches version probes in the production confinement', async (t) => {
-  const pixiEnvironment = resolve(root, '.pixi/envs/default');
-  if (!await fileExists(resolve(pixiEnvironment, 'bin/node'))) {
+  const pixiEnvironment = await findPixiEnvironment();
+  if (pixiEnvironment === null) {
     t.skip('requires the pinned Pixi toolchain');
     return;
   }
@@ -619,11 +622,30 @@ test('controlled candidate pack preflight measures and launches version probes i
     assert.equal(report.pack.argv[1], '/run/cdr3po-pinned/pack/lib/node_modules/npm/bin/npm-cli.js');
     assert.equal(report.pack.argv.at(-1), '/run/cdr3po-pinned/pack/stage');
     assert.ok(report.pack.argv.includes('--ignore-scripts'));
-    assert.ok(report.pack.confinement.argv.includes('--unshare-pid'));
+    const confinementArgv = report.pack.confinement.argv;
+    assert.ok(confinementArgv.includes('--unshare-pid'));
     for (const path of report.pack.confinement.writablePaths) {
-      const index = report.pack.confinement.argv.indexOf(path);
-      assert.equal(report.pack.confinement.argv[index - 2], '--bind-fd');
+      const index = confinementArgv.indexOf(path);
+      assert.equal(confinementArgv[index - 2], '--bind-fd');
     }
+    // C1 regression: strace -o must use canonical tracePrefix, never an inherited /proc/self/fd/
+    // trace directory descriptor, and every inherited fd before straceExec must be bound by bwrap.
+    const traceOptionIndex = confinementArgv.indexOf('-o');
+    assert.ok(traceOptionIndex > 0, 'confinement argv must include strace -o');
+    const traceArg = confinementArgv[traceOptionIndex + 1];
+    assert.equal(traceArg.startsWith('/proc/self/fd/'), false, 'strace -o must not use /proc/self/fd/');
+    assert.match(traceArg, /\/\.candidate\.pack-\d+\/traces\/pack$/u);
+    const boundFds = [];
+    for (let index = 0; index < confinementArgv.length - 1; index += 1) {
+      if (confinementArgv[index] === '--ro-bind-fd' || confinementArgv[index] === '--bind-fd') {
+        boundFds.push(Number(confinementArgv[index + 1]));
+      }
+    }
+    boundFds.sort((left, right) => left - right);
+    assert.deepEqual(boundFds, [3, 4, 5, 6, 7, 8]);
+    const expectedStraceFd = boundFds.at(-1) + 1;
+    assert.equal(confinementArgv[0], `/proc/self/fd/${expectedStraceFd}`);
+    assert.equal(confinementArgv[traceOptionIndex + 2], `/proc/self/fd/${expectedStraceFd + 1}`);
     assert.equal(report.toolchainExact.node.path, fixture.nodeExecutable);
     assert.equal(report.toolchainExact.npmCli.path, fixture.npmExecutable);
     assert.equal(report.approval.archive.path, fixture.archivedRoot);
@@ -2869,6 +2891,320 @@ test('worker browser smoke rejects ..-prefixed package overlap and unsafe exactP
     await rm(fixture, { recursive: true, force: true });
   }
 });
+
+test('createPackClaim rolls back staging directory and closes descriptors even when existing-claim probe fails', async () => {
+  const workspace = await mkdtemp('/data/tmp/opencode/cdr3po-claim-probe-error-');
+  const grandParent = resolve(workspace, 'grandparent');
+  const claimRoot = resolve(grandParent, 'claims');
+  const claimPath = resolve(claimRoot, 'stage-identity');
+  let parentFd;
+  try {
+    await mkdir(claimRoot, { recursive: true, mode: 0o700 });
+    parentFd = fs.openSync(claimRoot, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+    // Make dirname(claimPath) untraversable by path so the catch-block probe throws EACCES,
+    // while descriptor-anchored createEvidenceStaging and marker creation still succeed.
+    await chmod(grandParent, 0o000);
+    const fdsBefore = new Set(fs.readdirSync('/proc/self/fd'));
+    assert.throws(
+      () => createPackClaim(claimPath, { ensure: () => parentFd, assertAbsent() {} }, null),
+      { code: 'ERR_INVALID_ARG_TYPE' },
+    );
+    const fdsAfter = new Set(fs.readdirSync('/proc/self/fd'));
+    const leakedFds = [...fdsAfter].filter((fd) => !fdsBefore.has(fd));
+    assert.deepEqual(leakedFds, [], `createPackClaim leaked descriptors: ${leakedFds.join(', ')}`);
+    await chmod(grandParent, 0o700);
+    assert.deepEqual(await readdir(claimRoot), [], 'createPackClaim left staging directory behind');
+  } finally {
+    if (parentFd !== undefined) fs.closeSync(parentFd);
+    await chmod(grandParent, 0o700).catch(() => {});
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('installed and packed consumer smoke harnesses guard queued capacity promises and await worker exit before cleanup', async () => {
+  const installedSource = await readFile(resolve(root, 'scripts/smoke-installed-consumer.mjs'), 'utf8');
+  const packedSource = await readFile(resolve(root, 'scripts/smoke-packed-consumer.mjs'), 'utf8');
+  assert.equal(
+    (installedSource.match(/for \(const queued of accepted\) queued\.catch\(\(\) => \{\}\);/gu) ?? []).length,
+    2,
+    'smoke-installed-consumer must guard accepted promises in both capacity checks',
+  );
+  assert.equal(
+    (packedSource.match(/for \(const queued of accepted\) queued\.catch\(\(\) => \{\}\);/gu) ?? []).length,
+    2,
+    'smoke-packed-consumer must guard accepted promises in both capacity checks',
+  );
+  // H9 regression: TrackedBunWorker must not call markTerminated() synchronously inside terminate().
+  const bunTerminateMatch = installedSource.match(/Object\.defineProperty\(worker, 'terminate', \{[\s\S]*?\}\);/u);
+  assert.ok(bunTerminateMatch !== null, 'TrackedBunWorker terminate override missing');
+  assert.doesNotMatch(bunTerminateMatch[0], /\bmarkTerminated\(\)/u);
+
+  // M17 regression: when capacity check fails while queued accepted promises reject on dispose(),
+  // smoke-installed-consumer must not trigger unhandledRejection.
+  const fixture = await mkdtemp('/data/tmp/opencode/cdr3po-installed-capacity-guard-');
+  try {
+    const installed = resolve(fixture, 'node_modules/@obenno/cdr3po');
+    const dist = resolve(installed, 'npm/dist');
+    const inputs = resolve(fixture, 'inputs');
+    await mkdir(dist, { recursive: true });
+    await mkdir(resolve(installed, 'references'), { recursive: true });
+    await mkdir(resolve(inputs, 'queries'), { recursive: true });
+    await writeFile(
+      resolve(installed, 'package.json'),
+      JSON.stringify({
+        name: '@obenno/cdr3po',
+        version: '1.0.0',
+        type: 'module',
+        exports: {
+          '.': './npm/dist/index.js',
+          './direct': './npm/dist/direct.js',
+          './worker': './npm/dist/worker.js',
+        },
+      }),
+    );
+    await writeFile(
+      resolve(dist, 'index.js'),
+      `export const PACKAGE_NAME = '@obenno/cdr3po';
+export const VERSION = '1.0.0';
+export const PACKAGE_METADATA = Object.freeze({ version: '1.0.0', publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION' });
+export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/1', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
+export const REFERENCE_PACKS = Object.freeze([Object.freeze({ asset: 'human-bcr@1.fa.gz' })]);
+export const RUNTIME_LIMITS = Object.freeze({ queryBytes: 1024, queryTransportBytes: 2048 });
+export const CDR3PO_ERROR_CODES = Object.freeze(['QUERY_REQUIRED']);
+export const COMPARED_FIELDS = Object.freeze(['v_call']);
+`,
+    );
+    await writeFile(
+      resolve(dist, 'direct.js'),
+      `function coded(code, resource, extra = {}) {
+  const error = new Error(code);
+  error.schema = 'cdr3po.error/1';
+  error.code = code;
+  error.operation = 'test';
+  error.details = { ...(resource ? { resource } : {}), ...extra };
+  return error;
+}
+export async function createDirectAnnotator(options) {
+  if (options.locateAsset) {
+    const url = String(options.locateAsset(options.reference.kind === 'profile' ? 'human-bcr@1' : 'wasm'));
+    if (url.includes('definitely/missing')) throw coded('ASSET_LOAD_FAILED', undefined, { asset: 'wasm' });
+    throw coded('REFERENCE_INTEGRITY_MISMATCH');
+  }
+  let disposed = false;
+  return {
+    annotate(seq) {
+      if (disposed) throw coded('ANNOTATOR_DISPOSED');
+      if (seq.length > 2048) throw coded('RESOURCE_LIMIT_EXCEEDED', 'query_transport_bytes');
+      if (seq.length > 1024) throw coded('RESOURCE_LIMIT_EXCEEDED', 'query_bytes');
+      if (seq.trim() === '') throw coded('QUERY_REQUIRED');
+      if (seq.includes('acgtryswkmbdhvn')) {
+        return { result: { airr: { sequence: 'ACGTRYSWKMBDHVNNNNN' } }, provenance: { queryPreparationPolicy: 'iupac-query-preparation/1' } };
+      }
+      return { ok: true, seq };
+    },
+    dispose() { disposed = true; },
+  };
+}
+`,
+    );
+    await writeFile(
+      resolve(dist, 'worker.js'),
+      `export async function createWorkerAnnotator() {
+  const pendingRejects = [];
+  let calls = 0;
+  return {
+    annotate(seq) {
+      calls += 1;
+      if (calls === 1) return Promise.resolve({ ok: true, seq });
+      if (calls === 4) return Promise.resolve({ unexpectedCapacitySuccess: true });
+      return new Promise((_, reject) => { pendingRejects.push(reject); });
+    },
+    dispose() {
+      while (pendingRejects.length > 0) {
+        const reject = pendingRejects.shift();
+        const error = new Error('disposed');
+        error.code = 'ANNOTATOR_DISPOSED';
+        reject(error);
+      }
+    },
+  };
+}
+`,
+    );
+    await writeFile(resolve(installed, 'references/human-bcr@1.fa.gz'), Buffer.from('synthetic pack'));
+    await writeFile(resolve(inputs, 'fixture.fa'), '>fixture\nATGC\n');
+    await writeFile(resolve(inputs, 'worker-node-host.mjs'), 'export {};\n');
+    await writeFile(resolve(inputs, 'queries/human-igh.fa'), '>q\nATGC\n');
+    await writeFile(resolve(inputs, 'queries/mouse-igh.fa'), '>q\nATGC\n');
+    const harness = resolve(fixture, 'smoke-installed-consumer.mjs');
+    const instrumented = installedSource.replace(
+      "process.on('unhandledRejection', failWithoutPayload);",
+      "process.on('unhandledRejection', () => { fs.writeSync(2, 'UNHANDLED_REJECTION_DETECTED\\n'); process.exit(99); });",
+    );
+    await writeFile(harness, instrumented);
+    await assert.rejects(
+      execFileAsync(process.execPath, [harness, 'npm', fixture, inputs], { cwd: fixture }),
+      (error) => {
+        assert.doesNotMatch(error.stderr, /UNHANDLED_REJECTION_DETECTED/u);
+        assert.equal(error.stderr, 'installed consumer checks failed: worker-checks\n');
+        return true;
+      },
+    );
+    assert.equal(await fileExists(resolve(fixture, '.cdr3po-installed-consumer-mutations')), false);
+
+    // H9 runtime regression: protocol/reference failure teardown must await worker exit before rmSync
+    // deletes mutantPackageRoot or mutationRoot (under both Node and Bun when available).
+    await writeFile(
+      resolve(dist, 'worker-runtime.js'),
+      `const WORKER_PROTOCOL_SCHEMA = 'cdr3po.worker/1';
+const post = (message) => globalThis.postMessage(message);
+globalThis.addEventListener('message', (event) => {
+  const message = event.data;
+  if (message.type === 'init') {
+    post({ schema: WORKER_PROTOCOL_SCHEMA, type: 'ready' });
+    return;
+  }
+  const record = { ok: true, seq: message.seq };
+  const binding = 'synthetic';
+  post({ schema: WORKER_PROTOCOL_SCHEMA, type: "result", id: message.id, record, binding });
+});
+`,
+    );
+    await writeFile(
+      resolve(dist, 'worker.js'),
+      `function coded(code, resource, extra = {}) {
+  const error = new Error(code);
+  error.schema = 'cdr3po.error/1';
+  error.code = code;
+  error.operation = code === 'WORKER_PROTOCOL_ERROR' ? 'worker.protocol' : 'test';
+  error.details = { ...(resource ? { resource } : {}), ...extra };
+  return error;
+}
+export async function createWorkerAnnotator(options) {
+  const worker = new globalThis.Worker(new URL('./worker-runtime.js', import.meta.url), { type: 'module' });
+  const maxPending = options.maxPending ?? 64;
+  let disposed = false;
+  let terminalError = null;
+  let nextId = 1;
+  const pending = new Map();
+  let readyResolve;
+  let readyReject;
+  const ready = new Promise((res, rej) => { readyResolve = res; readyReject = rej; });
+  worker.addEventListener('error', () => {
+    worker.terminate();
+    readyReject(coded('WORKER_START_FAILED'));
+  });
+  worker.addEventListener('message', (event) => {
+    const data = event.data;
+    if (data?.type === 'ready') {
+      if (options.reference?.kind === 'profile') {
+        worker.terminate();
+        readyReject(coded('REFERENCE_INTEGRITY_MISMATCH'));
+      } else {
+        readyResolve();
+      }
+      return;
+    }
+    if (data?.type === 'result') {
+      if (data.record === null) {
+        terminalError = coded('WORKER_PROTOCOL_ERROR');
+        worker.terminate();
+        for (const entry of pending.values()) entry.reject(terminalError);
+        pending.clear();
+        return;
+      }
+      const entry = pending.get(data.id);
+      if (entry) {
+        pending.delete(data.id);
+        entry.resolve(data.record);
+      }
+    }
+  });
+  worker.postMessage({ type: 'init' });
+  await ready;
+  return {
+    annotate(seq) {
+      if (disposed) return Promise.reject(coded('ANNOTATOR_DISPOSED'));
+      if (terminalError) return Promise.reject(terminalError);
+      if (typeof seq === 'string' && seq.length > 1024) return Promise.reject(coded('RESOURCE_LIMIT_EXCEEDED', 'query_bytes'));
+      if (typeof seq === 'string' && seq.trim() === '') return Promise.reject(coded('QUERY_REQUIRED'));
+      if (pending.size >= maxPending) {
+        return Promise.reject(coded('WORKER_CAPACITY_EXCEEDED', undefined, { pending: pending.size, capacity: maxPending }));
+      }
+      const id = nextId++;
+      return new Promise((resolvePromise, rejectPromise) => {
+        pending.set(id, { resolve: resolvePromise, reject: rejectPromise });
+        worker.postMessage({ type: 'annotate', id, seq });
+      });
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      worker.terminate();
+      for (const entry of pending.values()) entry.reject(coded('ANNOTATOR_DISPOSED'));
+      pending.clear();
+    },
+  };
+}
+`,
+    );
+    await copyFile(resolve(root, 'qualification/candidate/worker-node-host.mjs'), resolve(inputs, 'worker-node-host.mjs'));
+    // Instrument rmSync inside smoke-installed-consumer to fail loudly if any worker is still active
+    // when mutantPackageRoot or mutationRoot is deleted.
+    const rmGuarded = installedSource
+      .replace(
+        'fs.rmSync(mutantPackageRoot, { recursive: true, force: true });\n  }\n}',
+        `if (workerResources.active !== 0) { fs.writeSync(2, 'ACTIVE_WORKER_BEFORE_MUTANT_RM\\n'); process.exit(98); }
+    fs.rmSync(mutantPackageRoot, { recursive: true, force: true });
+  }
+}`,
+      )
+      .replace(
+        'fs.rmSync(mutationRoot, { recursive: true, force: true });\n  cleanupMutationRoot = null;',
+        `if (workerResources.active !== 0) { fs.writeSync(2, 'ACTIVE_WORKER_BEFORE_ROOT_RM\\n'); process.exit(97); }
+  fs.rmSync(mutationRoot, { recursive: true, force: true });
+  cleanupMutationRoot = null;`,
+      );
+    await writeFile(harness, rmGuarded);
+    const runtimes = [['npm', process.execPath, []]];
+    const pixiEnvironment = await findPixiEnvironment();
+    if (pixiEnvironment !== null && await fileExists(resolve(pixiEnvironment, 'bin/bun'))) {
+      runtimes.push(['bun', resolve(pixiEnvironment, 'bin/bun'), ['--no-install']]);
+    }
+    for (const [runtimeName, executable, flags] of runtimes) {
+      await assert.rejects(
+        execFileAsync(executable, [...flags, harness, runtimeName, fixture, inputs], { cwd: fixture }),
+        (error) => {
+          assert.doesNotMatch(error.stderr, /ACTIVE_WORKER_BEFORE_/u, runtimeName);
+          assert.equal(error.stderr, 'installed consumer checks failed: profile-checks\n', runtimeName);
+          return true;
+        },
+      );
+      assert.equal(await fileExists(resolve(fixture, '.cdr3po-installed-consumer-mutations')), false, runtimeName);
+    }
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+async function findPixiEnvironment() {
+  const candidates = [
+    resolve(root, '.pixi/envs/default'),
+    resolve(dirname(process.execPath), '..'),
+  ];
+  for (const candidate of candidates) {
+    if (
+      await fileExists(resolve(candidate, 'bin/node')) &&
+      await fileExists(resolve(candidate, 'bin/cargo')) &&
+      await fileExists(resolve(candidate, 'bin/rustc')) &&
+      await fileExists(resolve(candidate, 'lib/node_modules/npm/bin/npm-cli.js')) &&
+      await fileExists(resolve(candidate, '../../..', '.pixi/envs'))
+    ) {
+      return candidate;
+    }
+  }
+  return null;
+}
 
 async function createCandidatePackFixture(label, options = {}) {
   const workspace = await mkdtemp(`/data/tmp/opencode/cdr3po-candidate-pack-${label}-`);

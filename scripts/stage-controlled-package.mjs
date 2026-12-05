@@ -11,6 +11,7 @@ import {
   stat,
 } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
   createEvidenceStaging, descriptorPath, freezeDirectory, openDirectoryPath, openRegularFilePath,
@@ -56,18 +57,21 @@ const TOOLCHAIN_NAMES = Object.freeze([
   'wasmTools',
 ]);
 
-try {
-  const args = NODE_TEST_CONTEXT && process.env.CDR3PO_TEST_PACK_ARGS !== undefined
-    ? JSON.parse(process.env.CDR3PO_TEST_PACK_ARGS)
-    : process.argv.slice(2);
-  const options = parseArguments(args);
-  if (options.command === 'pack-candidate') {
-    const report = await packCandidate(options);
-    if (report !== undefined) process.stdout.write(`${canonicalJson(report)}\n`);
-  } else await stageControlledPackage(options);
-} catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+const invoked = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invoked) {
+  try {
+    const args = NODE_TEST_CONTEXT && process.env.CDR3PO_TEST_PACK_ARGS !== undefined
+      ? JSON.parse(process.env.CDR3PO_TEST_PACK_ARGS)
+      : process.argv.slice(2);
+    const options = parseArguments(args);
+    if (options.command === 'pack-candidate') {
+      const report = await packCandidate(options);
+      if (report !== undefined) process.stdout.write(`${canonicalJson(report)}\n`);
+    } else await stageControlledPackage(options);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
 }
 
 async function stageControlledPackage({ sourceRoot, assetsRoot, contractPath, outputPath, receiptPath }) {
@@ -1066,16 +1070,13 @@ function confinedPackRuntime(nodeFd, npmFd, environmentRoot, nodeExecutable, npm
         descriptors.push(fd);
         return ['--bind-fd', String(childFd), path];
       });
-      const childTraceFd = 3 + descriptors.length;
-      descriptors.push(traceFd);
       const launch = openNetworkConfinement(node, argv, {
         tracePrefix, pinnedRuntimeMounts, inheritedFileBinds,
         inheritedFileDescriptors: descriptors,
       });
+      // strace runs outside bwrap and writes to the validated canonical tracePrefix;
+      // never pass traceFd into child descriptors where bwrap would inherit it.
       const confinementArgv = [...launch.confined.args];
-      // The shared planner checks the canonical trace path. strace writes via the
-      // caller-owned directory descriptor; the sandbox has no trace mount.
-      confinementArgv[confinementArgv.indexOf('-o') + 1] = `${descriptorPath(childTraceFd)}/${label}`;
       confinementArgv.unshift('--kill-on-exit');
       const bubblewrapIndex = confinementArgv.indexOf(launch.confined.bubblewrapExec);
       assert.ok(bubblewrapIndex !== -1, 'confinement argv missing bubblewrap executable');
@@ -1172,7 +1173,7 @@ function createPackWorkspace(path, parent) {
   };
 }
 
-function createPackClaim(claimPath, parent, markerBytes) {
+export function createPackClaim(claimPath, parent, markerBytes) {
   const parentFd = parent.ensure();
   let directory;
   let marker;
@@ -1202,9 +1203,14 @@ function createPackClaim(claimPath, parent, markerBytes) {
     claim.verify();
     return claim;
   } catch (error) {
-    const exists = sameFileIfPresent(fs.fstatSync(parentFd), dirname(claimPath)) &&
-      fs.lstatSync(`${descriptorPath(parentFd)}/${basename(claimPath)}`, { throwIfNoEntry: false });
-    const existingClaim = exists && (directory === undefined || !sameFile(fs.fstatSync(directory.fd), exists));
+    let existingClaim = false;
+    try {
+      const exists = sameFileIfPresent(fs.fstatSync(parentFd), dirname(claimPath)) &&
+        fs.lstatSync(`${descriptorPath(parentFd)}/${basename(claimPath)}`, { throwIfNoEntry: false });
+      existingClaim = Boolean(exists && (directory === undefined || !sameFile(fs.fstatSync(directory.fd), exists)));
+    } catch {
+      existingClaim = false;
+    }
     throw rollback(existingClaim ? new Error(PACK_CLAIM_BLOCKED) : error, [
       () => directory?.rollback(), () => { if (marker !== undefined) fs.closeSync(marker); }, () => directory?.close(),
     ]);

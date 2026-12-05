@@ -156,6 +156,7 @@ function isOutsidePath(relation) {
 async function main() {
   const [rootInput, portInput = '4173'] = process.argv.slice(2);
   assert.ok(rootInput, 'usage: serve-browser-example ROOT [PORT]');
+  assert.match(portInput, /^\d+$/u, 'PORT must be valid');
   const port = Number(portInput);
   assert.ok(Number.isSafeInteger(port) && port >= 0 && port <= 65_535, 'PORT must be valid');
   const server = await createBrowserExampleServer(rootInput);

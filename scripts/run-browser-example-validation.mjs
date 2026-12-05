@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { constants as fsConstants, readdirSync } from 'node:fs';
-import { cp, mkdir, open, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, open, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -265,22 +265,12 @@ export async function runBrowserValidation(options = {}) {
     );
     await copyInstalledPackageForBrowser({ installedRoot, publicRoot: resolve(projectRoot, 'public') });
     await copyQueries(queryRoot, resolve(projectRoot, 'public/queries'));
-    await mkdir(resolve(projectRoot, 'public/fixtures'), { recursive: true, mode: 0o700 });
-    await cp(
-      resolve(fixturePath),
-      resolve(projectRoot, 'public/fixtures/trust4_port_toy.fa'),
-      { errorOnExist: true, force: false },
-    );
-    const toolingRoot = resolve(workspaceRoot, 'tooling');
-    await mkdir(toolingRoot, { recursive: true, mode: 0o700 });
-    for (const [name, reviewedPath] of Object.entries(reviewedBrowserTooling)) {
-      const source = toolingPaths[name];
-      const filename = basename(reviewedPath);
-      const destination = resolve(toolingRoot, filename);
-      await requireControlledReadPath(source, `browser tooling ${filename}`);
-      await cp(source, destination, { errorOnExist: true, force: false });
-      assert.equal(await sha256File(destination), await sha256File(reviewedPath), `browser tooling ${filename} differs from reviewed source`);
-    }
+    const toolingRoot = await stageBrowserFixtureAndTooling({
+      fixturePath,
+      toolingPaths,
+      projectRoot,
+      workspaceRoot,
+    });
     const liveInputs = Object.freeze({
       fixture: Object.freeze({
         path: resolve(fixturePath),
@@ -897,6 +887,35 @@ async function cacheFileIdentity(cacheRoot, file) {
   });
 }
 
+export async function stageBrowserFixtureAndTooling({
+  fixturePath,
+  toolingPaths,
+  projectRoot,
+  workspaceRoot,
+}) {
+  await mkdir(resolve(projectRoot, 'public/fixtures'), { recursive: true, mode: 0o700 });
+  await copyFile(
+    resolve(fixturePath),
+    resolve(projectRoot, 'public/fixtures/trust4_port_toy.fa'),
+    fsConstants.COPYFILE_EXCL,
+  );
+  const toolingRoot = resolve(workspaceRoot, 'tooling');
+  await mkdir(toolingRoot, { recursive: true, mode: 0o700 });
+  for (const [name, reviewedPath] of Object.entries(reviewedBrowserTooling)) {
+    const source = resolve(toolingPaths[name]);
+    const filename = basename(reviewedPath);
+    const destination = resolve(toolingRoot, filename);
+    await requireControlledReadPath(source, `browser tooling ${filename}`);
+    await copyFile(source, destination, fsConstants.COPYFILE_EXCL);
+    assert.equal(
+      await sha256File(destination),
+      await sha256File(reviewedPath),
+      `browser tooling ${filename} differs from reviewed source`,
+    );
+  }
+  return toolingRoot;
+}
+
 async function copyQueries(queryRoot, outputRoot) {
   const expected = Object.freeze({
     'human-igh.fa': '2bee3e236d1a01f66b55b644a94c5da4ef37b4699896d34b17ae18973ddf56d1',
@@ -906,7 +925,7 @@ async function copyQueries(queryRoot, outputRoot) {
   for (const [filename, sha256] of Object.entries(expected)) {
     const source = resolve(queryRoot, filename);
     assert.equal(await sha256File(source), sha256, `${filename} SHA-256 mismatch`);
-    await cp(source, resolve(outputRoot, filename), { errorOnExist: true, force: false });
+    await copyFile(source, resolve(outputRoot, filename), fsConstants.COPYFILE_EXCL);
   }
 }
 

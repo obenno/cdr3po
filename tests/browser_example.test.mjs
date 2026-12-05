@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 
@@ -24,6 +24,7 @@ import {
   runBrowserValidation,
   seedBrowserNpmCache,
   spawnBuffered,
+  stageBrowserFixtureAndTooling,
   verifyInstalledCandidateBinding,
 } from '../scripts/run-browser-example-validation.mjs';
 import {
@@ -1132,6 +1133,103 @@ test('serve-browser-example CLI binds ephemeral port 0 and reports actual loopba
     }
   } finally {
     await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('serve-browser-example CLI rejects empty and whitespace PORT arguments', async () => {
+  const workspace = resolve(controlledRoot, `cdr3po-browser-server-invalid-port-${process.pid}`);
+  await rm(workspace, { recursive: true, force: true });
+  await mkdir(workspace, { recursive: true, mode: 0o700 });
+  try {
+    await writeFile(resolve(workspace, 'index.html'), '<!doctype html><p>ok</p>\n');
+    const serverScript = resolve(import.meta.dirname, '../scripts/serve-browser-example.mjs');
+    for (const invalidPort of ['', '   ', ' 4173 ']) {
+      const result = spawnSync(process.execPath, [serverScript, workspace, invalidPort], {
+        encoding: 'utf8',
+        timeout: 5_000,
+      });
+      assert.equal(result.status, 1, JSON.stringify(invalidPort));
+      assert.equal(result.stdout, '', JSON.stringify(invalidPort));
+      assert.match(result.stderr, /PORT must be valid/u, JSON.stringify(invalidPort));
+    }
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('stageBrowserFixtureAndTooling copies symlinked controlled inputs as regular files', async () => {
+  const rootDir = resolve(controlledRoot, `cdr3po-browser-stage-symlinks-${process.pid}`);
+  const targetsDir = resolve(rootDir, 'targets');
+  const linksDir = resolve(rootDir, 'links');
+  const workspaceRoot = resolve(rootDir, 'workspace');
+  const projectRoot = resolve(workspaceRoot, 'project');
+  await rm(rootDir, { recursive: true, force: true });
+  await mkdir(targetsDir, { recursive: true, mode: 0o700 });
+  await mkdir(linksDir, { recursive: true, mode: 0o700 });
+  await mkdir(projectRoot, { recursive: true, mode: 0o700 });
+  try {
+    const repoRoot = resolve(import.meta.dirname, '..');
+    const fixtureTarget = resolve(targetsDir, 'trust4_port_toy.fa');
+    const fixtureLink = resolve(linksDir, 'trust4_port_toy.fa');
+    await copyFile(resolve(repoRoot, 'tests/fixtures/trust4_port_toy.fa'), fixtureTarget);
+    await symlink(fixtureTarget, fixtureLink);
+
+    const toolingFiles = {
+      smoke: 'tests/browser_example_smoke.mjs',
+      server: 'scripts/serve-browser-example.mjs',
+      playwright: 'tests/browser_example_playwright.py',
+    };
+    const toolingPaths = {};
+    for (const [key, relPath] of Object.entries(toolingFiles)) {
+      const filename = relPath.split('/').at(-1);
+      const target = resolve(targetsDir, filename);
+      const link = resolve(linksDir, filename);
+      await copyFile(resolve(repoRoot, relPath), target);
+      await symlink(target, link);
+      toolingPaths[key] = key === 'server' ? `${linksDir}/sub/../${filename}` : link;
+    }
+
+    const toolingRoot = await stageBrowserFixtureAndTooling({
+      fixturePath: fixtureLink,
+      toolingPaths,
+      projectRoot,
+      workspaceRoot,
+    });
+    const stagedFixture = resolve(projectRoot, 'public/fixtures/trust4_port_toy.fa');
+    const stagedFiles = [
+      stagedFixture,
+      resolve(toolingRoot, 'browser_example_smoke.mjs'),
+      resolve(toolingRoot, 'serve-browser-example.mjs'),
+      resolve(toolingRoot, 'browser_example_playwright.py'),
+    ];
+    for (const staged of stagedFiles) {
+      const info = await lstat(staged);
+      assert.equal(info.isSymbolicLink(), false, `${staged} must not be a symlink`);
+      assert.equal(info.isFile(), true, `${staged} must be a regular file`);
+    }
+
+    // Removing original targets/links must not break the staged copies.
+    await rm(targetsDir, { recursive: true, force: true });
+    await rm(linksDir, { recursive: true, force: true });
+    assert.equal(
+      await sha256File(stagedFixture),
+      await sha256File(resolve(repoRoot, 'tests/fixtures/trust4_port_toy.fa')),
+    );
+    for (const relPath of Object.values(toolingFiles)) {
+      const filename = relPath.split('/').at(-1);
+      assert.equal(
+        await sha256File(resolve(toolingRoot, filename)),
+        await sha256File(resolve(repoRoot, relPath)),
+      );
+    }
+
+    const validationScript = await readFile(
+      resolve(repoRoot, 'scripts/run-browser-example-validation.mjs'),
+      'utf8',
+    );
+    assert.doesNotMatch(validationScript, /\bcp\s*\(/u);
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
   }
 });
 

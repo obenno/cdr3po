@@ -244,6 +244,7 @@ await withWorkerRuntime(async () => {
         return record;
       }),
     ];
+    for (const queued of accepted) queued.catch(() => {});
     await assert.rejects(
       worker.annotate('ATGCAA'),
       (error) => error?.code === 'WORKER_CAPACITY_EXCEEDED',
@@ -269,6 +270,7 @@ await withWorkerRuntime(async () => {
     const accepted = Array.from({ length: 64 }, (_, index) =>
       defaultCapacity.annotate(index % 2 === 0 ? 'ATGC' : 'ATGCA'),
     );
+    for (const queued of accepted) queued.catch(() => {});
     await assert.rejects(
       defaultCapacity.annotate('ATGCAA'),
       (error) =>
