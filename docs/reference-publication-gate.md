@@ -4,7 +4,7 @@ The release approver may approve redistribution of the exact `human-bcr@1` and `
 
 ## Scope while the gate is open
 
-**Current decision:** **Qualified 1.1.0 release candidate frozen; pending maintainer release acceptance** (`@obenno/cdr3po@1.1.0`, tarball SHA-256 `7f9b82633c92c538e23d9f60e76884504cb7d83fc6226458dc580b873ec573fb`). Prior `@obenno/cdr3po@1.0.0` (`52f69aa37beeb88b4a1918d43e8d12e96de1698b7ea622e4ca8f5c36bc4784b3`) remains approved. Both pinned packs are approved under `trust4-npm-rights-review-2026-12-03` ([accepted review](research/trust4-reference-redistribution.md#component-review-for-public-npm--december-3-2026)), `NOTICE` and `LICENSES.md` are byte-unchanged, and formal #13 and #14 qualification passed on the unchanged `1.1.0` tarball.
+**Current decision:** **Approved for public npm publication** (`@obenno/cdr3po@1.1.0`, tarball SHA-256 `7f9b82633c92c538e23d9f60e76884504cb7d83fc6226458dc580b873ec573fb`). Prior `@obenno/cdr3po@1.0.0` (`52f69aa37beeb88b4a1918d43e8d12e96de1698b7ea622e4ca8f5c36bc4784b3`) remains approved. The project maintainer approved both pinned packs under `trust4-npm-rights-review-2026-12-03` ([accepted review](research/trust4-reference-redistribution.md#component-review-for-public-npm--december-3-2026)), kept `NOTICE` and `LICENSES.md` byte-identical, and completed formal #13 and #14 qualification on the unchanged `1.1.0` release tarball.
 
 Allowed:
 
@@ -67,7 +67,7 @@ Recorded in `trust4-npm-rights-review-2026-12-03` ([accepted review](research/tr
 
 ## Release acceptance
 
-Pending maintainer sign-off for `@obenno/cdr3po@1.1.0` (`6ed4c23ce621a2d1b296401d0dfdb4a737806932`), bound to:
+Recorded December 6, 2026 by project maintainer (`oben`) — **approve** for public npm publication of `@obenno/cdr3po@1.1.0` (`6ed4c23ce621a2d1b296401d0dfdb4a737806932`), bound to:
 
 - Candidate tarball (`obenno-cdr3po-1.1.0.tgz`, 416,388 B, 41 entries): SHA-256 `7f9b82633c92c538e23d9f60e76884504cb7d83fc6226458dc580b873ec573fb`, npm integrity `sha512-UbEVKl8FwMqkEV87YJt4Ko41Nqz1nkDOgzYp+QARI1aTch/ysuIlQYnbj0BpmZSIoaPqILmfE2cM1YqpAv4gxQ==`
 - Rights evidence: `trust4-npm-rights-review-2026-12-03` (all four components `APPROVED_FOR_PUBLIC_NPM`)
