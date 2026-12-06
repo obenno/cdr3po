@@ -63,7 +63,6 @@ export async function copyInstalledPackageForBrowser({
   const publicRoot = resolve(publicRootInput);
   const vendorRoot = resolve(publicRoot, 'vendor/cdr3po');
   const relocatedRoot = resolve(publicRoot, 'assets/cdr3po');
-  const failuresRoot = resolve(publicRoot, 'failures');
 
   await requireControlledMutationPath(publicRoot, 'browser public asset root');
   await assertDisjointPaths(
@@ -71,64 +70,107 @@ export async function copyInstalledPackageForBrowser({
     installedRoot,
     'browser public asset root must not overlap the installed package',
   );
-  await rm(publicRoot, { recursive: true, force: true });
-  await mkdir(vendorRoot, { recursive: true, mode: 0o700 });
-  for (const path of browserCopyPaths) {
-    const source = resolve(installedRoot, path);
-    const destination = resolve(vendorRoot, path);
-    await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
-    await cp(source, destination, { recursive: true, errorOnExist: true, force: false });
+  const installedMeta = await lstat(installedRoot);
+  assert.ok(
+    !installedMeta.isSymbolicLink() && installedMeta.isDirectory(),
+    'installed package root must be a directory',
+  );
+  for (const requiredRel of [
+    'npm/dist',
+    'npm/dist/cdr3po.wasm',
+    'npm/dist/worker-runtime.js',
+    'references/human-bcr@1.fa.gz',
+    'references/mouse-bcr@1.fa.gz',
+  ]) {
+    const meta = await lstat(resolve(installedRoot, requiredRel));
+    assert.ok(!meta.isSymbolicLink(), `installed package must not contain symlinks: ${requiredRel}`);
   }
 
-  await mkdir(resolve(relocatedRoot, 'references'), { recursive: true, mode: 0o700 });
-  await cp(
-    resolve(installedRoot, 'npm/dist/cdr3po.wasm'),
-    resolve(relocatedRoot, 'cdr3po.wasm'),
-    { errorOnExist: true, force: false },
-  );
-  for (const pack of ['human-bcr@1', 'mouse-bcr@1']) {
+  const publicParent = dirname(publicRoot);
+  await mkdir(publicParent, { recursive: true, mode: 0o700 });
+  const stagingRoot = await mkdtemp(resolve(publicParent, '.cdr3po-public-staging-'));
+  let mutantSourceSha256;
+  try {
+    await requireControlledMutationPath(stagingRoot, 'browser public asset staging');
+    await assertDisjointPaths(
+      stagingRoot,
+      installedRoot,
+      'browser public asset staging must not overlap the installed package',
+    );
+    await assertDisjointPaths(
+      stagingRoot,
+      publicRoot,
+      'browser public asset staging must not overlap the browser public asset root',
+    );
+
+    const stagedVendorRoot = resolve(stagingRoot, 'vendor/cdr3po');
+    const stagedRelocatedRoot = resolve(stagingRoot, 'assets/cdr3po');
+    const stagedFailuresRoot = resolve(stagingRoot, 'failures');
+
+    await mkdir(stagedVendorRoot, { recursive: true, mode: 0o700 });
+    for (const path of browserCopyPaths) {
+      const source = resolve(installedRoot, path);
+      const destination = resolve(stagedVendorRoot, path);
+      await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+      await cp(source, destination, { recursive: true, errorOnExist: true, force: false });
+    }
+
+    await mkdir(resolve(stagedRelocatedRoot, 'references'), { recursive: true, mode: 0o700 });
     await cp(
-      resolve(installedRoot, `references/${pack}.fa.gz`),
-      resolve(relocatedRoot, `references/${pack}.fa.gz`),
+      resolve(installedRoot, 'npm/dist/cdr3po.wasm'),
+      resolve(stagedRelocatedRoot, 'cdr3po.wasm'),
       { errorOnExist: true, force: false },
     );
+    for (const pack of ['human-bcr@1', 'mouse-bcr@1']) {
+      await cp(
+        resolve(installedRoot, `references/${pack}.fa.gz`),
+        resolve(stagedRelocatedRoot, `references/${pack}.fa.gz`),
+        { errorOnExist: true, force: false },
+      );
+    }
+
+    await mkdir(stagedFailuresRoot, { recursive: true, mode: 0o700 });
+    const mutantSource = resolve(installedRoot, 'references/human-bcr@1.fa.gz');
+    const mutantBytes = new Uint8Array(await readFile(mutantSource));
+    assert.ok(mutantBytes.length > 0, 'human Reference Pack is unexpectedly empty');
+    mutantBytes[Math.floor(mutantBytes.length / 2)] ^= 0x01;
+    await writeFile(
+      resolve(stagedFailuresRoot, 'human-bcr@1-integrity-mutant.fa.gz'),
+      mutantBytes,
+      { mode: 0o600 },
+    );
+
+    const stagedProtocolMutantRoot = resolve(stagedFailuresRoot, 'protocol/npm/dist');
+    await cp(resolve(installedRoot, 'npm/dist'), stagedProtocolMutantRoot, {
+      recursive: true,
+      errorOnExist: true,
+      force: false,
+    });
+    const stagedWorkerRuntimePath = resolve(stagedProtocolMutantRoot, 'worker-runtime.js');
+    const workerRuntime = await readFile(stagedWorkerRuntimePath, 'utf8');
+    const protocolMutant = workerRuntime.replace(
+      'post({ schema: WORKER_PROTOCOL_SCHEMA, type: "result", id: message.id, record, binding });',
+      'post({ schema: WORKER_PROTOCOL_SCHEMA, type: "result", id: message.id, record: null, binding });',
+    );
+    assert.notEqual(
+      protocolMutant,
+      workerRuntime,
+      'installed Worker protocol mutation seam drift',
+    );
+    await writeFile(stagedWorkerRuntimePath, protocolMutant, { mode: 0o600 });
+    mutantSourceSha256 = await sha256File(mutantSource);
+
+    await replaceDirectoryWithRollback(stagingRoot, publicRoot);
+  } catch (error) {
+    await rm(stagingRoot, { recursive: true, force: true }).catch(() => {});
+    throw error;
   }
-
-  await mkdir(failuresRoot, { recursive: true, mode: 0o700 });
-  const mutantSource = resolve(installedRoot, 'references/human-bcr@1.fa.gz');
-  const mutantBytes = new Uint8Array(await readFile(mutantSource));
-  assert.ok(mutantBytes.length > 0, 'human Reference Pack is unexpectedly empty');
-  mutantBytes[Math.floor(mutantBytes.length / 2)] ^= 0x01;
-  await writeFile(
-    resolve(failuresRoot, 'human-bcr@1-integrity-mutant.fa.gz'),
-    mutantBytes,
-    { mode: 0o600 },
-  );
-
-  const protocolMutantRoot = resolve(failuresRoot, 'protocol/npm/dist');
-  await cp(resolve(installedRoot, 'npm/dist'), protocolMutantRoot, {
-    recursive: true,
-    errorOnExist: true,
-    force: false,
-  });
-  const workerRuntimePath = resolve(protocolMutantRoot, 'worker-runtime.js');
-  const workerRuntime = await readFile(workerRuntimePath, 'utf8');
-  const protocolMutant = workerRuntime.replace(
-    'post({ schema: WORKER_PROTOCOL_SCHEMA, type: "result", id: message.id, record, binding });',
-    'post({ schema: WORKER_PROTOCOL_SCHEMA, type: "result", id: message.id, record: null, binding });',
-  );
-  assert.notEqual(
-    protocolMutant,
-    workerRuntime,
-    'installed Worker protocol mutation seam drift',
-  );
-  await writeFile(workerRuntimePath, protocolMutant, { mode: 0o600 });
 
   return Object.freeze({
     vendorRoot,
     relocatedRoot,
-    mutantSourceSha256: await sha256File(mutantSource),
-    protocolMutantWorkerRuntime: workerRuntimePath,
+    mutantSourceSha256,
+    protocolMutantWorkerRuntime: resolve(publicRoot, 'failures/protocol/npm/dist/worker-runtime.js'),
   });
 }
 
@@ -149,6 +191,48 @@ export async function setupBrowserExample({
 
   const contract = await readBrowserJson(contractPath, 'browser candidate contract');
   const binding = await verifyCandidateBinding({ candidatePath, receiptPath, contract });
+  const inventory = await readBrowserJson(inventoryPath, 'browser installed-package inventory');
+  assert.equal(
+    inventory?.schema,
+    'cdr3po.browser-installed-inventory/1',
+    'invalid browser installed-package inventory',
+  );
+  assert.equal(inventory.package, binding.receipt.artifact.package, 'installed package name mismatch');
+  assert.equal(inventory.version, binding.receipt.artifact.version, 'installed package version mismatch');
+  assert.notEqual(
+    inventory.status,
+    'SUPERSEDED_HISTORICAL_CANDIDATE_DO_NOT_USE_FOR_TICKET_19',
+    'installed-package inventory is superseded historical evidence',
+  );
+  assert.equal(
+    inventory.candidateSha256,
+    binding.candidateSha256,
+    'installed-package inventory is not bound to the candidate',
+  );
+  assert.equal(
+    inventory.receiptSha256,
+    binding.receiptSha256,
+    'installed-package inventory is not bound to the candidate receipt',
+  );
+  assert.deepEqual(
+    inventory.source,
+    {
+      commit: binding.receipt.source.commit,
+      tree: binding.receipt.source.tree,
+    },
+    'installed-package inventory is not bound to the candidate source',
+  );
+  assert.ok(Array.isArray(inventory.paths), 'installed-package inventory paths must be an array');
+  assert.ok(
+    inventory.sha256 && typeof inventory.sha256 === 'object' && !Array.isArray(inventory.sha256),
+    'installed-package inventory digest map is required',
+  );
+  assert.deepEqual(
+    Object.keys(inventory.sha256).sort(),
+    [...inventory.paths].sort(),
+    'installed-package inventory digest map mismatch',
+  );
+
   const workspaceParent = dirname(workspaceRoot);
   await mkdir(workspaceParent, { recursive: true, mode: 0o700 });
   const stagingRoot = await mkdtemp(resolve(workspaceParent, 'cdr3po-browser-staging-'));
@@ -185,29 +269,7 @@ export async function setupBrowserExample({
     });
     await verifyCandidateBinding({ candidatePath, receiptPath, contract });
 
-    const existing = await lstat(workspaceRoot).then(
-      () => true,
-      (error) => {
-        if (error?.code === 'ENOENT') return false;
-        throw error;
-      },
-    );
-    let backupRoot;
-    if (existing) {
-      backupRoot = `${stagingRoot}.previous`;
-      await rename(workspaceRoot, backupRoot);
-    }
-    try {
-      await rename(stagingRoot, workspaceRoot);
-    } catch (renameError) {
-      if (backupRoot !== undefined) {
-        await rename(backupRoot, workspaceRoot).catch(() => {});
-      }
-      throw renameError;
-    }
-    if (backupRoot !== undefined) {
-      await rm(backupRoot, { recursive: true, force: true });
-    }
+    await replaceDirectoryWithRollback(stagingRoot, workspaceRoot);
   } catch (error) {
     await rm(stagingRoot, { recursive: true, force: true }).catch(() => {});
     throw error;
@@ -215,6 +277,40 @@ export async function setupBrowserExample({
   await verifyCandidateBinding({ candidatePath, receiptPath, contract });
 
   return Object.freeze({ projectRoot, binding });
+}
+
+async function replaceDirectoryWithRollback(stagingRoot, targetRoot) {
+  const existing = await lstat(targetRoot).then(
+    () => true,
+    (error) => {
+      if (error?.code === 'ENOENT') return false;
+      throw error;
+    },
+  );
+  let backupRoot;
+  if (existing) {
+    backupRoot = `${stagingRoot}.previous`;
+    await rename(targetRoot, backupRoot);
+  }
+  try {
+    await rename(stagingRoot, targetRoot);
+  } catch (renameError) {
+    if (backupRoot !== undefined) {
+      try {
+        await rename(backupRoot, targetRoot);
+        backupRoot = undefined;
+      } catch (rollbackError) {
+        throw new Error(
+          `failed to promote ${targetRoot} (${renameError instanceof Error ? renameError.message : String(renameError)}); rollback from ${backupRoot} failed (${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)})`,
+          { cause: renameError },
+        );
+      }
+    }
+    throw renameError;
+  }
+  if (backupRoot !== undefined) {
+    await rm(backupRoot, { recursive: true, force: true });
+  }
 }
 
 async function listFiles(root) {

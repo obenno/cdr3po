@@ -5,8 +5,6 @@ import {
   constants as fsConstants,
   lstat,
   mkdir,
-  readFile,
-  readFileSync,
   readlink,
   realpath,
   rename,
@@ -22,7 +20,6 @@ import { gunzipSync } from 'node:zlib';
 
 const execFileAsync = promisify(execFile);
 const mkdirAsync = promisify(mkdir);
-const readFileAsync = promisify(readFile);
 const lstatAsync = promisify(lstat);
 const readlinkAsync = promisify(readlink);
 const realpathAsync = promisify(realpath);
@@ -32,7 +29,15 @@ const statAsync = promisify(stat);
 const writeFileAsync = promisify(writeFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const TAR_BLOCK_BYTES = 512;
+const MAX_CONTRACT_BYTES = 16 * 1024 * 1024;
 const MAX_TARBALL_BYTES = 64 * 1024 * 1024;
+const REQUIRED_CONTENT_PATHS = Object.freeze([
+  'package.json',
+  'README.md',
+  'NOTICE',
+  'LICENSES.md',
+  'references/manifest.json',
+]);
 const POSIX_USTAR_MAGIC = Buffer.from('ustar\0', 'ascii');
 const GNU_USTAR_MAGIC = Buffer.from('ustar ', 'ascii');
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
@@ -43,16 +48,29 @@ try {
   await requirePackageRoot(packageRoot);
   await preflightPaths(options, packageRoot);
   const contract = options.contractPath
-    ? JSON.parse(decodeUtf8(await readFileAsync(options.contractPath), 'inventory contract'))
-    : defaultContract();
+    ? JSON.parse(
+        decodeUtf8(
+          await readBoundedRegularFile(options.contractPath, MAX_CONTRACT_BYTES, 'inventory contract'),
+          'inventory contract',
+        ),
+      )
+    : await defaultContract();
   validateContract(contract);
   await verifyPackageMetadata(packageRoot, contract);
   const report = await packReport(packageRoot);
   verifyReport(report, contract);
+  const verifiedFiles = new Map();
   for (const [path, expected] of Object.entries(contract.sha256 ?? {})) {
-    const actual = sha256(await readContainedRegularFile(packageRoot, path));
+    const bytes = await readContainedRegularFile(packageRoot, path);
+    verifiedFiles.set(path, bytes);
+    const actual = sha256(bytes);
     assert.equal(actual, expected, `${path} SHA-256 mismatch`);
   }
+  for (const path of REQUIRED_CONTENT_PATHS) {
+    if (!contract.paths.includes(path) || verifiedFiles.has(path)) continue;
+    verifiedFiles.set(path, await readContainedRegularFile(packageRoot, path));
+  }
+  verifyRequiredContent(verifiedFiles, contract, 'package');
   if (options.tarballPath) {
     await verifyUnpackedTarball(options.tarballPath, contract);
   }
@@ -118,39 +136,41 @@ async function verifyUnpackedTarball(tarballPath, contract) {
   const packageJsonBytes = files.get('package.json');
   assert.ok(packageJsonBytes !== undefined, 'tarball is missing package.json');
   const packageJson = JSON.parse(decodeUtf8(packageJsonBytes, 'tarball package.json'));
-  assert.equal(packageJson.name, contract.package.name);
-  assert.equal(packageJson.version, contract.package.version);
-  assert.equal(packageJson.license, contract.package.license);
+  verifyPackageMetadataObject(packageJson, contract);
   for (const path of listed) assertSafePath(path);
   for (const path of contract.paths) {
     const expected = contract.sha256?.[path];
     if (expected === undefined) continue;
     assert.equal(sha256(files.get(path)), expected, `${path} SHA-256 mismatch`);
   }
-  verifyRequiredContent(files, contract);
+  verifyRequiredContent(files, contract, 'tarball');
 }
 
 async function readBoundedRegularFile(filePath, maxBytes, label) {
   let handle;
   try {
     handle = await open(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
-    const metadata = await handle.stat();
-    assert.ok(metadata.isFile(), `${label} must be a regular file`);
-    assert.ok(metadata.size <= maxBytes, `${label} exceeds maximum byte limit`);
-    const chunks = [];
-    let total = 0;
-    const buffer = Buffer.allocUnsafe(64 * 1024);
-    while (true) {
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
-      if (bytesRead === 0) break;
-      total += bytesRead;
-      assert.ok(total <= maxBytes, `${label} exceeds maximum byte limit`);
-      chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
-    }
-    return Buffer.concat(chunks, total);
+    return await readBoundedHandle(handle, maxBytes, label);
   } finally {
     await handle?.close();
   }
+}
+
+async function readBoundedHandle(handle, maxBytes, label) {
+  const metadata = await handle.stat();
+  assert.ok(metadata.isFile(), `${label} must be a regular file`);
+  assert.ok(metadata.size <= maxBytes, `${label} exceeds maximum byte limit`);
+  const chunks = [];
+  let total = 0;
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  while (true) {
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+    if (bytesRead === 0) break;
+    total += bytesRead;
+    assert.ok(total <= maxBytes, `${label} exceeds maximum byte limit`);
+    chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
+  }
+  return Buffer.concat(chunks, total);
 }
 
 function readTarArchive(tarballBytes) {
@@ -181,6 +201,7 @@ function readTarArchive(tarballBytes) {
     const name = tarString(header, 0, 100);
     const prefix = isPosixUstar ? tarString(header, 345, 155) : '';
     const archivePath = prefix ? `${prefix}/${name}` : name;
+    const mode = tarNumber(header, 100, 8, 'mode', { required: true });
     const size = tarNumber(header, 124, 12, 'size');
     const type = header[156] || 48;
     const dataStart = offset + TAR_BLOCK_BYTES;
@@ -191,6 +212,9 @@ function readTarArchive(tarballBytes) {
       `tarball entry has non-zero block padding: ${archivePath}`,
     );
     if (type === 48) {
+      assert.equal(mode & 0o7002, 0, `unsafe tarball entry mode: ${archivePath}`);
+      const typeBits = mode & ~0o7777;
+      assert.ok(typeBits === 0 || typeBits === 0o100000, `unsafe tarball entry mode: ${archivePath}`);
       assert.ok(archivePath.startsWith('package/'), `unsafe tarball entry: ${archivePath}`);
       const rawRelative = archivePath.slice('package/'.length);
       assert.ok(
@@ -205,6 +229,9 @@ function readTarArchive(tarballBytes) {
       }
       files.set(rawRelative, tar.subarray(dataStart, dataStart + size));
     } else if (type === 53) {
+      assert.equal(mode & 0o7002, 0, `unsafe tarball entry mode: ${archivePath}`);
+      const typeBits = mode & ~0o7777;
+      assert.ok(typeBits === 0 || typeBits === 0o040000, `unsafe tarball entry mode: ${archivePath}`);
       assert.equal(size, 0, `unsafe tarball entry: ${archivePath}`);
       if (archivePath === 'package' || archivePath === 'package/') {
         assert.ok(!seenPackageRoot, `duplicate tarball entry: ${archivePath}`);
@@ -283,6 +310,10 @@ async function verifyPackageMetadata(packageRoot, contract) {
   const packageJson = JSON.parse(
     decodeUtf8(await readContainedRegularFile(packageRoot, 'package.json'), 'package.json'),
   );
+  verifyPackageMetadataObject(packageJson, contract);
+}
+
+function verifyPackageMetadataObject(packageJson, contract) {
   assert.equal(packageJson.name, contract.package.name);
   assert.equal(packageJson.version, contract.package.version);
   assert.equal(packageJson.license, contract.package.license);
@@ -298,13 +329,13 @@ async function verifyPackageMetadata(packageRoot, contract) {
   assert.equal(packageJson.private, undefined, 'the staged package must remain installable');
 }
 
-function verifyRequiredContent(files, contract) {
-  const packageJson = JSON.parse(decodeUtf8(files.get('package.json'), 'tarball package.json'));
+function verifyRequiredContent(files, contract, sourceLabel = 'tarball') {
+  const packageJson = JSON.parse(decodeUtf8(files.get('package.json'), `${sourceLabel} package.json`));
   assert.equal(packageJson.license, 'SEE LICENSE IN LICENSES.md');
   const requiredText = ['README.md', 'NOTICE', 'LICENSES.md'];
   for (const path of requiredText) {
     if (!contract.paths.includes(path)) continue;
-    const text = decodeUtf8(files.get(path), `tarball ${path}`);
+    const text = decodeUtf8(files.get(path), `${sourceLabel} ${path}`);
     const normalized = normalizeNoticeText(text);
     assert.match(normalized, /research(?: use)?[ -]only/, `${path} must state research-only use`);
     assert.match(
@@ -315,7 +346,7 @@ function verifyRequiredContent(files, contract) {
   }
   if (contract.paths.includes('references/manifest.json')) {
     const manifest = JSON.parse(
-      decodeUtf8(files.get('references/manifest.json'), 'tarball references/manifest.json'),
+      decodeUtf8(files.get('references/manifest.json'), `${sourceLabel} references/manifest.json`),
     );
     assert.equal(manifest.schema, 'cdr3po.reference-manifest/1');
     assert.equal(manifest.package.name, contract.package.name);
@@ -343,8 +374,13 @@ function assertSafePath(path) {
   assert.doesNotMatch(path, /(?:airr|stderr|comparator|one-query|query\.fa)/i, `oracle or query leak in package: ${path}`);
 }
 
-function defaultContract() {
-  const packageJson = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
+async function defaultContract() {
+  const packageJson = JSON.parse(
+    decodeUtf8(
+      await readBoundedRegularFile(resolve(root, 'package.json'), MAX_CONTRACT_BYTES, 'package.json'),
+      'package.json',
+    ),
+  );
   return {
     schema: 'cdr3po.package-inventory/1',
     package: {
@@ -470,9 +506,7 @@ async function readContainedRegularFile(rootDir, relativePath) {
   let handle;
   try {
     handle = await open(canonicalTarget, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
-    const metadata = await handle.stat();
-    assert.ok(metadata.isFile(), `${relativePath} must be a regular file`);
-    return await handle.readFile();
+    return await readBoundedHandle(handle, MAX_TARBALL_BYTES, relativePath);
   } finally {
     await handle?.close();
   }
@@ -523,6 +557,7 @@ async function requireControlledMutationPath(path, label) {
 
 async function assertNoSymlinkComponents(base, path, label) {
   const relation = relative(base, path);
+  assert.ok(relation !== '' && !isOutsidePath(relation), `${label} is unsafe`);
   let current = base;
   for (const part of relation.split(sep).filter(Boolean)) {
     current = resolve(current, part);

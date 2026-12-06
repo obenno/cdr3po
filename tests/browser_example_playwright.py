@@ -11,7 +11,7 @@ from playwright.sync_api import sync_playwright
 
 
 def command_version(argv: list[str]) -> str:
-    result = subprocess.run(argv, check=True, capture_output=True, text=True)
+    result = subprocess.run(argv, check=True, capture_output=True, text=True, timeout=30)
     return result.stdout.strip() or result.stderr.strip()
 
 
@@ -30,6 +30,7 @@ def directory_identity(
     path: str, version: str, identity_path: str
 ) -> dict[str, object]:
     canonical = Path(os.path.abspath(path))
+    assert not canonical.is_symlink(), f"Playwright package root must not be a symlink: {canonical}"
     files: list[tuple[str, int, str]] = []
     for candidate in canonical.rglob("*"):
         assert not candidate.is_symlink(), f"Playwright package contains symlink: {candidate}"
@@ -142,7 +143,7 @@ def main() -> None:
                 ),
             )
 
-            page.goto(url, wait_until="networkidle")
+            page.goto(url, wait_until="domcontentloaded", timeout=120_000)
             page.wait_for_timeout(250)
             page.locator("html[data-status='passed'], html[data-status='failed']").wait_for(
                 timeout=120_000

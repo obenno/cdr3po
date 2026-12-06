@@ -2634,7 +2634,8 @@ test('package build rejects symlinked cdr3po.wasm without modifying existing npm
     }
   }
   const buildSource = await readFile(buildPackage, 'utf8');
-  assert.match(buildSource, /\bcopyFile\s*\(/u);
+  assert.match(buildSource, /O_NOFOLLOW\s*\|\s*fsConstants\.O_NONBLOCK/u);
+  assert.doesNotMatch(buildSource, /\bcopyFile\s*\(/u);
   assert.doesNotMatch(buildSource, /\bcp\s*\(/u);
 });
 
@@ -3388,6 +3389,409 @@ export async function createWorkerAnnotator(options) {
     await rm(fixture, { recursive: true, force: true });
   }
 });
+
+test('H2: post-publication workspace cleanup failure preserves published candidate, actualPack, and candidateReceipt', async () => {
+  const fixture = await createCandidatePackFixture('post-publish-cleanup-failure');
+  try {
+    const hook = resolve(fixture.workspace, 'fail-workspace-rmdir.mjs');
+    await writeFile(
+      hook,
+      [
+        `import fs from 'node:fs';`,
+        `import { syncBuiltinESMExports } from 'node:module';`,
+        `const originalRmdirSync = fs.rmdirSync;`,
+        `fs.rmdirSync = function wrappedRmdirSync(target, ...rest) {`,
+        `  if (typeof target === 'string' && target.includes('.candidate.pack-')) {`,
+        `    throw new Error('injected post-publication workspace cleanup failure');`,
+        `  }`,
+        `  return originalRmdirSync.call(this, target, ...rest);`,
+        `};`,
+        `syncBuiltinESMExports();`,
+      ].join('\n') + '\n',
+    );
+    const args = candidatePackArguments(fixture);
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        ['--test', '--test-isolation=none', stageControlledPackage],
+        {
+          cwd: root,
+          env: {
+            LC_ALL: 'C',
+            TZ: 'UTC',
+            CDR3PO_TEST_PACK_ARGS: JSON.stringify(args),
+            NODE_OPTIONS: `--import ${pathToFileURL(hook).href} --test-reporter=spec --test-reporter-destination=stderr`,
+          },
+        },
+      ),
+      (error) => {
+        assert.match(error.stderr, /injected post-publication workspace cleanup failure/u);
+        return true;
+      },
+    );
+
+    const candidateFile = resolve(fixture.candidateDirectory, fixture.filename);
+    assert.deepEqual(await readFile(candidateFile), fixture.tarballBytes);
+    assert.equal(await fileExists(fixture.actualPackPath), true);
+    const publishedReceipt = JSON.parse(await readFile(fixture.candidateReceiptPath, 'utf8'));
+    assert.equal(publishedReceipt.schema, 'cdr3po.candidate-receipt/1');
+    assert.equal(publishedReceipt.artifact.sha256, sha256(fixture.tarballBytes));
+  } finally {
+    await cleanupCandidatePackFixture(fixture);
+  }
+});
+
+test('M2: package inventory checker enforces full tarball metadata policy, directory notice checks, tar mode bits, and FIFO contract fast-fail', async () => {
+  const workspace = await mkdtemp('/data/tmp/opencode/cdr3po-inventory-m2-');
+  try {
+    const packageRoot = resolve(workspace, 'package');
+    const contractPath = resolve(workspace, 'inventory.json');
+    await mkdir(packageRoot);
+    const validNotice = 'Research use only. Not validated for clinical diagnosis or treatment.\n';
+    const validPackageJson = {
+      name: '@obenno/m2-fixture',
+      version: '1.0.0',
+      license: 'SEE LICENSE IN LICENSES.md',
+      cdr3po: PACK_POLICY,
+      files: ['README.md'],
+    };
+    const contract = {
+      schema: 'cdr3po.package-inventory/1',
+      package: {
+        name: '@obenno/m2-fixture',
+        version: '1.0.0',
+        license: 'SEE LICENSE IN LICENSES.md',
+        ...PACK_POLICY,
+      },
+      paths: ['README.md', 'package.json'],
+      controlledPaths: [],
+      sha256: {},
+    };
+    await writeFile(resolve(packageRoot, 'package.json'), `${JSON.stringify(validPackageJson, null, 2)}\n`);
+    await writeFile(resolve(packageRoot, 'README.md'), 'Missing required disclaimers.\n');
+    await writeFile(contractPath, `${JSON.stringify(contract, null, 2)}\n`);
+
+    // 1. Directory mode (no --tarball) must run verifyRequiredContent and reject missing notice.
+    await assert.rejects(
+      execFileAsync(process.execPath, [checker, '--package-root', packageRoot, '--contract', contractPath], { cwd: root }),
+      (error) => {
+        assert.match(error.stderr, /README\.md must state research-only use/u);
+        return true;
+      },
+    );
+    await writeFile(resolve(packageRoot, 'README.md'), validNotice);
+
+    // 2. Tarball package.json with private: true or drifted cdr3po policy must be rejected even when unpinned by sha256.
+    for (const [label, mutatedPkg, expected] of [
+      ['private-true', { ...validPackageJson, private: true }, /staged package must remain installable/u],
+      ['research-only-false', { ...validPackageJson, cdr3po: { ...PACK_POLICY, researchOnly: false } }, /false !== true/u],
+    ]) {
+      const tarball = resolve(workspace, `${label}.tgz`);
+      await writeFile(
+        tarball,
+        createPackageTarball([
+          { path: 'README.md', bytes: Buffer.from(validNotice) },
+          { path: 'package.json', bytes: Buffer.from(`${JSON.stringify(mutatedPkg, null, 2)}\n`) },
+        ]),
+      );
+      await assert.rejects(
+        execFileAsync(
+          process.execPath,
+          [checker, '--package-root', packageRoot, '--contract', contractPath, '--tarball', tarball],
+          { cwd: root },
+        ),
+        (error) => {
+          assert.match(error.stderr, expected, label);
+          return true;
+        },
+        label,
+      );
+    }
+
+    // 3. Tarball entries with unsafe mode bits (setuid, setgid, sticky, world-writable) must be rejected.
+    for (const unsafeMode of [0o4644, 0o2644, 0o1644, 0o666]) {
+      const tarball = resolve(workspace, `mode-${unsafeMode.toString(8)}.tgz`);
+      await writeFile(
+        tarball,
+        createPackageTarballWithModes([
+          { path: 'README.md', bytes: Buffer.from(validNotice), mode: unsafeMode },
+          { path: 'package.json', bytes: Buffer.from(`${JSON.stringify(validPackageJson, null, 2)}\n`), mode: 0o644 },
+        ]),
+      );
+      await assert.rejects(
+        execFileAsync(
+          process.execPath,
+          [checker, '--package-root', packageRoot, '--contract', contractPath, '--tarball', tarball],
+          { cwd: root },
+        ),
+        (error) => {
+          assert.match(error.stderr, /unsafe tarball entry mode: package\/README\.md/u);
+          return true;
+        },
+        unsafeMode.toString(8),
+      );
+    }
+
+    // 4. FIFO --contract must fail fast without blocking.
+    const mkfifoCheck = await execFileAsync('which', ['mkfifo']).catch(() => null);
+    if (mkfifoCheck !== null) {
+      const fifoContract = resolve(workspace, 'contract.fifo');
+      await execFileAsync('mkfifo', [fifoContract]);
+      await assert.rejects(
+        execFileAsync(
+          process.execPath,
+          [checker, '--package-root', packageRoot, '--contract', fifoContract],
+          { cwd: root, timeout: 3_000 },
+        ),
+        (error) => {
+          assert.equal(error.killed, false);
+          assert.match(error.stderr, /inventory contract must be a regular file/u);
+          return true;
+        },
+      );
+    }
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('M3: controlled package staging validates contract.package, contract.sha256 keys, and rejects private: true', async () => {
+  const workspace = await mkdtemp('/data/tmp/opencode/cdr3po-stage-m3-');
+  try {
+    const sourceRoot = resolve(workspace, 'source');
+    const assetsRoot = resolve(workspace, 'assets');
+    await mkdir(sourceRoot, { recursive: true });
+    await mkdir(assetsRoot, { recursive: true });
+    await execFileAsync(GIT_EXECUTABLE, ['init', '-q'], { cwd: sourceRoot });
+    await execFileAsync(GIT_EXECUTABLE, ['config', 'user.email', 'm3@example.invalid'], { cwd: sourceRoot });
+    await execFileAsync(GIT_EXECUTABLE, ['config', 'user.name', 'M3 Fixture'], { cwd: sourceRoot });
+    const privatePkg = `${JSON.stringify({
+      name: '@obenno/stage-fixture',
+      version: '1.0.0',
+      license: 'SEE LICENSE IN LICENSES.md',
+      private: true,
+      cdr3po: PACK_POLICY,
+    }, null, 2)}\n`;
+    await writeFile(resolve(sourceRoot, 'package.json'), privatePkg);
+    await execFileAsync(GIT_EXECUTABLE, ['add', '.'], { cwd: sourceRoot });
+    await execFileAsync(GIT_EXECUTABLE, ['commit', '-qm', 'm3 fixture'], { cwd: sourceRoot });
+
+    const cases = [
+      [
+        'missing-license',
+        {
+          schema: 'cdr3po.package-inventory/1',
+          package: { name: '@obenno/stage-fixture', version: '1.0.0' },
+          paths: ['package.json'],
+          controlledPaths: [],
+          sha256: {},
+        },
+        /inventory contract package metadata is required/u,
+      ],
+      [
+        'extra-sha256-key',
+        {
+          schema: 'cdr3po.package-inventory/1',
+          package: { name: '@obenno/stage-fixture', version: '1.0.0', license: 'SEE LICENSE IN LICENSES.md', ...PACK_POLICY },
+          paths: ['package.json'],
+          controlledPaths: [],
+          sha256: { 'undeclared.txt': 'a'.repeat(64) },
+        },
+        /sha256 path absent from inventory: undeclared\.txt/u,
+      ],
+      [
+        'private-package',
+        {
+          schema: 'cdr3po.package-inventory/1',
+          package: { name: '@obenno/stage-fixture', version: '1.0.0', license: 'SEE LICENSE IN LICENSES.md', ...PACK_POLICY },
+          paths: ['package.json'],
+          controlledPaths: [],
+          sha256: { 'package.json': sha256(Buffer.from(privatePkg)) },
+        },
+        /staged package must remain installable/u,
+      ],
+    ];
+    for (const [label, contractObj, expected] of cases) {
+      const contractPath = resolve(workspace, `${label}.json`);
+      await writeFile(contractPath, `${JSON.stringify(contractObj, null, 2)}\n`);
+      await assert.rejects(
+        execFileAsync(
+          process.execPath,
+          [
+            stageControlledPackage,
+            '--source-root', sourceRoot,
+            '--assets-root', assetsRoot,
+            '--contract', contractPath,
+            '--output', resolve(workspace, `out-${label}`),
+            '--receipt', resolve(workspace, `receipt-${label}.json`),
+          ],
+          { cwd: root },
+        ),
+        (error) => {
+          assert.match(error.stderr, expected, label);
+          return true;
+        },
+        label,
+      );
+    }
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('M7: smoke-installed-consumer fails fast on leaked workers and smoke scripts redact controlled sequences', async () => {
+  const fixture = await mkdtemp('/data/tmp/opencode/cdr3po-installed-leaked-worker-');
+  try {
+    const installedSource = await readFile(resolve(root, 'scripts/smoke-installed-consumer.mjs'), 'utf8');
+    const packedSource = await readFile(resolve(root, 'scripts/smoke-packed-consumer.mjs'), 'utf8');
+    const exactSource = await readFile(resolve(root, 'scripts/smoke-exact-profiles.mjs'), 'utf8');
+    assert.match(packedSource, /class TrackedBunWorker/u);
+    assert.match(packedSource, /isDeepStrictEqual/u);
+    assert.match(exactSource, /isDeepStrictEqual/u);
+    assert.doesNotMatch(exactSource, /assert\.equal\(record\.result\.airr\.sequence, query\)/u);
+    assert.doesNotMatch(packedSource, /assert\.equal\(record\.result\.airr\.sequence, query\)/u);
+
+    // Runtime check: a callback that returns normally while leaving an active worker un-terminated
+    // must terminate the leaked worker and fail quickly instead of hanging forever.
+    const installed = resolve(fixture, 'node_modules/@obenno/cdr3po');
+    const dist = resolve(installed, 'npm/dist');
+    const inputs = resolve(fixture, 'inputs');
+    await mkdir(dist, { recursive: true });
+    await mkdir(resolve(installed, 'references'), { recursive: true });
+    await mkdir(resolve(inputs, 'queries'), { recursive: true });
+    await writeFile(
+      resolve(installed, 'package.json'),
+      JSON.stringify({
+        name: '@obenno/cdr3po',
+        version: '1.0.0',
+        type: 'module',
+        exports: {
+          '.': './npm/dist/index.js',
+          './direct': './npm/dist/direct.js',
+          './worker': './npm/dist/worker.js',
+        },
+      }),
+    );
+    await writeFile(
+      resolve(dist, 'index.js'),
+      `export const PACKAGE_NAME = '@obenno/cdr3po';
+export const VERSION = '1.0.0';
+export const PACKAGE_METADATA = Object.freeze({ version: '1.0.0', publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION' });
+export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/1', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
+export const REFERENCE_PACKS = Object.freeze([Object.freeze({ asset: 'human-bcr@1.fa.gz' })]);
+export const RUNTIME_LIMITS = Object.freeze({ queryBytes: 1024, queryTransportBytes: 2048 });
+export const CDR3PO_ERROR_CODES = Object.freeze(['QUERY_REQUIRED']);
+export const COMPARED_FIELDS = Object.freeze(['v_call']);
+`,
+    );
+    await writeFile(
+      resolve(dist, 'direct.js'),
+      `function coded(code, resource, extra = {}) {
+  const error = new Error(code);
+  error.schema = 'cdr3po.error/1';
+  error.code = code;
+  error.operation = 'test';
+  error.details = { ...(resource ? { resource } : {}), ...extra };
+  return error;
+}
+export async function createDirectAnnotator(options) {
+  if (options.locateAsset) {
+    const url = String(options.locateAsset(options.reference.kind === 'profile' ? 'human-bcr@1' : 'wasm'));
+    if (url.includes('definitely/missing')) throw coded('ASSET_LOAD_FAILED', undefined, { asset: 'wasm' });
+    throw coded('REFERENCE_INTEGRITY_MISMATCH');
+  }
+  let disposed = false;
+  return {
+    annotate(seq) {
+      if (disposed) throw coded('ANNOTATOR_DISPOSED');
+      if (seq.length > 2048) throw coded('RESOURCE_LIMIT_EXCEEDED', 'query_transport_bytes');
+      if (seq.length > 1024) throw coded('RESOURCE_LIMIT_EXCEEDED', 'query_bytes');
+      if (seq.trim() === '') throw coded('QUERY_REQUIRED');
+      if (seq.includes('acgtryswkmbdhvn')) {
+        return { result: { airr: { sequence: 'ACGTRYSWKMBDHVNNNNN' } }, provenance: { queryPreparationPolicy: 'iupac-query-preparation/1' } };
+      }
+      return { ok: true, seq };
+    },
+    dispose() { disposed = true; },
+  };
+}
+`,
+    );
+    await writeFile(
+      resolve(dist, 'worker-runtime.js'),
+      `setInterval(() => {}, 1000);\n`,
+    );
+    await writeFile(
+      resolve(dist, 'worker.js'),
+      `function coded(code, resource) {
+  const error = new Error(code);
+  error.schema = 'cdr3po.error/1';
+  error.code = code;
+  error.operation = 'test';
+  error.details = resource ? { resource } : {};
+  return error;
+}
+export async function createWorkerAnnotator() {
+  // Spawn a real worker and intentionally forget to terminate it in dispose().
+  new globalThis.Worker(new URL('./worker-runtime.js', import.meta.url), { type: 'module' });
+  let calls = 0;
+  return {
+    annotate(seq) {
+      calls += 1;
+      if (calls === 4) return Promise.reject(coded('WORKER_CAPACITY_EXCEEDED'));
+      if (typeof seq === 'string' && seq.length > 1024) return Promise.reject(coded('RESOURCE_LIMIT_EXCEEDED', 'query_bytes'));
+      if (typeof seq === 'string' && seq.trim() === '') return Promise.reject(coded('QUERY_REQUIRED'));
+      return Promise.resolve({ ok: true, seq });
+    },
+    dispose() {},
+  };
+}
+`,
+    );
+    await writeFile(resolve(installed, 'references/human-bcr@1.fa.gz'), Buffer.from('synthetic pack'));
+    await writeFile(resolve(inputs, 'fixture.fa'), '>fixture\nATGC\n');
+    await copyFile(resolve(root, 'qualification/candidate/worker-node-host.mjs'), resolve(inputs, 'worker-node-host.mjs'));
+    await writeFile(resolve(inputs, 'queries/human-igh.fa'), '>q\nATGC\n');
+    await writeFile(resolve(inputs, 'queries/mouse-igh.fa'), '>q\nATGC\n');
+    const harness = resolve(fixture, 'smoke-installed-consumer.mjs');
+    await writeFile(harness, installedSource);
+
+    await assert.rejects(
+      execFileAsync(process.execPath, [harness, 'npm', fixture, inputs], { cwd: fixture, timeout: 5_000 }),
+      (error) => {
+        assert.equal(error.killed, false, 'leaked worker must fail fast instead of hanging until timeout');
+        assert.equal(error.stderr, 'installed consumer checks failed: worker-checks\n');
+        return true;
+      },
+    );
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+function createPackageTarballWithModes(files) {
+  const blocks = [];
+  for (const file of files) {
+    const archivePath = `package/${file.path}`;
+    const header = Buffer.alloc(512);
+    writeTarString(header, 0, 100, archivePath);
+    writeTarOctal(header, 100, 8, file.mode ?? 0o644);
+    writeTarOctal(header, 108, 8, 0);
+    writeTarOctal(header, 116, 8, 0);
+    writeTarOctal(header, 124, 12, file.bytes.length);
+    writeTarOctal(header, 136, 12, 0);
+    header.fill(0x20, 148, 156);
+    header[156] = 0x30;
+    writeTarString(header, 257, 6, 'ustar');
+    writeTarString(header, 263, 2, '00');
+    writeTarOctal(header, 148, 8, header.reduce((sum, byte) => sum + byte, 0));
+    blocks.push(header, file.bytes);
+    const padding = (512 - (file.bytes.length % 512)) % 512;
+    if (padding > 0) blocks.push(Buffer.alloc(padding));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks), { mtime: 0 });
+}
 
 async function findPixiEnvironment() {
   const candidates = [

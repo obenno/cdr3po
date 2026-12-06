@@ -469,8 +469,23 @@ function assertPublicMetadataImmutability(rootModule) {
   return Object.freeze({ status: 'passed', checked: Object.freeze(checks.map(([name]) => name)) });
 }
 
+async function waitForWorkerTerminations(promises, timeoutMs = 10_000) {
+  if (promises.length === 0) return true;
+  let timeout;
+  const settled = await Promise.race([
+    Promise.all(promises).then(() => true),
+    new Promise((resolveTimeout) => {
+      timeout = setTimeout(() => resolveTimeout(false), timeoutMs);
+      timeout.unref?.();
+    }),
+  ]);
+  if (timeout !== undefined) clearTimeout(timeout);
+  return settled;
+}
+
 async function withWorkerRuntime(runtimeName, callback) {
   const scopedActiveWorkers = new Set();
+  const scopedUnterminatedWorkers = new Set();
   const scopedTerminationPromises = [];
   if (runtimeName === 'bun') {
     assert.equal(typeof globalThis.Worker, 'function', 'Bun must expose native Worker');
@@ -488,11 +503,13 @@ async function withWorkerRuntime(runtimeName, callback) {
           if (terminated) return;
           terminated = true;
           scopedActiveWorkers.delete(worker);
+          scopedUnterminatedWorkers.delete(worker);
           workerResources.active -= 1;
           workerResources.terminated += 1;
           resolveTermination();
         };
         scopedActiveWorkers.add(worker);
+        scopedUnterminatedWorkers.add(worker);
         workerResources.created += 1;
         workerResources.active += 1;
         scopedTerminationPromises.push(termination);
@@ -501,6 +518,7 @@ async function withWorkerRuntime(runtimeName, callback) {
         Object.defineProperty(worker, 'terminate', {
           configurable: true,
           value() {
+            scopedUnterminatedWorkers.delete(worker);
             const result = terminate();
             if (
               result !== null &&
@@ -524,10 +542,18 @@ async function withWorkerRuntime(runtimeName, callback) {
       throw error;
     } finally {
       globalThis.Worker = OriginalWorker;
-      if (callbackFailed) {
+      const leakedWorkers = callbackFailed ? 0 : scopedUnterminatedWorkers.size;
+      if (callbackFailed || leakedWorkers > 0) {
         for (const worker of scopedActiveWorkers) worker.terminate();
       }
-      await Promise.all(scopedTerminationPromises);
+      const exited = await waitForWorkerTerminations(scopedTerminationPromises);
+      if (!exited) {
+        for (const worker of scopedActiveWorkers) worker.terminate();
+      }
+      if (!callbackFailed) {
+        assert.equal(leakedWorkers, 0, `worker runtime leaked ${leakedWorkers} active worker(s)`);
+        assert.equal(exited, true, 'worker runtime timed out waiting for worker termination');
+      }
     }
   }
   class NodeBrowserWorker {
@@ -542,11 +568,13 @@ async function withWorkerRuntime(runtimeName, callback) {
         workerData: { moduleUrl: String(moduleUrl) },
       });
       scopedActiveWorkers.add(this);
+      scopedUnterminatedWorkers.add(this);
       workerResources.created += 1;
       workerResources.active += 1;
       this.#termination = new Promise((resolveTermination) => {
         this.#worker.once('exit', () => {
           scopedActiveWorkers.delete(this);
+          scopedUnterminatedWorkers.delete(this);
           workerResources.active -= 1;
           workerResources.terminated += 1;
           resolveTermination();
@@ -575,6 +603,7 @@ async function withWorkerRuntime(runtimeName, callback) {
     }
 
     terminate() {
+      scopedUnterminatedWorkers.delete(this);
       if (this.#terminationRequested) return;
       this.#terminationRequested = true;
       void this.#worker.terminate();
@@ -595,10 +624,18 @@ async function withWorkerRuntime(runtimeName, callback) {
   } finally {
     if (original === undefined) delete globalThis.Worker;
     else globalThis.Worker = original;
-    if (callbackFailed) {
+    const leakedWorkers = callbackFailed ? 0 : scopedUnterminatedWorkers.size;
+    if (callbackFailed || leakedWorkers > 0) {
       for (const worker of scopedActiveWorkers) worker.terminate();
     }
-    await Promise.all(scopedTerminationPromises);
+    const exited = await waitForWorkerTerminations(scopedTerminationPromises);
+    if (!exited) {
+      for (const worker of scopedActiveWorkers) worker.terminate();
+    }
+    if (!callbackFailed) {
+      assert.equal(leakedWorkers, 0, `worker runtime leaked ${leakedWorkers} active worker(s)`);
+      assert.equal(exited, true, 'worker runtime timed out waiting for worker termination');
+    }
   }
 }
 

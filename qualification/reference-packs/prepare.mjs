@@ -3,13 +3,16 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import fs, { constants as fsConstants } from 'node:fs';
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { descriptorPath, openDirectoryPath, renameExclusive, sameFile } from '../controlled-files.mjs';
 
 const GZIP_EXECUTABLE = '/usr/bin/gzip';
+const MAX_CONTRACT_BYTES = 16 * 1024 * 1024;
+const MAX_PACK_BYTES = 128 * 1024 * 1024;
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
-const args = parseArguments(process.argv.slice(2));
 
 function decodeUtf8(bytes, label) {
   try {
@@ -20,6 +23,7 @@ function decodeUtf8(bytes, label) {
 }
 
 try {
+  const args = parseArguments(process.argv.slice(2));
   await prepare(args);
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
@@ -27,7 +31,7 @@ try {
 }
 
 async function prepare({ contractPath, inputs, outputPath }) {
-  const contractBytes = await readFile(contractPath);
+  const contractBytes = await readBoundedRegularFile(contractPath, MAX_CONTRACT_BYTES, 'ingestion contract');
   const contract = JSON.parse(decodeUtf8(contractBytes, 'ingestion contract'));
   if (inputs.size > 0) {
     const declaredIds = new Set();
@@ -44,84 +48,166 @@ async function prepare({ contractPath, inputs, outputPath }) {
     await assertDisjointPaths(outputPath, inputPath, `output must not overlap ${id} input`);
   }
   let outputExisted = false;
+  let outputIdentity;
   try {
-    const metadata = await lstat(outputPath);
+    const metadata = await lstat(outputPath, { bigint: true });
     assert.ok(!metadata.isSymbolicLink(), 'output must not contain symbolic links');
     assert.ok(metadata.isDirectory(), `output is not a directory: ${outputPath}`);
     assert.equal((await readdir(outputPath)).length, 0, `output directory must be empty: ${outputPath}`);
     outputExisted = true;
+    outputIdentity = metadata;
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error;
   }
 
-  await mkdir(dirname(outputPath), { recursive: true, mode: 0o700 });
-  const staging = await mkdtemp(resolve(dirname(outputPath), `.${basename(outputPath)}.staging-`));
-
+  const outputParentPath = dirname(outputPath);
+  const parentFd = openDirectoryPath(outputParentPath, { create: true });
+  let staging;
   try {
-    await chmod(staging, 0o700);
-    validateOutputLayout(contract.packs, staging);
-    await requireControlledMutationPath(staging, 'temporary staging');
-    await assertDisjointPaths(staging, outputPath, 'temporary staging must not overlap output');
-    await assertDisjointPaths(staging, contractPath, 'temporary staging must not overlap ingestion contract');
-    for (const [id, inputPath] of inputs) {
-      await assertDisjointPaths(staging, inputPath, `temporary staging must not overlap ${id} input`);
-    }
-    const receipts = [];
-    for (const pack of contract.packs) {
-      const inputPath = inputs.get(pack.id);
-      assert.ok(inputPath, `missing controlled input for ${pack.id}`);
-      if (contract.controlledOnly) await requireControlledPath(inputPath, `${pack.id} input`);
-      const raw = await readFile(inputPath);
-      verifyRaw(pack, raw);
-      const compressedPath = resolve(staging, pack.output);
-      await mkdir(dirname(compressedPath), { recursive: true, mode: 0o700 });
-      const gzip = spawnSync(GZIP_EXECUTABLE, ['-n', '-9', '-c'], {
-        encoding: null,
-        env: { LC_ALL: 'C', TZ: 'UTC' },
-        input: raw,
-        maxBuffer: pack.raw.bytes + pack.compressed.bytes + 1024 * 1024,
-      });
-      assert.ok(!gzip.error, `${pack.id} gzip failed: ${gzip.error?.message}`);
-      assert.ok(!gzip.signal, `${pack.id} gzip terminated by signal ${gzip.signal}`);
-      assert.equal(gzip.status, 0, `${pack.id} gzip exited ${gzip.status}`);
-      assert.equal(Buffer.from(gzip.stderr ?? []).length, 0, `${pack.id} gzip emitted stderr`);
-      await writeFile(compressedPath, Buffer.from(gzip.stdout ?? []), { mode: 0o600 });
-      const compressed = await readFile(compressedPath);
-      verifyCompressed(pack, compressed, raw);
-      receipts.push({
-        id: pack.id,
-        output: pack.output,
-        raw: {
-          bytes: raw.length,
-          records: countFastaRecords(raw),
-          sha256: sha256(raw),
-        },
-        compressed: {
-          bytes: compressed.length,
-          sha256: sha256(compressed),
-        },
-        decompressionExact: true,
-      });
-    }
+    const anchoredParent = descriptorPath(parentFd);
+    assert.equal(fs.readlinkSync(anchoredParent), outputParentPath, 'output parent identity changed');
+    staging = await mkdtemp(resolve(outputParentPath, `.${basename(outputPath)}.staging-`));
+    try {
+      await chmod(staging, 0o700);
+      validateOutputLayout(contract.packs, staging);
+      await requireControlledMutationPath(staging, 'temporary staging');
+      await assertDisjointPaths(staging, outputPath, 'temporary staging must not overlap output');
+      await assertDisjointPaths(staging, contractPath, 'temporary staging must not overlap ingestion contract');
+      for (const [id, inputPath] of inputs) {
+        await assertDisjointPaths(staging, inputPath, `temporary staging must not overlap ${id} input`);
+      }
+      const receipts = [];
+      for (const pack of contract.packs) {
+        const inputPath = inputs.get(pack.id);
+        assert.ok(inputPath, `missing controlled input for ${pack.id}`);
+        if (contract.controlledOnly) {
+          await requireControlledPath(inputPath, `${pack.id} input`);
+          await assertNoSymlinkComponents(await realpath('/data/tmp/opencode'), resolve(inputPath), `${pack.id} input`);
+        }
+        const raw = await readBoundedRegularFile(inputPath, MAX_PACK_BYTES, `${pack.id} input`);
+        verifyRaw(pack, raw);
+        const compressedPath = resolve(staging, pack.output);
+        await mkdir(dirname(compressedPath), { recursive: true, mode: 0o700 });
+        const gzip = spawnSync(GZIP_EXECUTABLE, ['-n', '-9', '-c'], {
+          encoding: null,
+          env: { LC_ALL: 'C', TZ: 'UTC' },
+          input: raw,
+          maxBuffer: pack.raw.bytes + pack.compressed.bytes + 1024 * 1024,
+        });
+        assert.ok(!gzip.error, `${pack.id} gzip failed: ${gzip.error?.message}`);
+        assert.ok(!gzip.signal, `${pack.id} gzip terminated by signal ${gzip.signal}`);
+        assert.equal(gzip.status, 0, `${pack.id} gzip exited ${gzip.status}`);
+        assert.equal(Buffer.from(gzip.stderr ?? []).length, 0, `${pack.id} gzip emitted stderr`);
+        await writeFile(compressedPath, Buffer.from(gzip.stdout ?? []), { flag: 'wx', mode: 0o600 });
+        await fsyncRegularFile(compressedPath, `${pack.id} compressed output`);
+        const compressed = await readBoundedRegularFile(compressedPath, MAX_PACK_BYTES, `${pack.id} compressed output`);
+        verifyCompressed(pack, compressed, raw);
+        receipts.push({
+          id: pack.id,
+          output: pack.output,
+          raw: {
+            bytes: raw.length,
+            records: countFastaRecords(raw),
+            sha256: sha256(raw),
+          },
+          compressed: {
+            bytes: compressed.length,
+            sha256: sha256(compressed),
+          },
+          decompressionExact: true,
+        });
+      }
 
-    await writeFile(
-      resolve(staging, 'ingestion-receipt.json'),
-      `${JSON.stringify({
-        schema: 'cdr3po.reference-ingestion-receipt/1',
-        command: 'gzip -n -9',
-        packs: receipts,
-      }, null, 2)}\n`,
-      { mode: 0o600 },
+      const receiptPath = resolve(staging, 'ingestion-receipt.json');
+      await writeFile(
+        receiptPath,
+        `${JSON.stringify({
+          schema: 'cdr3po.reference-ingestion-receipt/1',
+          command: 'gzip -n -9',
+          packs: receipts,
+        }, null, 2)}\n`,
+        { flag: 'wx', mode: 0o600 },
+      );
+      await fsyncRegularFile(receiptPath, 'ingestion receipt');
+      await fsyncDirectory(staging);
+
+      assert.equal(fs.readlinkSync(anchoredParent), outputParentPath, 'output parent identity changed');
+      const stagingName = basename(staging);
+      const outputName = basename(outputPath);
+      if (outputExisted) {
+        const anchoredOutput = `${anchoredParent}/${outputName}`;
+        const current = fs.lstatSync(anchoredOutput, { bigint: true });
+        assert.ok(
+          !current.isSymbolicLink() && current.isDirectory() && sameFile(outputIdentity, current),
+          `output is not the verified empty directory: ${outputPath}`,
+        );
+        await rename(`${anchoredParent}/${stagingName}`, anchoredOutput);
+      } else {
+        renameExclusive(parentFd, stagingName, outputName);
+      }
+      fs.fsyncSync(parentFd);
+    } catch (error) {
+      await rm(staging, { recursive: true, force: true }).catch(() => {});
+      throw error;
+    }
+  } finally {
+    try {
+      fs.closeSync(parentFd);
+    } catch {}
+  }
+}
+
+async function readBoundedRegularFile(filePath, maxBytes, label) {
+  let handle;
+  try {
+    handle = await open(
+      filePath,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
     );
-
-    if (outputExisted) {
-      const current = await lstat(outputPath);
-      assert.ok(!current.isSymbolicLink() && current.isDirectory(), `output is not an empty directory: ${outputPath}`);
+    const metadata = await handle.stat();
+    assert.ok(metadata.isFile(), `${label} must be a regular file`);
+    assert.ok(metadata.size <= maxBytes, `${label} exceeds maximum byte limit`);
+    const chunks = [];
+    let total = 0;
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      assert.ok(total <= maxBytes, `${label} exceeds maximum byte limit`);
+      chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
     }
-    await rename(staging, outputPath);
-  } catch (error) {
-    await rm(staging, { recursive: true, force: true }).catch(() => {});
-    throw error;
+    return Buffer.concat(chunks, total);
+  } finally {
+    await handle?.close();
+  }
+}
+
+async function fsyncRegularFile(filePath, label) {
+  let handle;
+  try {
+    handle = await open(
+      filePath,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
+    const metadata = await handle.stat();
+    assert.ok(metadata.isFile(), `${label} must be a regular file`);
+    await handle.sync();
+  } finally {
+    await handle?.close();
+  }
+}
+
+async function fsyncDirectory(dirPath) {
+  let handle;
+  try {
+    handle = await open(
+      dirPath,
+      fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+    );
+    await handle.sync();
+  } finally {
+    await handle?.close();
   }
 }
 
@@ -180,6 +266,7 @@ async function requireControlledMutationPath(path, label) {
 
 async function assertNoSymlinkComponents(base, path, label) {
   const relation = relative(base, path);
+  assert.ok(relation !== '' && !isOutsidePath(relation), `${label} is unsafe`);
   let current = base;
   for (const part of relation.split(sep).filter(Boolean)) {
     current = resolve(current, part);

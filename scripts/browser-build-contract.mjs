@@ -50,13 +50,17 @@ export async function verifyBrowserBuild({ distRoot: distRootInput, installedRoo
   }
 
   const indexHtml = await readFile(resolve(distRoot, 'index.html'), 'utf8');
-  const importMapMatches = [
-    ...indexHtml.matchAll(/<script\b[^>]*\btype=["']importmap["'][^>]*>([\s\S]*?)<\/script>/giu),
+  const uncommentedHtml = indexHtml.replace(/<!--[\s\S]*?-->/gu, '');
+  const scriptTags = [
+    ...uncommentedHtml.matchAll(/<script\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/script>/giu),
   ];
+  const importMapMatches = scriptTags.filter((match) =>
+    /(?:^|\s)type\s*=\s*(?:"importmap"|'importmap'|importmap(?=\s|\/|$))/iu.test(match[1]),
+  );
   assert.equal(importMapMatches.length, 1, 'browser build must retain an import map');
   let importMap;
   try {
-    importMap = JSON.parse(importMapMatches[0][1]);
+    importMap = JSON.parse(importMapMatches[0][2]);
   } catch {
     assert.fail('browser import map must be valid JSON');
   }
@@ -93,14 +97,15 @@ export async function verifyBrowserBuild({ distRoot: distRootInput, installedRoo
     Object.keys(expectedImports).sort(),
     'browser import map contains unexpected entries',
   );
-  assert.match(
-    indexHtml,
-    /<script\b[^>]*\btype=["']module["'][^>]*>/iu,
+  assert.ok(
+    scriptTags.some((match) =>
+      /(?:^|\s)type\s*=\s*(?:"module"|'module'|module(?=\s|\/|$))/iu.test(match[1]),
+    ),
     'browser build must retain an ESM entry point',
   );
 
   const textualFiles = (await listFiles(distRoot)).filter((path) =>
-    ['.html', '.js', '.mjs', '.cjs', '.css', '.json', '.txt', '.md', '.svg', '.map'].includes(
+    ['.html', '.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.css', '.json', '.txt', '.md', '.svg', '.map'].includes(
       extname(path).toLowerCase(),
     ),
   );
@@ -108,10 +113,15 @@ export async function verifyBrowserBuild({ distRoot: distRootInput, installedRoo
   const sourceImports = [];
   for (const path of textualFiles) {
     const text = await readFile(resolve(distRoot, path), 'utf8');
-    for (const match of text.matchAll(/https?:\/\/[^\s"'<>`)]+/gu)) {
+    for (const match of text.matchAll(/(?:https?|wss?|ftp):(?:\/\/|\\\/\\\/)[^\s"'<>`)]+/giu)) {
       externalUrls.push({ path, url: match[0] });
     }
-    for (const match of text.matchAll(/(?:from\s*|import\s*\(|import\s*)["']([^"']+)["']/gu)) {
+    for (const match of text.matchAll(
+      /(?:["'`]|(?:href|src|action)\s*=\s*|url\(\s*)(\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+(?::\d+)?(?:\/[^\s"'<>`)]*)?)/giu,
+    )) {
+      externalUrls.push({ path, url: match[1] });
+    }
+    for (const match of text.matchAll(/(?:from\s*|import\s*\(\s*|import\s*)["'`]([^"'`]+)["'`]/gu)) {
       if (match[1].includes('/npm/src/') || match[1].startsWith('npm/src/')) {
         sourceImports.push({ path, specifier: match[1] });
       }

@@ -42,13 +42,20 @@ const server = spawn(
   [resolve(toolingRoot, 'serve-browser-example.mjs'), distRoot, '0'],
   { cwd: toolingRoot, stdio: ['ignore', 'pipe', 'pipe'] },
 );
+const MAX_SERVER_OUTPUT_CHARS = 64 * 1024;
 let serverOutput = '';
 let serverSpawnError = null;
+function appendServerOutput(chunk) {
+  serverOutput += chunk;
+  if (serverOutput.length > MAX_SERVER_OUTPUT_CHARS) {
+    serverOutput = serverOutput.slice(-MAX_SERVER_OUTPUT_CHARS);
+  }
+}
 server.once('error', (error) => {
   serverSpawnError = error;
 });
-server.stdout.setEncoding('utf8').on('data', (chunk) => (serverOutput += chunk));
-server.stderr.setEncoding('utf8').on('data', (chunk) => (serverOutput += chunk));
+server.stdout.setEncoding('utf8').on('data', appendServerOutput);
+server.stderr.setEncoding('utf8').on('data', appendServerOutput);
 
 try {
   const serverUrl = await waitForServerUrl(server, () => serverSpawnError);

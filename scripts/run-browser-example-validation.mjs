@@ -55,6 +55,7 @@ const npmProcessEnvironment = Object.freeze({
   npm_config_update_notifier: 'false',
 });
 const browserTempRoot = '/data/tmp/opencode/cdr3po-browser';
+const MAX_TRACE_FILE_BYTES = 64 * 1024 * 1024;
 
 export function browserValidationOptions(options = {}) {
   const supplied = [
@@ -136,6 +137,7 @@ export async function runBrowserValidation(options = {}) {
   let before;
   let executablePaths;
   let chromeExecutable;
+  let primaryError = null;
   try {
     await requireControlledReadPath(queryRoot, 'controlled query root');
     await requireControlledMutationPath(workspaceRoot, 'browser validation workspace');
@@ -510,6 +512,7 @@ export async function runBrowserValidation(options = {}) {
     console.log(JSON.stringify(evidence, null, 2));
     return evidence;
   } catch (error) {
+    primaryError = error;
     if (before !== undefined && projectRoot !== undefined) {
       try {
         await mkdir(evidenceRoot, { recursive: true, mode: 0o700 });
@@ -539,23 +542,47 @@ export async function runBrowserValidation(options = {}) {
     }
     throw error;
   } finally {
-    try {
-      if (projectRoot !== undefined) {
-        await Promise.all([
-          rm(resolve(projectRoot, 'node_modules'), { recursive: true, force: true }),
-          rm(resolve(projectRoot, 'public'), { recursive: true, force: true }),
-          rm(resolve(projectRoot, '.npm-cache'), { recursive: true, force: true }),
-          rm(resolve(projectRoot, '.npm-logs'), { recursive: true, force: true }),
-        ]);
-      }
-    } finally {
-      try {
-        if (traceWorkspace !== undefined) {
-          try { traceWorkspace.rollback(); } finally { traceWorkspace.close(); }
+    const cleanupErrors = [];
+    if (projectRoot !== undefined) {
+      for (const relPath of ['node_modules', 'public', '.npm-cache', '.npm-logs']) {
+        try {
+          await rm(resolve(projectRoot, relPath), { recursive: true, force: true });
+        } catch (cleanupError) {
+          cleanupErrors.push(cleanupError);
         }
-      } finally {
-        await Promise.all([...Object.values(executablePaths ?? {}), chromeExecutable]
-          .filter(Boolean).map((executable) => executable.close()));
+      }
+    }
+    if (traceWorkspace !== undefined) {
+      try {
+        traceWorkspace.rollback();
+      } catch (cleanupError) {
+        cleanupErrors.push(cleanupError);
+      }
+      try {
+        traceWorkspace.close();
+      } catch (cleanupError) {
+        cleanupErrors.push(cleanupError);
+      }
+    }
+    for (const executable of [...Object.values(executablePaths ?? {}), chromeExecutable].filter(Boolean)) {
+      try {
+        await executable.close();
+      } catch (cleanupError) {
+        cleanupErrors.push(cleanupError);
+      }
+    }
+    if (cleanupErrors.length > 0) {
+      if (primaryError !== null) {
+        for (const cleanupError of cleanupErrors) {
+          console.error(
+            `browser validation cleanup error: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`,
+          );
+        }
+      } else {
+        throw new Error(
+          `browser validation cleanup failed (${cleanupErrors.length} operation(s)): ${cleanupErrors[0] instanceof Error ? cleanupErrors[0].message : String(cleanupErrors[0])}`,
+          { cause: cleanupErrors[0] },
+        );
       }
     }
   }
@@ -723,7 +750,7 @@ export async function prepareBrowserProjectLock({
 export async function seedBrowserNpmCache({
   lockPath,
   cacheRoot,
-  sourceCacheRoot = resolve(process.env.HOME ?? '', '.npm/_cacache'),
+  sourceCacheRoot,
 }) {
   const lock = await readBrowserJson(resolve(lockPath), 'browser package lock');
   assert.equal(lock?.lockfileVersion, 3, 'browser package lock must use lockfileVersion 3');
@@ -742,8 +769,12 @@ export async function seedBrowserNpmCache({
     .sort((left, right) => Buffer.compare(Buffer.from(left.packagePath), Buffer.from(right.packagePath)));
   assert.ok(dependencies.length > 0, 'browser lock has no cacheable dependencies for this platform');
 
-  const hostCache = resolve(sourceCacheRoot);
-  assert.notEqual(hostCache, resolve('.npm/_cacache'), 'host npm cache root is unavailable');
+  let resolvedSourceCacheRoot = sourceCacheRoot;
+  if (resolvedSourceCacheRoot === undefined) {
+    assert.ok(Boolean(process.env.HOME), 'host npm cache root is unavailable');
+    resolvedSourceCacheRoot = resolve(process.env.HOME, '.npm/_cacache');
+  }
+  const hostCache = resolve(resolvedSourceCacheRoot);
   const hostCacheMetadata = await stat(hostCache);
   assert.ok(hostCacheMetadata.isDirectory(), 'host npm cache is missing');
   const outputCache = resolve(cacheRoot, '_cacache');
@@ -1186,14 +1217,27 @@ export async function spawnBuffered(command, args, {
       } catch {}
     }
 
+    function onParentSigInt() {
+      abortChild(new Error(`${command} was interrupted by SIGINT`));
+    }
+
+    function onParentSigTerm() {
+      abortChild(new Error(`${command} was interrupted by SIGTERM`));
+    }
+
     function finish(error, result) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (killFallbackTimer !== null) clearTimeout(killFallbackTimer);
+      process.off('SIGINT', onParentSigInt);
+      process.off('SIGTERM', onParentSigTerm);
       if (error) rejectResult(error);
       else resolveResult(result);
     }
+
+    process.on('SIGINT', onParentSigInt);
+    process.on('SIGTERM', onParentSigTerm);
 
     function abortChild(error) {
       if (pendingError !== null || settled) return;
@@ -1365,6 +1409,10 @@ export async function materializeRetainedNetworkTraces(retainedTracesList, { evi
         Number.isSafeInteger(trace.bytes) && trace.bytes >= 0,
         `retained network trace byte length is invalid: ${destinationPath}`,
       );
+      assert.ok(
+        trace.bytes <= MAX_TRACE_FILE_BYTES,
+        `retained network trace exceeds maximum byte limit: ${destinationPath}`,
+      );
       assert.match(
         trace.sha256 ?? '',
         /^[0-9a-f]{64}$/u,
@@ -1451,15 +1499,24 @@ export async function materializeRetainedNetworkTraces(retainedTracesList, { evi
       );
     }
   } catch (error) {
+    const cleanupErrors = [];
     for (let index = createdFiles.length - 1; index >= 0; index -= 1) {
       await unlink(createdFiles[index]).catch((cleanupError) => {
-        if (cleanupError?.code !== 'ENOENT') return;
+        if (cleanupError?.code !== 'ENOENT') cleanupErrors.push(cleanupError);
       });
     }
     for (let index = createdDirs.length - 1; index >= 0; index -= 1) {
       await rmdir(createdDirs[index]).catch((cleanupError) => {
-        if (cleanupError?.code !== 'ENOENT' && cleanupError?.code !== 'ENOTEMPTY') return;
+        if (cleanupError?.code !== 'ENOENT' && cleanupError?.code !== 'ENOTEMPTY') {
+          cleanupErrors.push(cleanupError);
+        }
       });
+    }
+    if (cleanupErrors.length > 0) {
+      throw new Error(
+        `${error instanceof Error ? error.message : String(error)}; rollback cleanup failed (${cleanupErrors.length} operation(s))`,
+        { cause: error },
+      );
     }
     throw error;
   }

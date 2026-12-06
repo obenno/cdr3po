@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { copyFile, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { lstat, mkdir, mkdtemp, open, readFile, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+const MAX_WASM_BYTES = 64 * 1024 * 1024;
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dist = resolve(root, 'npm/dist');
 const wasm = resolve(root, 'target/wasm32-unknown-unknown/release/cdr3po.wasm');
@@ -18,10 +20,12 @@ const pixiVersion = pixiToml.match(/^version = "([^"]+)"$/m)?.[1];
 assert.equal(packageJson.version, cargoVersion, 'Cargo and npm versions must remain in lockstep');
 assert.equal(packageJson.version, pixiVersion, 'Pixi and npm versions must remain in lockstep');
 await requireContainedMutationPath(dist, root, 'package dist');
-await requireRegularFile(wasm, 'compiled WebAssembly binary');
+const wasmBytes = await readRegularFileBytes(wasm, MAX_WASM_BYTES, 'compiled WebAssembly binary');
 
 await mkdir(dirname(dist), { recursive: true });
 const staging = await mkdtemp(resolve(dirname(dist), 'dist-staging-'));
+let backup;
+let swapped = false;
 try {
   await requireContainedMutationPath(staging, root, 'package dist staging');
   await execFileAsync(
@@ -29,7 +33,7 @@ try {
     ['--project', resolve(root, 'tsconfig.package.json'), '--outDir', staging],
     { cwd: root },
   );
-  await copyFile(wasm, resolve(staging, 'cdr3po.wasm'));
+  await writeFile(resolve(staging, 'cdr3po.wasm'), wasmBytes, { flag: 'wx', mode: 0o755 });
   await writeFile(
     resolve(staging, 'build-info.json'),
     `${JSON.stringify({ schema: 'cdr3po.package-build/1', packageVersion: packageJson.version }, null, 2)}\n`,
@@ -42,40 +46,84 @@ try {
       throw error;
     },
   );
-  let backup;
   if (existing) {
     backup = `${staging}.previous`;
     await rename(dist, backup);
   }
   try {
     await rename(staging, dist);
+    swapped = true;
   } catch (renameError) {
     if (backup !== undefined) {
-      await rename(backup, dist).catch(() => {});
+      try {
+        await rename(backup, dist);
+        backup = undefined;
+      } catch (rollbackError) {
+        throw new Error(
+          `failed to promote ${dist} (${renameError instanceof Error ? renameError.message : String(renameError)}); rollback from ${backup} failed (${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)})`,
+          { cause: renameError },
+        );
+      }
     }
     throw renameError;
   }
   if (backup !== undefined) {
-    await rm(backup, { recursive: true, force: true });
+    const staleBackup = backup;
+    backup = undefined;
+    await rm(staleBackup, { recursive: true, force: true });
   }
 } catch (error) {
-  await rm(staging, { recursive: true, force: true }).catch(() => {});
+  const cleanupErrors = [];
+  if (!swapped) {
+    await rm(staging, { recursive: true, force: true }).catch((cleanupError) => {
+      cleanupErrors.push(cleanupError);
+    });
+  }
+  if (cleanupErrors.length > 0) {
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}; cleanup failed (${cleanupErrors.length} operation(s))`,
+      { cause: error },
+    );
+  }
   throw error;
 }
 
 console.log(`built ${dist}`);
 
-async function requireRegularFile(path, label) {
-  let metadata;
+async function readRegularFileBytes(path, maxBytes, label) {
+  let handle;
   try {
-    metadata = await lstat(path);
+    handle = await open(
+      path,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
   } catch (error) {
     if (error?.code === 'ENOENT') {
       throw new Error(`${label} is missing: ${path}`);
     }
+    if (error?.code === 'ELOOP') {
+      throw new Error(`${label} must be a regular file: ${path}`);
+    }
     throw error;
   }
-  assert.ok(!metadata.isSymbolicLink() && metadata.isFile(), `${label} must be a regular file: ${path}`);
+  try {
+    const metadata = await handle.stat();
+    assert.ok(metadata.isFile(), `${label} must be a regular file: ${path}`);
+    assert.ok(metadata.size <= maxBytes, `${label} exceeds maximum byte limit: ${path}`);
+    const chunks = [];
+    let total = 0;
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      assert.ok(total <= maxBytes, `${label} exceeds maximum byte limit: ${path}`);
+      chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    await handle.close();
+  }
 }
 
 async function requireContainedMutationPath(path, parent, label) {
@@ -102,6 +150,7 @@ function isOutsidePath(relation) {
 
 async function assertNoSymlinkComponents(base, path, label) {
   const relation = relative(base, path);
+  assert.ok(relation !== '' && !isOutsidePath(relation), `${label} is unsafe`);
   let current = base;
   for (const part of relation.split(sep).filter(Boolean)) {
     current = resolve(current, part);

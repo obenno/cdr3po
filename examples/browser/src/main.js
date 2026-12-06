@@ -1,13 +1,3 @@
-import {
-  COMPATIBILITY_PROFILES,
-  PACKAGE_METADATA,
-  REFERENCE_PACKS,
-  RUNTIME_LIMITS,
-  Cdr3poError,
-} from '@obenno/cdr3po';
-import { createDirectAnnotator } from '@obenno/cdr3po/direct';
-import { createWorkerAnnotator } from '@obenno/cdr3po/worker';
-
 import './style.css';
 
 const customQuery =
@@ -36,7 +26,10 @@ const errors = Object.create(null);
 const profiles = Object.create(null);
 const cleanup = [];
 const resources = createResourceTracker();
-const nativeWorkers = installNativeWorkerTracker();
+let nativeWorkers;
+let Cdr3poError;
+let createDirectAnnotator;
+let createWorkerAnnotator;
 
 window.__CDR3PO_BROWSER_REPORT__ = null;
 window.addEventListener('pagehide', () => {
@@ -44,6 +37,14 @@ window.addEventListener('pagehide', () => {
 });
 
 try {
+  const rootModule = await importRootWithoutSideEffects();
+  const {
+    COMPATIBILITY_PROFILES,
+    PACKAGE_METADATA,
+    REFERENCE_PACKS,
+    RUNTIME_LIMITS,
+  } = rootModule;
+  Cdr3poError = rootModule.Cdr3poError;
   assert(PACKAGE_METADATA.researchOnly === true, 'root metadata must state research-only use');
   assert(
     PACKAGE_METADATA.publicationStatus ===
@@ -53,6 +54,10 @@ try {
   assert(COMPATIBILITY_PROFILES.length === 2, 'expected two built-in Compatibility Profiles');
   assert(REFERENCE_PACKS.length === 2, 'expected two built-in Reference Packs');
   pass('root-import', 'Package root imported without initializing WASM or a worker.');
+
+  nativeWorkers = installNativeWorkerTracker();
+  ({ createDirectAnnotator } = await import('@obenno/cdr3po/direct'));
+  ({ createWorkerAnnotator } = await import('@obenno/cdr3po/worker'));
 
   const customReference = await fetchOk('./fixtures/trust4_port_toy.fa', 'custom fixture');
   const customBytes = await customReference.arrayBuffer();
@@ -278,7 +283,62 @@ try {
   console.info('cdr3po browser validation failed', String(error));
 } finally {
   disposeAll();
-  nativeWorkers.restore();
+  nativeWorkers?.restore();
+}
+
+async function importRootWithoutSideEffects() {
+  const originalFetch = globalThis.fetch;
+  const originalInstantiate = WebAssembly.instantiate;
+  const originalInstantiateStreaming = WebAssembly.instantiateStreaming;
+  const originalWorker = globalThis.Worker;
+  let fetchCalls = 0;
+  let wasmInstantiateCalls = 0;
+  let workerCalls = 0;
+  globalThis.fetch = (...args) => {
+    fetchCalls += 1;
+    return originalFetch(...args);
+  };
+  WebAssembly.instantiate = (...args) => {
+    wasmInstantiateCalls += 1;
+    return originalInstantiate(...args);
+  };
+  if (typeof originalInstantiateStreaming === 'function') {
+    WebAssembly.instantiateStreaming = (...args) => {
+      wasmInstantiateCalls += 1;
+      return originalInstantiateStreaming(...args);
+    };
+  }
+  Object.defineProperty(globalThis, 'Worker', {
+    configurable: true,
+    writable: true,
+    value: class {
+      constructor(...args) {
+        workerCalls += 1;
+        return new originalWorker(...args);
+      }
+    },
+  });
+  try {
+    const rootModule = await import('@obenno/cdr3po');
+    assert(fetchCalls === 0, `root import unexpectedly invoked fetch (${fetchCalls})`);
+    assert(
+      wasmInstantiateCalls === 0,
+      `root import unexpectedly invoked WebAssembly.instantiate (${wasmInstantiateCalls})`,
+    );
+    assert(workerCalls === 0, `root import unexpectedly created a Worker (${workerCalls})`);
+    return rootModule;
+  } finally {
+    globalThis.fetch = originalFetch;
+    WebAssembly.instantiate = originalInstantiate;
+    if (typeof originalInstantiateStreaming === 'function') {
+      WebAssembly.instantiateStreaming = originalInstantiateStreaming;
+    }
+    Object.defineProperty(globalThis, 'Worker', {
+      configurable: true,
+      writable: true,
+      value: originalWorker,
+    });
+  }
 }
 
 function relocatedAsset(asset) {
@@ -412,10 +472,16 @@ function captureSyncError(code, operation, resource) {
 }
 
 async function captureAsyncError(code, operation, resource) {
+  let resolved;
   try {
-    await operation();
+    resolved = await operation();
   } catch (error) {
     return requireTypedError(error, code, resource);
+  }
+  if (resolved !== null && typeof resolved === 'object' && typeof resolved.dispose === 'function') {
+    try {
+      resolved.dispose();
+    } catch {}
   }
   throw new Error(`expected ${code}`);
 }

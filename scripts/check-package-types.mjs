@@ -1,59 +1,91 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { dirname, resolve } from 'node:path';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const distRoot = resolve(root, 'npm/dist');
 const packageJson = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
 const execFileAsync = promisify(execFile);
 
+const publicDeclarationQueue = [];
 for (const [subpath, descriptor] of Object.entries(packageJson.exports)) {
   assert.equal(typeof descriptor.import, 'string', `${subpath} must expose ESM`);
   assert.equal(typeof descriptor.types, 'string', `${subpath} must expose declarations`);
   await stat(resolve(root, descriptor.import));
   await stat(resolve(root, descriptor.types));
+  publicDeclarationQueue.push(resolve(root, descriptor.types));
 }
 
-for (const name of ['index', 'direct', 'worker']) {
-  const declaration = await readFile(resolve(root, `npm/dist/${name}.d.ts`), 'utf8');
-  assert.ok(declaration.length > 0, `${name}.d.ts must not be empty`);
-}
-
-const directDeclaration = await readFile(resolve(root, 'npm/dist/direct.d.ts'), 'utf8');
-const workerDeclaration = await readFile(resolve(root, 'npm/dist/worker.d.ts'), 'utf8');
-assert.doesNotMatch(
-  directDeclaration,
-  /\bBufferSource\b/,
-  'direct.d.ts must use ES2022 ArrayBuffer | ArrayBufferView instead of DOM-only BufferSource',
-);
-for (const [name, declaration] of [
-  ['direct.d.ts', directDeclaration],
-  ['worker.d.ts', workerDeclaration],
-]) {
+const scannedPublicDeclarations = new Set();
+while (publicDeclarationQueue.length > 0) {
+  const declarationPath = publicDeclarationQueue.shift();
+  if (scannedPublicDeclarations.has(declarationPath)) continue;
+  scannedPublicDeclarations.add(declarationPath);
+  const relPath = relative(distRoot, declarationPath);
+  assert.ok(
+    relPath !== '' && relPath !== '..' && !relPath.startsWith(`..${sep}`) && !isAbsolute(relPath),
+    `public declaration escapes npm/dist: ${declarationPath}`,
+  );
+  const declaration = await readFile(declarationPath, 'utf8');
+  assert.ok(declaration.length > 0, `${relPath} must not be empty`);
+  assert.doesNotMatch(
+    declaration,
+    /\bBufferSource\b/,
+    `${relPath} must use ES2022 ArrayBuffer | ArrayBufferView instead of DOM-only BufferSource`,
+  );
   assert.doesNotMatch(
     declaration,
     /['"]\.\/assets\.js['"]/,
-    `${name} must not import internal ./assets.js declarations`,
+    `${relPath} must not import internal ./assets.js declarations`,
   );
   assert.doesNotMatch(
     declaration,
     /Uint8Array<ArrayBuffer>/,
-    `${name} must not emit TS 5.7+ Uint8Array<ArrayBuffer> syntax`,
+    `${relPath} must not emit TS 5.7+ Uint8Array<ArrayBuffer> syntax`,
   );
   assert.doesNotMatch(
     declaration,
     /\bAbortSignal\b/,
-    `${name} must not emit DOM-only AbortSignal declarations`,
+    `${relPath} must not emit DOM-only AbortSignal declarations`,
+  );
+  for (const match of declaration.matchAll(/\b(?:import|export)\b[^'"]*?\bfrom\s+['"](\.[^'"]+)['"]/gu)) {
+    const specifier = match[1];
+    const targetPath = resolve(
+      dirname(declarationPath),
+      specifier.endsWith('.js') ? `${specifier.slice(0, -3)}.d.ts` : specifier,
+    );
+    publicDeclarationQueue.push(targetPath);
+  }
+}
+for (const expectedPublic of ['index.d.ts', 'direct.d.ts', 'worker.d.ts', 'contracts.d.ts']) {
+  assert.ok(
+    scannedPublicDeclarations.has(resolve(distRoot, expectedPublic)),
+    `expected public declaration scan to include ${expectedPublic}`,
   );
 }
 
+const { stdout: packStdout } = await execFileAsync(
+  'npm',
+  ['pack', '--dry-run', '--json', '--ignore-scripts'],
+  { cwd: root, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 },
+);
+const packReports = JSON.parse(packStdout);
+assert.equal(packReports.length, 1, 'npm pack must report exactly one package');
+const packedPaths = packReports[0].files.map(({ path }) => path);
+assert.ok(packedPaths.length > 0, 'npm pack must report packed files');
+
 const consumer = await mkdtemp(resolve(tmpdir(), 'cdr3po-types-'));
 try {
-  await mkdir(resolve(consumer, 'node_modules/@obenno'), { recursive: true });
-  await symlink(root, resolve(consumer, 'node_modules/@obenno/cdr3po'), 'dir');
+  const installedPackage = resolve(consumer, 'node_modules/@obenno/cdr3po');
+  for (const relPath of packedPaths) {
+    const destination = resolve(installedPackage, relPath);
+    await mkdir(dirname(destination), { recursive: true });
+    await copyFile(resolve(root, relPath), destination);
+  }
   await writeFile(
     resolve(consumer, 'package.json'),
     `${JSON.stringify({ name: 'cdr3po-types-consumer', private: true, type: 'module' }, null, 2)}\n`,

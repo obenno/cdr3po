@@ -2,17 +2,19 @@
 
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { constants } from 'node:fs';
-import { link, lstat, mkdir, open, readFile, readlink, realpath, unlink } from 'node:fs/promises';
+import fs, { constants } from 'node:fs';
+import { link, lstat, open, readlink, realpath, unlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { descriptorPath, openDirectoryPath } from '../controlled-files.mjs';
 
+const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const sourcePath = resolve(root, 'references/manifest.json');
-const output = parseArguments(process.argv.slice(2));
 
 try {
+  const output = parseArguments(process.argv.slice(2));
   await requireControlledMutationPath(output, 'manifest output');
   let outputExists = false;
   try {
@@ -22,27 +24,66 @@ try {
     if (error?.code !== 'ENOENT') throw error;
   }
   assert.ok(!outputExists, `manifest output must not already exist: ${output}`);
-  const sourceBytes = await readFile(sourcePath);
+  const sourceBytes = await readBoundedRegularFile(sourcePath, MAX_MANIFEST_BYTES, 'reference manifest');
   const source = JSON.parse(UTF8_DECODER.decode(sourceBytes));
   validate(source);
   const parent = dirname(output);
-  await mkdir(parent, { recursive: true, mode: 0o700 });
-  const tempPath = resolve(parent, `.${basename(output)}.tmp-${process.pid}-${randomBytes(8).toString('hex')}`);
-  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
-  const handle = await open(tempPath, flags, 0o600);
+  const parentFd = openDirectoryPath(parent, { create: true });
   try {
+    const anchoredParent = descriptorPath(parentFd);
+    assert.equal(fs.readlinkSync(anchoredParent), parent, 'manifest output parent identity changed');
+    const tempName = `.${basename(output)}.tmp-${process.pid}-${randomBytes(8).toString('hex')}`;
+    const tempPath = `${anchoredParent}/${tempName}`;
+    const anchoredOutput = `${anchoredParent}/${basename(output)}`;
+    const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
+    const handle = await open(tempPath, flags, 0o600);
     try {
-      await handle.writeFile(`${canonicalJson(source)}\n`);
+      try {
+        await handle.writeFile(`${canonicalJson(source)}\n`);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      assert.equal(fs.readlinkSync(anchoredParent), parent, 'manifest output parent identity changed');
+      await link(tempPath, anchoredOutput);
+      fs.fsyncSync(parentFd);
     } finally {
-      await handle.close();
+      await unlink(tempPath).catch(() => {});
     }
-    await link(tempPath, output);
   } finally {
-    await unlink(tempPath).catch(() => {});
+    try {
+      fs.closeSync(parentFd);
+    } catch {}
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
+}
+
+async function readBoundedRegularFile(filePath, maxBytes, label) {
+  let handle;
+  try {
+    handle = await open(
+      filePath,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    const metadata = await handle.stat();
+    assert.ok(metadata.isFile(), `${label} must be a regular file`);
+    assert.ok(metadata.size <= maxBytes, `${label} exceeds maximum byte limit`);
+    const chunks = [];
+    let total = 0;
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      assert.ok(total <= maxBytes, `${label} exceeds maximum byte limit`);
+      chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    await handle?.close();
+  }
 }
 
 function validate(manifest) {
@@ -104,6 +145,7 @@ async function requireControlledMutationPath(path, label) {
 
 async function assertNoSymlinkComponents(base, path, label) {
   const relation = relative(base, path);
+  assert.ok(relation !== '' && !isOutsidePath(relation), `${label} is unsafe`);
   let current = base;
   for (const part of relation.split(sep).filter(Boolean)) {
     current = resolve(current, part);

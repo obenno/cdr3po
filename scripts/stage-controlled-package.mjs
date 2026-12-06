@@ -172,9 +172,9 @@ async function stageControlledPackage({ sourceRoot, assetsRoot, contractPath, ou
   } catch (error) {
     throw rollback(error, [() => receipt?.rollback(), () => work?.rollback(), ...parentRollbacks(parents)]);
   } finally {
-    receipt?.close();
-    work?.close();
-    for (const parent of parents.values()) parent.close();
+    closeQuietly(() => receipt?.close());
+    closeQuietly(() => work?.close());
+    for (const parent of parents.values()) closeQuietly(() => parent.close());
   }
 }
 
@@ -196,7 +196,7 @@ function writeStageFile(rootFd, path, bytes, executable) {
     }
     fs.writeFileSync(`${descriptorPath(parentFd)}/${name}`, bytes, { flag: 'wx', mode: executable ? 0o700 : 0o600 });
   } finally {
-    for (const fd of parents) fs.closeSync(fd);
+    for (const fd of parents) closeFdQuietly(fd);
   }
 }
 
@@ -362,6 +362,7 @@ async function packCandidate({
   let candidateReceipt;
   let packLaunch;
   let stageFd;
+  let published = false;
 
   try {
     const candidateParent = reserveOutputParent(dirname(candidateDirectory), parents);
@@ -549,26 +550,28 @@ async function packCandidate({
     actualPack.verify(rawStdout);
     candidateReceipt.verify(candidateReceiptBytes);
     claim.verify();
+    published = true;
     workspace.rollback();
     workspace.close();
     workspace = undefined;
   } catch (error) {
+    if (published) throw error;
     throw rollback(error, [
       () => candidateReceipt?.rollback(), () => actualPack?.rollback(), () => candidate?.rollback(),
       () => workspace?.rollback(),
       ...parentRollbacks(parents),
     ]);
   } finally {
-    packLaunch?.close();
-    runtime?.close();
-    workspace?.close();
-    claim?.close();
-    candidate?.close();
-    actualPack?.close();
-    candidateReceipt?.close();
-    if (stageFd !== undefined) fs.closeSync(stageFd);
-    for (const fd of workspaceDirectories.values()) fs.closeSync(fd);
-    for (const parent of parents.values()) parent.close();
+    closeQuietly(() => packLaunch?.close());
+    closeQuietly(() => runtime?.close());
+    closeQuietly(() => workspace?.close());
+    closeQuietly(() => claim?.close());
+    closeQuietly(() => candidate?.close());
+    closeQuietly(() => actualPack?.close());
+    closeQuietly(() => candidateReceipt?.close());
+    closeFdQuietly(stageFd);
+    for (const fd of workspaceDirectories.values()) closeFdQuietly(fd);
+    for (const parent of parents.values()) closeQuietly(() => parent.close());
   }
 
   async function reattest(when) {
@@ -810,7 +813,11 @@ function reserveEvidenceFile(path, label, parents) {
       }
     },
     close() {
-      if (file !== undefined) fs.closeSync(file);
+      if (file !== undefined) {
+        const fd = file;
+        file = undefined;
+        fs.closeSync(fd);
+      }
     },
   };
 }
@@ -848,11 +855,27 @@ function reserveOutputParent(path, parents) {
       if (fd !== undefined) return fd;
       const anchored = `${descriptorPath(ancestor.ensure())}/${basename(path)}`;
       fs.mkdirSync(anchored, { mode: 0o700 });
-      fd = fs.openSync(anchored, DIRECTORY_FLAGS);
-      created = true;
-      this.assertLocation();
-      fs.fsyncSync(ancestor.descriptor());
-      return fd;
+      let openedFd;
+      try {
+        openedFd = fs.openSync(anchored, DIRECTORY_FLAGS);
+        fd = openedFd;
+        created = true;
+        this.assertLocation();
+        fs.fsyncSync(ancestor.descriptor());
+        return fd;
+      } catch (error) {
+        if (openedFd !== undefined) {
+          closeQuietly(() => {
+            if (sameFileIfPresent(fs.fstatSync(openedFd), anchored)) fs.rmdirSync(anchored);
+          });
+          closeFdQuietly(openedFd);
+          fd = undefined;
+        } else {
+          closeQuietly(() => fs.rmdirSync(anchored));
+        }
+        created = false;
+        throw error;
+      }
     },
     descriptor() { return fd; },
     rollback() {
@@ -869,7 +892,11 @@ function reserveOutputParent(path, parents) {
       }
     },
     close() {
-      if (fd !== undefined) fs.closeSync(fd);
+      if (fd !== undefined) {
+        const handle = fd;
+        fd = undefined;
+        fs.closeSync(handle);
+      }
     },
   };
   parents.set(path, parent);
@@ -891,6 +918,19 @@ function sameFileIfPresent(identity, path) {
 
 function assertDirectoryLocation(fd, path, label) {
   assert.ok(fs.readlinkSync(descriptorPath(fd)) === path && sameFileIfPresent(fs.fstatSync(fd), path), label);
+}
+
+function closeQuietly(action) {
+  try {
+    action();
+  } catch {}
+}
+
+function closeFdQuietly(fd) {
+  if (fd === undefined) return;
+  try {
+    fs.closeSync(fd);
+  } catch {}
 }
 
 function rollback(error, actions) {
@@ -983,7 +1023,9 @@ function openPackRuntime(input, nodeExecutable, npmCliPath, fixture) {
   assert.ok(input.exact && typeof input.exact === 'object' && !Array.isArray(input.exact));
   assert.deepEqual(Object.keys(input.exact).sort(), ['node', 'npmCli'], 'toolchain exact identity fields mismatch');
   const pinnedFiles = [];
-  const close = () => { for (const { fd } of pinnedFiles) fs.closeSync(fd); };
+  const close = () => {
+    for (const entry of pinnedFiles.splice(0)) closeFdQuietly(entry.fd);
+  };
   const pin = (path, label, expected) => {
     const fd = openRegularFilePath(path);
     const metadata = fs.fstatSync(fd, { bigint: true });
@@ -1152,8 +1194,17 @@ function createPackWorkspace(path, parent) {
   const anchoredParent = descriptorPath(parentFd);
   const anchored = `${anchoredParent}/${basename(path)}`;
   fs.mkdirSync(anchored, { mode: 0o700 });
-  const fd = fs.openSync(anchored, DIRECTORY_FLAGS);
-  const identity = fs.fstatSync(fd);
+  let fd;
+  let identity;
+  try {
+    fd = fs.openSync(anchored, DIRECTORY_FLAGS);
+    identity = fs.fstatSync(fd);
+  } catch (error) {
+    closeFdQuietly(fd);
+    closeQuietly(() => fs.rmdirSync(anchored));
+    throw error;
+  }
+  let closed = false;
   return {
     fd,
     assertLocation() {
@@ -1169,7 +1220,11 @@ function createPackWorkspace(path, parent) {
         return;
       }
     },
-    close() { fs.closeSync(fd); },
+    close() {
+      if (closed) return;
+      closed = true;
+      fs.closeSync(fd);
+    },
   };
 }
 
@@ -1198,7 +1253,12 @@ export function createPackClaim(claimPath, parent, markerBytes) {
         assert.ok(readBoundedFileDescriptor(marker, markerBytes.length, 'candidate pack claim marker').equals(markerBytes),
           'candidate pack claim marker bytes drift');
       },
-      close() { fs.closeSync(marker); directory.close(); },
+      close() {
+        const markerFd = marker;
+        marker = undefined;
+        closeFdQuietly(markerFd);
+        closeQuietly(() => directory.close());
+      },
     };
     claim.verify();
     return claim;
@@ -1365,10 +1425,15 @@ function verifyPackageMetadata(packageFd, expected) {
   if ('publicationStatus' in expected) {
     assert.equal(actual.cdr3po?.publicationStatus, expected.publicationStatus);
   }
+  assert.equal(actual.private, undefined, 'the staged package must remain installable');
 }
 
 function validateContract(contract) {
   assert.equal(contract.schema, 'cdr3po.package-inventory/1');
+  assert.ok(
+    contract.package?.name && contract.package?.version && contract.package?.license,
+    'inventory contract package metadata is required',
+  );
   assert.ok(Array.isArray(contract.paths) && contract.paths.length > 0);
   assert.equal(new Set(contract.paths).size, contract.paths.length, 'inventory paths must be unique');
   for (const path of contract.paths) assertSafeRelativePath(path);
@@ -1378,6 +1443,16 @@ function validateContract(contract) {
     (contract.stagingPaths ?? []).length,
     'staging paths must be unique',
   );
+  assert.ok(
+    contract.sha256 === undefined ||
+      (typeof contract.sha256 === 'object' && contract.sha256 !== null && !Array.isArray(contract.sha256)),
+    'sha256 must be an object',
+  );
+  const allowedPaths = new Set([...contract.paths, ...(contract.stagingPaths ?? [])]);
+  for (const path of Object.keys(contract.sha256 ?? {})) {
+    assertSafeRelativePath(path);
+    assert.ok(allowedPaths.has(path), `sha256 path absent from inventory: ${path}`);
+  }
   for (const path of contract.stagingPaths ?? []) {
     assertSafeRelativePath(path);
     assert.ok(!contract.paths.includes(path), `staging path must not be packed: ${path}`);
@@ -1457,6 +1532,7 @@ async function requireControlledMutationPath(path, label) {
 
 async function assertNoSymlinkComponents(base, path, label) {
   const relation = relative(base, path);
+  assert.ok(relation !== '' && !isOutsidePath(relation), `${label} is unsafe`);
   let current = base;
   for (const part of relation.split(sep).filter(Boolean)) {
     current = resolve(current, part);
