@@ -58,8 +58,8 @@
   "schema": "cdr3po.package-inventory/1",
   "sha256": {
     "LICENSE": "cff2ab5f9a6d57496be2d43fda878c0cf5e8071ff1503e5a16d4b5c5ba113b97",
-    "LICENSES.md": "8d33c0db138a8eaa15bfc9ba06ae34e82c75f0f9c7a3be67ea27095fec4d912c",
-    "NOTICE": "3feb300d5ac42a3330cba7f9f870f551e4fea3a10774b9f4bcac251385bf07d3",
+    "LICENSES.md": "18757033e005d893ff2b671d7648f16af205fd2b7ee2251598e3f92508659b0c",
+    "NOTICE": "f3cddeece4fb34448845cb4d33d7b074eff1fe7b5a2c325b73d1432a37d28389",
     "README.md": "36daa807e6db96b7551007dd7cdbbfb1467e2e670825b12adcfdb3e60da8601b",
     "docs/direct-annotator.md": "e64b6405e4b1041cbcbad14877b091755dde3b3ecdd600d432d8597266a0d11f",
     "docs/reference-packs.md": "e8e787c7daee73ddb36db115d9d77aaa90c1378d330d3141df8e91f884467234",

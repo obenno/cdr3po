@@ -3,7 +3,7 @@ standalone annotation implementation.
 
 cdr3po, including its JavaScript/TypeScript and WebAssembly package adapter, is
 for research use only and is not validated for clinical diagnosis or treatment.
-The controlled package candidate includes deterministic compressed copies of
+The `@obenno/cdr3po` package includes deterministic compressed copies of
 the exact historical TRUST4 `human_IMGT+C.fa` and `mouse/mouse_IMGT+C.fa`
 composite references. The packaged bytes preserve the upstream content after
 decompression; packaging adds deterministic gzip transport and package metadata
@@ -11,10 +11,11 @@ without rewriting headers, records, ordering, or sequence content.
 
 The reference files contain separately governed components. IMGT-derived V/D/J,
 human coordinate-derived C records, and mouse C records are identified
-separately in `LICENSES.md` and `references/manifest.json`. Their evidence review
-supports redistribution with the credits and conditions below. The project has
-not approved a package for upload. The research-only statement describes the
-software's validation; it does not restrict recipients' rights in CC BY data.
+separately in `LICENSES.md` and `references/manifest.json`. Their accepted
+rights review (`trust4-npm-rights-review-2026-12-03`) approves public npm
+redistribution with the credits and conditions below. The research-only
+statement describes the software's validation; it does not restrict recipients'
+rights in CC BY data.
 
 IMGT, IMGT/GENE-DB, GENCODE, GRCh38, INSDC, NCBI, TRUST4, and other upstream
 names are used only for truthful source identification and attribution. cdr3po

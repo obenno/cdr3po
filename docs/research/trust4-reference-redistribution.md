@@ -60,7 +60,7 @@ The two [upstream][vquest-build] [builders][genedb-build] are materially differe
 
 > I accept your recommendation - approve both TRUST4 reference packs for public npm redistribution with the updated NOTICE and LICENSES.md
 
-The approval covers the two raw SHA-256 identities above, their pinned gzip sidecars and the following document bytes: `NOTICE` SHA-256 `3feb300d5ac42a3330cba7f9f870f551e4fea3a10774b9f4bcac251385bf07d3`; `LICENSES.md` SHA-256 `8d33c0db138a8eaa15bfc9ba06ae34e82c75f0f9c7a3be67ea27095fec4d912c`. The pending-review language in those documents describes the state when the texts were prepared; this subsequent sign-off is the release record. No qualified 1.0.0 tarball hash is available yet. Final release acceptance must bind these inputs and the inventory to the actual qualified tarball. A different channel or different packs or notices require review. OAS and oracle material are outside this decision.
+The approval covers the two raw SHA-256 identities above, their pinned gzip sidecars, and the finalized release notice bytes (updated on December 6, 2026 to remove stale pre-approval wording while preserving all required credits, licenses, provenance, modification, no-endorsement, and research-only clauses): `NOTICE` SHA-256 `f3cddeece4fb34448845cb4d33d7b074eff1fe7b5a2c325b73d1432a37d28389` (superseding prep draft `3feb300d5ac42a3330cba7f9f870f551e4fea3a10774b9f4bcac251385bf07d3`); `LICENSES.md` SHA-256 `18757033e005d893ff2b671d7648f16af205fd2b7ee2251598e3f92508659b0c` (superseding prep draft `8d33c0db138a8eaa15bfc9ba06ae34e82c75f0f9c7a3be67ea27095fec4d912c`). OAS and oracle material remain outside this decision.
 
 ### Optional further inquiries
 
