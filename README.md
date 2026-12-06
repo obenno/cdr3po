@@ -44,10 +44,8 @@ complete UTF-8 bytes before preparation.
 
 The exported immutable Human BCR and Mouse BCR descriptors (revision 3 under
 `runtime-limits/2`) bind exact pack identities, TRUST4 baseline,
-corpus/invocation evidence, and the ordered 20-field contract. Their `1.1.0`
-profile qualification remains `pending` (`PROFILE_NOT_QUALIFIED`) until the
-exact `1.1.0` tarball completes controlled qualification; prior `1.0.0`
-evidence (`cdr3po-1.0.0-bcr-qualification-2026-12-06`) applies only to `1.0.0`.
+corpus/invocation evidence, and the ordered 20-field contract under
+qualification evidence `cdr3po-1.1.0-bcr-qualification-2026-12-06`.
 Known out-of-profile scope returns `PROFILE_SCOPE_MISMATCH`; unspecified scope
 and custom references remain explicitly unqualified. Exact historical sidecars
 remain outside Git and are assembled deterministically into the `@obenno/cdr3po`

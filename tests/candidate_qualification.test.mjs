@@ -764,9 +764,9 @@ function annotationRecord(row) {
       cdr3poVersion: "0.1.0",
       compatibilityProfile: { id: row.organism === "human" ? "human-bcr" : "mouse-bcr", revision: 3 },
       qualification: {
-        evidenceId: null,
-        reason: "PROFILE_NOT_QUALIFIED",
-        status: "unqualified",
+        evidenceId: "cdr3po-1.1.0-bcr-qualification-2026-12-06",
+        reason: null,
+        status: "qualified",
       },
       queryPreparationPolicy: "iupac-query-preparation/1",
       reference: {

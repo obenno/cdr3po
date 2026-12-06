@@ -219,8 +219,8 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
     comparedFields: COMPARED_FIELDS,
     queryPreparationPolicy: INTERNAL_QUERY_PREPARATION_POLICY_ID,
     runtimeLimitPolicy: INTERNAL_RUNTIME_LIMIT_POLICY_ID,
-    qualificationState: "pending",
-    qualificationEvidenceId: null,
+    qualificationState: "qualified",
+    qualificationEvidenceId: "cdr3po-1.1.0-bcr-qualification-2026-12-06",
     researchOnly: true,
     useLimitation: USE_LIMITATION
   },
@@ -240,8 +240,8 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
     comparedFields: COMPARED_FIELDS,
     queryPreparationPolicy: INTERNAL_QUERY_PREPARATION_POLICY_ID,
     runtimeLimitPolicy: INTERNAL_RUNTIME_LIMIT_POLICY_ID,
-    qualificationState: "pending",
-    qualificationEvidenceId: null,
+    qualificationState: "qualified",
+    qualificationEvidenceId: "cdr3po-1.1.0-bcr-qualification-2026-12-06",
     researchOnly: true,
     useLimitation: USE_LIMITATION
   }

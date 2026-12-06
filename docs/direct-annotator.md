@@ -50,10 +50,10 @@ try {
 ```
 
 Built-in `human-bcr` and `mouse-bcr` profiles (revision 3 under
-`runtime-limits/2`) emit `unqualified` provenance with reason
-`PROFILE_NOT_QUALIFIED` when called with a matching known BCR scope (`IGH`,
-`IGK`, or `IGL`) until `1.1.0` controlled qualification completes. Unspecified
-scope remains `unqualified` with reason `SCOPE_UNVERIFIED`.
+`runtime-limits/2`) emit `qualified` provenance with evidence ID
+`cdr3po-1.1.0-bcr-qualification-2026-12-06` when called with a matching known
+BCR scope (`IGH`, `IGK`, or `IGL`). Unspecified scope remains `unqualified`
+with reason `SCOPE_UNVERIFIED`.
 
 ## Custom references
 

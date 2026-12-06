@@ -176,7 +176,7 @@ Direct.
 
 Both `human-bcr` and `mouse-bcr` profiles are qualified for forward-oriented
 natural BCR IGH/IGK/IGL queries under evidence ID
-`cdr3po-1.0.0-bcr-qualification-2026-12-06`; unspecified scope and custom
+`cdr3po-1.1.0-bcr-qualification-2026-12-06`; unspecified scope and custom
 references remain explicitly unqualified.
 
 ## Cleanup and continuing gate

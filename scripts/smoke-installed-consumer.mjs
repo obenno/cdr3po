@@ -277,9 +277,12 @@ for (const descriptor of [
     assert.deepEqual(relocated, ['wasm', descriptor.pack]);
     assert.equal(defaultRecord.provenance.compatibilityProfile.id, descriptor.profile);
     assert.equal(defaultRecord.provenance.reference.packId, descriptor.pack);
-    assert.equal(defaultRecord.provenance.qualification.status, 'unqualified');
-    assert.equal(defaultRecord.provenance.qualification.evidenceId, null);
-    assert.equal(defaultRecord.provenance.qualification.reason, 'PROFILE_NOT_QUALIFIED');
+    assert.equal(defaultRecord.provenance.qualification.status, 'qualified');
+    assert.equal(
+      defaultRecord.provenance.qualification.evidenceId,
+      'cdr3po-1.1.0-bcr-qualification-2026-12-06',
+    );
+    assert.equal(defaultRecord.provenance.qualification.reason, null);
     const mismatchedOrganism = descriptor.organism === 'human' ? 'mouse' : 'human';
     assert.throws(
       () => defaultDirect.annotate({

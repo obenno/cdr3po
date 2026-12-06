@@ -67,11 +67,10 @@ The typed Rust policy value serializes and deserializes only as
 `iupac-query-preparation/1`. The incidental spelling
 `iupac-query-preparation-v1` is not a compatibility alias and is rejected.
 
-The revision-3 descriptors (`1.1.0`, `runtime-limits/2`) remain `pending` and
-Annotation Provenance remains unqualified in package bytes until controlled
-qualification passes for the exact `1.1.0` candidate tarball. Prior `1.0.0`
-revision-2 evidence (`cdr3po-1.0.0-bcr-qualification-2026-12-06`) binds only
-the frozen `1.0.0` tarball (`runtime-limits/1`). Any controlled qualification report is
+The revision-3 descriptors (`1.1.0`, `runtime-limits/2`) bind
+`cdr3po-1.1.0-bcr-qualification-2026-12-06` for the `1.1.0` release line; prior
+`1.0.0` revision-2 evidence (`cdr3po-1.0.0-bcr-qualification-2026-12-06`) binds
+only the frozen `1.0.0` tarball (`runtime-limits/1`). Any controlled qualification report is
 authoritative only for the exact immutable candidate tarball to which it binds
 the 264-row ambiguity conformance suite and fresh 300-row `ACGT` regression
 (see `docs/browser-example.md` for recorded freeze status). Earlier `0.2.0` ticket #19 candidate SHA-256
