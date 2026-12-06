@@ -47,9 +47,8 @@ try {
   Cdr3poError = rootModule.Cdr3poError;
   assert(PACKAGE_METADATA.researchOnly === true, 'root metadata must state research-only use');
   assert(
-    PACKAGE_METADATA.publicationStatus ===
-      'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
-    'root metadata must retain the publication block',
+    PACKAGE_METADATA.publicationStatus === 'APPROVED_FOR_PUBLIC_NPM',
+    'root metadata must match approved publication status',
   );
   assert(COMPATIBILITY_PROFILES.length === 2, 'expected two built-in Compatibility Profiles');
   assert(REFERENCE_PACKS.length === 2, 'expected two built-in Reference Packs');
@@ -141,7 +140,10 @@ try {
     assert(JSON.stringify(directProfileRecord) === JSON.stringify(defaultRecord), 'default/relocated Direct equality');
     assert(directProfileRecord.provenance.reference.packId === profileCase.pack, 'profile pack identity');
     assert(
-      directProfileRecord.provenance.qualification.reason === 'PROFILE_NOT_QUALIFIED',
+      directProfileRecord.provenance.qualification.status === 'qualified' &&
+        directProfileRecord.provenance.qualification.evidenceId ===
+          'cdr3po-1.0.0-bcr-qualification-2026-12-06' &&
+        directProfileRecord.provenance.qualification.reason === null,
       'profile qualification status',
     );
     assert(

@@ -12,7 +12,10 @@
   "cdr3po": {
     "researchOnly": true,
     "useLimitation": "not-validated-for-clinical-diagnosis-or-treatment",
-    "publicationStatus": "PUBLICATION_BLOCKED_PENDING_QUALIFICATION"
+    "publicationStatus": "APPROVED_FOR_PUBLIC_NPM"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "repository": {
     "type": "git",

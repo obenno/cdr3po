@@ -456,7 +456,7 @@ export async function ${surface === "direct-annotator" ? "createDirectAnnotator"
       files,
       package: {
         name: "@obenno/cdr3po",
-        publicationStatus: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
+        publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
         researchOnly: true,
         version: "0.1.0",
       },
@@ -539,7 +539,7 @@ export async function ${surface === "direct-annotator" ? "createDirectAnnotator"
       files,
       package: {
         name: "@obenno/cdr3po",
-        publicationStatus: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
+        publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
         researchOnly: true,
         version: "0.1.0",
       },
@@ -609,7 +609,7 @@ export async function ${surface === "direct-annotator" ? "createDirectAnnotator"
       files,
       package: {
         name: "@obenno/cdr3po",
-        publicationStatus: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
+        publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
         researchOnly: true,
         version: "1.0.0",
       },
@@ -687,7 +687,7 @@ test("package qualification distinguishes the packed inventory from staging-only
     files,
     package: {
       name: "@obenno/cdr3po",
-      publicationStatus: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
+      publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
       researchOnly: true,
       version: "1.0.0",
     },

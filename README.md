@@ -44,16 +44,16 @@ complete UTF-8 bytes before preparation.
 
 The exported immutable Human BCR and Mouse BCR descriptors bind exact pack
 identities, TRUST4 baseline, corpus/invocation evidence, and the ordered 20-field
-contract. Both remain pending and cannot self-qualify. Known out-of-profile
-scope returns `PROFILE_SCOPE_MISMATCH`; unspecified scope and custom references
-remain explicitly unqualified. Exact historical sidecars remain outside Git and
-are present only in the controlled local package candidate, never in external
-distribution. See [Compatibility Profiles and Reference Packs](docs/compatibility-profiles.md)
+contract under qualification evidence `cdr3po-1.0.0-bcr-qualification-2026-12-06`.
+Known out-of-profile scope returns `PROFILE_SCOPE_MISMATCH`; unspecified scope
+and custom references remain explicitly unqualified. Exact historical sidecars
+remain outside Git and are assembled deterministically into the `@obenno/cdr3po`
+npm package. See [Compatibility Profiles and Reference Packs](docs/compatibility-profiles.md)
 for the Rust/CLI contract, numeric limits, byte policies, and examples.
 
 Controlled package assembly includes exact `human-bcr@1` and `mouse-bcr@1`
-sidecars plus canonical `references/manifest.json` while keeping all exact bytes
-and candidate tarballs outside Git and external systems. Built-in Direct
+sidecars plus canonical `references/manifest.json` while keeping raw sidecars
+and candidate tarballs outside Git. Built-in Direct
 initialization uses the same Rust Reference Pack verifier and `locateAsset` seam
 as custom-reference loading. Qualification rows, oracle output, upstream
 downloads, and rights-research captures remain excluded. See
@@ -61,13 +61,11 @@ downloads, and rights-research captures remain excluded. See
 [Exact Reference Packs and Controlled Package Assembly](docs/reference-packs.md).
 See [Worker Annotator](docs/worker-annotator.md) for FIFO capacity, module-worker
 hosting, terminal failures, exact-profile asset resolution, and cleanup.
-The package may be assembled and tested only under Controlled Internal Staging;
-external upload remains blocked by the Publication Gate. See the [assembly
-guide](docs/reference-packs.md) for the sealed local package workflow. In the
-matching source checkout, `docs/browser-example.md` and `examples/browser/`
-show how to load assets and use the Direct and Worker Annotators. Distribution
-Qualification runs this localhost example against the same sealed bytes used
-for candidate qualification.
+See the [assembly guide](docs/reference-packs.md) for the sealed local package
+workflow. In the matching source checkout, `docs/browser-example.md` and
+`examples/browser/` show how to load assets and use the Direct and Worker
+Annotators. Distribution Qualification runs this localhost example against the
+same sealed bytes used for candidate qualification.
 
 The current source-alignment baseline is TRUST4 `v1.1.10` at commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`. See `TRUST4_PORT.md` for the exact `v1.1.9` to `v1.1.10` delta classification, ported behavior, evidence boundary, and unsupported behavior. Source reconciliation does not by itself claim formal oracle parity or qualification.
 

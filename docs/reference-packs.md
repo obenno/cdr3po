@@ -54,7 +54,7 @@ pack identities, profile scope, upstream TRUST4 identity, the
 and the controlling publication value:
 
 ```text
-PUBLICATION_BLOCKED_PENDING_QUALIFICATION
+APPROVED_FOR_PUBLIC_NPM
 ```
 
 It maps IMGT-derived V/D/J, human coordinate-derived C, and mouse C as distinct
@@ -174,9 +174,10 @@ contract. The host resolves WASM and the selected pack once, then the module
 worker owns one Direct Annotator and returns asynchronous records equivalent to
 Direct.
 
-The profile descriptors currently remain `pending`; successful initialization
-does not itself create a compatibility-qualified result or authorize external
-distribution.
+Both `human-bcr` and `mouse-bcr` profiles are qualified for forward-oriented
+natural BCR IGH/IGK/IGL queries under evidence ID
+`cdr3po-1.0.0-bcr-qualification-2026-12-06`; unspecified scope and custom
+references remain explicitly unqualified.
 
 ## Cleanup and continuing gate
 
@@ -191,6 +192,6 @@ corpus, oracle, manifest, notice, metadata, or package inventory invalidates the
 candidate and dependent evidence. Post-candidate browser tooling, repository
 governance, and native diagnostic-only changes may be reviewed and validated
 against the immutable tarball when source reconciliation proves that they do not
-change any packed or qualified annotation path. Public or private npm
-upload—including `npm stage publish`—remains prohibited until every item in
-`docs/reference-publication-gate.md` is accepted and bound to the exact tarball.
+change any packed or qualified annotation path. Public or private npm upload of a newly packed candidate tarball requires every
+item in `docs/reference-publication-gate.md` to be accepted and bound to that
+exact tarball SHA-256.

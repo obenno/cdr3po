@@ -229,7 +229,7 @@ test('Direct internal manifest exactly matches the tracked canonical package man
   assert.deepEqual(INTERNAL_REFERENCE_MANIFEST, tracked);
   assert.equal(
     INTERNAL_REFERENCE_MANIFEST.publication.status,
-    'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
+    'APPROVED_FOR_PUBLIC_NPM',
   );
 });
 

@@ -52,8 +52,7 @@ type PackageMetadata = DeepReadonly<{
 export const PACKAGE_NAME = "@obenno/cdr3po" as const;
 export const VERSION = "1.0.0" as const;
 export const RESEARCH_ONLY = true as const;
-export const PUBLICATION_STATUS =
-  "PUBLICATION_BLOCKED_PENDING_QUALIFICATION" as const;
+export const PUBLICATION_STATUS = "APPROVED_FOR_PUBLIC_NPM" as const;
 export const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment" as const;
 export const INTERNAL_RUNTIME_ALGORITHM = deepFreeze({
   id: "trust4-standalone-port",
@@ -220,8 +219,8 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
     comparedFields: COMPARED_FIELDS,
     queryPreparationPolicy: INTERNAL_QUERY_PREPARATION_POLICY_ID,
     runtimeLimitPolicy: INTERNAL_RUNTIME_LIMIT_POLICY_ID,
-    qualificationState: "pending",
-    qualificationEvidenceId: null,
+    qualificationState: "qualified",
+    qualificationEvidenceId: "cdr3po-1.0.0-bcr-qualification-2026-12-06",
     researchOnly: true,
     useLimitation: USE_LIMITATION
   },
@@ -241,8 +240,8 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
     comparedFields: COMPARED_FIELDS,
     queryPreparationPolicy: INTERNAL_QUERY_PREPARATION_POLICY_ID,
     runtimeLimitPolicy: INTERNAL_RUNTIME_LIMIT_POLICY_ID,
-    qualificationState: "pending",
-    qualificationEvidenceId: null,
+    qualificationState: "qualified",
+    qualificationEvidenceId: "cdr3po-1.0.0-bcr-qualification-2026-12-06",
     researchOnly: true,
     useLimitation: USE_LIMITATION
   }

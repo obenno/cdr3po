@@ -834,9 +834,9 @@ fn validate_annotation_record_abi_rejects_u32_overflow_unsafe_negative_and_scope
                 "reason": "SCOPE_UNVERIFIED",
             },
             "knownScope": {
-                "status": "unqualified",
-                "evidenceId": null,
-                "reason": "PROFILE_NOT_QUALIFIED",
+                "status": "qualified",
+                "evidenceId": profile.qualification_evidence_id,
+                "reason": null,
             },
         },
     });

@@ -353,7 +353,7 @@ function verifyRequiredContent(files, contract, sourceLabel = 'tarball') {
     assert.equal(manifest.package.version, contract.package.version);
     assert.equal(
       manifest.publication.status,
-      'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
+      contract.package.publicationStatus ?? 'APPROVED_FOR_PUBLIC_NPM',
     );
     assert.equal(manifest.publication.researchOnly, true);
     assert.deepEqual(manifest.notices, ['LICENSE', 'LICENSES.md', 'NOTICE', 'README.md']);

@@ -53,8 +53,9 @@ Reference Pack location exactly once through the caller's `locateAsset`. The
 worker-owned runtime constructs the sole retained annotation context. A
 validation-only host WASM instance independently verifies the same fixed bytes
 and emits identity/semantic attestations without retaining another annotation
-runtime. The worker returns the same pending/unqualified profile provenance as
-Direct. Successful local initialization does not clear the Publication Gate.
+runtime. The worker returns the same profile provenance as Direct
+(`qualified` with evidence ID `cdr3po-1.0.0-bcr-qualification-2026-12-06` for a
+matching known BCR scope, or `SCOPE_UNVERIFIED` when scope is unspecified).
 For custom references, the host validator obtains the Rust-decoded raw-reference
 digest through a separate validation-only binding export before accepting the
 runtime identity contract.
@@ -146,9 +147,6 @@ preserves Direct `code`, `operation`, `message`, and safe structured `details`.
 Additional transport codes are `WORKER_START_FAILED`, `WORKER_PROTOCOL_ERROR`,
 `WORKER_TERMINATED`, and `WORKER_CAPACITY_EXCEEDED`.
 
-Exact `human-bcr@1` and `mouse-bcr@1` sidecars exist only in the controlled local
-candidate and must not be uploaded or externally distributed. Use only
-authorized references. Local package construction and tests do not clear the
-Publication Gate or establish TRUST4 Oracle Parity,
-Distribution Qualification, clinical validation, or authorization to upload or
-redistribute exact reference bytes.
+Exact `human-bcr@1` and `mouse-bcr@1` sidecars are distributed with `@obenno/cdr3po`
+under the reviewed notices (`NOTICE` and `LICENSES.md`) and remain for research
+use only; cdr3po is not validated for clinical diagnosis or treatment.

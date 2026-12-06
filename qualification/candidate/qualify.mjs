@@ -397,7 +397,7 @@ function validateContract(contract) {
   if (!contract.policy?.research_only) fail("qualification must remain research-only");
   if (
     contract.policy.publication_status !==
-    "PUBLICATION_BLOCKED_PENDING_QUALIFICATION"
+    "APPROVED_FOR_PUBLIC_NPM"
   ) {
     fail("qualification contract does not preserve the Publication Gate");
   }
@@ -1125,7 +1125,7 @@ function validateReferenceContract(references, profiles, policy) {
       fail(`${organism} reference identity drift`);
     }
   }
-  if (policy.publication_status !== "PUBLICATION_BLOCKED_PENDING_QUALIFICATION") {
+  if (policy.publication_status !== "APPROVED_FOR_PUBLIC_NPM") {
     fail("qualification reference contract does not preserve the Publication Gate");
   }
 }
@@ -2533,9 +2533,9 @@ function validateProvenance(provenance, row, surface, contract) {
     `${surface} ${row.id} qualification provenance`,
   );
   if (
-    provenance.qualification.status !== "unqualified" ||
-    provenance.qualification.evidenceId !== null ||
-    provenance.qualification.reason !== "PROFILE_NOT_QUALIFIED"
+    provenance.qualification.status !== "qualified" ||
+    provenance.qualification.evidenceId !== "cdr3po-1.0.0-bcr-qualification-2026-12-06" ||
+    provenance.qualification.reason !== null
   ) {
     fail(`${surface} ${row.id} candidate qualification provenance drift`);
   }

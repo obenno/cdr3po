@@ -204,7 +204,7 @@ function createFixture(workspace, { candidateExtraPath = null, differentWasm = f
     ],
     publication: {
       researchOnly: true,
-      status: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
+      status: "APPROVED_FOR_PUBLIC_NPM",
     },
     schema: "cdr3po.reference-manifest/1",
   });
@@ -223,7 +223,7 @@ function createFixture(workspace, { candidateExtraPath = null, differentWasm = f
     files: paths.map((relative) => ({ path: relative, ...measurement(path.join(packageArchive, relative)) })),
     package: {
       name: "@obenno/cdr3po",
-      publicationStatus: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
+      publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
       researchOnly: true,
       version: "0.1.0",
     },
@@ -288,7 +288,7 @@ function createFixture(workspace, { candidateExtraPath = null, differentWasm = f
       successfulRealPackInvocations: 1,
     },
     policy: {
-      publicationStatus: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
+      publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
       researchOnly: true,
       useLimitation: "not-validated-for-clinical-diagnosis-or-treatment",
     },

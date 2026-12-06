@@ -130,10 +130,7 @@ fn canonical_package_manifest_parses_package_publication_and_notice_metadata() {
     assert_eq!(manifest.package.name, "@obenno/cdr3po");
     assert_eq!(manifest.package.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(manifest.package_version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(
-        manifest.publication.status,
-        "PUBLICATION_BLOCKED_PENDING_QUALIFICATION"
-    );
+    assert_eq!(manifest.publication.status, "APPROVED_FOR_PUBLIC_NPM");
     assert!(manifest.publication.research_only);
     assert_eq!(
         manifest.notices,
@@ -200,8 +197,11 @@ fn profile_descriptors_bind_the_approved_compatibility_contract() {
     assert_eq!(human.id, ProfileId::HumanBcr);
     assert_eq!(human.revision, 2);
     assert_eq!(human.query_preparation_policy, "iupac-query-preparation/1");
-    assert_eq!(human.qualification_state, "pending");
-    assert_eq!(human.qualification_evidence_id, None);
+    assert_eq!(human.qualification_state, "qualified");
+    assert_eq!(
+        human.qualification_evidence_id,
+        Some("cdr3po-1.0.0-bcr-qualification-2026-12-06")
+    );
     assert_eq!(human.organism, Organism::Human);
     assert_eq!(
         human.loci,
@@ -266,8 +266,11 @@ fn profile_descriptors_bind_the_approved_compatibility_contract() {
     let mouse = compatibility_profile(ProfileId::MouseBcr);
     assert_eq!(mouse.revision, 2);
     assert_eq!(mouse.query_preparation_policy, "iupac-query-preparation/1");
-    assert_eq!(mouse.qualification_state, "pending");
-    assert_eq!(mouse.qualification_evidence_id, None);
+    assert_eq!(mouse.qualification_state, "qualified");
+    assert_eq!(
+        mouse.qualification_evidence_id,
+        Some("cdr3po-1.0.0-bcr-qualification-2026-12-06")
+    );
     assert_eq!(mouse.organism, Organism::Mouse);
     assert_eq!(mouse.reference_pack.id, "mouse-bcr@1");
     assert_eq!(

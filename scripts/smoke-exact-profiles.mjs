@@ -137,8 +137,12 @@ async function exerciseProfile(createDirectAnnotator, profile, query, locateAsse
     assert.equal(record.provenance.compatibilityProfile.id, profile.profile);
     assert.equal(record.provenance.reference.packId, profile.pack);
     assert.equal(record.provenance.reference.rawSha256, profile.rawSha256);
-    assert.equal(record.provenance.qualification.status, 'unqualified');
-    assert.equal(record.provenance.qualification.reason, 'PROFILE_NOT_QUALIFIED');
+    assert.equal(record.provenance.qualification.status, 'qualified');
+    assert.equal(
+      record.provenance.qualification.evidenceId,
+      'cdr3po-1.0.0-bcr-qualification-2026-12-06',
+    );
+    assert.equal(record.provenance.qualification.reason, null);
   } finally {
     annotator.dispose();
   }

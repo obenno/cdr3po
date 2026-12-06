@@ -49,9 +49,10 @@ try {
 }
 ```
 
-Built-in profile initialization and internal qualification do not authorize
-external distribution. The exact package remains under the Publication Gate,
-and profile qualification state remains explicit until complete evidence passes.
+Built-in `human-bcr` and `mouse-bcr` profiles emit `qualified` provenance with
+evidence ID `cdr3po-1.0.0-bcr-qualification-2026-12-06` when called with a
+matching known BCR scope (`IGH`, `IGK`, or `IGL`). Unspecified scope remains
+`unqualified` with reason `SCOPE_UNVERIFIED`.
 
 ## Custom references
 
@@ -158,10 +159,9 @@ const annotator = await createDirectAnnotator({
 
 `file:` assets are supported in Node.js and Bun. Browsers use `fetch`, so the
 host must serve `cdr3po.wasm` and Reference Pack assets with successful binary
-responses and CSP/network policy that permits the requests. The default
-Reference Pack locations are package-relative; a controlled consumer may
-relocate both exact sidecars through the same seam. All exact sidecar use remains
-subject to the Publication Gate.
+responses and CSP/network policy that permits the requests. The default Reference Pack locations are package-relative; a consumer may
+relocate both exact sidecars through the same seam while preserving the required
+`NOTICE` and `LICENSES.md` attribution.
 
 ## Errors
 

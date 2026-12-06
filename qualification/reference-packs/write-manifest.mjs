@@ -96,7 +96,7 @@ function validate(manifest) {
   assert.equal(manifest.package.version, manifest.packageVersion);
   assert.equal(
     manifest.publication.status,
-    'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
+    'APPROVED_FOR_PUBLIC_NPM',
   );
   assert.equal(manifest.publication.researchOnly, true);
   assert.deepEqual(manifest.notices, ['LICENSE', 'LICENSES.md', 'NOTICE', 'README.md']);

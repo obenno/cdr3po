@@ -195,7 +195,7 @@ test('browser validation binds candidate bytes to an exact receipt', async () =>
         },
         policy: {
           researchOnly: true,
-          publicationStatus: 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION',
+          publicationStatus: 'APPROVED_FOR_PUBLIC_NPM',
         },
       });
 

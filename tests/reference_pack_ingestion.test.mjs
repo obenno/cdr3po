@@ -563,7 +563,7 @@ test('reference manifest writer emits canonical blocked component-specific metad
     assert.equal(manifest.schema, 'cdr3po.reference-manifest/1');
     assert.equal(manifest.package.name, '@obenno/cdr3po');
     assert.equal(manifest.package.version, '1.0.0');
-    assert.equal(manifest.publication.status, 'PUBLICATION_BLOCKED_PENDING_QUALIFICATION');
+    assert.equal(manifest.publication.status, 'APPROVED_FOR_PUBLIC_NPM');
     assert.equal(manifest.publication.researchOnly, true);
     assert.deepEqual(manifest.notices, ['LICENSE', 'LICENSES.md', 'NOTICE', 'README.md']);
     assert.deepEqual(manifest.packs.map((pack) => pack.id), ['human-bcr@1', 'mouse-bcr@1']);

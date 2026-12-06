@@ -29,7 +29,7 @@ import {
 } from "../distribution/storage-control.mjs";
 import { readSealedPackInput, verifyApprovedPackedWasm, verifyPackProcessOutput, verifySealedPackClaim } from "./sealed-pack.mjs";
 
-const PUBLICATION_STATUS = "PUBLICATION_BLOCKED_PENDING_QUALIFICATION";
+const PUBLICATION_STATUS = "APPROVED_FOR_PUBLIC_NPM";
 const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment";
 const COMPARATOR_FIELDS = [
   "sequence",

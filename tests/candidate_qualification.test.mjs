@@ -232,7 +232,7 @@ function buildRegressionFixture(workspace) {
     ],
     publication: {
       researchOnly: true,
-      status: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
+      status: "APPROVED_FOR_PUBLIC_NPM",
     },
     schema: "cdr3po.reference-manifest/1",
   });
@@ -241,7 +241,7 @@ function buildRegressionFixture(workspace) {
   fs.writeFileSync(packedWasm, "fixture wasm bytes\n");
   writeCanonicalJson(path.join(packageRoot, "package.json"), {
     cdr3po: {
-      publicationStatus: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
+      publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
       researchOnly: true,
     },
     name: "@obenno/cdr3po",
@@ -254,7 +254,7 @@ function buildRegressionFixture(workspace) {
     files: packageFiles,
     package: {
       name: "@obenno/cdr3po",
-      publicationStatus: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
+      publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
       researchOnly: true,
       version: "0.1.0",
     },
@@ -309,7 +309,7 @@ function buildRegressionFixture(workspace) {
       successfulRealPackInvocations: 1,
     },
     policy: {
-      publicationStatus: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
+      publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
       researchOnly: true,
       useLimitation: "not-validated-for-clinical-diagnosis-or-treatment",
     },
@@ -624,7 +624,7 @@ process.stdout.write(JSON.stringify(output) + "\\n");
       },
     },
     policy: {
-      publication_status: "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
+      publication_status: "APPROVED_FOR_PUBLIC_NPM",
       research_only: true,
       use_limitation: "not-validated-for-clinical-diagnosis-or-treatment",
     },
@@ -763,7 +763,11 @@ function annotationRecord(row) {
       },
       cdr3poVersion: "0.1.0",
       compatibilityProfile: { id: row.organism === "human" ? "human-bcr" : "mouse-bcr", revision: 2 },
-      qualification: { evidenceId: null, reason: "PROFILE_NOT_QUALIFIED", status: "unqualified" },
+      qualification: {
+        evidenceId: "cdr3po-1.0.0-bcr-qualification-2026-12-06",
+        reason: null,
+        status: "qualified",
+      },
       queryPreparationPolicy: "iupac-query-preparation/1",
       reference: {
         kind: "pack",
@@ -1983,7 +1987,7 @@ test("qualifies all four public surfaces twice and emits deterministic fixture e
   assert.equal(report.authorization.publication_authorized, false);
   assert.equal(
     report.authorization.publication_status,
-    "PUBLICATION_BLOCKED_PENDING_QUALIFICATION",
+    "APPROVED_FOR_PUBLIC_NPM",
   );
   const summary = fs.readFileSync(path.join(output, "SUMMARY.md"), "utf8");
   assert.match(

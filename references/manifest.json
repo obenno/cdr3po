@@ -140,7 +140,7 @@
   ],
   "publication": {
     "researchOnly": true,
-    "status": "PUBLICATION_BLOCKED_PENDING_QUALIFICATION"
+    "status": "APPROVED_FOR_PUBLIC_NPM"
   },
   "schema": "cdr3po.reference-manifest/1"
 }
