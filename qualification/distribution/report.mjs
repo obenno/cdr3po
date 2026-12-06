@@ -238,7 +238,7 @@ export function validateDistributionReport(report) {
   measuredWorkspace(report.workspace);
   assert.deepEqual(report.storageFreeze?.workspace, report.workspace, 'distribution freeze workspace drift');
   assert.equal(report.candidate?.package, '@obenno/cdr3po', 'distribution candidate package drift');
-  assert.equal(report.candidate?.version, '1.0.0', 'distribution candidate version drift');
+  assert.equal(report.candidate?.version, '1.1.0', 'distribution candidate version drift');
   assert.match(report.candidate?.sha256 ?? '', /^[0-9a-f]{64}$/u, 'distribution candidate digest drift');
   assert.equal(report.source?.workingTreeClean, true, 'distribution source is not clean');
   assert.equal(report.source?.untrackedFiles, 0, 'distribution source has untracked files');

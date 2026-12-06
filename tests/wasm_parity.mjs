@@ -17,7 +17,7 @@ const nativeExecutable = resolve(root, 'target/release/cdr3po');
 const wasmPath = resolve(root, 'target/wasm32-unknown-unknown/release/cdr3po.wasm');
 const referencePath = resolve(root, 'tests/fixtures/trust4_port_toy.fa');
 const runtimeLimits = JSON.parse(
-  await readFile(resolve(root, 'tests/fixtures/runtime_limits_v1.json'), 'utf8'),
+  await readFile(resolve(root, 'tests/fixtures/runtime_limits_v2.json'), 'utf8'),
 ).limits;
 const query =
   'ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG';
@@ -249,7 +249,7 @@ function typedLimitError(expected) {
     operation: 'annotation.annotate',
     message: 'runtime resource limit exceeded',
     details: {
-      policy: 'runtime-limits/1',
+      policy: 'runtime-limits/2',
       resource: expected.resource,
       actual: expected.actual,
       limit: expected.limit,

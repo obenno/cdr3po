@@ -4,7 +4,7 @@ import { ASSET_BYTES_LOAD_MESSAGE, Cdr3poError, isCdr3poError } from "./errors.j
 export type { AssetId, AssetLocation, LocateAsset } from "./contracts.js";
 
 export interface AssetByteLimit {
-  readonly policy: "runtime-limits/1";
+  readonly policy: "runtime-limits/2";
   readonly resource: "compressed_reference_bytes";
   readonly bytes: number;
 }
@@ -383,7 +383,7 @@ function referenceLimitError(resource: string, actual: number, limit: number): C
     operation: "reference.load",
     message: "runtime resource limit exceeded",
     details: Object.freeze({
-      policy: "runtime-limits/1",
+      policy: "runtime-limits/2",
       resource,
       actual,
       limit

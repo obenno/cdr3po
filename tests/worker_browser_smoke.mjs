@@ -372,9 +372,9 @@ function serveHtml(response) {
     throw new Error('wrong profile pack');
   }
   if (
-    profileRecord.provenance.qualification.status !== 'qualified' ||
-    profileRecord.provenance.qualification.evidenceId !== 'cdr3po-1.0.0-bcr-qualification-2026-12-06' ||
-    profileRecord.provenance.qualification.reason !== null
+    profileRecord.provenance.qualification.status !== 'unqualified' ||
+    profileRecord.provenance.qualification.evidenceId !== null ||
+    profileRecord.provenance.qualification.reason !== 'PROFILE_NOT_QUALIFIED'
   ) {
     throw new Error('wrong profile qualification');
   }

@@ -54,8 +54,9 @@ worker-owned runtime constructs the sole retained annotation context. A
 validation-only host WASM instance independently verifies the same fixed bytes
 and emits identity/semantic attestations without retaining another annotation
 runtime. The worker returns the same profile provenance as Direct
-(`qualified` with evidence ID `cdr3po-1.0.0-bcr-qualification-2026-12-06` for a
-matching known BCR scope, or `SCOPE_UNVERIFIED` when scope is unspecified).
+(`unqualified` with reason `PROFILE_NOT_QUALIFIED` for a matching known BCR
+scope until `1.1.0` controlled qualification completes, or `SCOPE_UNVERIFIED`
+when scope is unspecified).
 For custom references, the host validator obtains the Rust-decoded raw-reference
 digest through a separate validation-only binding export before accepting the
 runtime identity contract.
@@ -69,10 +70,10 @@ runtime identity contract.
 - Once pending reaches the bound, another call rejects immediately with
   `WORKER_CAPACITY_EXCEEDED`; it is not sent to or queued inside the worker.
 - Before capacity admission or `postMessage`, the host computes the complete raw
-  UTF-8 query length and rejects values above 4,096 bytes. It then asks the same
+  UTF-8 query length and rejects values above 32,768 bytes. It then asks the same
   Rust/WASM core in a host-side validator instance to attest the prepared-query
   length and raw/prepared digests. A request rejected by that Rust attestation
-  is never posted. Prepared-query whitespace removal and the 1,024-byte
+  is never posted. Prepared-query whitespace removal and the 8,192-byte
   biological ceiling remain exclusively Rust-owned.
 - That runtime applies `iupac-query-preparation/1`: exact ECMAScript whitespace
   is removed, `ACGTRYSWKMBDHVN` is uppercased/preserved, and each unsupported

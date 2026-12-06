@@ -8,7 +8,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use crate::{
-    runtime::checked, runtime_limits_v1, AnnotationEngine, AnnotationRequest, AnnotationRuntime,
+    runtime::checked, runtime_limits_v2, AnnotationEngine, AnnotationRequest, AnnotationRuntime,
     Cdr3poError, Cdr3poOperation, Organism, ProfileId, ProfileSelection, QueryScopeEvidence,
     ReceptorLocus, ReferenceEncoding, ReferenceInput, ReferencePackManifest, RuntimeConfig,
     RuntimeLimitPolicyId,
@@ -102,7 +102,7 @@ pub(crate) fn run_from_env() -> Result<(), String> {
         ReferenceArgs::Combined(path) => {
             let reference = read_file_bounded(
                 path,
-                runtime_limits_v1().decompressed_reference_bytes,
+                runtime_limits_v2().decompressed_reference_bytes,
                 0,
                 "decompressed_reference_bytes",
                 "combined V/D/J/C FASTA",
@@ -112,7 +112,7 @@ pub(crate) fn run_from_env() -> Result<(), String> {
                 AnnotationRuntime::load(RuntimeConfig {
                     reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
                     profile: ProfileSelection::Custom,
-                    limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+                    limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
                 }),
                 QueryScopeEvidence::Unspecified,
             )
@@ -122,7 +122,7 @@ pub(crate) fn run_from_env() -> Result<(), String> {
             d_path,
             j_path,
         } => {
-            let limit = runtime_limits_v1().decompressed_reference_bytes;
+            let limit = runtime_limits_v2().decompressed_reference_bytes;
             let mut total = 0usize;
             let v = read_split_fasta_bounded(v_path, limit, &mut total, "V FASTA")
                 .map_err(|error| error.render_reference(typed_errors))?;
@@ -143,7 +143,7 @@ pub(crate) fn run_from_env() -> Result<(), String> {
         } => {
             let compressed = read_file_bounded(
                 pack_path,
-                runtime_limits_v1().compressed_reference_bytes,
+                runtime_limits_v2().compressed_reference_bytes,
                 0,
                 "compressed_reference_bytes",
                 "compressed reference pack",
@@ -151,7 +151,7 @@ pub(crate) fn run_from_env() -> Result<(), String> {
             .map_err(BoundedReadError::render_reference_pack)?;
             let manifest_bytes = read_file_bounded(
                 manifest_path,
-                runtime_limits_v1().reference_manifest_bytes,
+                runtime_limits_v2().reference_manifest_bytes,
                 0,
                 "reference_manifest_bytes",
                 "reference manifest",
@@ -166,7 +166,7 @@ pub(crate) fn run_from_env() -> Result<(), String> {
                 AnnotationRuntime::load(RuntimeConfig {
                     reference: ReferenceInput::verified_pack(&compressed, entry),
                     profile: ProfileSelection::BuiltIn(*profile),
-                    limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+                    limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
                 }),
                 *scope,
             )

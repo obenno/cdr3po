@@ -143,7 +143,7 @@ fn canonical_package_manifest_parses_package_publication_and_notice_metadata() {
 
 #[test]
 fn top_level_manifest_enforces_the_runtime_input_ceiling_before_json_parsing() {
-    let limit = cdr3po::runtime_limits_v1().reference_manifest_bytes;
+    let limit = cdr3po::runtime_limits_v2().reference_manifest_bytes;
     let oversized = vec![0xff; limit + 1];
     let error = cdr3po::ReferencePackManifest::from_bytes(&oversized)
         .expect_err("manifest over the runtime ceiling must fail before UTF-8 or JSON parsing");
@@ -153,7 +153,7 @@ fn top_level_manifest_enforces_the_runtime_input_ceiling_before_json_parsing() {
         serde_json::from_str(&error.to_json().expect("typed error should serialize"))
             .expect("typed error JSON should parse");
     assert_eq!(value["schema"], "cdr3po.error/1");
-    assert_eq!(value["details"]["policy"], "runtime-limits/1");
+    assert_eq!(value["details"]["policy"], "runtime-limits/2");
     assert_eq!(value["details"]["resource"], "reference_manifest_bytes");
     assert_eq!(value["details"]["actual"], limit + 1);
     assert_eq!(value["details"]["limit"], limit);
@@ -186,7 +186,7 @@ fn verified_fixture_runtime() -> AnnotationRuntime {
     AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::verified_pack(&compressed, &manifest),
         profile: ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr),
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .expect("verified fixture should load")
 }
@@ -195,13 +195,10 @@ fn verified_fixture_runtime() -> AnnotationRuntime {
 fn profile_descriptors_bind_the_approved_compatibility_contract() {
     let human = compatibility_profile(ProfileId::HumanBcr);
     assert_eq!(human.id, ProfileId::HumanBcr);
-    assert_eq!(human.revision, 2);
+    assert_eq!(human.revision, 3);
     assert_eq!(human.query_preparation_policy, "iupac-query-preparation/1");
-    assert_eq!(human.qualification_state, "qualified");
-    assert_eq!(
-        human.qualification_evidence_id,
-        Some("cdr3po-1.0.0-bcr-qualification-2026-12-06")
-    );
+    assert_eq!(human.qualification_state, "pending");
+    assert_eq!(human.qualification_evidence_id, None);
     assert_eq!(human.organism, Organism::Human);
     assert_eq!(
         human.loci,
@@ -264,13 +261,10 @@ fn profile_descriptors_bind_the_approved_compatibility_contract() {
     );
 
     let mouse = compatibility_profile(ProfileId::MouseBcr);
-    assert_eq!(mouse.revision, 2);
+    assert_eq!(mouse.revision, 3);
     assert_eq!(mouse.query_preparation_policy, "iupac-query-preparation/1");
-    assert_eq!(mouse.qualification_state, "qualified");
-    assert_eq!(
-        mouse.qualification_evidence_id,
-        Some("cdr3po-1.0.0-bcr-qualification-2026-12-06")
-    );
+    assert_eq!(mouse.qualification_state, "pending");
+    assert_eq!(mouse.qualification_evidence_id, None);
     assert_eq!(mouse.organism, Organism::Mouse);
     assert_eq!(mouse.reference_pack.id, "mouse-bcr@1");
     assert_eq!(
@@ -326,7 +320,7 @@ fn verified_profile_annotation_returns_deterministic_annotation_2_provenance() {
             .compatibility_profile
             .as_ref()
             .map(|profile| profile.revision),
-        Some(2)
+        Some(3)
     );
     assert_eq!(
         first.provenance().qualification.status,
@@ -365,7 +359,7 @@ fn runtime_manifest_parses_rights_metadata_without_using_it_as_loading_policy() 
     AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::verified_pack(&compressed, &manifest),
         profile: ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr),
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .expect("publication-rights values must not control biological loading");
 }
@@ -373,7 +367,7 @@ fn runtime_manifest_parses_rights_metadata_without_using_it_as_loading_policy() 
 #[test]
 fn prepared_query_limit_counts_only_normalized_non_whitespace_bytes() {
     let runtime = verified_fixture_runtime();
-    let limit = cdr3po::runtime_limits_v1().query_bytes;
+    let limit = cdr3po::runtime_limits_v2().query_bytes;
     let formatted = format!("{}{}", " \n\t\u{feff}".repeat(100), "A".repeat(limit));
     let record = runtime
         .annotate(AnnotationRequest {
@@ -451,7 +445,7 @@ fn rust_runtime_applies_the_shared_query_preparation_matrix() {
 #[test]
 fn rust_runtime_applies_the_shared_query_limit_matrix() {
     let runtime = verified_fixture_runtime();
-    let limits = cdr3po::runtime_limits_v1();
+    let limits = cdr3po::runtime_limits_v2();
 
     for case in
         query_preparation_cases::limit_cases(limits.query_bytes, limits.query_transport_bytes)
@@ -492,7 +486,7 @@ fn rust_runtime_applies_the_shared_query_limit_matrix() {
                 assert_eq!(
                     serde_json::to_value(&error).expect("error should serialize")["details"],
                     serde_json::json!({
-                        "policy": "runtime-limits/1",
+                        "policy": "runtime-limits/2",
                         "resource": resource,
                         "actual": actual,
                         "limit": limit,
@@ -631,7 +625,7 @@ fn custom_reference_is_strict_hash_identified_and_unqualified() {
     let runtime = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
         profile: ProfileSelection::Custom,
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .expect("strict custom reference should load");
     let record = runtime
@@ -701,7 +695,7 @@ fn verified_pack_rejects_manifest_integrity_format_and_policy_mutations() {
         let error = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::verified_pack(&compressed, &manifest),
             profile: ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr),
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect_err("mutated manifest must fail");
         assert_eq!(error.code(), code);
@@ -713,7 +707,7 @@ fn verified_pack_rejects_manifest_integrity_format_and_policy_mutations() {
     let error = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::verified_pack(&truncated, &manifest),
         profile: ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr),
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .expect_err("truncated transport must fail");
     assert_eq!(error.code(), Cdr3poErrorCode::ReferenceIntegrityMismatch);
@@ -721,7 +715,7 @@ fn verified_pack_rejects_manifest_integrity_format_and_policy_mutations() {
     let wrong_profile = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::verified_pack(&compressed, &manifest),
         profile: ProfileSelection::BuiltIn(ProfileId::HumanBcr),
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .expect_err("wrong profile/pack binding must fail");
     assert_eq!(
@@ -746,7 +740,7 @@ fn verified_pack_rejects_raw_byte_drift_under_an_existing_pack_id() {
     let error = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::verified_pack(&drifted, &manifest),
         profile: ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr),
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .expect_err("raw-byte drift must not retain an existing pack identity");
     assert_eq!(error.code(), Cdr3poErrorCode::ReferenceManifestInvalid);
@@ -758,7 +752,7 @@ fn strict_custom_loader_rejects_the_shared_malformed_fasta_matrix() {
         let error = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(&case.bytes, ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect_err("invalid strict FASTA must fail");
         assert_eq!(
@@ -772,20 +766,20 @@ fn strict_custom_loader_rejects_the_shared_malformed_fasta_matrix() {
 
 #[test]
 fn runtime_limits_fail_before_unbounded_reference_or_query_work() {
-    assert_eq!(cdr3po::runtime_limits_v1().reference_manifest_bytes, 65_536);
+    assert_eq!(cdr3po::runtime_limits_v2().reference_manifest_bytes, 65_536);
     let oversized_compressed =
-        vec![0u8; cdr3po::runtime_limits_v1().compressed_reference_bytes + 1];
+        vec![0u8; cdr3po::runtime_limits_v2().compressed_reference_bytes + 1];
     let manifest = fixture_manifest();
     let error = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::verified_pack(&oversized_compressed, &manifest),
         profile: ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr),
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .expect_err("compressed input over the ceiling must fail first");
     assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
 
     let runtime = verified_fixture_runtime();
-    let oversized_query = "A".repeat(cdr3po::runtime_limits_v1().query_bytes + 1);
+    let oversized_query = "A".repeat(cdr3po::runtime_limits_v2().query_bytes + 1);
     let error = runtime
         .annotate(AnnotationRequest {
             sequence: &oversized_query,
@@ -798,7 +792,7 @@ fn runtime_limits_fail_before_unbounded_reference_or_query_work() {
 #[test]
 fn generated_runtime_limit_fixture_matches_the_public_policy_and_runtime_seams() {
     let fixture = runtime_limit_cases::runtime_limit_fixture();
-    let limits = cdr3po::runtime_limits_v1();
+    let limits = cdr3po::runtime_limits_v2();
     assert_eq!(
         fixture.limits.compressed_reference_bytes,
         limits.compressed_reference_bytes
@@ -841,7 +835,7 @@ fn generated_runtime_limit_fixture_matches_the_public_policy_and_runtime_seams()
         let error = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(&bytes, ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect_err("generated reference limit case must fail");
         assert_eq!(
@@ -856,7 +850,7 @@ fn generated_runtime_limit_fixture_matches_the_public_policy_and_runtime_seams()
     let error = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(&compressed_bytes, ReferenceEncoding::Gzip),
         profile: ProfileSelection::Custom,
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .expect_err("compressed transport limit case must fail");
     assert_eq!(
@@ -870,7 +864,7 @@ fn generated_runtime_limit_fixture_matches_the_public_policy_and_runtime_seams()
     let error = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(&decompressed_bytes, ReferenceEncoding::Gzip),
         profile: ProfileSelection::Custom,
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .expect_err("decompressed payload limit case must fail");
     assert_eq!(
@@ -936,12 +930,12 @@ fn public_batch_size_one_matches_singleton_annotation() {
 
 #[test]
 fn strict_reference_limits_accept_boundaries_and_reject_each_just_over_boundary() {
-    let limits = cdr3po::runtime_limits_v1();
+    let limits = cdr3po::runtime_limits_v2();
     let load = |bytes: &[u8]| {
         AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(bytes, ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
     };
 
@@ -1014,7 +1008,7 @@ fn verified_pack_rejects_corrupt_trailing_and_multi_member_gzip() {
         AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(bytes, ReferenceEncoding::Gzip),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
     };
 
@@ -1031,7 +1025,7 @@ fn verified_pack_rejects_corrupt_trailing_and_multi_member_gzip() {
         let error = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::verified_pack(&non_deterministic, &manifest),
             profile: ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr),
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect_err("non-deterministic gzip header must fail");
         assert_eq!(error.code(), Cdr3poErrorCode::ReferenceIntegrityMismatch);
@@ -1049,7 +1043,7 @@ fn verified_pack_rejects_corrupt_trailing_and_multi_member_gzip() {
     encoder
         .write_all(&vec![
             b'A';
-            cdr3po::runtime_limits_v1()
+            cdr3po::runtime_limits_v2()
                 .decompressed_reference_bytes
                 + 1
         ])
@@ -1066,7 +1060,7 @@ fn runtime_uses_the_v110_j_anchor_alignment_endpoint() {
     let runtime = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(reference.as_bytes(), ReferenceEncoding::Fasta),
         profile: ProfileSelection::Custom,
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .expect("reference should load");
 
@@ -1096,7 +1090,7 @@ fn runtime_loads_a_custom_reference_and_returns_a_checked_singleton_record() {
     let runtime = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
         profile: ProfileSelection::Custom,
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .expect("reference should load through the runtime");
 
@@ -1122,7 +1116,7 @@ fn runtime_reuses_one_retained_reference_without_cross_query_state() {
     let runtime = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
         profile: ProfileSelection::Custom,
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .expect("reference should load through the runtime");
     let annotate = |sequence| {
@@ -1149,7 +1143,7 @@ fn runtime_reports_typed_construction_and_annotation_failures() {
     let error = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(&invalid_utf8, ReferenceEncoding::Fasta),
         profile: ProfileSelection::Custom,
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .expect_err("invalid UTF-8 must fail construction");
     assert_eq!(error.code(), Cdr3poErrorCode::ReferenceFormatInvalid);
@@ -1168,7 +1162,7 @@ fn runtime_reports_typed_construction_and_annotation_failures() {
     let error = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
         profile: ProfileSelection::BuiltIn(ProfileId::HumanBcr),
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .expect_err("legacy custom references cannot bind a built-in profile");
     assert_eq!(error.code(), Cdr3poErrorCode::ReferenceProfileMismatch);
@@ -1177,7 +1171,7 @@ fn runtime_reports_typed_construction_and_annotation_failures() {
     let runtime = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
         profile: ProfileSelection::Custom,
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .expect("reference should load through the runtime");
     let error = runtime
@@ -1518,7 +1512,7 @@ fn verified_pack_rejects_malformed_blank_rights_metadata_fields() {
         let error = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::verified_pack(&compressed, &manifest),
             profile: ProfileSelection::BuiltIn(ProfileId::RepositoryTestBcr),
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect_err("malformed blank rights metadata must fail");
         assert_eq!(error.code(), Cdr3poErrorCode::ReferenceManifestInvalid);
@@ -1558,4 +1552,43 @@ fn public_batch_enforces_size_limit_before_executing_item_zero() {
         assert_eq!(value["details"]["actual"], 2);
         assert_eq!(value["details"]["limit"], 1);
     }
+}
+
+#[test]
+fn runtime_limits_v2_accepts_exact_8192_bp_query_and_rejects_8193_bp() {
+    let runtime = verified_fixture_runtime();
+    let limits = cdr3po::runtime_limits_v2();
+    assert_eq!(limits.query_bytes, 8_192);
+    assert_eq!(limits.query_transport_bytes, 32_768);
+
+    let mut exact_8192 = String::with_capacity(limits.query_bytes);
+    exact_8192.push_str(QUERY);
+    while exact_8192.len() < limits.query_bytes {
+        exact_8192.push('A');
+    }
+    assert_eq!(exact_8192.len(), 8_192);
+
+    let record = runtime
+        .annotate(AnnotationRequest {
+            sequence: &exact_8192,
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .expect("exact 8,192 bp query must succeed under runtime-limits/2");
+    assert_eq!(record.result().airr.sequence.len(), 8_192);
+    assert_eq!(record.provenance().runtime_limit_policy, "runtime-limits/2");
+
+    let mut over_8193 = exact_8192;
+    over_8193.push('C');
+    let error = runtime
+        .annotate(AnnotationRequest {
+            sequence: &over_8193,
+            scope: QueryScopeEvidence::Unspecified,
+        })
+        .expect_err("8,193 bp query must fail under runtime-limits/2");
+    assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+    let value = serde_json::to_value(error).expect("error should serialize");
+    assert_eq!(value["details"]["policy"], "runtime-limits/2");
+    assert_eq!(value["details"]["resource"], "query_bytes");
+    assert_eq!(value["details"]["actual"], 8_193);
+    assert_eq!(value["details"]["limit"], 8_192);
 }

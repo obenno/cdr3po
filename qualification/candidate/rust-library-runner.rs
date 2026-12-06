@@ -115,7 +115,7 @@ fn load_runtime(
     AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::verified_pack(compressed, entry),
         profile: ProfileSelection::BuiltIn(profile),
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .map_err(|error| error.to_json().unwrap_or_else(|_| error.to_string()))
 }

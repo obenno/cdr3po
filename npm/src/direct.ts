@@ -464,7 +464,7 @@ async function createRuntime(
     const asset = descriptor.referencePack.id;
     const location = await resolveAssetLocation(locateAsset, asset);
     const compressed = await loadAssetBytes(location, asset, {
-      policy: "runtime-limits/1",
+      policy: "runtime-limits/2",
       resource: "compressed_reference_bytes",
       bytes: RUNTIME_LIMITS.compressedReferenceBytes
     });

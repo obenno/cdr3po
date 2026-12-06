@@ -16,7 +16,7 @@ use crate::trust4::port::{
 };
 use crate::trust4::seq_set::{GeneType, Overlap, SeqWrapper};
 use crate::{
-    runtime_limits_v1, AnnotationRequest, AnnotationRuntime, Cdr3poError, Cdr3poOperation,
+    runtime_limits_v2, AnnotationRequest, AnnotationRuntime, Cdr3poError, Cdr3poOperation,
     JunctionAnnotation, ProfileSelection, QueryScopeEvidence, ReferenceEncoding, ReferenceInput,
     RuntimeConfig, RuntimeLimitPolicyId, SegmentAssignment,
 };
@@ -545,7 +545,7 @@ fn load_runtime(reference_bytes: &[u8]) -> Result<AnnotationRuntime, Cdr3poError
     AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(reference_bytes, ReferenceEncoding::Fasta),
         profile: ProfileSelection::Custom,
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
 }
 
@@ -606,7 +606,7 @@ fn run_singleton_comparison(
 fn read_reference_bytes_bounded(path: &Path) -> Result<Vec<u8>, Cdr3poError> {
     read_bytes_bounded(
         path,
-        runtime_limits_v1().decompressed_reference_bytes,
+        runtime_limits_v2().decompressed_reference_bytes,
         "decompressed_reference_bytes",
         "combined V/D/J/C FASTA",
         crate::Cdr3poOperation::ReferenceLoad,
@@ -2116,7 +2116,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(error).expect("error should serialize")["details"],
             serde_json::json!({
-                "policy": "runtime-limits/1",
+                "policy": "runtime-limits/2",
                 "resource": "decompressed_reference_bytes",
                 "actual": 5,
                 "limit": 4,

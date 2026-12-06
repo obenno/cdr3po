@@ -140,10 +140,9 @@ try {
     assert(JSON.stringify(directProfileRecord) === JSON.stringify(defaultRecord), 'default/relocated Direct equality');
     assert(directProfileRecord.provenance.reference.packId === profileCase.pack, 'profile pack identity');
     assert(
-      directProfileRecord.provenance.qualification.status === 'qualified' &&
-        directProfileRecord.provenance.qualification.evidenceId ===
-          'cdr3po-1.0.0-bcr-qualification-2026-12-06' &&
-        directProfileRecord.provenance.qualification.reason === null,
+      directProfileRecord.provenance.qualification.status === 'unqualified' &&
+        directProfileRecord.provenance.qualification.evidenceId === null &&
+        directProfileRecord.provenance.qualification.reason === 'PROFILE_NOT_QUALIFIED',
       'profile qualification status',
     );
     assert(

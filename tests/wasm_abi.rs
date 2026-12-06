@@ -343,7 +343,7 @@ fn wasm_abi_rejects_a_query_empty_after_public_normalization() {
 
 #[test]
 fn bounded_wasm_abi_enforces_the_query_limit_without_nul_scanning() {
-    let query = vec![b'A'; cdr3po::runtime_limits_v1().query_bytes + 1];
+    let query = vec![b'A'; cdr3po::runtime_limits_v2().query_bytes + 1];
     let pointer = annotate_bounded(&query, REFERENCE.as_bytes(), b"trust4-port");
     let value: serde_json::Value = serde_json::from_str(
         unsafe { CStr::from_ptr(pointer) }
@@ -359,13 +359,13 @@ fn bounded_wasm_abi_enforces_the_query_limit_without_nul_scanning() {
     assert_eq!(value["details"]["actual"], query.len());
     assert_eq!(
         value["details"]["limit"],
-        cdr3po::runtime_limits_v1().query_bytes
+        cdr3po::runtime_limits_v2().query_bytes
     );
 }
 
 #[test]
 fn bounded_wasm_abi_enforces_the_reference_limit_without_nul_scanning() {
-    let reference = vec![b'X'; cdr3po::runtime_limits_v1().decompressed_reference_bytes + 1];
+    let reference = vec![b'X'; cdr3po::runtime_limits_v2().decompressed_reference_bytes + 1];
     let pointer = annotate_bounded(QUERY.as_bytes(), &reference, b"trust4-port");
     let value: serde_json::Value = serde_json::from_str(
         unsafe { CStr::from_ptr(pointer) }
@@ -382,7 +382,7 @@ fn bounded_wasm_abi_enforces_the_reference_limit_without_nul_scanning() {
     assert_eq!(value["details"]["actual"], reference.len());
     assert_eq!(
         value["details"]["limit"],
-        cdr3po::runtime_limits_v1().decompressed_reference_bytes
+        cdr3po::runtime_limits_v2().decompressed_reference_bytes
     );
 }
 
@@ -390,7 +390,7 @@ fn bounded_wasm_abi_enforces_the_reference_limit_without_nul_scanning() {
 fn bounded_wasm_abi_rejects_declared_oversized_lengths_before_dereference() {
     let fixture = runtime_limit_cases::runtime_limit_fixture();
     let query_transport = runtime_limit_cases::case(&fixture, "query-transport-bytes-over-limit");
-    let just_over = cdr3po::runtime_limits_v1().query_transport_bytes + 1;
+    let just_over = cdr3po::runtime_limits_v2().query_transport_bytes + 1;
     let pointer = unsafe {
         cdr3po::wasm::cdr3po_annotate_json_bounded(
             std::ptr::null(),
@@ -413,7 +413,7 @@ fn bounded_wasm_abi_rejects_declared_oversized_lengths_before_dereference() {
     assert_eq!(value["details"]["actual"], just_over);
     assert_eq!(
         value["details"]["limit"],
-        cdr3po::runtime_limits_v1().query_transport_bytes
+        cdr3po::runtime_limits_v2().query_transport_bytes
     );
 
     let pointer = unsafe {
@@ -443,7 +443,7 @@ fn bounded_wasm_abi_rejects_declared_oversized_lengths_before_dereference() {
             QUERY.as_ptr(),
             QUERY.len(),
             std::ptr::null(),
-            cdr3po::runtime_limits_v1().decompressed_reference_bytes + 1,
+            cdr3po::runtime_limits_v2().decompressed_reference_bytes + 1,
             b"trust4-port".as_ptr(),
             b"trust4-port".len(),
         )
@@ -485,7 +485,7 @@ fn bounded_wasm_abi_rejects_declared_oversized_lengths_before_dereference() {
 
 #[test]
 fn bounded_wasm_abi_accepts_the_exact_raw_query_transport_boundary() {
-    let limits = cdr3po::runtime_limits_v1();
+    let limits = cdr3po::runtime_limits_v2();
     let mut query = vec![b' '; limits.query_transport_bytes - QUERY.len()];
     query.extend_from_slice(QUERY.as_bytes());
     assert_eq!(query.len(), limits.query_transport_bytes);
@@ -541,7 +541,7 @@ fn bounded_wasm_abi_uses_the_generated_runtime_limit_fixture() {
 
 #[test]
 fn bounded_wasm_abi_applies_the_shared_query_limit_matrix() {
-    let limits = cdr3po::runtime_limits_v1();
+    let limits = cdr3po::runtime_limits_v2();
 
     for case in
         query_preparation_cases::limit_cases(limits.query_bytes, limits.query_transport_bytes)
@@ -584,7 +584,7 @@ fn bounded_wasm_abi_applies_the_shared_query_limit_matrix() {
                         "operation": "annotation.annotate",
                         "message": "runtime resource limit exceeded",
                         "details": {
-                            "policy": "runtime-limits/1",
+                            "policy": "runtime-limits/2",
                             "resource": resource,
                             "actual": actual,
                             "limit": limit,
@@ -601,7 +601,7 @@ fn bounded_wasm_abi_applies_the_shared_query_limit_matrix() {
 #[test]
 #[allow(deprecated)]
 fn nul_terminated_compatibility_abi_applies_the_representable_query_limit_matrix() {
-    let limits = cdr3po::runtime_limits_v1();
+    let limits = cdr3po::runtime_limits_v2();
     let reference = CString::new(REFERENCE).expect("reference CString");
     let engine = CString::new("trust4-port").expect("engine CString");
 
@@ -702,7 +702,7 @@ fn wasm_abi_repeated_calls_match_the_retained_runtime_result() {
             cdr3po::ReferenceEncoding::Fasta,
         ),
         profile: cdr3po::ProfileSelection::Custom,
-        limits: cdr3po::RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: cdr3po::RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .expect("reference should load");
     let expected = runtime

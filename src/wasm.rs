@@ -9,7 +9,7 @@ use crate::runtime::{
     validation_contract_json_for_config, RuntimeValidationContract, QUERY_TRANSPORT_BYTES_LIMIT,
 };
 use crate::{
-    compatibility_profiles, runtime_limits_v1, AnnotationEngine, AnnotationRequest,
+    compatibility_profiles, runtime_limits_v2, AnnotationEngine, AnnotationRequest,
     AnnotationRuntime, Cdr3poError, Cdr3poOperation, CompatibilityProfileDescriptor, Organism,
     ProfileId, ProfileSelection, QueryScopeEvidence, ReceptorLocus, ReferenceEncoding,
     ReferenceInput, ReferencePackManifestEntry, RuntimeConfig, RuntimeLimitPolicy,
@@ -230,11 +230,11 @@ pub unsafe extern "C" fn cdr3po_runtime_create_custom(
         let (resource, limit) = match encoding {
             ReferenceEncoding::Fasta => (
                 "decompressed_reference_bytes",
-                runtime_limits_v1().decompressed_reference_bytes,
+                runtime_limits_v2().decompressed_reference_bytes,
             ),
             ReferenceEncoding::Gzip => (
                 "compressed_reference_bytes",
-                runtime_limits_v1().compressed_reference_bytes,
+                runtime_limits_v2().compressed_reference_bytes,
             ),
         };
         enforce_transport_limit(
@@ -247,7 +247,7 @@ pub unsafe extern "C" fn cdr3po_runtime_create_custom(
         AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(reference, encoding),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
     })();
     create_runtime_json(runtime)
@@ -274,13 +274,13 @@ pub unsafe extern "C" fn cdr3po_runtime_create_verified(
         enforce_transport_limit(
             "compressed_reference_bytes",
             compressed_reference_length,
-            runtime_limits_v1().compressed_reference_bytes,
+            runtime_limits_v2().compressed_reference_bytes,
             Cdr3poOperation::ReferenceLoad,
         )?;
         enforce_transport_limit(
             "reference_manifest_bytes",
             manifest_entry_length,
-            runtime_limits_v1().reference_manifest_bytes,
+            runtime_limits_v2().reference_manifest_bytes,
             Cdr3poOperation::ReferenceLoad,
         )?;
         let compressed_reference = read_bytes(
@@ -299,7 +299,7 @@ pub unsafe extern "C" fn cdr3po_runtime_create_verified(
         AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::verified_pack(compressed_reference, &manifest_entry),
             profile: ProfileSelection::BuiltIn(profile),
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
     })();
     create_runtime_json(runtime)
@@ -324,11 +324,11 @@ pub unsafe extern "C" fn cdr3po_runtime_validation_custom_json(
         let (resource, limit) = match encoding {
             ReferenceEncoding::Fasta => (
                 "decompressed_reference_bytes",
-                runtime_limits_v1().decompressed_reference_bytes,
+                runtime_limits_v2().decompressed_reference_bytes,
             ),
             ReferenceEncoding::Gzip => (
                 "compressed_reference_bytes",
-                runtime_limits_v1().compressed_reference_bytes,
+                runtime_limits_v2().compressed_reference_bytes,
             ),
         };
         enforce_transport_limit(
@@ -341,7 +341,7 @@ pub unsafe extern "C" fn cdr3po_runtime_validation_custom_json(
         validation_contract_json_for_config(RuntimeConfig {
             reference: ReferenceInput::custom(reference, encoding),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
     })();
     owned_json(result)
@@ -367,13 +367,13 @@ pub unsafe extern "C" fn cdr3po_runtime_validation_verified_json(
         enforce_transport_limit(
             "compressed_reference_bytes",
             compressed_reference_length,
-            runtime_limits_v1().compressed_reference_bytes,
+            runtime_limits_v2().compressed_reference_bytes,
             Cdr3poOperation::ReferenceLoad,
         )?;
         enforce_transport_limit(
             "reference_manifest_bytes",
             manifest_entry_length,
-            runtime_limits_v1().reference_manifest_bytes,
+            runtime_limits_v2().reference_manifest_bytes,
             Cdr3poOperation::ReferenceLoad,
         )?;
         let compressed_reference = read_bytes(
@@ -392,7 +392,7 @@ pub unsafe extern "C" fn cdr3po_runtime_validation_verified_json(
         validation_contract_json_for_config(RuntimeConfig {
             reference: ReferenceInput::verified_pack(compressed_reference, &manifest_entry),
             profile: ProfileSelection::BuiltIn(profile),
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
     })();
     owned_json(result)
@@ -440,7 +440,7 @@ pub unsafe extern "C" fn cdr3po_prepare_scoped_query_binding_json(
         };
         let binding = prepare_query_binding(
             crate::QueryPreparationPolicyId::IupacQueryPreparationV1,
-            RuntimeLimitPolicyId::RuntimeLimitsV1,
+            RuntimeLimitPolicyId::RuntimeLimitsV2,
             profile,
             AnnotationRequest {
                 sequence: query,
@@ -470,11 +470,11 @@ pub unsafe extern "C" fn cdr3po_custom_reference_binding_json(
         let (resource, limit) = match encoding {
             ReferenceEncoding::Fasta => (
                 "decompressed_reference_bytes",
-                runtime_limits_v1().decompressed_reference_bytes,
+                runtime_limits_v2().decompressed_reference_bytes,
             ),
             ReferenceEncoding::Gzip => (
                 "compressed_reference_bytes",
-                runtime_limits_v1().compressed_reference_bytes,
+                runtime_limits_v2().compressed_reference_bytes,
             ),
         };
         enforce_transport_limit(
@@ -487,7 +487,7 @@ pub unsafe extern "C" fn cdr3po_custom_reference_binding_json(
         let raw_sha256 = custom_reference_raw_sha256(
             reference,
             encoding,
-            RuntimeLimitPolicyId::RuntimeLimitsV1,
+            RuntimeLimitPolicyId::RuntimeLimitsV2,
         )?;
         #[derive(serde::Serialize)]
         #[serde(rename_all = "camelCase")]
@@ -509,8 +509,8 @@ pub unsafe extern "C" fn cdr3po_custom_reference_binding_json(
 }
 
 const fn annotation_validation_transport_limit() -> usize {
-    let limits = runtime_limits_v1();
-    // Worst-case valid `AnnotationRecordValidationInput` under `RUNTIME_LIMITS_V1`:
+    let limits = runtime_limits_v2();
+    // Worst-case valid `AnnotationRecordValidationInput` under `RUNTIME_LIMITS_V2`:
     // - Deduplicated/tied call IDs across `result.{v,d,j,c}_call.id` and `result.airr.{v,d,j,c}_call`:
     //   all FASTA headers combined cannot exceed `decompressed_reference_bytes`, emitted at most
     //   twice and expanded at most 2x by JSON string escaping (`4 * decompressed_reference_bytes`).
@@ -734,7 +734,7 @@ pub extern "C" fn cdr3po_package_metadata_json() -> *mut c_char {
         publication_status: "APPROVED_FOR_PUBLIC_NPM",
         use_limitation: "not-validated-for-clinical-diagnosis-or-treatment",
         compatibility_profiles: compatibility_profiles(),
-        runtime_limits: runtime_limits_v1(),
+        runtime_limits: runtime_limits_v2(),
         compared_fields: &COMPARED_FIELDS,
         policies: PackageMetadataPolicies {
             query_preparation: IUPAC_QUERY_PREPARATION_POLICY_ID,
@@ -764,7 +764,7 @@ fn annotate_json_from_bounded_raw(
     enforce_transport_limit(
         "decompressed_reference_bytes",
         reference_fasta_length,
-        runtime_limits_v1().decompressed_reference_bytes,
+        runtime_limits_v2().decompressed_reference_bytes,
         Cdr3poOperation::ReferenceLoad,
     )?;
     enforce_transport_limit(
@@ -784,7 +784,7 @@ fn annotate_json_from_bounded_raw(
     let runtime = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(reference_fasta, ReferenceEncoding::Fasta),
         profile: ProfileSelection::Custom,
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })?;
     let record = runtime.annotate(AnnotationRequest {
         sequence: query,
@@ -833,7 +833,7 @@ fn annotate_json_from_raw(
     let runtime = AnnotationRuntime::load(RuntimeConfig {
         reference: ReferenceInput::custom(reference_fasta.as_bytes(), ReferenceEncoding::Fasta),
         profile: ProfileSelection::Custom,
-        limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })
     .map_err(|error| error.to_string())?;
     runtime
@@ -1070,7 +1070,7 @@ mod tests {
                 ReferenceEncoding::Fasta,
             ),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect("fixture runtime should load")
     }
@@ -1270,7 +1270,7 @@ mod tests {
             "publicationStatus": "APPROVED_FOR_PUBLIC_NPM",
             "useLimitation": "not-validated-for-clinical-diagnosis-or-treatment",
             "compatibilityProfiles": compatibility_profiles(),
-            "runtimeLimits": runtime_limits_v1(),
+            "runtimeLimits": runtime_limits_v2(),
             "comparedFields": COMPARED_FIELDS,
             "policies": {
                 "queryPreparation": IUPAC_QUERY_PREPARATION_POLICY_ID,

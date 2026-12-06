@@ -462,7 +462,7 @@ impl Annotator {
         let runtime = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(reference_fasta.as_bytes(), ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .map_err(|error| error.to_string())?;
 

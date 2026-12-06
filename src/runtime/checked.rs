@@ -565,7 +565,7 @@ mod tests {
                 "operation": "annotation.annotate",
                 "message": "runtime resource limit exceeded",
                 "details": {
-                    "policy": "runtime-limits/1",
+                    "policy": "runtime-limits/2",
                     "resource": "alignment_matrix_cells",
                     "actual": u64::MAX,
                     "limit": u64::MAX,

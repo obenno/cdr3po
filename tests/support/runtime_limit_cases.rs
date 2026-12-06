@@ -70,12 +70,12 @@ pub(crate) fn runtime_limit_fixture() -> RuntimeLimitFixture {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("fixtures")
-        .join("runtime_limits_v1.json");
+        .join("runtime_limits_v2.json");
     let bytes = fs::read(path).expect("runtime limit fixture should be readable");
     let fixture: RuntimeLimitFixture =
         serde_json::from_slice(&bytes).expect("runtime limit fixture should be valid JSON");
     assert_eq!(fixture.schema, "cdr3po.runtime-limit-fixture/1");
-    assert_eq!(fixture.policy, "runtime-limits/1");
+    assert_eq!(fixture.policy, "runtime-limits/2");
     fixture
 }
 
@@ -135,7 +135,7 @@ pub(crate) fn expected_error(case: &RuntimeLimitCase) -> Value {
         "operation": case.operation,
         "message": "runtime resource limit exceeded",
         "details": {
-            "policy": "runtime-limits/1",
+            "policy": "runtime-limits/2",
             "resource": case.resource,
             "actual": case.actual,
             "limit": case.limit,

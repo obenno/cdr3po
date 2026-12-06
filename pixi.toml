@@ -1,6 +1,6 @@
 [workspace]
 name = "cdr3po"
-version = "1.0.0"
+version = "1.1.0"
 description = "Native and WebAssembly V(D)J annotation engine aligned with the TRUST4 standalone path."
 channels = ["conda-forge"]
 platforms = ["linux-64"]

@@ -37,14 +37,17 @@ remains.
 The current `iupac-query-preparation/1` policy removes exactly ECMAScript
 whitespace, uppercases and preserves `ACGTRYSWKMBDHVN`, maps every other
 non-whitespace Unicode scalar one-for-one to `N`, rejects an empty prepared
-query, and caps the prepared value at 1,024 bytes. These preserved ambiguity
+query, and caps the prepared value at 8,192 bytes (`runtime-limits/2`). These preserved ambiguity
 symbols follow pinned TRUST4 `v1.1.10` behavior; they are not general IUPAC
-wildcards or set matches. Raw length-bearing transports remain capped at 4,096
+wildcards or set matches. Raw length-bearing transports remain capped at 32,768
 complete UTF-8 bytes before preparation.
 
-The exported immutable Human BCR and Mouse BCR descriptors bind exact pack
-identities, TRUST4 baseline, corpus/invocation evidence, and the ordered 20-field
-contract under qualification evidence `cdr3po-1.0.0-bcr-qualification-2026-12-06`.
+The exported immutable Human BCR and Mouse BCR descriptors (revision 3 under
+`runtime-limits/2`) bind exact pack identities, TRUST4 baseline,
+corpus/invocation evidence, and the ordered 20-field contract. Their `1.1.0`
+profile qualification remains `pending` (`PROFILE_NOT_QUALIFIED`) until the
+exact `1.1.0` tarball completes controlled qualification; prior `1.0.0`
+evidence (`cdr3po-1.0.0-bcr-qualification-2026-12-06`) applies only to `1.0.0`.
 Known out-of-profile scope returns `PROFILE_SCOPE_MISMATCH`; unspecified scope
 and custom references remain explicitly unqualified. Exact historical sidecars
 remain outside Git and are assembled deterministically into the `@obenno/cdr3po`

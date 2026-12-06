@@ -341,7 +341,7 @@ function queryInvalidDetails(value: Readonly<Record<string, unknown>>): boolean 
 
 function resourceLimitDetails(value: Readonly<Record<string, unknown>>): boolean {
   return exactDetails(value, ["actual", "limit", "policy", "resource"]) &&
-    value.policy === "runtime-limits/1" &&
+    value.policy === "runtime-limits/2" &&
     isSafeResource(value.resource) &&
     isNonnegativeU64Number(value.actual) &&
     isNonnegativeU64Number(value.limit);

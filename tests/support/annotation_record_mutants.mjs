@@ -232,7 +232,7 @@ export function annotationRecordMutants() {
     mutation('algorithm source commit mismatch', 'provenance.algorithm.sourceBaselineCommit', 'value', ({ record }) => { record.provenance.algorithm.sourceBaselineCommit = '0'.repeat(40); }),
     mutation('custom profile wrong type', 'provenance.compatibilityProfile', 'type', ({ record }) => { record.provenance.compatibilityProfile = 'human-bcr'; }),
     mutation('custom profile nullability mismatch', 'provenance.compatibilityProfile', 'value', ({ record }) => {
-      record.provenance.compatibilityProfile = { id: 'human-bcr', revision: 2 };
+      record.provenance.compatibilityProfile = { id: 'human-bcr', revision: 3 };
     }),
     mutation('custom TRUST4 baseline wrong type', 'provenance.trust4Baseline', 'type', ({ record }) => { record.provenance.trust4Baseline = 'v1.1.10'; }),
     mutation('custom TRUST4 baseline nullability mismatch', 'provenance.trust4Baseline', 'value', ({ record }) => {
@@ -312,9 +312,9 @@ export function annotationRecordMutants() {
     profileMutation('profile TRUST4 baseline extra field', knownScope, 'provenance.trust4Baseline', 'fields', ({ record }) => { record.provenance.trust4Baseline.extra = true; }),
     profileMutation('profile TRUST4 version mismatch', knownScope, 'provenance.trust4Baseline.version', 'value', ({ record }) => { record.provenance.trust4Baseline.version = 'v0'; }),
     profileMutation('profile TRUST4 commit mismatch', knownScope, 'provenance.trust4Baseline.commit', 'value', ({ record }) => { record.provenance.trust4Baseline.commit = '0'.repeat(40); }),
-    profileMutation('profile qualification evidence ID mismatch', knownScope, 'provenance.qualification.evidenceId', 'mismatch', ({ record }) => { record.provenance.qualification.evidenceId = 'forged-evidence'; }),
+    profileMutation('profile qualification reason mismatch', knownScope, 'provenance.qualification.reason', 'mismatch', ({ record }) => { record.provenance.qualification.reason = 'SCOPE_UNVERIFIED'; }),
     profileMutation('profile qualification status mismatch', knownScope, 'provenance.qualification.status', 'value', ({ record }) => {
-      record.provenance.qualification = { status: 'unqualified', evidenceId: null, reason: 'PROFILE_NOT_QUALIFIED' };
+      record.provenance.qualification = { status: 'qualified', evidenceId: 'evidence', reason: null };
     }),
     profileMutation('profile binding scope mismatch', knownScope, 'binding.scope', 'mismatch', ({ binding }) => {
       binding.scope = { kind: 'known', organism: 'human', locus: 'IGK' };
@@ -328,7 +328,7 @@ export function annotationRecordMutants() {
 
 function annotationEnvelope(sequence, { profile, scope }) {
   if (sequence !== 'ATGC') throw new Error('annotation mutant fixtures only support ATGC');
-  const profileProvenance = profile === null ? null : { id: profile, revision: 2 };
+  const profileProvenance = profile === null ? null : { id: profile, revision: 3 };
   const reference = profile === null
     ? { kind: 'custom', packId: null, rawSha256: CUSTOM_REFERENCE_SHA256 }
     : { kind: 'pack', packId: 'human-bcr@1', rawSha256: HUMAN_REFERENCE_SHA256 };
@@ -338,11 +338,7 @@ function annotationEnvelope(sequence, { profile, scope }) {
   const qualification = profile === null
     ? { status: 'unqualified', evidenceId: null, reason: 'CUSTOM_REFERENCE' }
     : scope.kind === 'known'
-      ? {
-          status: 'qualified',
-          evidenceId: 'cdr3po-1.0.0-bcr-qualification-2026-12-06',
-          reason: null,
-        }
+      ? { status: 'unqualified', evidenceId: null, reason: 'PROFILE_NOT_QUALIFIED' }
       : { status: 'unqualified', evidenceId: null, reason: 'SCOPE_UNVERIFIED' };
   const call = (id) => ({ id, queryStart: 1, queryEnd: 4, referenceStart: 1, referenceEnd: 4 });
   return {
@@ -375,14 +371,14 @@ function annotationEnvelope(sequence, { profile, scope }) {
       },
       provenance: {
         schema: 'cdr3po.annotation-provenance/1',
-        cdr3poVersion: '1.0.0',
+        cdr3poVersion: '1.1.0',
         algorithm: {
           id: 'trust4-standalone-port',
           sourceBaselineVersion: 'v1.1.10',
           sourceBaselineCommit: SOURCE_BASELINE_COMMIT,
         },
         queryPreparationPolicy: 'iupac-query-preparation/1',
-        runtimeLimitPolicy: 'runtime-limits/1',
+        runtimeLimitPolicy: 'runtime-limits/2',
         compatibilityProfile: profileProvenance,
         reference,
         trust4Baseline,

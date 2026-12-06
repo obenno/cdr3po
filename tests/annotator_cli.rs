@@ -114,7 +114,7 @@ fn write_repeated_bytes(path: &PathBuf, byte: u8, bytes: usize) {
 }
 
 fn combined_fasta_at_input_limit() -> Vec<u8> {
-    let limit = cdr3po::runtime_limits_v1().decompressed_reference_bytes;
+    let limit = cdr3po::runtime_limits_v2().decompressed_reference_bytes;
     let mut fasta = fs::read(fixture_path("trust4_port_toy.fa")).expect("fixture should be read");
     for index in 0..2_016 {
         let identifier = format!("IGHV-boundary-{index}*01");
@@ -160,7 +160,7 @@ fn fasta_with_exact_size(target: usize, records: usize) -> Vec<u8> {
 
 fn manifest_json_at_input_limit() -> String {
     let mut manifest = fixture_manifest_json();
-    let limit = cdr3po::runtime_limits_v1().reference_manifest_bytes;
+    let limit = cdr3po::runtime_limits_v2().reference_manifest_bytes;
     assert!(manifest.len() <= limit);
     manifest.extend(std::iter::repeat_n(' ', limit - manifest.len()));
     assert_eq!(manifest.len(), limit);
@@ -267,7 +267,7 @@ fn cli_combined_reference_stops_reading_at_the_limit_sentinel() {
         .expect("mkfifo should run");
     assert!(mkfifo.success());
 
-    let limit = cdr3po::runtime_limits_v1().decompressed_reference_bytes;
+    let limit = cdr3po::runtime_limits_v2().decompressed_reference_bytes;
     let release = Arc::new(AtomicBool::new(false));
     let writer_release = Arc::clone(&release);
     let writer_path = fifo.clone();
@@ -286,7 +286,7 @@ fn cli_combined_reference_stops_reading_at_the_limit_sentinel() {
     let error = typed_error(&output);
     assert_eq!(error["code"], "RESOURCE_LIMIT_EXCEEDED");
     assert_eq!(error["operation"], "reference.load");
-    assert_eq!(error["details"]["policy"], "runtime-limits/1");
+    assert_eq!(error["details"]["policy"], "runtime-limits/2");
     assert_eq!(error["details"]["resource"], "decompressed_reference_bytes");
     assert_eq!(error["details"]["actual"], limit + 1);
     assert_eq!(error["details"]["limit"], limit);
@@ -303,7 +303,7 @@ fn cli_split_reference_stops_reading_at_the_shared_limit_sentinel() {
         .expect("mkfifo should run");
     assert!(mkfifo.success());
 
-    let limit = cdr3po::runtime_limits_v1().decompressed_reference_bytes;
+    let limit = cdr3po::runtime_limits_v2().decompressed_reference_bytes;
     let release = Arc::new(AtomicBool::new(false));
     let writer_release = Arc::clone(&release);
     let writer_path = v_fifo.clone();
@@ -345,7 +345,7 @@ fn cli_split_reference_reports_the_aggregate_limit_when_a_later_file_crosses_it(
         .expect("mkfifo should run");
     assert!(mkfifo.success());
 
-    let limit = cdr3po::runtime_limits_v1().decompressed_reference_bytes;
+    let limit = cdr3po::runtime_limits_v2().decompressed_reference_bytes;
     write_repeated_bytes(&v, b'V', limit - 10);
     let release = Arc::new(AtomicBool::new(false));
     let writer_release = Arc::clone(&release);
@@ -387,7 +387,7 @@ fn cli_verified_pack_stops_reading_at_the_compressed_limit_sentinel() {
     let manifest = directory.join("manifest.json");
     fs::write(&manifest, fixture_manifest_json()).expect("manifest should be written");
 
-    let limit = cdr3po::runtime_limits_v1().compressed_reference_bytes;
+    let limit = cdr3po::runtime_limits_v2().compressed_reference_bytes;
     let release = Arc::new(AtomicBool::new(false));
     let writer_release = Arc::clone(&release);
     let writer_path = pack_fifo.clone();
@@ -430,7 +430,7 @@ fn cli_manifest_stops_reading_at_the_limit_sentinel() {
     assert!(mkfifo.success());
     let pack = fixture_path("trust4_port_toy.fa.gz");
 
-    let limit = cdr3po::runtime_limits_v1().reference_manifest_bytes;
+    let limit = cdr3po::runtime_limits_v2().reference_manifest_bytes;
     let release = Arc::new(AtomicBool::new(false));
     let writer_release = Arc::clone(&release);
     let writer_path = manifest_fifo.clone();
@@ -476,7 +476,7 @@ fn cli_file_input_limits_are_inclusive_at_the_exact_boundary() {
     let j_bytes = b">legacy-j\nA\n";
     fs::write(&d, d_bytes).expect("D FASTA should be written");
     fs::write(&j, j_bytes).expect("J FASTA should be written");
-    let split_limit = cdr3po::runtime_limits_v1().decompressed_reference_bytes;
+    let split_limit = cdr3po::runtime_limits_v2().decompressed_reference_bytes;
     let v = directory.join("v.fa");
     fs::write(
         &v,
@@ -508,7 +508,7 @@ fn cli_file_input_limits_are_inclusive_at_the_exact_boundary() {
 
     let pack = directory.join("pack-at-limit.fa.gz");
     let mut pack_bytes = fs::read(&fixture_pack).expect("pack fixture should be read");
-    pack_bytes.resize(cdr3po::runtime_limits_v1().compressed_reference_bytes, 0);
+    pack_bytes.resize(cdr3po::runtime_limits_v2().compressed_reference_bytes, 0);
     fs::write(&pack, pack_bytes).expect("boundary pack should be written");
     let output = run_annotator_output(&[
         "--profile",
@@ -524,7 +524,7 @@ fn cli_file_input_limits_are_inclusive_at_the_exact_boundary() {
     assert_eq!(error["details"]["resource"], "compressed_bytes");
     assert_eq!(
         error["details"]["actual"],
-        cdr3po::runtime_limits_v1()
+        cdr3po::runtime_limits_v2()
             .compressed_reference_bytes
             .to_string()
     );
@@ -535,8 +535,8 @@ fn cli_file_input_limits_are_inclusive_at_the_exact_boundary() {
 #[test]
 fn cli_regular_file_inputs_reject_one_byte_over_each_boundary() {
     let directory = temporary_directory("cli-one-over-file-boundaries");
-    let reference_limit = cdr3po::runtime_limits_v1().decompressed_reference_bytes;
-    let compressed_limit = cdr3po::runtime_limits_v1().compressed_reference_bytes;
+    let reference_limit = cdr3po::runtime_limits_v2().decompressed_reference_bytes;
+    let compressed_limit = cdr3po::runtime_limits_v2().compressed_reference_bytes;
 
     let combined = directory.join("combined.fa");
     write_repeated_bytes(&combined, b'X', reference_limit + 1);
@@ -580,7 +580,7 @@ fn cli_regular_file_inputs_reject_one_byte_over_each_boundary() {
     assert_eq!(error["details"]["resource"], "compressed_reference_bytes");
     assert_eq!(error["details"]["actual"], compressed_limit + 1);
 
-    let manifest_limit = cdr3po::runtime_limits_v1().reference_manifest_bytes;
+    let manifest_limit = cdr3po::runtime_limits_v2().reference_manifest_bytes;
     write_repeated_bytes(&manifest, b' ', manifest_limit + 1);
     let output = run_annotator_output(&[
         "--profile",
@@ -646,7 +646,7 @@ fn cli_uses_the_generated_runtime_limit_fixture_for_reference_and_query_rejectio
 
 #[test]
 fn cli_applies_the_shared_query_limit_matrix() {
-    let limits = cdr3po::runtime_limits_v1();
+    let limits = cdr3po::runtime_limits_v2();
     let reference = fixture_path("trust4_port_toy.fa");
 
     for case in
@@ -698,7 +698,7 @@ fn cli_applies_the_shared_query_limit_matrix() {
                         "operation": "annotation.annotate",
                         "message": "runtime resource limit exceeded",
                         "details": {
-                            "policy": "runtime-limits/1",
+                            "policy": "runtime-limits/2",
                             "resource": resource,
                             "actual": actual,
                             "limit": limit,
@@ -778,7 +778,7 @@ fn cli_split_reference_rejects_a_large_sparse_file_at_the_shared_sentinel() {
 
     let output = result.expect("sparse split input should stop at the shared sentinel");
     let error = typed_error(&output);
-    let limit = cdr3po::runtime_limits_v1().decompressed_reference_bytes;
+    let limit = cdr3po::runtime_limits_v2().decompressed_reference_bytes;
     assert_eq!(error["code"], "RESOURCE_LIMIT_EXCEEDED");
     assert_eq!(error["details"]["resource"], "decompressed_reference_bytes");
     assert_eq!(error["details"]["actual"], limit + 1);

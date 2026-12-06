@@ -16,11 +16,11 @@ import {
 } from "../../scripts/browser-validation-lib.mjs";
 
 export const FINAL_PACKAGE = "@obenno/cdr3po";
-export const FINAL_VERSION = "1.0.0";
+export const FINAL_VERSION = "1.1.0";
 export const PUBLICATION_STATUS = "APPROVED_FOR_PUBLIC_NPM";
 export const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment";
 export const QUERY_PREPARATION_POLICY = "iupac-query-preparation/1";
-export const RUNTIME_LIMIT_POLICY = "runtime-limits/1";
+export const RUNTIME_LIMIT_POLICY = "runtime-limits/2";
 export const FINAL_LINEAGE_SCHEMA = "cdr3po.final-candidate-lineage/1";
 export const FINAL_HANDOFF_POLICY = "issue-13-exact-candidate-to-issue-14-distribution/1";
 export const QUALIFICATION_CONTRACT_SCHEMA = "cdr3po.candidate-qualification-contract/2";

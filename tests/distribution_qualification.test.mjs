@@ -195,7 +195,7 @@ test('final-candidate binding accepts exact final #13 evidence and derives brows
     assert.equal(binding.status, 'FINAL_13_QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED');
     assert.deepEqual(binding.workspace, identifyWorkspace(fixture.root));
     assert.equal(binding.candidate.package, '@obenno/cdr3po');
-    assert.equal(binding.candidate.version, '1.0.0');
+    assert.equal(binding.candidate.version, '1.1.0');
     assert.equal(binding.candidate.entryCount, 15);
     assert.equal(binding.policy.queryPreparationPolicy, QUERY_PREPARATION_POLICY);
     assert.equal(binding.policy.runtimeLimitPolicy, RUNTIME_LIMIT_POLICY);
@@ -575,7 +575,7 @@ test('distribution audits accept the exact candidate and reject leak, rights, an
   try {
     const binding = verifyFinalCandidateBinding(fixture);
     const cargoManifestPath = path.join(fixture.root, 'Cargo.toml');
-    fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.0.0"\n');
+    fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.1.0"\n');
     const digestIndexPath = path.join(fixture.root, 'controlled-digests.json');
     writeCanonicalJson(digestIndexPath, {
       entries: [],
@@ -819,7 +819,7 @@ test('package-manager-generated npm and Bun locks bind the exact candidate', () 
         dependencies: { '@obenno/cdr3po': `file:${fixture.candidatePath}` },
         name: 'cdr3po-generated-lock-consumer',
         private: true,
-        version: '1.0.0',
+        version: '1.1.0',
       }),
     );
     const binding = verifyFinalCandidateBinding(fixture);
@@ -1587,7 +1587,7 @@ test('network confinement runs package-manager-generated locked npm and Bun inst
       license: 'MIT',
       name: '@obenno/cdr3po',
       type: 'module',
-      version: '1.0.0',
+      version: '1.1.0',
     };
     fs.writeFileSync(path.join(packageRoot, 'package.json'), canonicalJson(packageJson));
     fs.writeFileSync(path.join(packageRoot, 'index.js'), 'export const confinedInstallProbe = true;\n');
@@ -1612,7 +1612,7 @@ test('network confinement runs package-manager-generated locked npm and Bun inst
           dependencies: { [packageJson.name]: `file:${candidatePath}` },
           name: `cdr3po-${runtime}-confinement-probe`,
           private: true,
-          version: '1.0.0',
+          version: '1.1.0',
         }),
       );
       const lockBootstrapCommand = runtime === 'npm' ? executables.node : executables.bun;
@@ -1817,14 +1817,14 @@ test('root import permission audit rejects reference reads outside the installed
         'import fs from "node:fs";',
         `fs.readFileSync(${JSON.stringify(referencePath)});`,
         'export const PACKAGE_NAME = "@obenno/cdr3po";',
-        'export const VERSION = "1.0.0";',
+        'export const VERSION = "1.1.0";',
         `export const PACKAGE_METADATA = Object.freeze({ publicationStatus: "${PUBLICATION_STATUS}" });`,
-        'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/1" })]);',
+        'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/2" })]);',
         '',
       ].join('\n'),
     );
     const binding = {
-      candidate: { package: '@obenno/cdr3po', version: '1.0.0' },
+      candidate: { package: '@obenno/cdr3po', version: '1.1.0' },
       inventory: { paths: ['npm/dist/index.js', 'package.json'] },
       policy: {
         publicationStatus: PUBLICATION_STATUS,
@@ -1864,14 +1864,14 @@ test('root import permission audit rejects packaged reference reads', async () =
         'import { fileURLToPath } from "node:url";',
         'fs.readFileSync(fileURLToPath(new URL("../../references/human-bcr@1.fa.gz", import.meta.url)));',
         'export const PACKAGE_NAME = "@obenno/cdr3po";',
-        'export const VERSION = "1.0.0";',
+        'export const VERSION = "1.1.0";',
         `export const PACKAGE_METADATA = Object.freeze({ publicationStatus: "${PUBLICATION_STATUS}" });`,
-        'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/1" })]);',
+        'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/2" })]);',
         '',
       ].join('\n'),
     );
     const binding = {
-      candidate: { package: '@obenno/cdr3po', version: '1.0.0' },
+      candidate: { package: '@obenno/cdr3po', version: '1.1.0' },
       inventory: {
         paths: [
           'npm/dist/index.js',
@@ -1910,14 +1910,14 @@ test('Bun root import audit uses Bun with auto-install disabled', async () => {
       path.join(installedRoot, 'npm/dist/index.js'),
       [
         'export const PACKAGE_NAME = "@obenno/cdr3po";',
-        'export const VERSION = "1.0.0";',
+        'export const VERSION = "1.1.0";',
         `export const PACKAGE_METADATA = Object.freeze({ publicationStatus: "${PUBLICATION_STATUS}" });`,
-        'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/1" })]);',
+        'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/2" })]);',
         '',
       ].join('\n'),
     );
     const binding = {
-      candidate: { package: '@obenno/cdr3po', version: '1.0.0' },
+      candidate: { package: '@obenno/cdr3po', version: '1.1.0' },
       inventory: { paths: ['npm/dist/index.js', 'package.json'] },
       policy: {
         publicationStatus: PUBLICATION_STATUS,
@@ -1957,14 +1957,14 @@ test('Bun root import audit rejects trace-observed packaged reference reads', as
       path.join(installedRoot, 'npm/dist/index.js'),
       [
         'export const PACKAGE_NAME = "@obenno/cdr3po";',
-        'export const VERSION = "1.0.0";',
+        'export const VERSION = "1.1.0";',
         `export const PACKAGE_METADATA = Object.freeze({ publicationStatus: "${PUBLICATION_STATUS}" });`,
-        'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/1" })]);',
+        'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/2" })]);',
         '',
       ].join('\n'),
     );
     const binding = {
-      candidate: { package: '@obenno/cdr3po', version: '1.0.0' },
+      candidate: { package: '@obenno/cdr3po', version: '1.1.0' },
       inventory: {
         paths: ['npm/dist/index.js', 'package.json', 'references/human-bcr@1.fa.gz'],
       },
@@ -2031,7 +2031,7 @@ test('distribution report, summary, evidence inventory, and freeze contracts rej
     const storageRoot = fixture.root;
     const workspace = identifyWorkspace(storageRoot);
     const cargoManifestPath = path.join(fixture.root, 'Cargo.toml');
-    fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.0.0"\n');
+    fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.1.0"\n');
     const metadataAndRightsAudit = auditMetadataAndRights(binding, cargoManifestPath);
     const evidenceRoot = path.join(storageRoot, 'evidence');
     fs.mkdirSync(evidenceRoot);
@@ -3924,7 +3924,7 @@ function installedConsumerBehavior(runtime, inputRoot) {
     installedPackageRestoration: { restored: true, workerRuntimeSha256: '4'.repeat(64) },
     queryPreparation: { ambiguityPreserved: true, policy: QUERY_PREPARATION_POLICY, unsupportedScalarsMappedToN: true },
     runtime,
-    runtimeLimits: { policy: RUNTIME_LIMIT_POLICY, queryBytes: 1024, queryTransportBytes: 4096 },
+    runtimeLimits: { policy: RUNTIME_LIMIT_POLICY, queryBytes: 8192, queryTransportBytes: 32768 },
     runtimeImmutability: {
       status: 'passed',
       checked: [
@@ -3987,7 +3987,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
   const controlledDigestIndex = writeDistributionDigestIndex(root);
   const workspace = identifyWorkspace(root);
   const packageRoot = path.join(root, 'package');
-  const candidatePath = path.join(root, 'obenno-cdr3po-1.0.0.tgz');
+  const candidatePath = path.join(root, 'obenno-cdr3po-1.1.0.tgz');
   const candidateReceiptPath = path.join(root, 'candidate-receipt.json');
   const stageReceiptPath = path.join(root, 'stage-receipt.json');
   const actualPackJsonPath = path.join(root, 'actual-pack.json');
@@ -4018,7 +4018,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
     'README.md': 'Research-only fixture package. Not validated for clinical diagnosis or treatment.\n',
     ...documents,
     'npm/dist/build-info.json': canonicalJson({
-      packageVersion: '1.0.0',
+      packageVersion: '1.1.0',
       schema: 'cdr3po.package-build/1',
     }),
     'npm/dist/cdr3po.wasm': Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]),
@@ -4028,7 +4028,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
       'export declare function isCdr3poError(value: unknown): boolean;',
       'export declare const COMPARED_FIELDS: readonly string[];',
       'export declare const PACKAGE_NAME: "@obenno/cdr3po";',
-      'export declare const VERSION: "1.0.0";',
+      'export declare const VERSION: "1.1.0";',
       'export declare const PACKAGE_METADATA: Readonly<{ publicationStatus: string }>;',
       'export declare const COMPATIBILITY_PROFILES: readonly Readonly<{ queryPreparationPolicy: string; runtimeLimitPolicy: string }>[];',
       'export declare const PUBLICATION_STATUS: string;',
@@ -4044,9 +4044,9 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
       'export function isCdr3poError(value) { return value instanceof Cdr3poError; }',
       'export const COMPARED_FIELDS = Object.freeze([]);',
       'export const PACKAGE_NAME = "@obenno/cdr3po";',
-      'export const VERSION = "1.0.0";',
+      'export const VERSION = "1.1.0";',
       `export const PACKAGE_METADATA = Object.freeze({ publicationStatus: "${PUBLICATION_STATUS}" });`,
-      'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/1" })]);',
+      'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/2" })]);',
       `export const PUBLICATION_STATUS = "${PUBLICATION_STATUS}";`,
       'export const REFERENCE_PACKS = Object.freeze([]);',
       'export const RESEARCH_ONLY = true;',
@@ -4054,14 +4054,14 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
       'export const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment";',
       '',
     ].join('\n'),
-    'npm/dist/metadata.js': `export const VERSION = "1.0.0";\nexport const PUBLICATION_STATUS = "${PUBLICATION_STATUS}";\nexport const QUERY_PREPARATION_POLICY = "iupac-query-preparation/1";\nexport const RUNTIME_LIMIT_POLICY = "runtime-limits/1";\n`,
+    'npm/dist/metadata.js': `export const VERSION = "1.1.0";\nexport const PUBLICATION_STATUS = "${PUBLICATION_STATUS}";\nexport const QUERY_PREPARATION_POLICY = "iupac-query-preparation/1";\nexport const RUNTIME_LIMIT_POLICY = "runtime-limits/2";\n`,
     'npm/dist/direct.d.ts': 'export declare function createDirectAnnotator(): Promise<unknown>;\n',
     'npm/dist/direct.js': 'export async function createDirectAnnotator() {}\n',
     'npm/dist/worker.d.ts': 'export declare function createWorkerAnnotator(): Promise<unknown>;\n',
     'npm/dist/worker.js': 'export async function createWorkerAnnotator() {}\n',
     'package.json': canonicalJson({
       name: '@obenno/cdr3po',
-      version: '1.0.0',
+      version: '1.1.0',
       type: 'module',
       license: 'SEE LICENSE IN LICENSES.md',
       cdr3po: {
@@ -4099,7 +4099,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
       publicationStatus: PUBLICATION_STATUS,
       researchOnly: true,
       useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-      version: '1.0.0',
+      version: '1.1.0',
     },
     paths: stageFiles.map((entry) => entry.path),
     schema: 'cdr3po.controlled-package-stage/1',
@@ -4190,13 +4190,13 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
       entryCount: stageFiles.length,
       filename: path.basename(candidatePath),
       files: stageFiles.map((entry) => ({ mode: 0o644, path: entry.path, size: entry.bytes })),
-      id: '@obenno/cdr3po@1.0.0',
+      id: '@obenno/cdr3po@1.1.0',
       integrity: artifact.integrity,
       name: '@obenno/cdr3po',
       shasum: artifact.sha1,
       size: artifact.bytes,
       unpackedSize,
-      version: '1.0.0',
+      version: '1.1.0',
     },
   ]);
   writeCanonicalJson(candidateReceiptPath, {
@@ -4209,7 +4209,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
       size: artifact.bytes,
       successfulRealPackInvocations: 1,
       unpackedSize,
-      version: '1.0.0',
+      version: '1.1.0',
       integrity: artifact.integrity,
       sha1: artifact.sha1,
       sha256: artifact.sha256,
@@ -4442,7 +4442,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
       use_limitation: 'not-validated-for-clinical-diagnosis-or-treatment',
     },
     runtime: {
-      cdr3po_version: '1.0.0',
+      cdr3po_version: '1.1.0',
       query_preparation_policy: QUERY_PREPARATION_POLICY,
       runtime_limit_policy: RUNTIME_LIMIT_POLICY,
     },
@@ -4511,7 +4511,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
         ...measurement(path.join(packageRoot, 'references/manifest.json')),
       },
       name: '@obenno/cdr3po',
-      version: '1.0.0',
+      version: '1.1.0',
       wasm: {
         path: path.join(packageRoot, 'npm/dist/cdr3po.wasm'),
         ...measurement(path.join(packageRoot, 'npm/dist/cdr3po.wasm')),
@@ -4554,7 +4554,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
         sha256: artifact.sha256,
         sha512: artifact.sha512,
         unpacked_size: unpackedSize,
-        version: '1.0.0',
+        version: '1.1.0',
       },
       receipt: measurement(candidateReceiptPath),
       stage_receipt: measurement(stageReceiptPath),
@@ -4565,7 +4565,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
     lineage,
     preparation_receipt: measurement(preparationReceiptPath),
     runtime: {
-      cdr3po_version: '1.0.0',
+      cdr3po_version: '1.1.0',
       query_preparation_policy: QUERY_PREPARATION_POLICY,
       runtime_limit_policy: RUNTIME_LIMIT_POLICY,
     },
@@ -4869,8 +4869,8 @@ function executableIdentityFixture(file) {
 function referenceManifest() {
   return {
     notices: ['LICENSE', 'LICENSES.md', 'NOTICE', 'README.md'],
-    package: { name: '@obenno/cdr3po', version: '1.0.0' },
-    packageVersion: '1.0.0',
+    package: { name: '@obenno/cdr3po', version: '1.1.0' },
+    packageVersion: '1.1.0',
     packs: [
       {
         componentRights: [
@@ -6128,7 +6128,7 @@ test('M19/M20: validateCompletedEvidenceIdentity enforces format when verifyArti
         integrity: binding.candidate.integrity,
       };
       const cargoManifestPath = path.join(fixture.root, 'Cargo.toml');
-      fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.0.0"\n');
+      fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.1.0"\n');
       const freezeRecordPath = path.join(evidenceRoot, 'freeze-record.json');
       const postFreezeAttestationPath = path.join(evidenceRoot, 'post-freeze-attestation.json');
       fs.writeFileSync(freezeRecordPath, '{}\n');
@@ -6845,7 +6845,7 @@ test('Review5 Domain D M-3: validateDistributionReport enforces exact binding of
       integrity: binding.candidate.integrity,
     };
     const cargoManifestPath = path.join(fixture.root, 'Cargo.toml');
-    fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.0.0"\n');
+    fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.1.0"\n');
     const freezeRecordPath = path.join(evidenceRoot, 'freeze-record.json');
     const postFreezeAttestationPath = path.join(evidenceRoot, 'post-freeze-attestation.json');
     fs.writeFileSync(freezeRecordPath, '{}\n');
@@ -6958,8 +6958,8 @@ test('Review5 Domain D L-2: storedCandidatePath rejects empty, dot, dot-dot, and
       );
     }
     assert.equal(
-      storedCandidatePath(workspace, { sha256, filename: 'obenno-cdr3po-1.0.0.tgz' }),
-      path.join(workspace.root, 'candidate', sha256, 'obenno-cdr3po-1.0.0.tgz'),
+      storedCandidatePath(workspace, { sha256, filename: 'obenno-cdr3po-1.1.0.tgz' }),
+      path.join(workspace.root, 'candidate', sha256, 'obenno-cdr3po-1.1.0.tgz'),
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

@@ -64,10 +64,10 @@ const mutationRoot = path.join(projectRoot, '.cdr3po-installed-consumer-mutation
 
 phase = 'package-metadata';
 assert.equal(root.PACKAGE_NAME, '@obenno/cdr3po');
-assert.equal(root.VERSION, '1.0.0');
+assert.equal(root.VERSION, '1.1.0');
 assert.equal(root.PACKAGE_METADATA.publicationStatus, 'APPROVED_FOR_PUBLIC_NPM');
 assert.equal(root.COMPATIBILITY_PROFILES[0].queryPreparationPolicy, 'iupac-query-preparation/1');
-assert.equal(root.COMPATIBILITY_PROFILES[0].runtimeLimitPolicy, 'runtime-limits/1');
+assert.equal(root.COMPATIBILITY_PROFILES[0].runtimeLimitPolicy, 'runtime-limits/2');
 const runtimeImmutability = assertPublicMetadataImmutability(root);
 
 phase = 'input-binding';
@@ -277,12 +277,9 @@ for (const descriptor of [
     assert.deepEqual(relocated, ['wasm', descriptor.pack]);
     assert.equal(defaultRecord.provenance.compatibilityProfile.id, descriptor.profile);
     assert.equal(defaultRecord.provenance.reference.packId, descriptor.pack);
-    assert.equal(defaultRecord.provenance.qualification.status, 'qualified');
-    assert.equal(
-      defaultRecord.provenance.qualification.evidenceId,
-      'cdr3po-1.0.0-bcr-qualification-2026-12-06',
-    );
-    assert.equal(defaultRecord.provenance.qualification.reason, null);
+    assert.equal(defaultRecord.provenance.qualification.status, 'unqualified');
+    assert.equal(defaultRecord.provenance.qualification.evidenceId, null);
+    assert.equal(defaultRecord.provenance.qualification.reason, 'PROFILE_NOT_QUALIFIED');
     const mismatchedOrganism = descriptor.organism === 'human' ? 'mouse' : 'human';
     assert.throws(
       () => defaultDirect.annotate({
@@ -425,7 +422,7 @@ const output = {
     unsupportedScalarsMappedToN: true,
   },
   runtimeLimits: {
-    policy: 'runtime-limits/1',
+    policy: 'runtime-limits/2',
     queryBytes: root.RUNTIME_LIMITS.queryBytes,
     queryTransportBytes: root.RUNTIME_LIMITS.queryTransportBytes,
   },

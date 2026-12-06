@@ -34,7 +34,7 @@ const QUALIFICATION_CONTRACT_SCHEMA = "cdr3po.candidate-qualification-contract/2
 const PREPARATION_RECEIPT_SCHEMA = "cdr3po.candidate-qualification-preparation/2";
 const FINAL_LINEAGE_SCHEMA = "cdr3po.final-candidate-lineage/1";
 const FINAL_HANDOFF_POLICY = "issue-13-exact-candidate-to-issue-14-distribution/1";
-const RUNTIME_LIMIT_POLICY = "runtime-limits/1";
+const RUNTIME_LIMIT_POLICY = "runtime-limits/2";
 const QUERY_PREPARATION_POLICY = "iupac-query-preparation/1";
 const ACCEPTED_RUNTIME_LIMITS_COMMIT = "f1632b3f5bf1300eda542ac26c0df1179e6a7d73";
 const ACCEPTED_IUPAC_COMMIT = "6963c87ea6d12ada526a9c52dc5b552b20c74da2";
@@ -2533,9 +2533,9 @@ function validateProvenance(provenance, row, surface, contract) {
     `${surface} ${row.id} qualification provenance`,
   );
   if (
-    provenance.qualification.status !== "qualified" ||
-    provenance.qualification.evidenceId !== "cdr3po-1.0.0-bcr-qualification-2026-12-06" ||
-    provenance.qualification.reason !== null
+    provenance.qualification.status !== "unqualified" ||
+    provenance.qualification.evidenceId !== null ||
+    provenance.qualification.reason !== "PROFILE_NOT_QUALIFIED"
   ) {
     fail(`${surface} ${row.id} candidate qualification provenance drift`);
   }

@@ -531,12 +531,12 @@ fn overlap_name<'a>(overlap: &Overlap, seqs: &'a [SeqWrapper]) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::{runtime_limits_v1, QueryPreparationPolicyId};
+    use crate::runtime::{runtime_limits_v2, QueryPreparationPolicyId};
     use crate::GermlineSegment;
 
     fn prepared(query: &str) -> PreparedQuery {
         QueryPreparationPolicyId::IupacQueryPreparationV1
-            .prepare(query, runtime_limits_v1())
+            .prepare(query, runtime_limits_v2())
             .expect("test query should prepare")
     }
 

@@ -741,7 +741,7 @@ test('Worker posts a raw UTF-8 query at exactly the transport boundary', async (
       locateAsset: () => wasmUrl,
     });
     try {
-      const exact = `${'\u3000'.repeat(1_364)}ATGC`;
+      const exact = `${'\u3000'.repeat(10_921)} ATGC`;
       assert.equal(new TextEncoder().encode(exact).byteLength, runtimeLimits.limits.queryTransportBytes);
       await assert.rejects(annotator.annotate(exact), (error) => error?.code === 'QUERY_REQUIRED');
       assert.equal(ExactTransportWorker.annotationPosts, 1);
@@ -771,9 +771,9 @@ test('Worker counts complete UTF-8 length for unpaired surrogate input', async (
       locateAsset: () => wasmUrl,
     });
     try {
-      const query = '\ud800'.repeat(1_667);
+      const query = '\ud800'.repeat(11_000);
       const actual = new TextEncoder().encode(query).byteLength;
-      assert.equal(actual, 5_001);
+      assert.equal(actual, 33_000);
       await assert.rejects(
         annotator.annotate(query),
         (error) =>
@@ -783,7 +783,7 @@ test('Worker counts complete UTF-8 length for unpaired surrogate input', async (
             operation: 'annotation.annotate',
             message: 'runtime resource limit exceeded',
             details: {
-              policy: 'runtime-limits/1',
+              policy: 'runtime-limits/2',
               resource: 'query_transport_bytes',
               actual,
               limit: runtimeLimits.limits.queryTransportBytes,
@@ -805,7 +805,7 @@ test('Worker preserves raw whitespace beyond the prepared query ceiling', async 
       locateAsset: () => wasmUrl,
     });
     try {
-      const record = await annotator.annotate(`${' '.repeat(1_025)}ATGC`);
+      const record = await annotator.annotate(`${' '.repeat(runtimeLimits.limits.queryBytes + 1)}ATGC`);
       assert.equal(record.result.queryLength, 4);
       assert.equal(record.result.airr.sequence, 'ATGC');
     } finally {
@@ -2804,7 +2804,7 @@ test('Worker preserves RESOURCE_LIMIT_EXCEEDED with runtime.lifecycle operation 
             operation: 'runtime.lifecycle',
             message: 'ignored worker message',
             details: {
-              policy: 'runtime-limits/1',
+              policy: 'runtime-limits/2',
               resource: 'retained_runtime_registry_bytes',
               actual: 2048,
               limit: 1024,
@@ -2827,7 +2827,7 @@ test('Worker preserves RESOURCE_LIMIT_EXCEEDED with runtime.lifecycle operation 
         operation: 'runtime.lifecycle',
         message: 'runtime resource limit exceeded',
         details: {
-          policy: 'runtime-limits/1',
+          policy: 'runtime-limits/2',
           resource: 'retained_runtime_registry_bytes',
           actual: 2048,
           limit: 1024,
@@ -3233,8 +3233,8 @@ test('Worker preserves RESOURCE_LIMIT_EXCEEDED with u64::MAX limit and actual on
 
   // Startup (runtime.lifecycle) with limit = u64::MAX and actual = u64::MAX
   for (const details of [
-    { policy: 'runtime-limits/1', resource: 'retained_runtime_registry_bytes', actual: 2048, limit: u64MaxJson },
-    { policy: 'runtime-limits/1', resource: 'retained_runtime_registry_bytes', actual: u64MaxJson, limit: u64MaxJson },
+    { policy: 'runtime-limits/2', resource: 'retained_runtime_registry_bytes', actual: 2048, limit: u64MaxJson },
+    { policy: 'runtime-limits/2', resource: 'retained_runtime_registry_bytes', actual: u64MaxJson, limit: u64MaxJson },
   ]) {
     await withBrowserWorker(
       class extends ScriptedWorker {
@@ -3294,7 +3294,7 @@ test('Worker preserves RESOURCE_LIMIT_EXCEEDED with u64::MAX limit and actual on
               operation: 'annotation.annotate',
               message: 'ignored',
               details: {
-                policy: 'runtime-limits/1',
+                policy: 'runtime-limits/2',
                 resource: 'alignment_matrix_cells',
                 actual: 1024,
                 limit: u64MaxJson,
@@ -3312,7 +3312,7 @@ test('Worker preserves RESOURCE_LIMIT_EXCEEDED with u64::MAX limit and actual on
               operation: 'annotation.annotate',
               message: 'ignored',
               details: {
-                policy: 'runtime-limits/1',
+                policy: 'runtime-limits/2',
                 resource: 'wasm_output_bytes',
                 actual: u64MaxJson,
                 limit: u64MaxJson,
@@ -3868,7 +3868,7 @@ test('Worker preserves recoverable validator RESOURCE_LIMIT_EXCEEDED but termina
           code: 'RESOURCE_LIMIT_EXCEEDED',
           operation: 'annotation.annotate',
           message: 'runtime resource limit exceeded',
-          details: { policy: 'runtime-limits/1', resource: 'wasm_output_bytes', actual: 2048, limit: 1024 },
+          details: { policy: 'runtime-limits/2', resource: 'wasm_output_bytes', actual: 2048, limit: 1024 },
         });
       }
       if (mode === 'annotation_json_bytes') {
@@ -3877,7 +3877,7 @@ test('Worker preserves recoverable validator RESOURCE_LIMIT_EXCEEDED but termina
           code: 'RESOURCE_LIMIT_EXCEEDED',
           operation: 'annotation.annotate',
           message: 'runtime resource limit exceeded',
-          details: { policy: 'runtime-limits/1', resource: 'annotation_json_bytes', actual: 99999999, limit: 1024 },
+          details: { policy: 'runtime-limits/2', resource: 'annotation_json_bytes', actual: 99999999, limit: 1024 },
         });
       }
       return fake.writeJson({ schema: 'cdr3po.annotation/2' });
@@ -4020,7 +4020,7 @@ test('Worker rejects phase-mismatched startup and request error envelopes as WOR
       code: 'RESOURCE_LIMIT_EXCEEDED',
       operation: 'annotation.annotate',
       message: 'runtime resource limit exceeded',
-      details: { policy: 'runtime-limits/1', resource: 'query_bytes', actual: 100, limit: 50 },
+      details: { policy: 'runtime-limits/2', resource: 'query_bytes', actual: 100, limit: 50 },
     },
     {
       schema: 'cdr3po.error/1',
@@ -4070,14 +4070,14 @@ test('Worker rejects phase-mismatched startup and request error envelopes as WOR
       code: 'RESOURCE_LIMIT_EXCEEDED',
       operation: 'reference.load',
       message: 'runtime resource limit exceeded',
-      details: { policy: 'runtime-limits/1', resource: 'compressed_reference_bytes', actual: 100, limit: 50 },
+      details: { policy: 'runtime-limits/2', resource: 'compressed_reference_bytes', actual: 100, limit: 50 },
     },
     {
       schema: 'cdr3po.error/1',
       code: 'RESOURCE_LIMIT_EXCEEDED',
       operation: 'runtime.lifecycle',
       message: 'runtime resource limit exceeded',
-      details: { policy: 'runtime-limits/1', resource: 'retained_runtime_registry_bytes', actual: 100, limit: 50 },
+      details: { policy: 'runtime-limits/2', resource: 'retained_runtime_registry_bytes', actual: 100, limit: 50 },
     },
   ];
   for (const envelope of requestDisallowed) {
@@ -5034,7 +5034,7 @@ test('B-3: Worker converts throwing Proxy traps inside record/binding (plain Err
               code: 'RESOURCE_LIMIT_EXCEEDED',
               operation: 'annotation.annotate',
               message: 'forged limit from proxy trap',
-              details: { resource: 'query_bytes', actual: 1, limit: 1, policy: 'runtime-limits/1' },
+              details: { resource: 'query_bytes', actual: 1, limit: 1, policy: 'runtime-limits/2' },
             });
           },
         });
@@ -5458,14 +5458,14 @@ function minimalAnnotationRecord(sequence) {
     },
     provenance: {
       schema: 'cdr3po.annotation-provenance/1',
-      cdr3poVersion: '1.0.0',
+      cdr3poVersion: '1.1.0',
       algorithm: {
         id: 'trust4-standalone-port',
         sourceBaselineVersion: 'v1.1.10',
         sourceBaselineCommit: '4032f90b82b3cca6d56aaa7645cc7ee51dd3889c',
       },
       queryPreparationPolicy: 'iupac-query-preparation/1',
-      runtimeLimitPolicy: 'runtime-limits/1',
+      runtimeLimitPolicy: 'runtime-limits/2',
       compatibilityProfile: null,
       reference: {
         kind: 'custom',

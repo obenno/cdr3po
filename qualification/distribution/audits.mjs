@@ -395,10 +395,10 @@ export function auditMetadataAndRights(binding, cargoManifestPath) {
     ? undefined
     : decodeUtf8(metadataBytes, 'packed runtime metadata module');
   assert.ok(metadataSource, 'runtime metadata module is missing');
-  assert.match(metadataSource, /VERSION\s*=\s*["']1\.0\.0["']/u, 'runtime metadata version drift');
+  assert.match(metadataSource, /VERSION\s*=\s*["']1\.1\.0["']/u, 'runtime metadata version drift');
   assert.ok(metadataSource.includes(PUBLICATION_STATUS), 'runtime metadata publication status drift');
   assert.ok(metadataSource.includes('iupac-query-preparation/1'), 'runtime metadata query policy drift');
-  assert.ok(metadataSource.includes('runtime-limits/1'), 'runtime metadata limit policy drift');
+  assert.ok(metadataSource.includes('runtime-limits/2'), 'runtime metadata limit policy drift');
   assert.ok(manifest.packs?.length === 2, 'manifest pack count drift');
   const componentRights = Object.fromEntries(
     manifest.packs.flatMap((pack) =>
@@ -485,7 +485,7 @@ export function auditMetadataAndRights(binding, cargoManifestPath) {
     publicationStatus: PUBLICATION_STATUS,
     policies: Object.freeze({
       queryPreparation: 'iupac-query-preparation/1',
-      runtimeLimits: 'runtime-limits/1',
+      runtimeLimits: 'runtime-limits/2',
     }),
     clauses: Object.freeze(clauses),
   });

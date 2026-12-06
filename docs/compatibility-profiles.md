@@ -14,7 +14,7 @@ Each descriptor binds the exact raw Reference Pack SHA-256, deterministic gzip
 transport identity, TRUST4 `v1.1.10` commit, `qualification-natural-v1` corpus
 source/selection/manifest identities plus all six FASTA byte/digest identities,
 isolated oracle invocation, ordered 20-field comparator contract,
-query-preparation policy, and `runtime-limits/1`. The historical revision-1
+query-preparation policy, and `runtime-limits/2` (profile revision 3). The historical revision-1
 local candidate identified by SHA-256
 `60669f7a37f864942af915b0dced1a18fe1f64c7dda7274923b1b94522994d0a`
 passed the complete 300-row × 20-field Rust-library, native-CLI, Direct, and
@@ -46,7 +46,7 @@ open Publication Gate in `docs/reference-publication-gate.md`.
 
 ## Query Preparation Policy
 
-Human and Mouse Compatibility Profile revision 2 bind
+Human and Mouse Compatibility Profile revision 3 (and historical revision 2) bind
 `iupac-query-preparation/1`. The policy is owned and applied once by the Rust
 Annotation Runtime:
 
@@ -54,7 +54,7 @@ Annotation Runtime:
 - uppercase and preserve `A C G T R Y S W K M B D H V N`;
 - map every other non-whitespace Unicode scalar one-for-one to `N`;
 - reject a query empty after formatting removal; and
-- enforce the 1,024-byte prepared-query ceiling after preparation.
+- enforce the 8,192-byte prepared-query ceiling (`runtime-limits/2`) after preparation.
 
 `legacy-query-preparation/1` remains the immutable historical identity for the
 revision-1 behavior that collapsed every non-`ACGT` symbol to `N`. No public
@@ -67,12 +67,14 @@ The typed Rust policy value serializes and deserializes only as
 `iupac-query-preparation/1`. The incidental spelling
 `iupac-query-preparation-v1` is not a compatibility alias and is rejected.
 
-The revision-2 descriptors remain `pending` and Annotation Provenance remains
-unqualified in package bytes. Any controlled qualification report is
+The revision-3 descriptors (`1.1.0`, `runtime-limits/2`) remain `pending` and
+Annotation Provenance remains unqualified in package bytes until controlled
+qualification passes for the exact `1.1.0` candidate tarball. Prior `1.0.0`
+revision-2 evidence (`cdr3po-1.0.0-bcr-qualification-2026-12-06`) binds only
+the frozen `1.0.0` tarball (`runtime-limits/1`). Any controlled qualification report is
 authoritative only for the exact immutable candidate tarball to which it binds
 the 264-row ambiguity conformance suite and fresh 300-row `ACGT` regression
-(currently the `1.0.0` release line; see `docs/browser-example.md` for the
-recorded private freeze status). Earlier `0.2.0` ticket #19 candidate SHA-256
+(see `docs/browser-example.md` for recorded freeze status). Earlier `0.2.0` ticket #19 candidate SHA-256
 `42490fd14c79a425d02201984471b65746963f4214af69e72a5f1920e622fa5a`
 and its dependent evidence remain immutable historical evidence only.
 
@@ -101,7 +103,7 @@ let entry = manifest.entry_for_profile(ProfileId::HumanBcr)?;
 let runtime = AnnotationRuntime::load(RuntimeConfig {
     reference: ReferenceInput::verified_pack(pack_gzip, entry),
     profile: ProfileSelection::BuiltIn(ProfileId::HumanBcr),
-    limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+    limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
 })?;
 let record = runtime.annotate(AnnotationRequest {
     sequence: query,
@@ -168,7 +170,7 @@ attestation, custom or packed reference identity, and the qualification branch
 selected by the result scope.
 
 Caller-provided custom references use the same strict FASTA and bounded loading
-path under `runtime-limits/1`, receive an exact raw SHA-256 identity, and are
+path under `runtime-limits/2`, receive an exact raw SHA-256 identity, and are
 always unqualified. Combined custom FASTA must classify every identifier as
 V/D/J/C. The three-file CLI form is a strict migration adapter: file position
 supplies the V, D, or J kind, but every file still uses the same byte, syntax,
@@ -228,9 +230,11 @@ rendered as `cdr3po.error/1` JSON on stderr. `--organism` and `--locus` must be
 provided together. Omitting both records unspecified scope and cannot produce a
 Compatibility-qualified result.
 
-## `runtime-limits/1`
+## `runtime-limits/2`
 
-The same logical limits apply on native and WASM builds:
+The same logical limits apply on native and WASM builds (`runtime-limits/2`
+raises prepared query and raw query transport ceilings from `runtime-limits/1`'s
+1,024 / 4,096 bytes to 8,192 / 32,768 bytes):
 
 | Resource | Ceiling |
 |---|---:|
@@ -241,8 +245,8 @@ The same logical limits apply on native and WASM builds:
 | header bytes per record | 256 |
 | sequence bytes per record | 4,096 |
 | total reference bases | 380,000 |
-| prepared query bytes | 1,024 |
-| length-bearing ABI raw query transport | 4,096 bytes |
+| prepared query bytes | 8,192 |
+| length-bearing ABI raw query transport | 32,768 bytes |
 | public batch size | 1 |
 | conservative retained-context estimate | 67,108,864 bytes |
 | private diagnostic batch size | 2,048 |
@@ -260,7 +264,7 @@ The raw query transport ceiling applies to length-bearing ABI calls before
 foreign-memory dereference and to Direct/Worker transport before WASM allocation
 or `postMessage`. Those JavaScript preflights compute the complete raw UTF-8 byte
 length so `details.actual` matches Rust/WASM even well beyond the boundary. Rust
-still exclusively owns query preparation, and the 1,024-byte biological limit
+still exclusively owns query preparation, and the 8,192-byte biological limit
 is measured after ECMAScript whitespace removal.
 The prepared value uses the revision-2 alphabet and unsupported-scalar mapping
 described above; Direct and Worker never reproduce that biological policy.
@@ -328,7 +332,7 @@ facts:
 Strict FASTA failures use the stable `cdr3po.error/1` envelope with operation
 `reference.load`. Malformed content uses `REFERENCE_FORMAT_INVALID` with exact
 `details.line` and `details.field`; ceilings use `RESOURCE_LIMIT_EXCEEDED` with
-policy `runtime-limits/1`, resource, actual, and limit. Rust, combined and split
+policy `runtime-limits/2`, resource, actual, and limit. Rust, combined and split
 CLI, Direct, and Worker tests consume one shared repository-safe malformed FASTA
 matrix so these envelopes cannot drift by adapter.
 

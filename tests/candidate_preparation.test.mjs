@@ -764,7 +764,7 @@ test("prepares independently identified ambiguity-conformance and ACGT-regressio
   );
   assert.equal(contract.lineage.mode, "fixture");
   assert.equal(contract.lineage.accepted_sources.runtime_limits.issue, 16);
-  assert.equal(contract.lineage.accepted_sources.runtime_limits.policy, "runtime-limits/1");
+  assert.equal(contract.lineage.accepted_sources.runtime_limits.policy, "runtime-limits/2");
   assert.equal(
     contract.lineage.accepted_sources.runtime_limits.fixture_identity,
     "fixture-accepted-runtime-limits-source",

@@ -5,9 +5,9 @@ const encoder = new TextEncoder();
 
 export async function runtimeLimitFixture(root) {
   const fixture = JSON.parse(
-    await readFile(resolve(root, 'tests/fixtures/runtime_limits_v1.json'), 'utf8'),
+    await readFile(resolve(root, 'tests/fixtures/runtime_limits_v2.json'), 'utf8'),
   );
-  if (fixture.schema !== 'cdr3po.runtime-limit-fixture/1' || fixture.policy !== 'runtime-limits/1') {
+  if (fixture.schema !== 'cdr3po.runtime-limit-fixture/1' || fixture.policy !== 'runtime-limits/2') {
     throw new Error('runtime limit fixture has an unsupported schema or policy');
   }
   return fixture;
@@ -56,7 +56,7 @@ export function expectedRuntimeLimitError(scenario) {
     operation: scenario.operation,
     message: 'runtime resource limit exceeded',
     details: {
-      policy: 'runtime-limits/1',
+      policy: 'runtime-limits/2',
       resource: scenario.resource,
       actual: scenario.actual,
       limit: scenario.limit,

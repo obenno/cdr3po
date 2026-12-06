@@ -10,7 +10,7 @@ export function enforceRawQueryTransportLimit(sequence: string): void {
     operation: "annotation.annotate",
     message: "runtime resource limit exceeded",
     details: Object.freeze({
-      policy: "runtime-limits/1",
+      policy: "runtime-limits/2",
       resource: "query_transport_bytes",
       actual,
       limit: RUNTIME_LIMITS.queryTransportBytes

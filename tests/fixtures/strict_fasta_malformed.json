@@ -288,7 +288,7 @@
         "operation": "reference.load",
         "message": "runtime resource limit exceeded",
         "details": {
-          "policy": "runtime-limits/1",
+          "policy": "runtime-limits/2",
           "resource": "decompressed_reference_bytes",
           "actual": 524289,
           "limit": 524288
@@ -308,7 +308,7 @@
         "operation": "reference.load",
         "message": "runtime resource limit exceeded",
         "details": {
-          "policy": "runtime-limits/1",
+          "policy": "runtime-limits/2",
           "resource": "header_bytes",
           "actual": 257,
           "limit": 256
@@ -328,7 +328,7 @@
         "operation": "reference.load",
         "message": "runtime resource limit exceeded",
         "details": {
-          "policy": "runtime-limits/1",
+          "policy": "runtime-limits/2",
           "resource": "reference_record_bases",
           "actual": 4097,
           "limit": 4096
@@ -348,7 +348,7 @@
         "operation": "reference.load",
         "message": "runtime resource limit exceeded",
         "details": {
-          "policy": "runtime-limits/1",
+          "policy": "runtime-limits/2",
           "resource": "reference_records",
           "actual": 2049,
           "limit": 2048
@@ -368,7 +368,7 @@
         "operation": "reference.load",
         "message": "runtime resource limit exceeded",
         "details": {
-          "policy": "runtime-limits/1",
+          "policy": "runtime-limits/2",
           "resource": "total_reference_bases",
           "actual": 380001,
           "limit": 380000

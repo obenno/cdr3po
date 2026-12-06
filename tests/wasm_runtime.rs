@@ -135,14 +135,14 @@ fn retained_runtime_returns_annotation_2_and_reuses_one_context() {
         created["validation"]["schema"],
         "cdr3po.runtime-validation/1"
     );
-    assert_eq!(created["validation"]["cdr3poVersion"], "1.0.0");
+    assert_eq!(created["validation"]["cdr3poVersion"], "1.1.0");
     assert_eq!(
         created["validation"]["queryPreparationPolicy"],
         "iupac-query-preparation/1"
     );
     assert_eq!(
         created["validation"]["runtimeLimitPolicy"],
-        "runtime-limits/1"
+        "runtime-limits/2"
     );
     assert_eq!(
         created["validation"]["qualification"]["unspecifiedScope"],
@@ -380,7 +380,7 @@ fn retained_runtime_returns_typed_errors_and_releases_failed_construction() {
 
 #[test]
 fn retained_runtime_enforces_reference_and_query_limits_with_typed_errors() {
-    let limits = cdr3po::runtime_limits_v1();
+    let limits = cdr3po::runtime_limits_v2();
     let oversized_reference = vec![b'X'; limits.decompressed_reference_bytes + 1];
     let reference_error = create_custom(&oversized_reference);
     assert_eq!(reference_error["schema"], "cdr3po.error/1");
@@ -389,7 +389,7 @@ fn retained_runtime_enforces_reference_and_query_limits_with_typed_errors() {
     assert_eq!(
         reference_error["details"],
         serde_json::json!({
-            "policy": "runtime-limits/1",
+            "policy": "runtime-limits/2",
             "resource": "decompressed_reference_bytes",
             "actual": limits.decompressed_reference_bytes + 1,
             "limit": limits.decompressed_reference_bytes,
@@ -406,7 +406,7 @@ fn retained_runtime_enforces_reference_and_query_limits_with_typed_errors() {
     assert_eq!(
         query_error["details"],
         serde_json::json!({
-            "policy": "runtime-limits/1",
+            "policy": "runtime-limits/2",
             "resource": "query_bytes",
             "actual": limits.query_bytes + 1,
             "limit": limits.query_bytes,
@@ -430,7 +430,7 @@ fn retained_runtime_applies_the_query_limit_after_whitespace_preparation() {
 
 #[test]
 fn retained_runtime_rejects_declared_oversized_lengths_before_dereference() {
-    let limits = cdr3po::runtime_limits_v1();
+    let limits = cdr3po::runtime_limits_v2();
     let fixture = runtime_limit_cases::runtime_limit_fixture();
     let query_transport = runtime_limit_cases::case(&fixture, "query-transport-bytes-over-limit");
     let reference_error = take_json(unsafe {
@@ -527,7 +527,7 @@ fn retained_runtime_rejects_declared_oversized_lengths_before_dereference() {
 
 #[test]
 fn retained_runtime_accepts_the_exact_raw_query_transport_boundary() {
-    let limits = cdr3po::runtime_limits_v1();
+    let limits = cdr3po::runtime_limits_v2();
     let created = create_custom(REFERENCE);
     let handle = created["handle"].as_u64().expect("runtime handle") as u32;
     let mut query = vec![b' '; limits.query_transport_bytes - QUERY.len()];
@@ -572,7 +572,7 @@ fn retained_runtime_uses_the_generated_runtime_limit_fixture() {
 
 #[test]
 fn retained_runtime_applies_the_shared_query_limit_matrix() {
-    let limits = cdr3po::runtime_limits_v1();
+    let limits = cdr3po::runtime_limits_v2();
     let created = create_custom(REFERENCE);
     let handle = created["handle"].as_u64().expect("runtime handle") as u32;
 
@@ -713,9 +713,9 @@ fn invalid_wire_enums_do_not_fabricate_supported_values() {
 }
 
 #[test]
-fn validate_annotation_record_accepts_large_valid_runtime_limits_v1_records() {
+fn validate_annotation_record_accepts_large_valid_runtime_limits_v2_records() {
     let mut fasta = String::new();
-    for index in 0..220 {
+    for index in 0..500 {
         fasta.push_str(&format!(
             ">IGHV-dedup-{index:03}-{}*01\nATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT\n",
             "X".repeat(80)
@@ -737,7 +737,7 @@ fn validate_annotation_record_accepts_large_valid_runtime_limits_v1_records() {
     });
     let payload = serde_json::to_vec(&envelope).expect("validation envelope should serialize");
     assert!(
-        payload.len() > cdr3po::runtime_limits_v1().query_transport_bytes + 16 * 1024,
+        payload.len() > cdr3po::runtime_limits_v2().query_transport_bytes + 16 * 1024,
         "regression payload must exceed the former 20 KiB transport cap (was {} bytes)",
         payload.len()
     );
@@ -813,7 +813,7 @@ fn validate_annotation_record_abi_rejects_u32_overflow_unsafe_negative_and_scope
         "cdr3poVersion": env!("CARGO_PKG_VERSION"),
         "algorithm": created["validation"]["algorithm"],
         "queryPreparationPolicy": "iupac-query-preparation/1",
-        "runtimeLimitPolicy": "runtime-limits/1",
+        "runtimeLimitPolicy": "runtime-limits/2",
         "compatibilityProfile": {
             "id": "human-bcr",
             "revision": profile.revision,
@@ -834,9 +834,9 @@ fn validate_annotation_record_abi_rejects_u32_overflow_unsafe_negative_and_scope
                 "reason": "SCOPE_UNVERIFIED",
             },
             "knownScope": {
-                "status": "qualified",
-                "evidenceId": profile.qualification_evidence_id,
-                "reason": null,
+                "status": "unqualified",
+                "evidenceId": null,
+                "reason": "PROFILE_NOT_QUALIFIED",
             },
         },
     });

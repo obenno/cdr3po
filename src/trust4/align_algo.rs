@@ -118,36 +118,47 @@ pub fn global_alignment(target: &[u8], pattern: &[u8]) -> Result<Alignment, Cdr3
         "alignment_matrix_cells",
         Cdr3poOperation::Annotation,
     )?;
-    let mut m = checked::try_vec_filled(
-        matrix_len,
+    let trace_len = matrix_len.div_ceil(2);
+    let mut trace = checked::try_vec_filled(
+        trace_len,
+        0x11u8,
+        "alignment_matrix_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    let mut m_prev = checked::try_vec_filled(
+        bmax,
         neg_inf,
         "alignment_matrix_bytes",
         Cdr3poOperation::Annotation,
     )?;
-    let mut e = checked::try_vec_filled(
-        matrix_len,
+    let mut e_prev = checked::try_vec_filled(
+        bmax,
         neg_inf,
         "alignment_matrix_bytes",
         Cdr3poOperation::Annotation,
     )?;
-    let mut f = checked::try_vec_filled(
-        matrix_len,
+    let mut m_curr = checked::try_vec_filled(
+        bmax,
+        neg_inf,
+        "alignment_matrix_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    let mut e_curr = checked::try_vec_filled(
+        bmax,
+        neg_inf,
+        "alignment_matrix_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    let mut f_curr = checked::try_vec_filled(
+        bmax,
         neg_inf,
         "alignment_matrix_bytes",
         Cdr3poOperation::Annotation,
     )?;
 
-    m[0] = 0;
-    e[0] = 0;
-    f[0] = 0;
-
-    for i in 1..=lenp {
-        let i_score =
-            checked::usize_to_i32(i, "alignment_score_coordinate", Cdr3poOperation::Annotation)?;
-        e[idx(i, 0, bmax)] = checked_score_mul_add(SCORE_GAPOPEN, i_score, SCORE_GAPEXTEND)?;
-        f[idx(i, 0, bmax)] = checked_score_mul_add(SCORE_GAPOPEN, i_score, SCORE_GAPOPEN)?;
-        m[idx(i, 0, bmax)] = checked_score_mul_add(SCORE_GAPOPEN, i_score, SCORE_GAPOPEN)?;
-    }
+    m_prev[0] = 0;
+    e_prev[0] = 0;
+    f_curr[0] = 0;
 
     // The upstream C++ uses the loop variable left by the previous loop for
     // e[0 + j]. Preserve that value even though this cell is effectively a
@@ -161,47 +172,97 @@ pub fn global_alignment(target: &[u8], pattern: &[u8]) -> Result<Alignment, Cdr3
     for j in 1..=lent {
         let j_score =
             checked::usize_to_i32(j, "alignment_score_coordinate", Cdr3poOperation::Annotation)?;
-        f[idx(0, j, bmax)] = checked_score_mul_add(SCORE_GAPOPEN, j_score, SCORE_GAPEXTEND)?;
-        e[idx(0, j, bmax)] =
-            checked_score_mul_add(SCORE_GAPOPEN, source_i_after_lenp_loop, SCORE_GAPOPEN)?;
-        m[idx(0, j, bmax)] = checked_score_mul_add(SCORE_GAPOPEN, j_score, SCORE_GAPOPEN)?;
+        let f_val = checked_score_mul_add(SCORE_GAPOPEN, j_score, SCORE_GAPEXTEND)?;
+        let e_val = checked_score_mul_add(SCORE_GAPOPEN, source_i_after_lenp_loop, SCORE_GAPOPEN)?;
+        let m_val = checked_score_mul_add(SCORE_GAPOPEN, j_score, SCORE_GAPOPEN)?;
+        f_curr[j] = f_val;
+        e_prev[j] = e_val;
+        m_prev[j] = m_val;
+        let mut bits = if f_val >= e_val {
+            TRACE_DELETE
+        } else {
+            TRACE_INSERT
+        };
+        if m_prev[j - 1] + SCORE_GAPOPEN + SCORE_GAPEXTEND == f_val {
+            bits |= TRACE_F_TO_M;
+        }
+        set_trace_nibble(&mut trace, idx(0, j, bmax), bits);
     }
 
     for i in 1..=lenp {
+        let i_score =
+            checked::usize_to_i32(i, "alignment_score_coordinate", Cdr3poOperation::Annotation)?;
+        let e0 = checked_score_mul_add(SCORE_GAPOPEN, i_score, SCORE_GAPEXTEND)?;
+        let f0 = checked_score_mul_add(SCORE_GAPOPEN, i_score, SCORE_GAPOPEN)?;
+        let m0 = checked_score_mul_add(SCORE_GAPOPEN, i_score, SCORE_GAPOPEN)?;
+        e_curr[0] = e0;
+        f_curr[0] = f0;
+        m_curr[0] = m0;
+        let mut col0_bits = if f0 >= e0 { TRACE_DELETE } else { TRACE_INSERT };
+        if m_prev[0] + SCORE_GAPOPEN + SCORE_GAPEXTEND == e0 {
+            col0_bits |= TRACE_E_TO_M;
+        }
+        set_trace_nibble(&mut trace, idx(i, 0, bmax), col0_bits);
+
         let start = if i <= left_band { 1 } else { i - left_band };
         let end = i.saturating_add(right_band).min(lent);
 
         if start > 1 {
             let j = start - 1;
-            e[idx(i, j, bmax)] = neg_inf;
-            f[idx(i, j, bmax)] = neg_inf;
-            m[idx(i, j, bmax)] = neg_inf;
+            e_curr[j] = neg_inf;
+            f_curr[j] = neg_inf;
+            m_curr[j] = neg_inf;
         }
         if end < lent {
             let j = end + 1;
-            e[idx(i, j, bmax)] = neg_inf;
-            f[idx(i, j, bmax)] = neg_inf;
-            m[idx(i, j, bmax)] = neg_inf;
+            e_curr[j] = neg_inf;
+            f_curr[j] = neg_inf;
+            m_curr[j] = neg_inf;
         }
 
         for j in start..=end {
-            e[idx(i, j, bmax)] = (e[idx(i - 1, j, bmax)] + SCORE_GAPEXTEND)
-                .max(m[idx(i - 1, j, bmax)] + SCORE_GAPOPEN + SCORE_GAPEXTEND);
-            f[idx(i, j, bmax)] = (f[idx(i, j - 1, bmax)] + SCORE_GAPEXTEND)
-                .max(m[idx(i, j - 1, bmax)] + SCORE_GAPOPEN + SCORE_GAPEXTEND);
+            let e_val =
+                (e_prev[j] + SCORE_GAPEXTEND).max(m_prev[j] + SCORE_GAPOPEN + SCORE_GAPEXTEND);
+            let f_val = (f_curr[j - 1] + SCORE_GAPEXTEND)
+                .max(m_curr[j - 1] + SCORE_GAPOPEN + SCORE_GAPEXTEND);
+            let bases_equal = global_bases_equal(target[j - 1], pattern[i - 1]);
+            let diff = if bases_equal {
+                SCORE_MATCH
+            } else {
+                SCORE_MISMATCH
+            };
+            let diagonal = m_prev[j - 1] + diff;
+            let m_val = diagonal.max(e_val).max(f_val);
+            e_curr[j] = e_val;
+            f_curr[j] = f_val;
+            m_curr[j] = m_val;
 
-            let diagonal = m[idx(i - 1, j - 1, bmax)]
-                + if global_bases_equal(target[j - 1], pattern[i - 1]) {
-                    SCORE_MATCH
+            let mut bits = if diagonal == m_val {
+                if bases_equal {
+                    TRACE_MATCH
                 } else {
-                    SCORE_MISMATCH
-                };
-            m[idx(i, j, bmax)] = diagonal.max(e[idx(i, j, bmax)]).max(f[idx(i, j, bmax)]);
+                    TRACE_MISMATCH
+                }
+            } else if f_val >= e_val {
+                TRACE_DELETE
+            } else {
+                TRACE_INSERT
+            };
+            if m_prev[j] + SCORE_GAPOPEN + SCORE_GAPEXTEND == e_val {
+                bits |= TRACE_E_TO_M;
+            }
+            if m_curr[j - 1] + SCORE_GAPOPEN + SCORE_GAPEXTEND == f_val {
+                bits |= TRACE_F_TO_M;
+            }
+            set_trace_nibble(&mut trace, idx(i, j, bmax), bits);
         }
+
+        std::mem::swap(&mut m_prev, &mut m_curr);
+        std::mem::swap(&mut e_prev, &mut e_curr);
     }
 
-    let score = m[idx(lenp, lent, bmax)];
-    let edits = trace_affine_alignment(target, pattern, &m, &e, &f, lenp, lent, bmax)?;
+    let score = m_prev[lent];
+    let edits = trace_compact_affine_alignment(&trace, lenp, lent, bmax)?;
 
     Ok(Alignment { score, edits })
 }
@@ -275,32 +336,43 @@ pub fn global_alignment_one_end(
         "alignment_matrix_cells",
         Cdr3poOperation::Annotation,
     )?;
-    let mut m = checked::try_vec_filled(
-        matrix_len,
-        0,
+    let trace_len = matrix_len.div_ceil(2);
+    let mut trace = checked::try_vec_filled(
+        trace_len,
+        0u8,
         "alignment_matrix_bytes",
         Cdr3poOperation::Annotation,
     )?;
-    let mut e = checked::try_vec_filled(
-        matrix_len,
-        0,
+    let mut m_prev = checked::try_vec_filled(
+        bmax,
+        0i32,
         "alignment_matrix_bytes",
         Cdr3poOperation::Annotation,
     )?;
-    let mut f = checked::try_vec_filled(
-        matrix_len,
-        0,
+    let mut e_prev = checked::try_vec_filled(
+        bmax,
+        0i32,
         "alignment_matrix_bytes",
         Cdr3poOperation::Annotation,
     )?;
-
-    for i in 1..=lenp {
-        let i_score =
-            checked::usize_to_i32(i, "alignment_score_coordinate", Cdr3poOperation::Annotation)?;
-        e[idx(i, 0, bmax)] = checked_score_mul_add(SCORE_GAPOPEN, i_score, SCORE_GAPEXTEND)?;
-        f[idx(i, 0, bmax)] = checked_score_mul_add(SCORE_GAPOPEN, i_score, SCORE_GAPOPEN)?;
-        m[idx(i, 0, bmax)] = checked_score_mul_add(SCORE_GAPOPEN, i_score, SCORE_GAPOPEN)?;
-    }
+    let mut m_curr = checked::try_vec_filled(
+        bmax,
+        0i32,
+        "alignment_matrix_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    let mut e_curr = checked::try_vec_filled(
+        bmax,
+        0i32,
+        "alignment_matrix_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
+    let mut f_curr = checked::try_vec_filled(
+        bmax,
+        0i32,
+        "alignment_matrix_bytes",
+        Cdr3poOperation::Annotation,
+    )?;
 
     let source_i_after_lenp_loop = checked::usize_to_i32(
         lenp,
@@ -316,67 +388,125 @@ pub fn global_alignment_one_end(
             Cdr3poOperation::Annotation,
         )
     })?;
-    for j in 1..=lent {
-        let j_score =
-            checked::usize_to_i32(j, "alignment_score_coordinate", Cdr3poOperation::Annotation)?;
-        f[idx(0, j, bmax)] = checked_score_mul_add(SCORE_GAPOPEN, j_score, SCORE_GAPEXTEND)?;
-        e[idx(0, j, bmax)] =
-            checked_score_mul_add(SCORE_GAPOPEN, source_i_after_lenp_loop, SCORE_GAPOPEN)?;
-        m[idx(0, j, bmax)] = checked_score_mul_add(SCORE_GAPOPEN, j_score, SCORE_GAPOPEN)?;
-    }
-
-    for i in 1..=lenp {
-        for j in 1..=lent {
-            e[idx(i, j, bmax)] = (e[idx(i - 1, j, bmax)] + SCORE_GAPEXTEND)
-                .max(m[idx(i - 1, j, bmax)] + SCORE_GAPOPEN + SCORE_GAPEXTEND);
-            f[idx(i, j, bmax)] = (f[idx(i, j - 1, bmax)] + SCORE_GAPEXTEND)
-                .max(m[idx(i, j - 1, bmax)] + SCORE_GAPOPEN + SCORE_GAPEXTEND);
-
-            let diagonal = m[idx(i - 1, j - 1, bmax)]
-                + if global_bases_equal(target[j - 1], pattern[i - 1]) {
-                    SCORE_MATCH
-                } else {
-                    SCORE_MISMATCH
-                };
-            m[idx(i, j, bmax)] = diagonal.max(e[idx(i, j, bmax)]).max(f[idx(i, j, bmax)]);
-        }
-    }
 
     let mut max_score = threshold;
+    let mut best_score = 0i32;
     let mut tagi = 0usize;
     let mut tagj = 0usize;
 
-    for i in 0..=lenp {
-        for j in 0..=lent {
-            let score_coordinate = checked::checked_add(
-                i,
-                j,
-                "alignment_score_coordinate",
-                Cdr3poOperation::Annotation,
-            )?;
-            let score_threshold = checked::f64_to_i32_trunc(
-                score_coordinate as f64
-                    * 0.5
-                    * (0.8 * SCORE_MATCH as f64 + 0.2 * SCORE_MISMATCH as f64)
-                    * score_threshold_factor,
-                "alignment_score",
-                Cdr3poOperation::Annotation,
-            )?;
-            if m[idx(i, j, bmax)] < score_threshold {
-                continue;
-            }
-            if m[idx(i, j, bmax)] > max_score {
-                max_score = m[idx(i, j, bmax)];
-                tagi = i;
-                tagj = j;
-            }
+    let mut consider_cell = |i: usize, j: usize, m_val: i32| -> Result<(), Cdr3poError> {
+        let score_coordinate = checked::checked_add(
+            i,
+            j,
+            "alignment_score_coordinate",
+            Cdr3poOperation::Annotation,
+        )?;
+        let score_threshold = checked::f64_to_i32_trunc(
+            score_coordinate as f64
+                * 0.5
+                * (0.8 * SCORE_MATCH as f64 + 0.2 * SCORE_MISMATCH as f64)
+                * score_threshold_factor,
+            "alignment_score",
+            Cdr3poOperation::Annotation,
+        )?;
+        if m_val >= score_threshold && m_val > max_score {
+            max_score = m_val;
+            best_score = m_val;
+            tagi = i;
+            tagj = j;
         }
+        Ok(())
+    };
+
+    consider_cell(0, 0, 0)?;
+
+    for j in 1..=lent {
+        let j_score =
+            checked::usize_to_i32(j, "alignment_score_coordinate", Cdr3poOperation::Annotation)?;
+        let f_val = checked_score_mul_add(SCORE_GAPOPEN, j_score, SCORE_GAPEXTEND)?;
+        let e_val = checked_score_mul_add(SCORE_GAPOPEN, source_i_after_lenp_loop, SCORE_GAPOPEN)?;
+        let m_val = checked_score_mul_add(SCORE_GAPOPEN, j_score, SCORE_GAPOPEN)?;
+        f_curr[j] = f_val;
+        e_prev[j] = e_val;
+        m_prev[j] = m_val;
+
+        let mut bits = if f_val >= e_val {
+            TRACE_DELETE
+        } else {
+            TRACE_INSERT
+        };
+        if m_prev[j - 1] + SCORE_GAPOPEN + SCORE_GAPEXTEND == f_val {
+            bits |= TRACE_F_TO_M;
+        }
+        set_trace_nibble(&mut trace, idx(0, j, bmax), bits);
+        consider_cell(0, j, m_val)?;
     }
 
-    let score = m[idx(tagi, tagj, bmax)];
-    let edits = trace_affine_alignment(target, pattern, &m, &e, &f, tagi, tagj, bmax)?;
+    for i in 1..=lenp {
+        let i_score =
+            checked::usize_to_i32(i, "alignment_score_coordinate", Cdr3poOperation::Annotation)?;
+        let e0 = checked_score_mul_add(SCORE_GAPOPEN, i_score, SCORE_GAPEXTEND)?;
+        let f0 = checked_score_mul_add(SCORE_GAPOPEN, i_score, SCORE_GAPOPEN)?;
+        let m0 = checked_score_mul_add(SCORE_GAPOPEN, i_score, SCORE_GAPOPEN)?;
+        e_curr[0] = e0;
+        f_curr[0] = f0;
+        m_curr[0] = m0;
 
-    Ok(Alignment { score, edits })
+        let mut col0_bits = if f0 >= e0 { TRACE_DELETE } else { TRACE_INSERT };
+        if m_prev[0] + SCORE_GAPOPEN + SCORE_GAPEXTEND == e0 {
+            col0_bits |= TRACE_E_TO_M;
+        }
+        set_trace_nibble(&mut trace, idx(i, 0, bmax), col0_bits);
+        consider_cell(i, 0, m0)?;
+
+        for j in 1..=lent {
+            let e_val =
+                (e_prev[j] + SCORE_GAPEXTEND).max(m_prev[j] + SCORE_GAPOPEN + SCORE_GAPEXTEND);
+            let f_val = (f_curr[j - 1] + SCORE_GAPEXTEND)
+                .max(m_curr[j - 1] + SCORE_GAPOPEN + SCORE_GAPEXTEND);
+            let bases_equal = global_bases_equal(target[j - 1], pattern[i - 1]);
+            let diff = if bases_equal {
+                SCORE_MATCH
+            } else {
+                SCORE_MISMATCH
+            };
+            let diagonal = m_prev[j - 1] + diff;
+            let m_val = diagonal.max(e_val).max(f_val);
+            e_curr[j] = e_val;
+            f_curr[j] = f_val;
+            m_curr[j] = m_val;
+
+            let mut bits = if diagonal == m_val {
+                if bases_equal {
+                    TRACE_MATCH
+                } else {
+                    TRACE_MISMATCH
+                }
+            } else if f_val >= e_val {
+                TRACE_DELETE
+            } else {
+                TRACE_INSERT
+            };
+            if m_prev[j] + SCORE_GAPOPEN + SCORE_GAPEXTEND == e_val {
+                bits |= TRACE_E_TO_M;
+            }
+            if m_curr[j - 1] + SCORE_GAPOPEN + SCORE_GAPEXTEND == f_val {
+                bits |= TRACE_F_TO_M;
+            }
+            set_trace_nibble(&mut trace, idx(i, j, bmax), bits);
+            consider_cell(i, j, m_val)?;
+        }
+
+        std::mem::swap(&mut m_prev, &mut m_curr);
+        std::mem::swap(&mut e_prev, &mut e_curr);
+    }
+
+    let edits = trace_compact_affine_alignment(&trace, tagi, tagj, bmax)?;
+
+    Ok(Alignment {
+        score: best_score,
+        edits,
+    })
 }
 
 /// TRUST4 `AlignAlgo::LocalAlignment`.
@@ -604,12 +734,36 @@ pub fn locate_partial_suf_suf_exact_match(
     }
 }
 
-fn trace_affine_alignment(
-    target: &[u8],
-    pattern: &[u8],
-    m: &[i32],
-    e: &[i32],
-    f: &[i32],
+const TRACE_INSERT: u8 = 0b00;
+const TRACE_DELETE: u8 = 0b01;
+const TRACE_MATCH: u8 = 0b10;
+const TRACE_MISMATCH: u8 = 0b11;
+const TRACE_M_MASK: u8 = 0b11;
+const TRACE_E_TO_M: u8 = 0b0100;
+const TRACE_F_TO_M: u8 = 0b1000;
+
+#[inline]
+fn set_trace_nibble(trace: &mut [u8], cell: usize, bits: u8) {
+    let byte_idx = cell >> 1;
+    if (cell & 1) == 0 {
+        trace[byte_idx] = (trace[byte_idx] & 0xf0) | (bits & 0x0f);
+    } else {
+        trace[byte_idx] = (trace[byte_idx] & 0x0f) | ((bits & 0x0f) << 4);
+    }
+}
+
+#[inline]
+fn get_trace_nibble(trace: &[u8], cell: usize) -> u8 {
+    let byte = trace[cell >> 1];
+    if (cell & 1) == 0 {
+        byte & 0x0f
+    } else {
+        byte >> 4
+    }
+}
+
+fn trace_compact_affine_alignment(
+    trace: &[u8],
     mut tagi: usize,
     mut tagj: usize,
     bmax: usize,
@@ -628,41 +782,31 @@ fn trace_affine_alignment(
     )?;
 
     while tagi > 0 || tagj > 0 {
+        let bits = get_trace_nibble(trace, idx(tagi, tagj, bmax));
         if matrix == 0 {
-            let max = e[idx(tagi, tagj, bmax)];
-            let mut edit = Edit::Insert;
-
-            if f[idx(tagi, tagj, bmax)] >= max {
-                edit = Edit::Delete;
-            }
-            if tagi > 0 && tagj > 0 {
-                let diff = if global_bases_equal(target[tagj - 1], pattern[tagi - 1]) {
-                    SCORE_MATCH
-                } else {
-                    SCORE_MISMATCH
-                };
-                if m[idx(tagi - 1, tagj - 1, bmax)] + diff == m[idx(tagi, tagj, bmax)] {
-                    edit = if diff == SCORE_MATCH {
-                        Edit::Match
-                    } else {
-                        Edit::Mismatch
-                    };
-                }
-            }
-
-            match edit {
-                Edit::Match | Edit::Mismatch => {
+            match bits & TRACE_M_MASK {
+                TRACE_MATCH => {
                     checked::try_push(
                         &mut edits,
-                        edit,
+                        Edit::Match,
                         "alignment_trace_bytes",
                         Cdr3poOperation::Annotation,
                     )?;
                     tagi -= 1;
                     tagj -= 1;
                 }
-                Edit::Insert => matrix = 1,
-                Edit::Delete => matrix = 2,
+                TRACE_MISMATCH => {
+                    checked::try_push(
+                        &mut edits,
+                        Edit::Mismatch,
+                        "alignment_trace_bytes",
+                        Cdr3poOperation::Annotation,
+                    )?;
+                    tagi -= 1;
+                    tagj -= 1;
+                }
+                TRACE_INSERT => matrix = 1,
+                _ => matrix = 2,
             }
         } else if matrix == 1 {
             if tagi > 0 {
@@ -672,15 +816,8 @@ fn trace_affine_alignment(
                     "alignment_trace_bytes",
                     Cdr3poOperation::Annotation,
                 )?;
-                if m[idx(tagi - 1, tagj, bmax)] + SCORE_GAPOPEN + SCORE_GAPEXTEND
-                    == e[idx(tagi, tagj, bmax)]
-                {
-                    tagi -= 1;
-                    matrix = 0;
-                } else {
-                    tagi -= 1;
-                    matrix = 1;
-                }
+                matrix = if (bits & TRACE_E_TO_M) != 0 { 0 } else { 1 };
+                tagi -= 1;
             } else {
                 matrix = 2;
             }
@@ -691,15 +828,8 @@ fn trace_affine_alignment(
                 "alignment_trace_bytes",
                 Cdr3poOperation::Annotation,
             )?;
-            if m[idx(tagi, tagj - 1, bmax)] + SCORE_GAPOPEN + SCORE_GAPEXTEND
-                == f[idx(tagi, tagj, bmax)]
-            {
-                tagj -= 1;
-                matrix = 0;
-            } else {
-                tagj -= 1;
-                matrix = 2;
-            }
+            matrix = if (bits & TRACE_F_TO_M) != 0 { 0 } else { 2 };
+            tagj -= 1;
         } else {
             matrix = 1;
         }
@@ -875,6 +1005,299 @@ mod tests {
                     ["resource"],
                 "alignment_trace_bytes"
             );
+        }
+    }
+
+    fn reference_trace_affine(
+        target: &[u8],
+        pattern: &[u8],
+        m: &[i32],
+        e: &[i32],
+        f: &[i32],
+        mut tagi: usize,
+        mut tagj: usize,
+        bmax: usize,
+    ) -> Vec<Edit> {
+        let mut matrix = 0u8;
+        let mut edits = Vec::new();
+        while tagi > 0 || tagj > 0 {
+            if matrix == 0 {
+                let max = e[idx(tagi, tagj, bmax)];
+                let mut edit = Edit::Insert;
+                if f[idx(tagi, tagj, bmax)] >= max {
+                    edit = Edit::Delete;
+                }
+                if tagi > 0 && tagj > 0 {
+                    let diff = if global_bases_equal(target[tagj - 1], pattern[tagi - 1]) {
+                        SCORE_MATCH
+                    } else {
+                        SCORE_MISMATCH
+                    };
+                    if m[idx(tagi - 1, tagj - 1, bmax)] + diff == m[idx(tagi, tagj, bmax)] {
+                        edit = if diff == SCORE_MATCH {
+                            Edit::Match
+                        } else {
+                            Edit::Mismatch
+                        };
+                    }
+                }
+                match edit {
+                    Edit::Match | Edit::Mismatch => {
+                        edits.push(edit);
+                        tagi -= 1;
+                        tagj -= 1;
+                    }
+                    Edit::Insert => matrix = 1,
+                    Edit::Delete => matrix = 2,
+                }
+            } else if matrix == 1 {
+                if tagi > 0 {
+                    edits.push(Edit::Insert);
+                    if m[idx(tagi - 1, tagj, bmax)] + SCORE_GAPOPEN + SCORE_GAPEXTEND
+                        == e[idx(tagi, tagj, bmax)]
+                    {
+                        tagi -= 1;
+                        matrix = 0;
+                    } else {
+                        tagi -= 1;
+                        matrix = 1;
+                    }
+                } else {
+                    matrix = 2;
+                }
+            } else if tagj > 0 {
+                edits.push(Edit::Delete);
+                if m[idx(tagi, tagj - 1, bmax)] + SCORE_GAPOPEN + SCORE_GAPEXTEND
+                    == f[idx(tagi, tagj, bmax)]
+                {
+                    tagj -= 1;
+                    matrix = 0;
+                } else {
+                    tagj -= 1;
+                    matrix = 2;
+                }
+            } else {
+                matrix = 1;
+            }
+        }
+        edits.reverse();
+        edits
+    }
+
+    fn reference_global_alignment(target: &[u8], pattern: &[u8]) -> Alignment {
+        let lent = target.len();
+        let lenp = pattern.len();
+        if lent == 0 || lenp == 0 {
+            return Alignment {
+                score: 0,
+                edits: Vec::new(),
+            };
+        }
+        if lent == 1 && lenp == 1 {
+            return if global_bases_equal(target[0], pattern[0]) {
+                Alignment {
+                    score: SCORE_MATCH,
+                    edits: vec![Edit::Match],
+                }
+            } else {
+                Alignment {
+                    score: SCORE_MISMATCH,
+                    edits: vec![Edit::Mismatch],
+                }
+            };
+        }
+        let mut left_band = 5usize;
+        let mut right_band = 5usize;
+        if lent > lenp {
+            right_band += lent - lenp;
+        } else if lent < lenp {
+            left_band += lenp - lent;
+        }
+        let neg_inf = ((lent + 1) * (lenp + 1)) as i32 * SCORE_GAPOPEN;
+        let bmax = lent + 1;
+        let mut m = vec![neg_inf; (lenp + 1) * bmax];
+        let mut e = vec![neg_inf; (lenp + 1) * bmax];
+        let mut f = vec![neg_inf; (lenp + 1) * bmax];
+        m[0] = 0;
+        e[0] = 0;
+        f[0] = 0;
+        for i in 1..=lenp {
+            e[idx(i, 0, bmax)] = SCORE_GAPOPEN + i as i32 * SCORE_GAPEXTEND;
+            f[idx(i, 0, bmax)] = SCORE_GAPOPEN + i as i32 * SCORE_GAPOPEN;
+            m[idx(i, 0, bmax)] = SCORE_GAPOPEN + i as i32 * SCORE_GAPOPEN;
+        }
+        let source_i = lenp as i32 + 1;
+        for j in 1..=lent {
+            f[idx(0, j, bmax)] = SCORE_GAPOPEN + j as i32 * SCORE_GAPEXTEND;
+            e[idx(0, j, bmax)] = SCORE_GAPOPEN + source_i * SCORE_GAPOPEN;
+            m[idx(0, j, bmax)] = SCORE_GAPOPEN + j as i32 * SCORE_GAPOPEN;
+        }
+        for i in 1..=lenp {
+            let start = if i <= left_band { 1 } else { i - left_band };
+            let end = (i + right_band).min(lent);
+            if start > 1 {
+                let j = start - 1;
+                e[idx(i, j, bmax)] = neg_inf;
+                f[idx(i, j, bmax)] = neg_inf;
+                m[idx(i, j, bmax)] = neg_inf;
+            }
+            if end < lent {
+                let j = end + 1;
+                e[idx(i, j, bmax)] = neg_inf;
+                f[idx(i, j, bmax)] = neg_inf;
+                m[idx(i, j, bmax)] = neg_inf;
+            }
+            for j in start..=end {
+                e[idx(i, j, bmax)] = (e[idx(i - 1, j, bmax)] + SCORE_GAPEXTEND)
+                    .max(m[idx(i - 1, j, bmax)] + SCORE_GAPOPEN + SCORE_GAPEXTEND);
+                f[idx(i, j, bmax)] = (f[idx(i, j - 1, bmax)] + SCORE_GAPEXTEND)
+                    .max(m[idx(i, j - 1, bmax)] + SCORE_GAPOPEN + SCORE_GAPEXTEND);
+                let diag = m[idx(i - 1, j - 1, bmax)]
+                    + if global_bases_equal(target[j - 1], pattern[i - 1]) {
+                        SCORE_MATCH
+                    } else {
+                        SCORE_MISMATCH
+                    };
+                m[idx(i, j, bmax)] = diag.max(e[idx(i, j, bmax)]).max(f[idx(i, j, bmax)]);
+            }
+        }
+        Alignment {
+            score: m[idx(lenp, lent, bmax)],
+            edits: reference_trace_affine(target, pattern, &m, &e, &f, lenp, lent, bmax),
+        }
+    }
+
+    fn reference_global_alignment_one_end(
+        target: &[u8],
+        pattern: &[u8],
+        threshold: i32,
+        score_threshold_factor: f64,
+    ) -> Alignment {
+        let lent = target.len();
+        let lenp = pattern.len();
+        if lent == 0 || lenp == 0 {
+            return Alignment {
+                score: 0,
+                edits: Vec::new(),
+            };
+        }
+        let bmax = lent + 1;
+        let mut m = vec![0i32; (lenp + 1) * bmax];
+        let mut e = vec![0i32; (lenp + 1) * bmax];
+        let mut f = vec![0i32; (lenp + 1) * bmax];
+        for i in 1..=lenp {
+            e[idx(i, 0, bmax)] = SCORE_GAPOPEN + i as i32 * SCORE_GAPEXTEND;
+            f[idx(i, 0, bmax)] = SCORE_GAPOPEN + i as i32 * SCORE_GAPOPEN;
+            m[idx(i, 0, bmax)] = SCORE_GAPOPEN + i as i32 * SCORE_GAPOPEN;
+        }
+        let source_i = lenp as i32 + 1;
+        for j in 1..=lent {
+            f[idx(0, j, bmax)] = SCORE_GAPOPEN + j as i32 * SCORE_GAPEXTEND;
+            e[idx(0, j, bmax)] = SCORE_GAPOPEN + source_i * SCORE_GAPOPEN;
+            m[idx(0, j, bmax)] = SCORE_GAPOPEN + j as i32 * SCORE_GAPOPEN;
+        }
+        for i in 1..=lenp {
+            for j in 1..=lent {
+                e[idx(i, j, bmax)] = (e[idx(i - 1, j, bmax)] + SCORE_GAPEXTEND)
+                    .max(m[idx(i - 1, j, bmax)] + SCORE_GAPOPEN + SCORE_GAPEXTEND);
+                f[idx(i, j, bmax)] = (f[idx(i, j - 1, bmax)] + SCORE_GAPEXTEND)
+                    .max(m[idx(i, j - 1, bmax)] + SCORE_GAPOPEN + SCORE_GAPEXTEND);
+                let diag = m[idx(i - 1, j - 1, bmax)]
+                    + if global_bases_equal(target[j - 1], pattern[i - 1]) {
+                        SCORE_MATCH
+                    } else {
+                        SCORE_MISMATCH
+                    };
+                m[idx(i, j, bmax)] = diag.max(e[idx(i, j, bmax)]).max(f[idx(i, j, bmax)]);
+            }
+        }
+        let mut max_score = threshold;
+        let mut tagi = 0usize;
+        let mut tagj = 0usize;
+        for i in 0..=lenp {
+            for j in 0..=lent {
+                let score_threshold = ((i + j) as f64
+                    * 0.5
+                    * (0.8 * SCORE_MATCH as f64 + 0.2 * SCORE_MISMATCH as f64)
+                    * score_threshold_factor) as i32;
+                if m[idx(i, j, bmax)] < score_threshold {
+                    continue;
+                }
+                if m[idx(i, j, bmax)] > max_score {
+                    max_score = m[idx(i, j, bmax)];
+                    tagi = i;
+                    tagj = j;
+                }
+            }
+        }
+        Alignment {
+            score: m[idx(tagi, tagj, bmax)],
+            edits: reference_trace_affine(target, pattern, &m, &e, &f, tagi, tagj, bmax),
+        }
+    }
+
+    #[test]
+    fn compact_global_alignments_match_three_matrix_reference_exactly() {
+        let alphabet = b"ACGTNR";
+        let mut state: u64 = 0x5eed_1234_9abc_def0;
+        let mut next_u64 = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state
+        };
+
+        let edge_cases: &[(&[u8], &[u8])] = &[
+            (b"", b""),
+            (b"A", b""),
+            (b"", b"A"),
+            (b"A", b"A"),
+            (b"A", b"C"),
+            (b"A", b"N"),
+            (b"AAAAAAAA", b"AAA"),
+            (b"AAA", b"AAAAAAAA"),
+            (b"CCCCCCCCCC", b"A"),
+            (b"A", b"CCCCCCCCCC"),
+            (b"ACGTACGTACGT", b"TTTTTTTTTTTT"),
+            (b"ACGTNNNNACGT", b"ACGTTTTTACGT"),
+        ];
+        for &(target, pattern) in edge_cases {
+            assert_eq!(
+                global_alignment(target, pattern).expect("global"),
+                reference_global_alignment(target, pattern),
+            );
+            for (threshold, factor) in [(0, 1.0), (0, 0.25), (-10, 1.0), (5, 0.25)] {
+                assert_eq!(
+                    global_alignment_one_end(target, pattern, threshold, factor).expect("one_end"),
+                    reference_global_alignment_one_end(target, pattern, threshold, factor),
+                );
+            }
+        }
+
+        for case in 0..300 {
+            let lent = (next_u64() % 45) as usize;
+            let lenp = (next_u64() % 45) as usize;
+            let mut target = Vec::with_capacity(lent);
+            let mut pattern = Vec::with_capacity(lenp);
+            for _ in 0..lent {
+                target.push(alphabet[(next_u64() as usize) % alphabet.len()]);
+            }
+            for _ in 0..lenp {
+                pattern.push(alphabet[(next_u64() as usize) % alphabet.len()]);
+            }
+            assert_eq!(
+                global_alignment(&target, &pattern).expect("global"),
+                reference_global_alignment(&target, &pattern),
+                "global mismatch on case {case}"
+            );
+            for (threshold, factor) in [(0, 1.0), (0, 0.25), (-5, 0.25)] {
+                assert_eq!(
+                    global_alignment_one_end(&target, &pattern, threshold, factor)
+                        .expect("one_end"),
+                    reference_global_alignment_one_end(&target, &pattern, threshold, factor),
+                    "one_end mismatch on case {case} threshold={threshold} factor={factor}"
+                );
+            }
         }
     }
 }

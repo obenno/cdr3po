@@ -284,7 +284,7 @@ async function validateReference(
   const location = await resolveAssetLocation(locateAsset, descriptor.referencePack.id);
   if (signal?.aborted) throw initializationError("annotation runtime validation was aborted");
   const compressed = await loadAssetBytes(location, descriptor.referencePack.id, {
-    policy: "runtime-limits/1",
+    policy: "runtime-limits/2",
     resource: "compressed_reference_bytes",
     bytes: RUNTIME_LIMITS.compressedReferenceBytes
   }, signal);

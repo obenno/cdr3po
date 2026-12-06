@@ -25,7 +25,7 @@ pub const LEGACY_QUERY_PREPARATION_POLICY_ID: &str = "legacy-query-preparation/1
 pub const IUPAC_QUERY_PREPARATION_POLICY_ID: &str = "iupac-query-preparation/1";
 pub(crate) const RESULT_BINDING_SCHEMA: &str = "cdr3po.result-binding/1";
 pub const STRICT_CUSTOM_FASTA_POLICY_ID: &str = "strict-custom-reference-fasta/1";
-pub const RUNTIME_LIMIT_POLICY_ID: &str = "runtime-limits/1";
+pub const RUNTIME_LIMIT_POLICY_ID: &str = "runtime-limits/2";
 const ANNOTATION_SCHEMA: &str = "cdr3po.annotation/2";
 const PROVENANCE_SCHEMA: &str = "cdr3po.annotation-provenance/1";
 const PROFILE_DESCRIPTOR_SCHEMA: &str = "cdr3po.compatibility-profile/1";
@@ -50,7 +50,7 @@ const ALGORITHM_BASELINE_MISMATCH: &str = "ALGORITHM_BASELINE_MISMATCH";
 const SCOPE_UNVERIFIED: &str = "SCOPE_UNVERIFIED";
 const CUSTOM_REFERENCE: &str = "CUSTOM_REFERENCE";
 pub(crate) const DIAGNOSTIC_BATCH_SIZE_LIMIT: usize = 2_048;
-pub(crate) const QUERY_TRANSPORT_BYTES_LIMIT: usize = 4 * 1_024;
+pub(crate) const QUERY_TRANSPORT_BYTES_LIMIT: usize = 32 * 1_024;
 
 pub const COMPARED_FIELDS: [&str; 20] = [
     "sequence",
@@ -234,7 +234,7 @@ impl ReferencePackManifestEntry {
         enforce_limit(
             "reference_manifest_bytes",
             json.len(),
-            RUNTIME_LIMITS_V1.reference_manifest_bytes,
+            RUNTIME_LIMITS_V2.reference_manifest_bytes,
             Cdr3poOperation::ReferenceLoad,
         )?;
         let entry: Self = serde_json::from_str(json).map_err(|_| {
@@ -268,7 +268,7 @@ impl ReferencePackManifest {
         enforce_limit(
             "reference_manifest_bytes",
             bytes.len(),
-            RUNTIME_LIMITS_V1.reference_manifest_bytes,
+            RUNTIME_LIMITS_V2.reference_manifest_bytes,
             Cdr3poOperation::ReferenceLoad,
         )?;
         let json = std::str::from_utf8(bytes).map_err(|_| {
@@ -408,7 +408,7 @@ impl<'a> ReferenceInput<'a> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RuntimeLimitPolicyId {
-    RuntimeLimitsV1,
+    RuntimeLimitsV2,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -452,7 +452,7 @@ impl AsRef<str> for PreparedQuery {
 impl RuntimeLimitPolicyId {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::RuntimeLimitsV1 => RUNTIME_LIMIT_POLICY_ID,
+            Self::RuntimeLimitsV2 => RUNTIME_LIMIT_POLICY_ID,
         }
     }
 }
@@ -473,11 +473,11 @@ pub struct RuntimeLimitPolicy {
     pub retained_context_estimated_bytes: usize,
 }
 
-pub const fn runtime_limits_v1() -> &'static RuntimeLimitPolicy {
-    &RUNTIME_LIMITS_V1
+pub const fn runtime_limits_v2() -> &'static RuntimeLimitPolicy {
+    &RUNTIME_LIMITS_V2
 }
 
-const RUNTIME_LIMITS_V1: RuntimeLimitPolicy = RuntimeLimitPolicy {
+const RUNTIME_LIMITS_V2: RuntimeLimitPolicy = RuntimeLimitPolicy {
     compressed_reference_bytes: 64 * 1024,
     decompressed_reference_bytes: 512 * 1024,
     reference_manifest_bytes: 64 * 1024,
@@ -485,7 +485,7 @@ const RUNTIME_LIMITS_V1: RuntimeLimitPolicy = RuntimeLimitPolicy {
     header_bytes: 256,
     reference_record_bases: 4_096,
     total_reference_bases: 380_000,
-    query_bytes: 1_024,
+    query_bytes: 8_192,
     query_transport_bytes: QUERY_TRANSPORT_BYTES_LIMIT,
     public_batch_size: 1,
     retained_context_estimated_bytes: 64 * 1024 * 1024,
@@ -768,7 +768,7 @@ pub const fn compatibility_profiles() -> &'static [CompatibilityProfileDescripto
 const HUMAN_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescriptor {
     schema: PROFILE_DESCRIPTOR_SCHEMA,
     id: ProfileId::HumanBcr,
-    revision: 2,
+    revision: 3,
     organism: Organism::Human,
     loci: &BCR_LOCI,
     reference_pack: HUMAN_PACK,
@@ -781,8 +781,8 @@ const HUMAN_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescri
     compared_fields: &COMPARED_FIELDS,
     query_preparation_policy: IUPAC_QUERY_PREPARATION_POLICY_ID,
     runtime_limit_policy: RUNTIME_LIMIT_POLICY_ID,
-    qualification_state: "qualified",
-    qualification_evidence_id: Some("cdr3po-1.0.0-bcr-qualification-2026-12-06"),
+    qualification_state: "pending",
+    qualification_evidence_id: None,
     research_only: true,
     use_limitation: "not-validated-for-clinical-diagnosis-or-treatment",
 };
@@ -790,7 +790,7 @@ const HUMAN_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescri
 const MOUSE_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescriptor {
     schema: PROFILE_DESCRIPTOR_SCHEMA,
     id: ProfileId::MouseBcr,
-    revision: 2,
+    revision: 3,
     organism: Organism::Mouse,
     loci: &BCR_LOCI,
     reference_pack: MOUSE_PACK,
@@ -803,8 +803,8 @@ const MOUSE_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescri
     compared_fields: &COMPARED_FIELDS,
     query_preparation_policy: IUPAC_QUERY_PREPARATION_POLICY_ID,
     runtime_limit_policy: RUNTIME_LIMIT_POLICY_ID,
-    qualification_state: "qualified",
-    qualification_evidence_id: Some("cdr3po-1.0.0-bcr-qualification-2026-12-06"),
+    qualification_state: "pending",
+    qualification_evidence_id: None,
     research_only: true,
     use_limitation: "not-validated-for-clinical-diagnosis-or-treatment",
 };
@@ -815,7 +815,7 @@ const PUBLIC_PROFILES: [CompatibilityProfileDescriptor; 2] = [HUMAN_PROFILE, MOU
 const REPOSITORY_TEST_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescriptor {
     schema: PROFILE_DESCRIPTOR_SCHEMA,
     id: ProfileId::RepositoryTestBcr,
-    revision: 2,
+    revision: 3,
     organism: Organism::Human,
     loci: &BCR_LOCI,
     reference_pack: REPOSITORY_TEST_PACK,
@@ -1779,14 +1779,14 @@ impl AnnotationRuntime {
         d_fasta: &[u8],
         j_fasta: &[u8],
     ) -> Result<Self, Cdr3poError> {
-        let parsed = reference_fasta::parse_split(v_fasta, d_fasta, j_fasta, &RUNTIME_LIMITS_V1)?;
+        let parsed = reference_fasta::parse_split(v_fasta, d_fasta, j_fasta, &RUNTIME_LIMITS_V2)?;
         let segments = records_to_segments(parsed.records)?;
         let records = segments.len();
         let raw_sha256 = sha256_hex_segments(&[v_fasta, d_fasta, j_fasta]);
         Self::from_parts(
             segments,
             ProfileSelection::Custom,
-            RuntimeLimitPolicyId::RuntimeLimitsV1,
+            RuntimeLimitPolicyId::RuntimeLimitsV2,
             LoadedReferenceIdentity {
                 kind: ReferenceProvenanceKind::Custom,
                 pack_id: None,
@@ -1794,7 +1794,7 @@ impl AnnotationRuntime {
             },
             parsed.total_bases,
             records,
-            &RUNTIME_LIMITS_V1,
+            &RUNTIME_LIMITS_V2,
             true,
         )
     }
@@ -3504,7 +3504,7 @@ mod checked_retained_context_tests {
     #[test]
     fn retained_context_estimate_uses_checked_overflow_models() {
         let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/fixtures/runtime_limits_v1.json"))
+            serde_json::from_str(include_str!("../tests/fixtures/runtime_limits_v2.json"))
                 .expect("runtime limit fixture should parse");
         let retained = &fixture["retainedEstimate"];
         assert_eq!(
@@ -3513,7 +3513,7 @@ mod checked_retained_context_tests {
         );
         assert_eq!(retained["bytesPerBase"], RETAINED_CONTEXT_BYTES_PER_BASE);
 
-        let limits = runtime_limits_v1();
+        let limits = runtime_limits_v2();
         let maximum_legal_estimate = checked_retained_context_estimate(
             retained["maximumLegalRecords"]
                 .as_u64()
@@ -3542,7 +3542,7 @@ mod checked_retained_context_tests {
         assert_eq!(
             serde_json::to_value(error).expect("typed error should serialize")["details"],
             serde_json::json!({
-                "policy": "runtime-limits/1",
+                "policy": "runtime-limits/2",
                 "resource": "retained_context_estimated_bytes",
                 "actual": u64::MAX,
                 "limit": checked::usize_as_u64(limits.retained_context_estimated_bytes),
@@ -3552,7 +3552,7 @@ mod checked_retained_context_tests {
 
     #[test]
     fn retained_context_estimate_rejects_the_first_aligned_value_over_the_budget() {
-        let limits = runtime_limits_v1();
+        let limits = runtime_limits_v2();
         let exact_bases = limits.retained_context_estimated_bytes / RETAINED_CONTEXT_BYTES_PER_BASE;
         let exact_estimate = checked_retained_context_estimate(0, exact_bases, limits)
             .expect("exact retained estimate should be representable");
@@ -3571,7 +3571,7 @@ mod checked_retained_context_tests {
         assert_eq!(
             serde_json::to_value(error).expect("typed error should serialize")["details"],
             serde_json::json!({
-                "policy": "runtime-limits/1",
+                "policy": "runtime-limits/2",
                 "resource": "retained_context_estimated_bytes",
                 "actual": checked::usize_as_u64(over_estimate),
                 "limit": checked::usize_as_u64(limits.retained_context_estimated_bytes),
@@ -3595,7 +3595,7 @@ mod checked_retained_context_tests {
                 "operation": "reference.load",
                 "message": "runtime resource limit exceeded",
                 "details": {
-                    "policy": "runtime-limits/1",
+                    "policy": "runtime-limits/2",
                     "resource": "reference_normalization_bytes",
                     "actual": 4,
                     "limit": u64::MAX,
@@ -3631,8 +3631,8 @@ mod checked_retained_context_tests {
     fn manifest_duplicate_id_set_allocation_failure_is_typed() {
         let manifest = br#"{
   "schema": "cdr3po.reference-manifest/1",
-  "package": { "name": "@obenno/cdr3po", "version": "1.0.0" },
-  "packageVersion": "1.0.0",
+  "package": { "name": "@obenno/cdr3po", "version": "1.1.0" },
+  "packageVersion": "1.1.0",
   "publication": { "status": "APPROVED_FOR_PUBLIC_NPM", "researchOnly": true },
   "notices": ["LICENSE", "NOTICE", "README.md"],
   "packs": [
@@ -3683,7 +3683,7 @@ mod checked_retained_context_tests {
         let runtime = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect("fixture runtime should load");
         let request = AnnotationRequest {
@@ -3709,7 +3709,7 @@ mod checked_retained_context_tests {
         let runtime = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect("fixture runtime should load");
         let record = runtime
@@ -3737,7 +3737,7 @@ mod checked_retained_context_tests {
         let runtime = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect("fixture runtime should load");
         let request = AnnotationRequest {
@@ -3794,7 +3794,7 @@ mod checked_retained_context_tests {
         let runtime = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect("fixture runtime should load");
         let request = AnnotationRequest {
@@ -3820,7 +3820,7 @@ mod checked_retained_context_tests {
         let runtime = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect("fixture runtime should load");
         let request = AnnotationRequest {
@@ -3846,7 +3846,7 @@ mod checked_retained_context_tests {
         let runtime = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect("fixture runtime should load");
 
@@ -3918,7 +3918,7 @@ mod checked_retained_context_tests {
         let error = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(b">IGHV1*01\n....\n", ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect_err("gap-only sequence must be rejected");
 
@@ -3970,7 +3970,7 @@ mod checked_retained_context_tests {
         let runtime = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(reference.as_bytes(), ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect("custom reference should load");
 
@@ -4005,7 +4005,7 @@ mod checked_retained_context_tests {
         let runtime = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(reference.as_bytes(), ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect("custom reference should load");
 
@@ -4052,7 +4052,7 @@ mod checked_retained_context_tests {
         let runtime = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(reference, ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect("fixture runtime should load");
         let bound = runtime
@@ -4122,7 +4122,7 @@ mod checked_retained_context_tests {
         let config = RuntimeConfig {
             reference: ReferenceInput::custom(orphan_only, ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         };
 
         let validation_error = validation_contract_json_for_config(config)
@@ -4138,7 +4138,7 @@ mod checked_retained_context_tests {
         validation_contract_json_for_config(RuntimeConfig {
             reference: ReferenceInput::custom(d_orphan, ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect("D-segment /OR references remain usable");
     }
@@ -4154,7 +4154,7 @@ mod checked_retained_context_tests {
         let validation = runtime_validation_contract(
             ProfileSelection::BuiltIn(ProfileId::HumanBcr),
             QueryPreparationPolicyId::IupacQueryPreparationV1,
-            RuntimeLimitPolicyId::RuntimeLimitsV1,
+            RuntimeLimitPolicyId::RuntimeLimitsV2,
             &identity,
         );
         let query = "ATGC";
@@ -4212,9 +4212,9 @@ mod checked_retained_context_tests {
                             "commit": profile.trust4_baseline.commit,
                         },
                         "qualification": {
-                            "status": "qualified",
-                            "evidenceId": profile.qualification_evidence_id,
-                            "reason": null,
+                            "status": "unqualified",
+                            "evidenceId": null,
+                            "reason": PROFILE_NOT_QUALIFIED,
                         },
                     },
                 },
@@ -4297,7 +4297,7 @@ mod checked_retained_context_tests {
         let runtime_combined = AnnotationRuntime::load(RuntimeConfig {
             reference: ReferenceInput::custom(&combined_bytes, ReferenceEncoding::Fasta),
             profile: ProfileSelection::Custom,
-            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
         })
         .expect("combined FASTA should load");
 
@@ -4381,9 +4381,9 @@ mod checked_retained_context_tests {
                         "commit": profile.trust4_baseline.commit,
                     },
                     "qualification": {
-                        "status": "qualified",
-                        "evidenceId": profile.qualification_evidence_id,
-                        "reason": null,
+                        "status": "unqualified",
+                        "evidenceId": null,
+                        "reason": PROFILE_NOT_QUALIFIED,
                     },
                 },
             },
@@ -4423,9 +4423,9 @@ mod checked_retained_context_tests {
                         "reason": SCOPE_UNVERIFIED,
                     },
                     "knownScope": {
-                        "status": "qualified",
-                        "evidenceId": profile.qualification_evidence_id,
-                        "reason": null,
+                        "status": "unqualified",
+                        "evidenceId": null,
+                        "reason": PROFILE_NOT_QUALIFIED,
                     },
                 },
             },
@@ -4608,7 +4608,7 @@ mod checked_retained_context_tests {
         let parsed = reference_fasta::parse_combined(
             fasta.as_bytes(),
             "trust4-human-imgt-c-fasta/1",
-            &RUNTIME_LIMITS_V1,
+            &RUNTIME_LIMITS_V2,
         )
         .expect("trust4-human-imgt-c-fasta/1 allows duplicate IDs");
         let segments = records_to_segments(parsed.records).expect("records should convert");
@@ -4835,7 +4835,7 @@ fn is_ecmascript_whitespace(character: char) -> bool {
 
 fn limit_policy(id: RuntimeLimitPolicyId) -> &'static RuntimeLimitPolicy {
     match id {
-        RuntimeLimitPolicyId::RuntimeLimitsV1 => &RUNTIME_LIMITS_V1,
+        RuntimeLimitPolicyId::RuntimeLimitsV2 => &RUNTIME_LIMITS_V2,
     }
 }
 

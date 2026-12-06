@@ -181,7 +181,7 @@ const root = await import('@obenno/cdr3po');
 WebAssembly.instantiate = originalInstantiate;
 globalThis.fetch = originalFetch;
 assert.equal(root.PACKAGE_NAME, '@obenno/cdr3po');
-assert.equal(root.VERSION, '1.0.0');
+assert.equal(root.VERSION, '1.1.0');
 assert.equal(root.COMPATIBILITY_PROFILES.length, 2);
 assert.equal(root.REFERENCE_PACKS.length, 2);
 assert.equal(rootInstantiations, 0);
@@ -618,12 +618,9 @@ async function exerciseProfile(profile, query, locateAsset) {
     assert.equal(record.provenance.compatibilityProfile.id, profile.profile);
     assert.equal(record.provenance.reference.packId, profile.pack);
     assert.equal(record.provenance.reference.rawSha256, profile.rawSha256);
-    assert.equal(record.provenance.qualification.status, 'qualified');
-    assert.equal(
-      record.provenance.qualification.evidenceId,
-      'cdr3po-1.0.0-bcr-qualification-2026-12-06',
-    );
-    assert.equal(record.provenance.qualification.reason, null);
+    assert.equal(record.provenance.qualification.status, 'unqualified');
+    assert.equal(record.provenance.qualification.evidenceId, null);
+    assert.equal(record.provenance.qualification.reason, 'PROFILE_NOT_QUALIFIED');
   } finally {
     exact.dispose();
   }

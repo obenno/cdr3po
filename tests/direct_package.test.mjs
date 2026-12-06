@@ -67,9 +67,9 @@ test('root import is metadata-only and side-effect-free', async () => {
   try {
     const rootModule = await import(`${rootEntry}?root-side-effects=${Date.now()}`);
     assert.equal(rootModule.PACKAGE_NAME, '@obenno/cdr3po');
-    assert.equal(rootModule.VERSION, '1.0.0');
+    assert.equal(rootModule.VERSION, '1.1.0');
     assert.equal(rootModule.COMPATIBILITY_PROFILES.length, 2);
-    assert.equal(rootModule.COMPATIBILITY_PROFILES[0].revision, 2);
+    assert.equal(rootModule.COMPATIBILITY_PROFILES[0].revision, 3);
     assert.equal(
       rootModule.COMPATIBILITY_PROFILES[0].queryPreparationPolicy,
       'iupac-query-preparation/1',
@@ -1467,10 +1467,11 @@ test('Direct enforces the raw UTF-8 query transport boundary before WASM allocat
     allocationCalls += 1;
     return fakeRuntime.reserve(length);
   };
+  const exact = `${'\u3000'.repeat(10_921)} ATGC`;
   fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
     fakeRuntime.incrementAnnotateCalls();
     const binding = resultBinding('ATGC');
-    binding.rawQuerySha256 = 'b65e890c8e970f6125fd54d651526586588ab8738d2105104c5e3973d660194f';
+    binding.rawQuerySha256 = createHash('sha256').update(exact, 'utf8').digest('hex');
     fakeRuntime.setPendingResultBinding(binding);
     return fakeRuntime.writeJson({
       record: minimalAnnotationRecord('ATGC'),
@@ -1485,7 +1486,6 @@ test('Direct enforces the raw UTF-8 query transport boundary before WASM allocat
       locateAsset: () => wasmUrl,
     });
     const allocationsAfterInitialization = allocationCalls;
-    const exact = `${'\u3000'.repeat(1_364)}ATGC`;
     assert.equal(new TextEncoder().encode(exact).byteLength, runtimeLimits.limits.queryTransportBytes);
     assert.equal(annotator.annotate(exact).schema, 'cdr3po.annotation/2');
     assert.equal(allocationCalls, allocationsAfterInitialization + 2);
@@ -1543,9 +1543,9 @@ test('Direct counts complete UTF-8 length for unpaired surrogate input', async (
       locateAsset: () => wasmUrl,
     });
     const allocationsAfterInitialization = allocationCalls;
-    const query = '\ud800'.repeat(1_667);
+    const query = '\ud800'.repeat(11_000);
     const actual = new TextEncoder().encode(query).byteLength;
-    assert.equal(actual, 5_001);
+    assert.equal(actual, 33_000);
 
     assert.throws(
       () => annotator.annotate(query),
@@ -1556,7 +1556,7 @@ test('Direct counts complete UTF-8 length for unpaired surrogate input', async (
           operation: 'annotation.annotate',
           message: 'runtime resource limit exceeded',
           details: {
-            policy: 'runtime-limits/1',
+            policy: 'runtime-limits/2',
             resource: 'query_transport_bytes',
             actual,
             limit: runtimeLimits.limits.queryTransportBytes,
@@ -1578,7 +1578,7 @@ test('Direct preserves raw whitespace beyond the prepared query ceiling', async 
     locateAsset: () => wasmUrl,
   });
   try {
-    const record = annotator.annotate(`${' '.repeat(1_025)}ATGC`);
+    const record = annotator.annotate(`${' '.repeat(runtimeLimits.limits.queryBytes + 1)}ATGC`);
     assert.equal(record.result.queryLength, 4);
     assert.equal(record.result.airr.sequence, 'ATGC');
   } finally {
@@ -2618,7 +2618,7 @@ test('assets.loadAssetBytes rejects with ASSET_LOAD_FAILED on abort during strea
     const streamPromise = loadAssetBytes(
       new URL('https://example.invalid/human-bcr.fa.gz'),
       'human-bcr@1',
-      { policy: 'runtime-limits/1', resource: 'compressed_reference_bytes', bytes: 1024 },
+      { policy: 'runtime-limits/2', resource: 'compressed_reference_bytes', bytes: 1024 },
       streamController.signal,
     );
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -2846,7 +2846,7 @@ test('Direct treats take-binding error envelopes/malformed JSON and invalid reva
           code: 'RESOURCE_LIMIT_EXCEEDED',
           operation: 'annotation.annotate',
           message: 'runtime resource limit exceeded',
-          details: { policy: 'runtime-limits/1', resource: 'wasm_output_bytes', actual: 1024, limit: 512 },
+          details: { policy: 'runtime-limits/2', resource: 'wasm_output_bytes', actual: 1024, limit: 512 },
         });
       }
       return recoverableFake.writeJson({ schema: 'cdr3po.annotation/2' });
@@ -3193,7 +3193,7 @@ test('B-3: record-validation and runtime-validator convert throwing Proxy traps 
     code: 'RESOURCE_LIMIT_EXCEEDED',
     operation: 'annotation.annotate',
     message: 'forged limit',
-    details: { resource: 'query_bytes', actual: 1, limit: 1, policy: 'runtime-limits/1' },
+    details: { resource: 'query_bytes', actual: 1, limit: 1, policy: 'runtime-limits/2' },
   });
 
   const baseBinding = resultBinding('ATGC');
@@ -3448,7 +3448,7 @@ test('Review 6 H-2: safeDetailValue collapses unsafe or >64-char strings to "str
 
 test('Review 6 M-1: bounded readFileBytes honors pre-aborted and mid-read AbortSignal without hanging', async () => {
   const { loadAssetBytes } = await import(pathToFileURL(resolve(root, 'npm/dist/assets.js')).href);
-  const limit = { policy: 'runtime-limits/1', resource: 'compressed_reference_bytes', bytes: 65_536 };
+  const limit = { policy: 'runtime-limits/2', resource: 'compressed_reference_bytes', bytes: 65_536 };
 
   // 1. Pre-aborted signal rejects immediately with ASSET_LOAD_FAILED.
   const preAborted = new AbortController();
@@ -3511,7 +3511,7 @@ test('Review 6 M-2: createDirectAnnotator and createRuntimeValidator normalize n
       code: 'RESOURCE_LIMIT_EXCEEDED',
       operation: 'annotation.annotate',
       message: 'runtime resource limit exceeded',
-      details: { policy: 'runtime-limits/1', resource: 'query_bytes', actual: 1025, limit: 1024 },
+      details: { policy: 'runtime-limits/2', resource: 'query_bytes', actual: 1025, limit: 1024 },
     },
   ];
   try {
@@ -3617,7 +3617,7 @@ test('Review 6 M-3: qualificationContractForReference enforces ALGORITHM_BASELIN
 test('Review 6 M-4: readResponseBytes rejects Content-Length > Number.MAX_SAFE_INTEGER immediately and cancels stream', async () => {
   const { loadAssetBytes } = await import(pathToFileURL(resolve(root, 'npm/dist/assets.js')).href);
   const { workerErrorFromEnvelope } = await import(pathToFileURL(resolve(root, 'npm/dist/errors.js')).href);
-  const limit = { policy: 'runtime-limits/1', resource: 'compressed_reference_bytes', bytes: 65_536 };
+  const limit = { policy: 'runtime-limits/2', resource: 'compressed_reference_bytes', bytes: 65_536 };
   const originalFetch = globalThis.fetch;
   try {
     for (const declared of ['9007199254740992', '18446744073709551615', '999999999999999999999999999999']) {
@@ -3647,7 +3647,7 @@ test('Review 6 M-4: readResponseBytes rejects Content-Length > Number.MAX_SAFE_I
       assert.deepEqual(
         err?.details,
         {
-          policy: 'runtime-limits/1',
+          policy: 'runtime-limits/2',
           resource: 'compressed_reference_bytes',
           actual: Number.MAX_SAFE_INTEGER,
           limit: 65_536,
@@ -3871,14 +3871,14 @@ function minimalAnnotationRecord(sequence) {
     },
     provenance: {
       schema: 'cdr3po.annotation-provenance/1',
-      cdr3poVersion: '1.0.0',
+      cdr3poVersion: '1.1.0',
       algorithm: {
         id: 'trust4-standalone-port',
         sourceBaselineVersion: 'v1.1.10',
         sourceBaselineCommit: '4032f90b82b3cca6d56aaa7645cc7ee51dd3889c',
       },
       queryPreparationPolicy: 'iupac-query-preparation/1',
-      runtimeLimitPolicy: 'runtime-limits/1',
+      runtimeLimitPolicy: 'runtime-limits/2',
       compatibilityProfile: null,
       reference: {
         kind: 'custom',

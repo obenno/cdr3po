@@ -50,7 +50,7 @@ type PackageMetadata = DeepReadonly<{
 }>;
 
 export const PACKAGE_NAME = "@obenno/cdr3po" as const;
-export const VERSION = "1.0.0" as const;
+export const VERSION = "1.1.0" as const;
 export const RESEARCH_ONLY = true as const;
 export const PUBLICATION_STATUS = "APPROVED_FOR_PUBLIC_NPM" as const;
 export const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment" as const;
@@ -60,7 +60,7 @@ export const INTERNAL_RUNTIME_ALGORITHM = deepFreeze({
   sourceBaselineCommit: "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c"
 } as const);
 export const INTERNAL_QUERY_PREPARATION_POLICY_ID = "iupac-query-preparation/1" as const;
-export const INTERNAL_RUNTIME_LIMIT_POLICY_ID = "runtime-limits/1" as const;
+export const INTERNAL_RUNTIME_LIMIT_POLICY_ID = "runtime-limits/2" as const;
 
 export const COMPARED_FIELDS = deepFreeze([
   "sequence",
@@ -93,8 +93,8 @@ export const RUNTIME_LIMITS: RuntimeLimitDescriptors = deepFreeze({
   headerBytes: 256,
   referenceRecordBases: 4_096,
   totalReferenceBases: 380_000,
-  queryBytes: 1_024,
-  queryTransportBytes: 4_096,
+  queryBytes: 8_192,
+  queryTransportBytes: 32_768,
   publicBatchSize: 1,
   retainedContextEstimatedBytes: 67_108_864
 });
@@ -206,7 +206,7 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
   {
     schema: "cdr3po.compatibility-profile/1",
     id: "human-bcr",
-    revision: 2,
+    revision: 3,
     organism: "human",
     loci: ["IGH", "IGK", "IGL"] as const,
     referencePack: HUMAN_PACK,
@@ -219,15 +219,15 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
     comparedFields: COMPARED_FIELDS,
     queryPreparationPolicy: INTERNAL_QUERY_PREPARATION_POLICY_ID,
     runtimeLimitPolicy: INTERNAL_RUNTIME_LIMIT_POLICY_ID,
-    qualificationState: "qualified",
-    qualificationEvidenceId: "cdr3po-1.0.0-bcr-qualification-2026-12-06",
+    qualificationState: "pending",
+    qualificationEvidenceId: null,
     researchOnly: true,
     useLimitation: USE_LIMITATION
   },
   {
     schema: "cdr3po.compatibility-profile/1",
     id: "mouse-bcr",
-    revision: 2,
+    revision: 3,
     organism: "mouse",
     loci: ["IGH", "IGK", "IGL"] as const,
     referencePack: MOUSE_PACK,
@@ -240,8 +240,8 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
     comparedFields: COMPARED_FIELDS,
     queryPreparationPolicy: INTERNAL_QUERY_PREPARATION_POLICY_ID,
     runtimeLimitPolicy: INTERNAL_RUNTIME_LIMIT_POLICY_ID,
-    qualificationState: "qualified",
-    qualificationEvidenceId: "cdr3po-1.0.0-bcr-qualification-2026-12-06",
+    qualificationState: "pending",
+    qualificationEvidenceId: null,
     researchOnly: true,
     useLimitation: USE_LIMITATION
   }

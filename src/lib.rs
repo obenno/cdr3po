@@ -13,7 +13,7 @@ pub use contract::{
 pub mod runtime;
 
 pub use runtime::{
-    compatibility_profile, compatibility_profiles, runtime_limits_v1, AlgorithmProvenance,
+    compatibility_profile, compatibility_profiles, runtime_limits_v2, AlgorithmProvenance,
     AnnotationProvenance, AnnotationRecord, AnnotationRequest, AnnotationRuntime, ByteDigest,
     Cdr3poError, Cdr3poErrorCode, Cdr3poErrorDetails, Cdr3poOperation,
     CompatibilityProfileDescriptor, CompatibilityProfileProvenance, ComponentRightsDescriptor,

@@ -448,7 +448,7 @@ mod tests {
         let error = match parse_combined(
             b">IGHV-test*01\nACGT\n",
             STRICT_CUSTOM_FASTA_POLICY_ID,
-            super::super::runtime_limits_v1(),
+            super::super::runtime_limits_v2(),
         ) {
             Ok(_) => panic!("injected identifier-set reservation must fail"),
             Err(error) => error,
@@ -470,7 +470,7 @@ mod tests {
             match parse_combined(
                 b">IGHV-test*01\nACGT\n",
                 STRICT_CUSTOM_FASTA_POLICY_ID,
-                super::super::runtime_limits_v1(),
+                super::super::runtime_limits_v2(),
             ) {
                 Ok(_) => panic!("injected identifier storage allocation must fail"),
                 Err(error) => error,
@@ -488,7 +488,7 @@ mod tests {
         let parsed = parse_combined(
             b">IGHV-test*01\nACGT\n",
             STRICT_CUSTOM_FASTA_POLICY_ID,
-            super::super::runtime_limits_v1(),
+            super::super::runtime_limits_v2(),
         )
         .expect("parser should remain reusable after injected allocation failure");
         assert_eq!(parsed.source_records, 1);
@@ -504,7 +504,7 @@ mod tests {
             let error = match parse_combined(
                 header.as_bytes(),
                 STRICT_CUSTOM_FASTA_POLICY_ID,
-                super::super::runtime_limits_v1(),
+                super::super::runtime_limits_v2(),
             ) {
                 Ok(_) => panic!("invalid 3-byte prefix {header:?} must be rejected"),
                 Err(error) => error,
@@ -516,7 +516,7 @@ mod tests {
         let valid = parse_combined(
             b">IGHV1*01\nACGT\n",
             STRICT_CUSTOM_FASTA_POLICY_ID,
-            super::super::runtime_limits_v1(),
+            super::super::runtime_limits_v2(),
         )
         .expect("valid 3-byte IMGT chain prefix should be accepted");
         assert_eq!(valid.records.len(), 1);
@@ -528,7 +528,7 @@ mod tests {
             b">I1H_v1\nACGTACGT\n",
             b">d1\nACGT\n",
             b">I1K_j1\nACGTACGT\n",
-            super::super::runtime_limits_v1(),
+            super::super::runtime_limits_v2(),
         )
         .expect("split FASTA should accept explicit non-IMGT names");
         assert_eq!(parsed.records.len(), 3);

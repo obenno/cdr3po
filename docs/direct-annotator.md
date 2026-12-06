@@ -49,10 +49,11 @@ try {
 }
 ```
 
-Built-in `human-bcr` and `mouse-bcr` profiles emit `qualified` provenance with
-evidence ID `cdr3po-1.0.0-bcr-qualification-2026-12-06` when called with a
-matching known BCR scope (`IGH`, `IGK`, or `IGL`). Unspecified scope remains
-`unqualified` with reason `SCOPE_UNVERIFIED`.
+Built-in `human-bcr` and `mouse-bcr` profiles (revision 3 under
+`runtime-limits/2`) emit `unqualified` provenance with reason
+`PROFILE_NOT_QUALIFIED` when called with a matching known BCR scope (`IGH`,
+`IGK`, or `IGL`) until `1.1.0` controlled qualification completes. Unspecified
+scope remains `unqualified` with reason `SCOPE_UNVERIFIED`.
 
 ## Custom references
 
@@ -106,8 +107,8 @@ custom reference cannot inherit `human-bcr` or `mouse-bcr` qualification.
   accepted record against the exact initialization contract, prepared-query
   binding, and selected scope before exposing it.
 - The adapter computes the complete raw UTF-8 query length and rejects values
-  above 4,096 bytes before WASM allocation. It does not remove whitespace or
-  enforce the 1,024-byte prepared-query ceiling; the Rust Annotation Runtime is
+  above 32,768 bytes before WASM allocation. It does not remove whitespace or
+  enforce the 8,192-byte prepared-query ceiling; the Rust Annotation Runtime is
   the sole owner of Query Preparation Policy and reports prepared-query errors.
 - The runtime's `iupac-query-preparation/1` policy removes exact ECMAScript
   whitespace, preserves uppercase `ACGTRYSWKMBDHVN`, and maps each other

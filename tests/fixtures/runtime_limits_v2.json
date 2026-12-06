@@ -1,6 +1,6 @@
 {
   "schema": "cdr3po.runtime-limit-fixture/1",
-  "policy": "runtime-limits/1",
+  "policy": "runtime-limits/2",
   "limits": {
     "compressedReferenceBytes": 65536,
     "decompressedReferenceBytes": 524288,
@@ -9,8 +9,8 @@
     "headerBytes": 256,
     "referenceRecordBases": 4096,
     "totalReferenceBases": 380000,
-    "queryBytes": 1024,
-    "queryTransportBytes": 4096,
+    "queryBytes": 8192,
+    "queryTransportBytes": 32768,
     "publicBatchSize": 1,
     "retainedContextEstimatedBytes": 67108864,
     "diagnosticBatchSize": 2048,
@@ -92,17 +92,17 @@
       "id": "query-bytes-over-limit",
       "resource": "query_bytes",
       "operation": "annotation.annotate",
-      "limit": 1024,
-      "actual": 1025,
-      "input": { "kind": "repeated-byte", "byte": 65, "length": 1025 }
+      "limit": 8192,
+      "actual": 8193,
+      "input": { "kind": "repeated-byte", "byte": 65, "length": 8193 }
     },
     {
       "id": "query-transport-bytes-over-limit",
       "resource": "query_transport_bytes",
       "operation": "annotation.annotate",
-      "limit": 4096,
-      "actual": 5000,
-      "input": { "kind": "declared-length", "value": 5000 }
+      "limit": 32768,
+      "actual": 34000,
+      "input": { "kind": "declared-length", "value": 34000 }
     },
     {
       "id": "public-batch-size-over-limit",

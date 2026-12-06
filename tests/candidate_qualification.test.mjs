@@ -614,13 +614,13 @@ process.stdout.write(JSON.stringify(output) + "\\n");
         id: "human-bcr",
         pack_id: "human-bcr@1",
         raw_sha256: "1".repeat(64),
-        revision: 2,
+        revision: 3,
       },
       mouse: {
         id: "mouse-bcr",
         pack_id: "mouse-bcr@1",
         raw_sha256: "2".repeat(64),
-        revision: 2,
+        revision: 3,
       },
     },
     policy: {
@@ -637,7 +637,7 @@ process.stdout.write(JSON.stringify(output) + "\\n");
       },
       cdr3po_version: "0.1.0",
       query_preparation_policy: "iupac-query-preparation/1",
-      runtime_limit_policy: "runtime-limits/1",
+      runtime_limit_policy: "runtime-limits/2",
       trust4_baseline: {
         commit: "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c",
         version: "v1.1.10",
@@ -762,11 +762,11 @@ function annotationRecord(row) {
         sourceBaselineVersion: "v1.1.10",
       },
       cdr3poVersion: "0.1.0",
-      compatibilityProfile: { id: row.organism === "human" ? "human-bcr" : "mouse-bcr", revision: 2 },
+      compatibilityProfile: { id: row.organism === "human" ? "human-bcr" : "mouse-bcr", revision: 3 },
       qualification: {
-        evidenceId: "cdr3po-1.0.0-bcr-qualification-2026-12-06",
-        reason: null,
-        status: "qualified",
+        evidenceId: null,
+        reason: "PROFILE_NOT_QUALIFIED",
+        status: "unqualified",
       },
       queryPreparationPolicy: "iupac-query-preparation/1",
       reference: {
@@ -774,7 +774,7 @@ function annotationRecord(row) {
         packId: row.organism === "human" ? "human-bcr@1" : "mouse-bcr@1",
         rawSha256: row.organism === "human" ? "1".repeat(64) : "2".repeat(64),
       },
-      runtimeLimitPolicy: "runtime-limits/1",
+      runtimeLimitPolicy: "runtime-limits/2",
       schema: "cdr3po.annotation-provenance/1",
       trust4Baseline: { commit: "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c", version: "v1.1.10" },
     },
@@ -1216,7 +1216,7 @@ function fixtureLineage(contract) {
         ...fixtureSource,
         fixture_identity: "fixture-accepted-runtime-limits-source",
         issue: 16,
-        policy: "runtime-limits/1",
+        policy: "runtime-limits/2",
       },
     },
     final_candidate: {
