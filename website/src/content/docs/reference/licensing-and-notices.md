@@ -1,0 +1,33 @@
+---
+title: Licensing & Notices
+description: Software MIT license, third-party biological reference pack notices (IMGT CC BY 4.0, GRCh38/GENCODE/INSDC), and research-only use limitation.
+---
+
+`@obenno/cdr3po` is a mixed software and biological-reference distribution (`"license": "SEE LICENSE IN LICENSES.md"`). The Rust crate (`Cargo.toml`) covers software only (`MIT`).
+
+:::caution[Research Use Only]
+cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
+:::
+
+## Software Licenses
+
+- **cdr3po (Rust, JS, TypeScript, WASM):** MIT License — see [`LICENSE`](https://github.com/obenno/cdr3po/blob/dev/LICENSE).
+- **Adapted TRUST4 standalone annotation path (`v1.1.10`, commit `4032f90b`):** MIT License (`Copyright (c) 2018 Li Song, X. Shirley Liu`), reproduced in [`NOTICE`](https://github.com/obenno/cdr3po/blob/dev/NOTICE).
+
+**Important:** The MIT software license applies solely to code and does **not** relicense biological reference records.
+
+## Bundled Reference Pack Notices
+
+Both exact reference packs (`human-bcr@1` and `mouse-bcr@1`) received public npm distribution approval under `trust4-npm-rights-review-2026-12-03` (`PUBLICATION_STATUS = "APPROVED_FOR_PUBLIC_NPM"`), subject to preserving all required attribution, modification, provenance-uncertainty, and no-endorsement notices in [`LICENSES.md`](https://github.com/obenno/cdr3po/blob/dev/LICENSES.md) and [`NOTICE`](https://github.com/obenno/cdr3po/blob/dev/NOTICE):
+
+| Component | Pack(s) | License / Reuse Basis | Required Notices |
+|---|---|---|---|
+| **IMGT-derived V/D/J records** (`imgt-derived-vdj`) | `human-bcr@1`, `mouse-bcr@1` | CC BY 4.0 (`Copyright 1995-2026 IMGT®, Marie-Paule Lefranc, IGH/Université de Montpellier/CNRS`) | Retain IMGT attribution, CC BY 4.0 URI, IMGT terms/warranty URI, requested IMGT citations (Lefranc et al. NAR 2015; Lefranc Front Immunol 2014; Lefranc et al. NAR 2009; Giudicelli et al. NAR 2005), modification notice, and no-endorsement/trademark notice |
+| **Human coordinate-derived C records** (`human-coordinate-derived-c`) | `human-bcr@1` | GRCh38 (`GCA_000001405.15`) / GENCODE / INSDC / NCBI genomic reuse | 31/33 exact genomic match; 2 inferred terminal trims (`TRAC` -2 bp, `IGHM` -3 bp); GENCODE v31 vs v32 unconfirmed; third-party rights caveats; not covered by IMGT license |
+| **Mouse C records** (`mouse-c`) | `mouse-bcr@1` | CC BY 4.0 (51 alleles matching Dec 2021 IMGT/GENE-DB snapshot after dot removal) | Original gapped build unidentified; exact historical gapped bytes preserved; retain IMGT attribution, modification, and no-endorsement notices |
+
+## Excluded Artifacts
+
+Qualification corpora (`qualification-natural-v1` OAS queries), TRUST4 oracle inputs/outputs, upstream full downloads, and rights-research captures are **never** packed into `@obenno/cdr3po` or committed to Git.
+
+Downstream redistributors must preserve `LICENSE`, `LICENSES.md`, `NOTICE`, and `README.md` alongside the package.

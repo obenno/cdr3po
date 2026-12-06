@@ -1,0 +1,135 @@
+---
+title: Quick Start
+description: Annotate your first BCR sequence with @obenno/cdr3po/direct, @obenno/cdr3po/worker, the native CLI, or native Rust.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Every target accepts the same query string, enforces the same `iupac-query-preparation/1` and `runtime-limits/2` policies, and emits the same `cdr3po.annotation/2` record shape.
+
+## Annotate a Human BCR Sequence
+
+<Tabs>
+  <TabItem label="Direct (Node / Bun / JS)">
+```ts
+import { isCdr3poError } from "@obenno/cdr3po";
+import { createDirectAnnotator } from "@obenno/cdr3po/direct";
+
+const annotator = await createDirectAnnotator({
+  reference: { kind: "profile", profile: "human-bcr" },
+});
+
+try {
+  const record = annotator.annotate({
+    sequence: "CAGGTGCAGCTGGTGGAGTCTGGG...",
+    scope: { kind: "known", organism: "human", locus: "IGH" },
+  });
+
+  console.log({
+    vCall: record.result.vCall?.id,
+    jCall: record.result.jCall?.id,
+    junctionAa: record.result.junction?.aminoAcids,
+    productive: record.result.junction?.productive,
+    qualification: record.provenance.qualification,
+  });
+} catch (err) {
+  if (isCdr3poError(err)) {
+    console.error(err.code, err.operation, err.details);
+  }
+  throw err;
+} finally {
+  annotator.dispose();
+}
+```
+  </TabItem>
+  <TabItem label="Worker (Browser / Bun)">
+```ts
+import { createWorkerAnnotator } from "@obenno/cdr3po/worker";
+
+const annotator = await createWorkerAnnotator({
+  reference: { kind: "profile", profile: "human-bcr" },
+  maxPending: 64,
+  locateAsset: (asset) => {
+    if (asset === "wasm") {
+      return new URL("./assets/cdr3po/cdr3po.wasm", import.meta.url);
+    }
+    return new URL(`./assets/cdr3po/references/${asset}.fa.gz`, import.meta.url);
+  },
+});
+
+try {
+  const record = await annotator.annotate({
+    sequence: "CAGGTGCAGCTGGTGGAGTCTGGG...",
+    scope: { kind: "known", organism: "human", locus: "IGH" },
+  });
+  console.log(record.result.vCall?.id, record.result.junction?.aminoAcids);
+} finally {
+  // Always terminate the worker during teardown (e.g., pagehide / unmount)
+  annotator.dispose();
+}
+```
+  </TabItem>
+  <TabItem label="Native CLI">
+```bash
+# Verified profile mode (always emits cdr3po.annotation/2 JSON)
+cdr3po \
+  --profile human-bcr \
+  --reference-pack /path/to/human-bcr@1.fa.gz \
+  --manifest references/manifest.json \
+  --organism human \
+  --locus IGH \
+  "CAGGTGCAGCTGGTGGAGTCTGGG..."
+
+# Custom combined V/D/J/C FASTA (add --record for cdr3po.annotation/2)
+cdr3po --record "CAGGTGCAGCTGGTGGAGTCTGGG..." combined-vdj.fa
+```
+  </TabItem>
+  <TabItem label="Rust Library">
+```rust
+use cdr3po::{
+    AnnotationRequest, AnnotationRuntime, Organism, ProfileId, ProfileSelection,
+    QueryScopeEvidence, ReceptorLocus, ReferenceInput, ReferencePackManifest,
+    RuntimeConfig, RuntimeLimitPolicyId,
+};
+
+let manifest = ReferencePackManifest::from_bytes(manifest_bytes)?;
+let entry = manifest.entry_for_profile(ProfileId::HumanBcr)?;
+
+let runtime = AnnotationRuntime::load(RuntimeConfig {
+    reference: ReferenceInput::verified_pack(pack_gzip_bytes, entry),
+    profile: ProfileSelection::BuiltIn(ProfileId::HumanBcr),
+    limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
+})?;
+
+let record = runtime.annotate(AnnotationRequest {
+    sequence: "CAGGTGCAGCTGGTGGAGTCTGGG...",
+    scope: QueryScopeEvidence::Known {
+        organism: Organism::Human,
+        locus: ReceptorLocus::Igh,
+    },
+})?;
+
+println!("{}", record.to_json()?);
+```
+  </TabItem>
+</Tabs>
+
+## Understanding Scope & Qualification
+
+Scope is **always caller-supplied** — cdr3po never infers qualification from a best germline hit.
+
+| Call Pattern | Result |
+|---|---|
+| Built-in `human-bcr` + `{ kind: "known", organism: "human", locus: "IGH" \| "IGK" \| "IGL" }` | `qualification.status = "qualified"`, `evidenceId = "cdr3po-1.1.0-bcr-qualification-2026-12-06"` |
+| Built-in `human-bcr` + string shorthand or `{ kind: "unspecified" }` | `qualification.status = "unqualified"`, `reason = "SCOPE_UNVERIFIED"` |
+| Built-in `human-bcr` + `{ kind: "known", organism: "mouse", ... }` or locus `TRA`/`TRB`/`TRD`/`TRG` | **Throws `PROFILE_SCOPE_MISMATCH`** (`cdr3po.error/1`) |
+| Custom FASTA/gzip reference (any scope) | `qualification.status = "unqualified"`, `reason = "CUSTOM_REFERENCE"` |
+
+## Inspecting Output Records
+
+Every `cdr3po.annotation/2` record contains two top-level objects:
+
+- `result`: checked `cdr3po.annotation/1` fields (`engine`, `queryLength`, `revComp`, `vCall`, `dCall`, `jCall`, `cCall`, `junction`, `airr`, `warnings`) using **1-based inclusive coordinates**.
+- `provenance`: deterministic `cdr3po.annotation-provenance/1` metadata (`cdr3poVersion`, `algorithm`, `queryPreparationPolicy`, `runtimeLimitPolicy`, `compatibilityProfile`, `reference`, `trust4Baseline`, `qualification`).
+
+See [Contracts, Limits & Errors](/cdr3po/reference/contracts-and-limits/) for the complete schema, all 21 error codes, and numeric ceilings.
