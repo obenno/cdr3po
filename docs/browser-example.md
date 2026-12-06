@@ -8,14 +8,14 @@ Gate still prohibits external distribution, including hosted previews.
 
 ## Distribution Qualification
 
-**Current result: release candidate frozen and qualified.** The `1.0.0` candidate from `74da687`
+**Current result: release candidate frozen and qualified.** The `1.1.0` candidate from `6ed4c23`
 passed formal #13 (564 rows, 90,240 TRUST4 v1.1.10 field comparisons, zero
 mismatches; 310 adapter mutation executions, zero survivors) and formal #14
 (clean npm and Bun installs, localhost Chrome 156 browser check, leak audits,
 and immutable freeze). Nothing was uploaded yet.
 
-- Candidate tarball SHA-256: `52f69aa37beeb88b4a1918d43e8d12e96de1698b7ea622e4ca8f5c36bc4784b3`
-- Verified terminal envelope SHA-256: `e59f22ed6f51b975392e92ea25d47dff6bdd3b5fadc7b56ccb248ba8c115ee2f`
+- Candidate tarball SHA-256: `7f9b82633c92c538e23d9f60e76884504cb7d83fc6226458dc580b873ec573fb`
+- Verified terminal envelope SHA-256: `18acf59fb5447ccf8cc4e50bd6201a0d49448e5680dc66f9246f9c7a4fc7f960`
 
 Publication remains blocked. Any change to release inputs or tarball bytes invalidates this result.
 
