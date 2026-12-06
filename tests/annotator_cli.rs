@@ -903,17 +903,23 @@ fn cli_split_reference_compatibility_path_matches_combined_runtime_output() {
 }
 
 #[test]
-fn cli_split_reference_identity_is_the_exact_v_d_j_byte_concatenation() {
+fn cli_split_reference_identity_is_domain_separated_and_length_prefixed() {
     let directory = temporary_directory("cli-split-raw-identity");
     let v = directory.join("v.fa");
     let d = directory.join("d.fa");
     let j = directory.join("j.fa");
-    let v_bytes = b">legacy-v description\nATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT\n";
-    let d_bytes = b">legacy-d description\nGGGACGTT\n";
-    let j_bytes = b">legacy-j description\nTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG\n";
+    let combined = directory.join("combined.fa");
+    let v_bytes = b">IGHV1*01 description\nATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT\n";
+    let d_bytes = b">IGHD1*01 description\nGGGACGTT\n";
+    let j_bytes = b">IGHJ1*01 description\nTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG\n";
     fs::write(&v, v_bytes).expect("V fixture should be written");
     fs::write(&d, d_bytes).expect("D fixture should be written");
     fs::write(&j, j_bytes).expect("J fixture should be written");
+    let mut combined_bytes = Vec::new();
+    combined_bytes.extend_from_slice(v_bytes);
+    combined_bytes.extend_from_slice(d_bytes);
+    combined_bytes.extend_from_slice(j_bytes);
+    fs::write(&combined, &combined_bytes).expect("combined fixture should be written");
 
     let record = run_annotator(&[
         "--record",
@@ -922,15 +928,27 @@ fn cli_split_reference_identity_is_the_exact_v_d_j_byte_concatenation() {
         d.to_str().expect("UTF-8 path"),
         j.to_str().expect("UTF-8 path"),
     ]);
+    let combined_record =
+        run_annotator(&["--record", QUERY, combined.to_str().expect("UTF-8 path")]);
     fs::remove_dir_all(&directory).expect("temporary directory should be removed");
 
-    let mut digest = Sha256::new();
-    digest.update(v_bytes);
-    digest.update(d_bytes);
-    digest.update(j_bytes);
+    let mut split_digest = Sha256::new();
+    split_digest.update(b"cdr3po.split-fasta/1\0");
+    for segment in [v_bytes.as_slice(), d_bytes.as_slice(), j_bytes.as_slice()] {
+        split_digest.update((segment.len() as u64).to_le_bytes());
+        split_digest.update(segment);
+    }
     assert_eq!(
         record["provenance"]["reference"]["rawSha256"],
-        format!("{:x}", digest.finalize())
+        format!("{:x}", split_digest.finalize())
+    );
+    assert_eq!(
+        combined_record["provenance"]["reference"]["rawSha256"],
+        format!("{:x}", Sha256::digest(&combined_bytes))
+    );
+    assert_ne!(
+        record["provenance"]["reference"]["rawSha256"],
+        combined_record["provenance"]["reference"]["rawSha256"]
     );
 }
 

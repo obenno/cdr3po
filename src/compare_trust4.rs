@@ -171,12 +171,7 @@ fn run() -> Result<(), Cdr3poError> {
         )?)?;
         return run_singleton_comparison(&rows, &queries, &args.reference_path);
     }
-    let reference_bytes = read_bytes_bounded(
-        &args.reference_path,
-        runtime_limits_v1().decompressed_reference_bytes,
-        "decompressed_reference_bytes",
-        "combined V/D/J/C FASTA",
-    )?;
+    let reference_bytes = read_reference_bytes_bounded(&args.reference_path)?;
     let runtime = load_runtime(&reference_bytes)?;
 
     if let Some(sequence_id) = args.sequence_id.as_ref() {
@@ -584,12 +579,7 @@ fn run_singleton_comparison(
     validate_expected_row_order(rows, queries)
         .map_err(|message| comparator_invalid("singleton.order", message))?;
 
-    let reference_bytes = read_bytes_bounded(
-        reference_path,
-        runtime_limits_v1().decompressed_reference_bytes,
-        "decompressed_reference_bytes",
-        "combined V/D/J/C FASTA",
-    )?;
+    let reference_bytes = read_reference_bytes_bounded(reference_path)?;
     let mut mismatches = Vec::new();
     let runtime = load_runtime(&reference_bytes)?;
 
@@ -613,6 +603,17 @@ fn run_singleton_comparison(
         .map_err(|message| comparator_invalid("comparison", message))
 }
 
+fn read_reference_bytes_bounded(path: &Path) -> Result<Vec<u8>, Cdr3poError> {
+    read_bytes_bounded(
+        path,
+        runtime_limits_v1().decompressed_reference_bytes,
+        "decompressed_reference_bytes",
+        "combined V/D/J/C FASTA",
+        crate::Cdr3poOperation::ReferenceLoad,
+        comparator_reference_io_error,
+    )
+}
+
 fn read_text_bounded(
     path: &Path,
     limit: usize,
@@ -620,27 +621,36 @@ fn read_text_bounded(
     field: &str,
     label: &str,
 ) -> Result<String, Cdr3poError> {
-    let bytes = read_bytes_bounded(path, limit, resource, label)?;
+    let bytes = read_bytes_bounded(
+        path,
+        limit,
+        resource,
+        label,
+        crate::Cdr3poOperation::Annotation,
+        comparator_invalid,
+    )?;
     String::from_utf8(bytes)
         .map_err(|_| comparator_invalid(field, format!("{label} is not valid UTF-8")))
 }
 
-fn read_bytes_bounded(
+fn read_bytes_bounded<F>(
     path: &Path,
     limit: usize,
     resource: &str,
     label: &str,
-) -> Result<Vec<u8>, Cdr3poError> {
+    operation: crate::Cdr3poOperation,
+    io_error: F,
+) -> Result<Vec<u8>, Cdr3poError>
+where
+    F: Fn(&str, String) -> Cdr3poError,
+{
     let sentinel = limit
         .checked_add(1)
-        .ok_or_else(|| comparator_resource_error(resource, u64::MAX, limit))?;
-    let mut file = File::open(path)
-        .map_err(|_| comparator_invalid("io", format!("failed to read {label}")))?;
-    let mut bytes = crate::runtime::checked::try_vec_with_capacity(
-        limit.min(8 * 1024),
-        resource,
-        crate::Cdr3poOperation::Annotation,
-    )?;
+        .ok_or_else(|| comparator_resource_error(resource, u64::MAX, limit, operation))?;
+    let mut file =
+        File::open(path).map_err(|_| io_error("io", format!("failed to read {label}")))?;
+    let mut bytes =
+        crate::runtime::checked::try_vec_with_capacity(limit.min(8 * 1024), resource, operation)?;
     let mut limited = file
         .by_ref()
         .take(crate::runtime::checked::usize_as_u64(sentinel));
@@ -650,24 +660,20 @@ fn read_bytes_bounded(
             Ok(count) => count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => {
-                return Err(comparator_invalid("io", format!("failed to read {label}")));
+                return Err(io_error("io", format!("failed to read {label}")));
             }
         };
         if count == 0 {
             break;
         }
-        checked::try_extend_from_slice(
-            &mut bytes,
-            &chunk[..count],
-            resource,
-            crate::Cdr3poOperation::Annotation,
-        )?;
+        checked::try_extend_from_slice(&mut bytes, &chunk[..count], resource, operation)?;
     }
     if bytes.len() > limit {
         return Err(comparator_resource_error(
             resource,
             crate::runtime::checked::usize_as_u64(bytes.len()),
             limit,
+            operation,
         ));
     }
     Ok(bytes)
@@ -677,12 +683,21 @@ fn comparator_invalid(field: &str, message: impl Into<String>) -> Cdr3poError {
     Cdr3poError::annotation_invalid(field, message)
 }
 
-fn comparator_resource_error(resource: &str, actual: u64, limit: usize) -> Cdr3poError {
+fn comparator_reference_io_error(field: &str, message: String) -> Cdr3poError {
+    Cdr3poError::reference_format_invalid(field, &message)
+}
+
+fn comparator_resource_error(
+    resource: &str,
+    actual: u64,
+    limit: usize,
+    operation: crate::Cdr3poOperation,
+) -> Cdr3poError {
     Cdr3poError::resource_limit_for_operation(
         resource,
         actual,
         crate::runtime::checked::usize_as_u64(limit),
-        crate::Cdr3poOperation::Annotation,
+        operation,
     )
 }
 
@@ -2089,17 +2104,20 @@ mod tests {
         let error = read_bytes_bounded(
             &path,
             4,
-            "comparator_reference_bytes",
+            "decompressed_reference_bytes",
             "combined V/D/J/C FASTA",
+            crate::Cdr3poOperation::ReferenceLoad,
+            comparator_reference_io_error,
         )
         .expect_err("reader must reject the sentinel byte");
 
         assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
+        assert_eq!(error.operation(), crate::Cdr3poOperation::ReferenceLoad);
         assert_eq!(
             serde_json::to_value(error).expect("error should serialize")["details"],
             serde_json::json!({
                 "policy": "runtime-limits/1",
-                "resource": "comparator_reference_bytes",
+                "resource": "decompressed_reference_bytes",
                 "actual": 5,
                 "limit": 4,
             })
@@ -2113,18 +2131,75 @@ mod tests {
             .join("fixtures")
             .join("trust4_port_toy.fa");
         let _failure =
-            crate::runtime::checked::inject_allocation_failure("comparator_reference_bytes", 2);
+            crate::runtime::checked::inject_allocation_failure("decompressed_reference_bytes", 2);
 
         let error = read_bytes_bounded(
             &path,
             512,
-            "comparator_reference_bytes",
+            "decompressed_reference_bytes",
             "combined V/D/J/C FASTA",
+            crate::Cdr3poOperation::ReferenceLoad,
+            comparator_reference_io_error,
         )
         .expect_err("injected reader growth allocation must fail");
 
         assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
-        assert_eq!(error.operation(), crate::Cdr3poOperation::Annotation);
+        assert_eq!(error.operation(), crate::Cdr3poOperation::ReferenceLoad);
+    }
+
+    #[test]
+    fn comparator_reference_and_annotation_reads_report_matching_operations_and_io_codes() {
+        let missing = std::env::temp_dir().join("cdr3po-comparator-missing-file-review6.fa");
+        let _ = std::fs::remove_file(&missing);
+
+        let ref_io_error = read_reference_bytes_bounded(&missing)
+            .expect_err("missing reference file must fail with REFERENCE_FORMAT_INVALID");
+        assert_eq!(
+            ref_io_error.code(),
+            crate::Cdr3poErrorCode::ReferenceFormatInvalid
+        );
+        assert_eq!(
+            ref_io_error.operation(),
+            crate::Cdr3poOperation::ReferenceLoad
+        );
+
+        let airr_io_error = read_text_bounded(
+            &missing,
+            COMPARATOR_EVIDENCE_BYTES,
+            "comparator_airr_bytes",
+            "airr.utf8",
+            "TRUST4 AIRR TSV",
+        )
+        .expect_err("missing AIRR TSV must fail with ANNOTATION_FAILED");
+        assert_eq!(
+            airr_io_error.code(),
+            crate::Cdr3poErrorCode::AnnotationFailed
+        );
+        assert_eq!(
+            airr_io_error.operation(),
+            crate::Cdr3poOperation::Annotation
+        );
+
+        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("trust4_port_toy.fa");
+        let airr_limit_error = read_text_bounded(
+            &fixture_path,
+            4,
+            "comparator_airr_bytes",
+            "airr.utf8",
+            "TRUST4 AIRR TSV",
+        )
+        .expect_err("oversized AIRR TSV must fail with Annotation operation");
+        assert_eq!(
+            airr_limit_error.code(),
+            crate::Cdr3poErrorCode::ResourceLimitExceeded
+        );
+        assert_eq!(
+            airr_limit_error.operation(),
+            crate::Cdr3poOperation::Annotation
+        );
     }
 
     #[test]

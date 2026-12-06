@@ -544,12 +544,9 @@ pub unsafe extern "C" fn cdr3po_validate_annotation_record_json(
             annotation_validation_transport_limit(),
             Cdr3poOperation::Annotation,
         )?;
-        let input = read_utf8_bytes(
-            input,
-            input_length,
-            "annotation record",
-            Cdr3poError::query_invalid,
-        )?;
+        let input = read_utf8_bytes(input, input_length, "record", |path, _| {
+            Cdr3poError::result_contract_violation(path, "utf8")
+        })?;
         validate_annotation_record_json(input)?.to_json()
     })();
     owned_json(result)

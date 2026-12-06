@@ -185,7 +185,7 @@ impl AnnotationResult {
             }
         }
         if let Some(junction) = &self.junction {
-            validate_junction(junction, self.query_length)?;
+            validate_junction(junction, self.query_length, &self.airr.sequence)?;
         }
         Ok(())
     }
@@ -221,7 +221,7 @@ impl AnnotationResult {
             }
         }
         if let Some(junction) = &self.junction {
-            validate_junction_details(junction, self.query_length)?;
+            validate_junction_details(junction, self.query_length, &self.airr.sequence)?;
         }
         Ok(())
     }
@@ -548,9 +548,18 @@ fn validate_gene_call_details(
 fn validate_junction(
     junction: &Junction,
     query_length: usize,
+    airr_sequence: &str,
 ) -> Result<(), AnnotationResultError> {
     match (junction.query_start, junction.query_end) {
-        (None, None) => Ok(()),
+        (None, None) => {
+            if !junction.sequence.is_empty() {
+                return Err(AnnotationResultError::new(
+                    AnnotationResultErrorCode::JunctionCoordinates,
+                    "annotation junction sequence requires coordinates",
+                ));
+            }
+            Ok(())
+        }
         (Some(start), Some(end))
             if start >= 1
                 && start <= end
@@ -558,6 +567,12 @@ fn validate_junction(
                 && u32::try_from(start).is_ok()
                 && u32::try_from(end).is_ok() =>
         {
+            if airr_sequence.as_bytes().get(start - 1..end) != Some(junction.sequence.as_bytes()) {
+                return Err(AnnotationResultError::new(
+                    AnnotationResultErrorCode::JunctionCoordinates,
+                    "annotation junction sequence does not match query coordinates",
+                ));
+            }
             Ok(())
         }
         _ => Err(AnnotationResultError::new(
@@ -570,9 +585,15 @@ fn validate_junction(
 fn validate_junction_details(
     junction: &Junction,
     query_length: usize,
+    airr_sequence: &str,
 ) -> Result<(), AnnotationResultViolation> {
     match (junction.query_start, junction.query_end) {
-        (None, None) => Ok(()),
+        (None, None) => {
+            if !junction.sequence.is_empty() {
+                return violation("result.junction.sequence", "value");
+            }
+            Ok(())
+        }
         (Some(start), _) if u32::try_from(start).is_err() => {
             violation("result.junction.queryStart", "integer")
         }
@@ -581,7 +602,12 @@ fn validate_junction_details(
         }
         (Some(0), _) => violation("result.junction.queryStart", "range"),
         (_, Some(0)) => violation("result.junction.queryEnd", "range"),
-        (Some(start), Some(end)) if start <= end && end <= query_length => Ok(()),
+        (Some(start), Some(end)) if start <= end && end <= query_length => {
+            if airr_sequence.as_bytes().get(start - 1..end) != Some(junction.sequence.as_bytes()) {
+                return violation("result.junction.sequence", "value");
+            }
+            Ok(())
+        }
         (Some(_), Some(_)) => violation("result.junction", "coordinates"),
         _ => violation("result.junction", "coordinates"),
     }
@@ -992,5 +1018,95 @@ mod tests {
         assert_eq!(error.code(), AnnotationResultErrorCode::EngineMismatch);
         assert_eq!(error.to_string(), "unknown engine; expected trust4-port");
         assert!(!error.to_string().contains(SENTINEL));
+    }
+
+    #[test]
+    fn junction_validation_enforces_sequence_coordinate_consistency() {
+        let mut base: AnnotationResult =
+            serde_json::from_str(VALID_RESULT_JSON).expect("fixture result should parse");
+        base.query_length = 4;
+        base.airr.sequence = "ATGC".to_string();
+
+        let mut matching = base.clone();
+        matching.junction = Some(Junction {
+            sequence: "TG".to_string(),
+            amino_acids: "".to_string(),
+            productive: Some(false),
+            query_start: Some(2),
+            query_end: Some(3),
+        });
+        matching
+            .validate_for_prepared_query("ATGC", AnnotationEngine::Trust4Port)
+            .expect("matching junction sequence slice should pass");
+        matching
+            .validate_semantics_with_details()
+            .expect("matching junction sequence slice should pass detailed validation");
+
+        let mut empty_null_coords = base.clone();
+        empty_null_coords.junction = Some(Junction {
+            sequence: "".to_string(),
+            amino_acids: "".to_string(),
+            productive: None,
+            query_start: None,
+            query_end: None,
+        });
+        empty_null_coords
+            .validate_for_prepared_query("ATGC", AnnotationEngine::Trust4Port)
+            .expect("empty junction with null coordinates should pass");
+        empty_null_coords
+            .validate_semantics_with_details()
+            .expect("empty junction with null coordinates should pass detailed validation");
+
+        let invalid_junctions = [
+            Junction {
+                sequence: "".to_string(),
+                amino_acids: "".to_string(),
+                productive: Some(true),
+                query_start: Some(1),
+                query_end: Some(4),
+            },
+            Junction {
+                sequence: "ZZZZZ".to_string(),
+                amino_acids: "M".to_string(),
+                productive: Some(true),
+                query_start: Some(1),
+                query_end: Some(1),
+            },
+            Junction {
+                sequence: "ATGC".to_string(),
+                amino_acids: "M".to_string(),
+                productive: Some(true),
+                query_start: None,
+                query_end: None,
+            },
+        ];
+
+        for invalid in invalid_junctions {
+            let mut result = base.clone();
+            result.junction = Some(invalid);
+
+            let error = result
+                .validate_for_prepared_query("ATGC", AnnotationEngine::Trust4Port)
+                .expect_err("inconsistent junction sequence must fail");
+            assert_eq!(error.code(), AnnotationResultErrorCode::JunctionCoordinates);
+
+            let violation = result
+                .validate_semantics_with_details()
+                .expect_err("inconsistent junction sequence must fail detailed validation");
+            assert_eq!(violation.path, "result.junction.sequence");
+            assert_eq!(violation.category, "value");
+
+            let json = serde_json::to_string(&result).expect("fixture should serialize");
+            let parsed_error = AnnotationResult::from_json_for_prepared_query(
+                &json,
+                "ATGC",
+                AnnotationEngine::Trust4Port,
+            )
+            .expect_err("JSON validation must reject inconsistent junction sequence");
+            assert_eq!(
+                parsed_error.code(),
+                AnnotationResultErrorCode::JunctionCoordinates
+            );
+        }
     }
 }
