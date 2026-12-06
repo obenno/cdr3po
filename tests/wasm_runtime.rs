@@ -905,3 +905,58 @@ fn validate_annotation_record_abi_rejects_duplicate_json_keys() {
 
     assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
 }
+
+#[test]
+fn validate_annotation_record_abi_maps_null_and_invalid_utf8_to_result_contract_violation() {
+    let null_input = take_json(unsafe {
+        cdr3po::wasm::cdr3po_validate_annotation_record_json(std::ptr::null(), 16)
+    });
+    assert_eq!(null_input["schema"], "cdr3po.error/1");
+    assert_eq!(null_input["code"], "RESULT_CONTRACT_VIOLATION");
+    assert_eq!(null_input["operation"], "annotation.annotate");
+    assert_eq!(null_input["details"]["path"], "record");
+    assert_eq!(null_input["details"]["category"], "utf8");
+
+    let invalid_utf8: [u8; 2] = [0xff, 0xfe];
+    let bad_utf8 = take_json(unsafe {
+        cdr3po::wasm::cdr3po_validate_annotation_record_json(
+            invalid_utf8.as_ptr(),
+            invalid_utf8.len(),
+        )
+    });
+    assert_eq!(bad_utf8["schema"], "cdr3po.error/1");
+    assert_eq!(bad_utf8["code"], "RESULT_CONTRACT_VIOLATION");
+    assert_eq!(bad_utf8["operation"], "annotation.annotate");
+    assert_eq!(bad_utf8["details"]["path"], "record");
+    assert_eq!(bad_utf8["details"]["category"], "utf8");
+}
+
+#[test]
+fn validate_annotation_record_abi_rejects_mismatched_junction_sequence() {
+    let created = create_custom(REFERENCE);
+    let handle = created["handle"].as_u64().expect("runtime handle") as u32;
+    let record = annotate(handle, QUERY.as_bytes());
+    let mut envelope = serde_json::json!({
+        "record": record,
+        "preparedQueryBinding": prepared_query_binding(QUERY.as_bytes()),
+        "runtimeValidation": created["validation"],
+        "scope": { "kind": "unspecified" },
+    });
+
+    envelope["record"]["result"]["junction"] = serde_json::json!({
+        "sequence": "",
+        "aminoAcids": "",
+        "productive": true,
+        "queryStart": 1,
+        "queryEnd": 4,
+    });
+    let payload = serde_json::to_vec(&envelope).expect("envelope should serialize");
+    let error = take_json(unsafe {
+        cdr3po::wasm::cdr3po_validate_annotation_record_json(payload.as_ptr(), payload.len())
+    });
+    assert_eq!(error["code"], "RESULT_CONTRACT_VIOLATION");
+    assert_eq!(error["details"]["path"], "result.junction.sequence");
+    assert_eq!(error["details"]["category"], "value");
+
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
+}

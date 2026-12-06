@@ -5180,6 +5180,11 @@ fn rescue_short_j_anchor(
     seqs: &[SeqWrapper],
     locate_partial_match_min_len: usize,
 ) -> Result<bool, Cdr3poError> {
+    let read_len = annotation_coordinate(read.len())?;
+    if locate_end < 0 || locate_end >= read_len {
+        return Ok(false);
+    }
+
     let (anchor_seq_idx, anchor_type) =
         if let Some(seq_idx) = gene_overlaps[GeneType::V as usize].seq_idx {
             (Some(seq_idx), Some(GeneType::V))
@@ -5209,7 +5214,6 @@ fn rescue_short_j_anchor(
             continue;
         }
         let mut gene_offset = anchor;
-        let read_len = annotation_coordinate(read.len())?;
         if locate_end >= 0 && locate_end < read_len {
             let locate_end_usize = checked::isize_to_usize(
                 locate_end,
@@ -5262,7 +5266,7 @@ fn rescue_short_j_anchor(
 
         let mut read_pos = locate_end;
         let mut seq_pos = annotation_coordinate(gene_offset)?;
-        while read_pos >= 0 && seq_pos >= 0 {
+        while read_pos >= 0 && read_pos < read_len && seq_pos >= 0 {
             let read_index = checked::isize_to_usize(
                 read_pos,
                 "annotation_anchor_rescue_coordinate",
@@ -10366,5 +10370,46 @@ mod tests {
         assert!(is_same_gene_allele("IGHV1-20*01", "IGHV1-2"));
         assert!(!is_same_gene_allele("IGHV1-2", "IGHV1-3*01"));
         assert!(is_same_gene_allele("", "IGHV1-2*01"));
+    }
+
+    #[test]
+    fn rescue_annotate_read_short_cdr3_anchors_ignores_out_of_bounds_end_position() {
+        let read = b"AAACCCGGGTTTACGTAACGTACGT";
+        let seqs = vec![seq("IGHJ1*01", "AAACCCGGGTTTACGTAACGTACGT", Some(12))];
+        let contigs = vec![ContigInterval {
+            start: 0,
+            end: read.len() - 1,
+        }];
+        let mut gene_overlaps: [Overlap; 4] = std::array::from_fn(|_| Overlap::default());
+        let mut all_overlaps = Vec::new();
+        let endpoints = Cdr3EndpointReconciliation {
+            start_location: Cdr3StartLocation {
+                position: None,
+                strong: false,
+                extend_start: None,
+            },
+            end_location: Cdr3EndLocation {
+                position: Some(read.len()),
+                strong: false,
+            },
+            remove_start: false,
+            remove_end: false,
+            force_partial: false,
+        };
+
+        let rescued = rescue_annotate_read_short_cdr3_anchors(
+            read,
+            endpoints,
+            &mut gene_overlaps,
+            &mut all_overlaps,
+            &seqs,
+            &contigs,
+            4,
+        )
+        .expect("out-of-bounds end_location.position must not panic");
+
+        assert_eq!(rescued.end_location.position, Some(read.len()));
+        assert_eq!(gene_overlaps[GeneType::J as usize].seq_idx, None);
+        assert!(all_overlaps.is_empty());
     }
 }

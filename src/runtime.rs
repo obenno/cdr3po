@@ -508,6 +508,23 @@ pub enum Organism {
     Mouse,
 }
 
+impl Organism {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Mouse => "mouse",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "human" => Some(Self::Human),
+            "mouse" => Some(Self::Mouse),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum ReceptorLocus {
     #[serde(rename = "IGH")]
@@ -536,6 +553,19 @@ impl ReceptorLocus {
             Self::Trb => "TRB",
             Self::Trd => "TRD",
             Self::Trg => "TRG",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "IGH" => Some(Self::Igh),
+            "IGK" => Some(Self::Igk),
+            "IGL" => Some(Self::Igl),
+            "TRA" => Some(Self::Tra),
+            "TRB" => Some(Self::Trb),
+            "TRD" => Some(Self::Trd),
+            "TRG" => Some(Self::Trg),
+            _ => None,
         }
     }
 }
@@ -2131,22 +2161,22 @@ fn validate_annotation_record_input_shape(value: &serde_json::Value) -> Result<(
 fn validate_result_binding_scope_shape(value: &serde_json::Value) -> Result<(), Cdr3poError> {
     let path = "binding.scope";
     let scope = contract_object(value, path)?;
-    if scope.get("kind").and_then(serde_json::Value::as_str) == Some("unspecified") {
+    let kind = contract_field(scope, "kind", path)?;
+    contract_one_of(kind, &["known", "unspecified"], &format!("{path}.kind"))?;
+    if kind.as_str() == Some("unspecified") {
         return contract_exact_keys(scope, &["kind"], path);
     }
     contract_exact_keys(scope, &["kind", "locus", "organism"], path)?;
-    contract_string(
-        contract_field(scope, "kind", path)?,
-        &format!("{path}.kind"),
-    )?;
-    contract_string(
-        contract_field(scope, "organism", path)?,
-        &format!("{path}.organism"),
-    )?;
-    contract_string(
-        contract_field(scope, "locus", path)?,
-        &format!("{path}.locus"),
-    )
+    let organism_path = format!("{path}.organism");
+    let organism = contract_field(scope, "organism", path)?
+        .as_str()
+        .ok_or_else(|| Cdr3poError::result_contract_violation(&organism_path, "type"))?;
+    require_contract_value(Organism::parse(organism).is_some(), &organism_path, "value")?;
+    let locus_path = format!("{path}.locus");
+    let locus = contract_field(scope, "locus", path)?
+        .as_str()
+        .ok_or_else(|| Cdr3poError::result_contract_violation(&locus_path, "type"))?;
+    require_contract_value(ReceptorLocus::parse(locus).is_some(), &locus_path, "value")
 }
 
 fn validate_result_shape(
@@ -2370,7 +2400,11 @@ fn validate_optional_profile_shape(
     }
     let profile = contract_object(value, path)?;
     contract_exact_keys(profile, &["id", "revision"], path)?;
-    contract_nonempty_string(contract_field(profile, "id", path)?, &format!("{path}.id"))?;
+    let id_path = format!("{path}.id");
+    let id = contract_field(profile, "id", path)?
+        .as_str()
+        .ok_or_else(|| Cdr3poError::result_contract_violation(&id_path, "type"))?;
+    require_contract_value(ProfileId::parse(id).is_some(), &id_path, "value")?;
     contract_positive_integer(
         contract_field(profile, "revision", path)?,
         &format!("{path}.revision"),
@@ -2380,8 +2414,9 @@ fn validate_optional_profile_shape(
 fn validate_reference_shape(value: &serde_json::Value, path: &str) -> Result<(), Cdr3poError> {
     let reference = contract_object(value, path)?;
     contract_exact_keys(reference, &["kind", "packId", "rawSha256"], path)?;
-    contract_nonempty_string(
+    contract_one_of(
         contract_field(reference, "kind", path)?,
+        &["pack", "custom"],
         &format!("{path}.kind"),
     )?;
     let pack_id = contract_field(reference, "packId", path)?;
@@ -4218,6 +4253,246 @@ mod checked_retained_context_tests {
     }
 
     #[test]
+    fn split_fasta_provenance_hash_domain_separates_boundaries_and_combined_fasta() {
+        let seg1 = b">IGHV1*01\nATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT\n";
+        let seg2 = b">IGHD1*01\nGGGACGTT\n";
+        let seg3 = b">IGHD2*01\nGGGACGTAG\n";
+        let seg4 = b">IGHJ1*01\nTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG\n";
+
+        let mut split_a_v = Vec::new();
+        split_a_v.extend_from_slice(seg1);
+        split_a_v.extend_from_slice(seg2);
+        let split_a_d = seg3.as_slice();
+        let split_a_j = seg4.as_slice();
+
+        let split_b_v = seg1.as_slice();
+        let mut split_b_d = Vec::new();
+        split_b_d.extend_from_slice(seg2);
+        split_b_d.extend_from_slice(seg3);
+        let split_b_j = seg4.as_slice();
+
+        let mut combined_bytes = Vec::new();
+        combined_bytes.extend_from_slice(seg1);
+        combined_bytes.extend_from_slice(seg2);
+        combined_bytes.extend_from_slice(seg3);
+        combined_bytes.extend_from_slice(seg4);
+
+        let mut concat_a = Vec::new();
+        concat_a.extend_from_slice(&split_a_v);
+        concat_a.extend_from_slice(split_a_d);
+        concat_a.extend_from_slice(split_a_j);
+        let mut concat_b = Vec::new();
+        concat_b.extend_from_slice(split_b_v);
+        concat_b.extend_from_slice(&split_b_d);
+        concat_b.extend_from_slice(split_b_j);
+        assert_eq!(concat_a, combined_bytes);
+        assert_eq!(concat_b, combined_bytes);
+
+        let runtime_a =
+            AnnotationRuntime::load_strict_split_fastas(&split_a_v, split_a_d, split_a_j)
+                .expect("split A should load");
+        let runtime_b =
+            AnnotationRuntime::load_strict_split_fastas(split_b_v, &split_b_d, split_b_j)
+                .expect("split B should load");
+        let runtime_combined = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(&combined_bytes, ReferenceEncoding::Fasta),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV1,
+        })
+        .expect("combined FASTA should load");
+
+        let hash_a = runtime_a.validation_contract().reference.raw_sha256;
+        let hash_b = runtime_b.validation_contract().reference.raw_sha256;
+        let hash_combined = runtime_combined.validation_contract().reference.raw_sha256;
+
+        assert_ne!(
+            hash_a, hash_b,
+            "distinct V/D/J boundaries must produce distinct hashes"
+        );
+        assert_ne!(
+            hash_a, hash_combined,
+            "split FASTA hash must not collide with combined FASTA"
+        );
+        assert_ne!(
+            hash_b, hash_combined,
+            "split FASTA hash must not collide with combined FASTA"
+        );
+        assert_eq!(
+            hash_combined,
+            sha256_hex(&combined_bytes),
+            "combined FASTA rawSha256 must remain raw SHA-256 of the combined bytes"
+        );
+    }
+
+    #[test]
+    fn validate_annotation_record_json_reports_targeted_enum_value_diagnostics() {
+        let profile = compatibility_profile(ProfileId::HumanBcr);
+        let query = "ATGC";
+        let query_sha = sha256_hex(query.as_bytes());
+        let base_envelope = serde_json::json!({
+            "record": {
+                "schema": ANNOTATION_SCHEMA,
+                "result": {
+                    "engine": AnnotationEngine::TRUST4_PORT_NAME,
+                    "queryLength": query.len(),
+                    "revComp": "F",
+                    "vCall": null,
+                    "dCall": null,
+                    "jCall": null,
+                    "cCall": null,
+                    "junction": null,
+                    "airr": {
+                        "sequence": query,
+                        "vCigar": "",
+                        "dCigar": "",
+                        "jCigar": "",
+                        "cCigar": "",
+                        "sequenceAlignment": "",
+                        "germlineAlignment": "",
+                        "cdr1": "",
+                        "cdr2": "",
+                        "vIdentity": "",
+                        "jIdentity": "",
+                        "completeVdj": "F",
+                    },
+                    "warnings": [],
+                },
+                "provenance": {
+                    "schema": PROVENANCE_SCHEMA,
+                    "cdr3poVersion": env!("CARGO_PKG_VERSION"),
+                    "algorithm": {
+                        "id": ACTUAL_ALGORITHM_ID,
+                        "sourceBaselineVersion": SOURCE_BASELINE_VERSION,
+                        "sourceBaselineCommit": SOURCE_BASELINE_COMMIT,
+                    },
+                    "queryPreparationPolicy": IUPAC_QUERY_PREPARATION_POLICY_ID,
+                    "runtimeLimitPolicy": RUNTIME_LIMIT_POLICY_ID,
+                    "compatibilityProfile": {
+                        "id": "human-bcr",
+                        "revision": profile.revision,
+                    },
+                    "reference": {
+                        "kind": "pack",
+                        "packId": profile.reference_pack.id,
+                        "rawSha256": profile.reference_pack.raw_sha256,
+                    },
+                    "trust4Baseline": {
+                        "version": profile.trust4_baseline.version,
+                        "commit": profile.trust4_baseline.commit,
+                    },
+                    "qualification": {
+                        "status": "unqualified",
+                        "evidenceId": null,
+                        "reason": PROFILE_NOT_QUALIFIED,
+                    },
+                },
+            },
+            "preparedQueryBinding": {
+                "schema": "cdr3po.prepared-query-binding/1",
+                "queryLength": query.len(),
+                "querySha256": query_sha,
+                "rawQuerySha256": query_sha,
+            },
+            "runtimeValidation": {
+                "schema": "cdr3po.runtime-validation/1",
+                "cdr3poVersion": env!("CARGO_PKG_VERSION"),
+                "algorithm": {
+                    "id": ACTUAL_ALGORITHM_ID,
+                    "sourceBaselineVersion": SOURCE_BASELINE_VERSION,
+                    "sourceBaselineCommit": SOURCE_BASELINE_COMMIT,
+                },
+                "queryPreparationPolicy": IUPAC_QUERY_PREPARATION_POLICY_ID,
+                "runtimeLimitPolicy": RUNTIME_LIMIT_POLICY_ID,
+                "compatibilityProfile": {
+                    "id": "human-bcr",
+                    "revision": profile.revision,
+                },
+                "reference": {
+                    "kind": "pack",
+                    "packId": profile.reference_pack.id,
+                    "rawSha256": profile.reference_pack.raw_sha256,
+                },
+                "trust4Baseline": {
+                    "version": profile.trust4_baseline.version,
+                    "commit": profile.trust4_baseline.commit,
+                },
+                "qualification": {
+                    "unspecifiedScope": {
+                        "status": "unqualified",
+                        "evidenceId": null,
+                        "reason": SCOPE_UNVERIFIED,
+                    },
+                    "knownScope": {
+                        "status": "unqualified",
+                        "evidenceId": null,
+                        "reason": PROFILE_NOT_QUALIFIED,
+                    },
+                },
+            },
+            "scope": {
+                "kind": "known",
+                "organism": "human",
+                "locus": "IGH",
+            },
+        });
+
+        validate_annotation_record_json(&base_envelope.to_string())
+            .expect("baseline profile envelope should validate");
+
+        let cases: [(&str, fn(&mut serde_json::Value)); 8] = [
+            ("binding.scope.kind", |envelope| {
+                envelope["scope"] = serde_json::json!({ "kind": "bogus" });
+            }),
+            ("binding.scope.kind", |envelope| {
+                envelope["scope"] = serde_json::json!({
+                    "kind": "bogus",
+                    "organism": "human",
+                    "locus": "IGH",
+                });
+            }),
+            ("binding.scope.organism", |envelope| {
+                envelope["scope"] = serde_json::json!({
+                    "kind": "known",
+                    "organism": "dog",
+                    "locus": "IGH",
+                });
+            }),
+            ("binding.scope.locus", |envelope| {
+                envelope["scope"] = serde_json::json!({
+                    "kind": "known",
+                    "organism": "human",
+                    "locus": "BOGUS",
+                });
+            }),
+            ("provenance.reference.kind", |envelope| {
+                envelope["record"]["provenance"]["reference"]["kind"] = serde_json::json!("bogus");
+            }),
+            ("runtime.validation.reference.kind", |envelope| {
+                envelope["runtimeValidation"]["reference"]["kind"] = serde_json::json!("bogus");
+            }),
+            ("provenance.compatibilityProfile.id", |envelope| {
+                envelope["record"]["provenance"]["compatibilityProfile"]["id"] =
+                    serde_json::json!("bogus");
+            }),
+            ("runtime.validation.compatibilityProfile.id", |envelope| {
+                envelope["runtimeValidation"]["compatibilityProfile"]["id"] =
+                    serde_json::json!("bogus");
+            }),
+        ];
+
+        for (expected_path, mutate) in cases {
+            let mut mutated = base_envelope.clone();
+            mutate(&mut mutated);
+            let error = validate_annotation_record_json(&mutated.to_string())
+                .expect_err("invalid enum value must fail with targeted violation");
+            assert_eq!(error.code(), Cdr3poErrorCode::ResultContractViolation);
+            let value = serde_json::to_value(error).expect("error should serialize");
+            assert_eq!(value["details"]["path"], expected_path);
+            assert_eq!(value["details"]["category"], "value");
+        }
+    }
+
+    #[test]
     fn qualification_contract_for_built_in_enforces_status_and_evidence_invariants() {
         let base = *compatibility_profile(ProfileId::HumanBcr);
         let check_valid = |status: QualificationStatus,
@@ -4636,7 +4911,9 @@ fn is_sha256_hex(value: &str) -> bool {
 
 fn sha256_hex_segments(segments: &[&[u8]]) -> String {
     let mut digest = Sha256::new();
+    digest.update(b"cdr3po.split-fasta/1\0");
     for segment in segments {
+        digest.update(checked::usize_as_u64(segment.len()).to_le_bytes());
         digest.update(segment);
     }
     format!("{:x}", digest.finalize())
