@@ -132,11 +132,7 @@ export async function createRuntimeValidator(
   try {
     runtimeValidation = await validateReference(exports, reference, locateAsset, signal);
   } catch (error) {
-    if (
-      isCdr3poError(error) &&
-      error.code !== "RUNTIME_TERMINATED" &&
-      error.code !== "RESULT_CONTRACT_VIOLATION"
-    ) {
+    if (isCdr3poError(error) && isValidatorInitializationError(error)) {
       throw error;
     }
     throw initializationError("annotation runtime validation could not be initialized");
@@ -429,17 +425,25 @@ function callWithAllocations(
   let failure: unknown;
   try {
     for (const bytes of values) {
-      const pointer = bytes.length === 0 ? 0 : exports.cdr3po_alloc(bytes.length);
-      if (pointer === 0 && bytes.length !== 0) {
+      if (bytes.length === 0) {
+        allocations.push({ pointer: 0, length: 0 });
+        continue;
+      }
+      const pointer = normalizeWasmPointer(exports.cdr3po_alloc(bytes.length));
+      if (pointer === null) throw runtimeTerminatedError();
+      if (pointer === 0) {
         throw allocationFailureError(allocationFailure, bytes.length);
       }
-      allocations.push({ pointer, length: bytes.length });
-      if (bytes.length !== 0) {
-        new Uint8Array(exports.memory.buffer, pointer, bytes.length).set(bytes);
+      const memoryBytes = new Uint8Array(exports.memory.buffer);
+      if (pointer > memoryBytes.length || bytes.length > memoryBytes.length - pointer) {
+        throw runtimeTerminatedError();
       }
+      allocations.push({ pointer, length: bytes.length });
+      memoryBytes.set(bytes, pointer);
     }
-    resultPointer = call(allocations);
-    if (resultPointer === 0) throw runtimeTerminatedError();
+    const rawResultPointer = call(allocations);
+    if (rawResultPointer === 0) throw runtimeTerminatedError();
+    resultPointer = validateResultPointer(exports.memory, rawResultPointer);
     output = readCString(exports.memory, resultPointer);
   } catch (error) {
     failed = true;
@@ -509,14 +513,50 @@ function parseOutput(json: string): unknown {
 }
 
 function isErrorEnvelope(value: unknown): value is Parameters<typeof errorFromEnvelope>[0] {
-  return typeof value === "object" && value !== null && "schema" in value && value.schema === "cdr3po.error/1";
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Object.getPrototypeOf(value) === Object.prototype &&
+    Object.hasOwn(value, "schema") &&
+    (value as { readonly schema?: unknown }).schema === "cdr3po.error/1"
+  );
 }
 
-function readCString(memory: WebAssembly.Memory, pointer: number): string {
+function isValidatorInitializationError(error: Cdr3poError): boolean {
+  return error.code === "ASSET_LOAD_FAILED" ||
+    error.code === "INITIALIZATION_FAILED" ||
+    error.code === "REFERENCE_DECOMPRESSION_FAILED" ||
+    error.code === "REFERENCE_INTEGRITY_MISMATCH" ||
+    error.code === "REFERENCE_FORMAT_INVALID" ||
+    error.code === "REFERENCE_MANIFEST_INVALID" ||
+    error.code === "REFERENCE_PROFILE_MISMATCH" ||
+    error.code === "PROFILE_UNSUPPORTED" ||
+    error.code === "CONTEXT_BUILD_FAILED" ||
+    (
+      error.code === "RESOURCE_LIMIT_EXCEEDED" &&
+      (error.operation === "reference.load" || error.operation === "runtime.lifecycle")
+    );
+}
+
+function normalizeWasmPointer(raw: number): number | null {
+  if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < -0x8000_0000 || raw > 0xffff_ffff) {
+    return null;
+  }
+  return raw >>> 0;
+}
+
+function validateResultPointer(memory: WebAssembly.Memory, rawPointer: number): number {
+  const pointer = normalizeWasmPointer(rawPointer);
   const bytes = new Uint8Array(memory.buffer);
-  if (!Number.isSafeInteger(pointer) || pointer <= 0 || pointer >= bytes.length) {
+  if (pointer === null || pointer === 0 || pointer >= bytes.length) {
     throw runtimeTerminatedError();
   }
+  return pointer;
+}
+
+function readCString(memory: WebAssembly.Memory, rawPointer: number): string {
+  const pointer = validateResultPointer(memory, rawPointer);
+  const bytes = new Uint8Array(memory.buffer);
   let end = pointer;
   while (end < bytes.length && bytes[end] !== 0) end += 1;
   if (end >= bytes.length) throw runtimeTerminatedError();

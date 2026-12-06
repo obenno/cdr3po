@@ -181,33 +181,84 @@ function fixedLocateAsset(locations: ReadonlyMap<AssetId, URL>): LocateAsset {
 
 function resolvedLocations(values: readonly ResolvedAssetLocation[]): ReadonlyMap<AssetId, URL> {
   const locations = new Map<AssetId, URL>();
-  for (const value of values) {
-    if (typeof value !== "object" || value === null) {
-      throw protocolError("worker asset locations are invalid");
-    }
-    let asset: unknown;
-    let href: unknown;
-    try {
-      if (Array.isArray(value)) {
-        throw new Error("asset location must not be an array");
-      }
-      asset = value.asset;
-      href = value.href;
-    } catch {
-      throw protocolError("worker asset locations are invalid");
-    }
-    if (!isAssetId(asset) || typeof href !== "string" || locations.has(asset)) {
+  for (let index = 0; index < values.length; index += 1) {
+    const entry = snapshotResolvedAssetLocation(values[index]);
+    if (entry === null || locations.has(entry.asset)) {
       throw protocolError("worker asset locations are invalid");
     }
     let parsed: URL;
     try {
-      parsed = new URL(href);
+      parsed = new URL(entry.href);
     } catch {
       throw protocolError("worker asset locations are invalid");
     }
-    locations.set(asset, parsed);
+    locations.set(entry.asset, parsed);
   }
   return locations;
+}
+
+function snapshotResolvedAssets(value: unknown): readonly ResolvedAssetLocation[] | null {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) {
+    return null;
+  }
+  const lengthDescriptor = Object.getOwnPropertyDescriptor(value, "length");
+  if (
+    lengthDescriptor === undefined ||
+    !("value" in lengthDescriptor) ||
+    typeof lengthDescriptor.value !== "number" ||
+    !Number.isSafeInteger(lengthDescriptor.value) ||
+    lengthDescriptor.value < 0
+  ) {
+    return null;
+  }
+  const length = lengthDescriptor.value;
+  const ownKeys = Reflect.ownKeys(value);
+  if (ownKeys.length !== length + 1) return null;
+  const assets: ResolvedAssetLocation[] = [];
+  for (let index = 0; index < length; index += 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+    if (descriptor === undefined || !("value" in descriptor) || descriptor.enumerable !== true) {
+      return null;
+    }
+    const entry = snapshotResolvedAssetLocation(descriptor.value);
+    if (entry === null) return null;
+    assets.push(entry);
+  }
+  return Object.freeze(assets);
+}
+
+function snapshotResolvedAssetLocation(value: unknown): ResolvedAssetLocation | null {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Array.isArray(value) ||
+    Object.getPrototypeOf(value) !== Object.prototype
+  ) {
+    return null;
+  }
+  const ownKeys = Reflect.ownKeys(value);
+  if (ownKeys.some((key) => typeof key !== "string")) return null;
+  const keys = [...(ownKeys as string[])].sort();
+  if (!sameSortedKeys(keys, ["asset", "href"])) return null;
+  const assetDescriptor = Object.getOwnPropertyDescriptor(value, "asset");
+  const hrefDescriptor = Object.getOwnPropertyDescriptor(value, "href");
+  if (
+    assetDescriptor === undefined ||
+    !("value" in assetDescriptor) ||
+    assetDescriptor.enumerable !== true ||
+    hrefDescriptor === undefined ||
+    !("value" in hrefDescriptor) ||
+    hrefDescriptor.enumerable !== true
+  ) {
+    return null;
+  }
+  if (!isAssetId(assetDescriptor.value) || typeof hrefDescriptor.value !== "string") {
+    return null;
+  }
+  return Object.freeze({
+    asset: assetDescriptor.value,
+    href: hrefDescriptor.value
+  });
 }
 
 function snapshotClientRequest(value: unknown): WorkerClientRequest | null {
@@ -234,8 +285,8 @@ function snapshotClientRequest(value: unknown): WorkerClientRequest | null {
     if (raw.schema !== WORKER_PROTOCOL_SCHEMA) return null;
     if (raw.type === "initialize") {
       if (!sameSortedKeys(keys, ["assets", "reference", "schema", "type"])) return null;
-      if (!Array.isArray(raw.assets)) return null;
-      const assets = Array.from(raw.assets) as ResolvedAssetLocation[];
+      const assets = snapshotResolvedAssets(raw.assets);
+      if (assets === null) return null;
       return {
         schema: WORKER_PROTOCOL_SCHEMA,
         type: "initialize",

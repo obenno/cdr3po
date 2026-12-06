@@ -32,6 +32,7 @@ import {
   WORKER_PROTOCOL_SCHEMA,
   type ResolvedAssetLocation,
   type WorkerHostResponse,
+  type WorkerInitializeRequest,
   type WorkerReferenceSource
 } from "./worker-protocol.js";
 
@@ -55,9 +56,37 @@ const DEFAULT_MAX_PENDING = 64;
 const MAX_PENDING_LIMIT = 65_536;
 const STARTUP_TIMEOUT_MS = 30_000;
 
+interface PreparedWorkerStartup {
+  readonly reference: WorkerReferenceSource;
+  readonly located: readonly ResolvedAssetLocation[];
+  readonly maxPending: number;
+  readonly validator: RuntimeValidator;
+  readonly startupDeadline: number;
+}
+
 export async function createWorkerAnnotator(
   options: CreateWorkerAnnotatorOptions
 ): Promise<WorkerAnnotator> {
+  const { reference, located, maxPending, validator, startupDeadline } =
+    await prepareWorkerStartup(options);
+  const session = createWorkerSession(maxPending, validator, startupDeadline);
+  const transfer: Transferable[] = reference.kind === "custom" ? [reference.bytes] : [];
+  session.postInitialize(
+    {
+      schema: WORKER_PROTOCOL_SCHEMA,
+      type: "initialize",
+      reference,
+      assets: located
+    },
+    transfer
+  );
+  await session.startup;
+  return session.annotator;
+}
+
+async function prepareWorkerStartup(
+  options: CreateWorkerAnnotatorOptions
+): Promise<PreparedWorkerStartup> {
   const { reference, maxPending, locateAsset } = snapshotWorkerOptions(options);
   const startupDeadline = Date.now() + STARTUP_TIMEOUT_MS;
   let located: readonly ResolvedAssetLocation[];
@@ -81,6 +110,18 @@ export async function createWorkerAnnotator(
     if (error instanceof Cdr3poError) throw error;
     throw startError();
   }
+  return { reference, located, maxPending, validator, startupDeadline };
+}
+
+function createWorkerSession(
+  maxPending: number,
+  validator: RuntimeValidator,
+  startupDeadline: number
+): {
+  readonly startup: Promise<void>;
+  readonly postInitialize: (message: WorkerInitializeRequest, transfer: Transferable[]) => void;
+  readonly annotator: WorkerAnnotator;
+} {
   const disposalFailure = disposedError();
   const postedIds: number[] = [];
   if (remainingStartupTime(startupDeadline) === 0) {
@@ -311,40 +352,26 @@ export async function createWorkerAnnotator(
     return null;
   }
 
-  try {
-    worker.addEventListener("message", onMessage);
-    worker.addEventListener("error", onError);
-    worker.addEventListener("messageerror", onMessageError);
-    const remaining = remainingStartupTime(startupDeadline);
-    if (remaining === 0) {
-      terminate(startError("worker annotator initialization timed out"));
-    } else {
-      startupTimeout = setTimeout(() => {
+  const postInitialize = (message: WorkerInitializeRequest, transfer: Transferable[]): void => {
+    try {
+      worker.addEventListener("message", onMessage);
+      worker.addEventListener("error", onError);
+      worker.addEventListener("messageerror", onMessageError);
+      const remaining = remainingStartupTime(startupDeadline);
+      if (remaining === 0) {
         terminate(startError("worker annotator initialization timed out"));
-      }, remaining);
-      const workerInitReference = reference.kind === "custom"
-        ? Object.freeze({ ...reference, bytes: reference.bytes.slice(0) })
-        : reference;
-      const transfer: Transferable[] = workerInitReference.kind === "custom"
-        ? [workerInitReference.bytes]
-        : [];
-      worker.postMessage(
-        {
-          schema: WORKER_PROTOCOL_SCHEMA,
-          type: "initialize",
-          reference: workerInitReference,
-          assets: located
-        },
-        transfer
-      );
+      } else {
+        startupTimeout = setTimeout(() => {
+          terminate(startError("worker annotator initialization timed out"));
+        }, remaining);
+        worker.postMessage(message, transfer);
+      }
+    } catch {
+      terminate(startError());
     }
-  } catch {
-    terminate(startError());
-  }
+  };
 
-  await startup;
-
-  return Object.freeze({
+  const annotator: WorkerAnnotator = Object.freeze({
     annotate(request: AnnotationRequest | string): Promise<AnnotationRecord> {
       const preError = checkReadyForAnnotation();
       if (preError !== null) return rejected(preError);
@@ -407,6 +434,8 @@ export async function createWorkerAnnotator(
       }
     }
   });
+
+  return { startup, postInitialize, annotator };
 }
 
 function snapshotWorkerOptions(options: unknown): {

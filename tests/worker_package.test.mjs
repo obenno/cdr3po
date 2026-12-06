@@ -5131,6 +5131,193 @@ test('B-4: Worker rejects explicit maxPending: null and locateAsset: null instea
   );
 });
 
+test('Review 6 H-2: Worker collapses unsafe or >64-char caller strings to "string" matching workerErrorFromEnvelope', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+  const { workerErrorFromEnvelope } = await import(
+    pathToFileURL(resolve(root, 'npm/dist/errors.js')).href
+  );
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const profileErr = await rejectionOf(
+      createWorkerAnnotator({
+        reference: { kind: 'profile', profile: `/private/patient/${'X'.repeat(100)}` },
+        locateAsset: () => wasmUrl,
+      }),
+    );
+    assert.equal(profileErr?.code, 'PROFILE_UNSUPPORTED');
+    assert.deepEqual(profileErr?.details, { field: 'profile', value: 'string' });
+    assert.deepEqual(workerErrorFromEnvelope(profileErr.toJSON())?.toJSON(), profileErr.toJSON());
+
+    const encodingErr = await rejectionOf(
+      createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture, encoding: 'fasta\nsecret' },
+        locateAsset: () => wasmUrl,
+      }),
+    );
+    assert.equal(encodingErr?.code, 'REFERENCE_FORMAT_INVALID');
+    assert.deepEqual(encodingErr?.details, { field: 'encoding', value: 'string' });
+    assert.deepEqual(workerErrorFromEnvelope(encodingErr.toJSON())?.toJSON(), encodingErr.toJSON());
+
+    const annotator = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    try {
+      const scopeErr = await rejectionOf(
+        annotator.annotate({
+          sequence: 'ATGC',
+          scope: { kind: 'known', organism: 'bad organism/path', locus: 'IGH' },
+        }),
+      );
+      assert.equal(scopeErr?.code, 'QUERY_INVALID');
+      assert.deepEqual(scopeErr?.details, { field: 'scope.organism', value: 'string' });
+      const roundTrippedScope = workerErrorFromEnvelope(scopeErr.toJSON());
+      assert.notEqual(roundTrippedScope, null);
+      assert.equal(roundTrippedScope?.code, scopeErr.code);
+      assert.equal(roundTrippedScope?.operation, scopeErr.operation);
+      assert.deepEqual(roundTrippedScope?.details, scopeErr.details);
+    } finally {
+      annotator.dispose();
+    }
+  });
+});
+
+test('Review 6 L-1: worker-runtime applies descriptor-hardened validation to initialize.assets', async () => {
+  const runtimeUrl = pathToFileURL(resolve(root, 'npm/dist/worker-runtime.js')).href;
+  const runCase = async (caseName) => {
+    const script = `
+      import { parentPort, workerData } from 'node:worker_threads';
+      const listeners = new Map();
+      const posted = [];
+      let closed = false;
+      let getterCalled = false;
+      globalThis.addEventListener = (type, listener) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(listener);
+        listeners.set(type, set);
+      };
+      globalThis.postMessage = (message) => {
+        posted.push(message);
+      };
+      globalThis.close = () => {
+        closed = true;
+      };
+      await import(workerData.runtimeUrl);
+      let assets;
+      if (workerData.caseName === 'inherited-href') {
+        Object.defineProperty(Object.prototype, 'href', {
+          value: workerData.wasmHref,
+          configurable: true,
+          writable: true,
+          enumerable: true,
+        });
+        assets = [{ asset: 'wasm' }];
+      } else if (workerData.caseName === 'getter-href') {
+        assets = [{
+          asset: 'wasm',
+          get href() {
+            getterCalled = true;
+            return workerData.wasmHref;
+          },
+        }];
+      } else if (workerData.caseName === 'sparse-array') {
+        assets = new Array(1);
+      } else if (workerData.caseName === 'extra-array-prop') {
+        assets = Object.assign([{ asset: 'wasm', href: workerData.wasmHref }], { extra: true });
+      } else if (workerData.caseName === 'extra-entry-key') {
+        assets = [{ asset: 'wasm', href: workerData.wasmHref, extra: true }];
+      } else if (workerData.caseName === 'symbol-iterator-own') {
+        assets = [{ asset: 'wasm', href: workerData.wasmHref }];
+        Object.defineProperty(assets, Symbol.iterator, { value: () => { getterCalled = true; return [][Symbol.iterator](); } });
+      }
+      const msg = {
+        schema: 'cdr3po.worker/1',
+        type: 'initialize',
+        reference: { kind: 'custom', bytes: new ArrayBuffer(0), encoding: 'fasta' },
+        assets,
+      };
+      try {
+        for (const listener of listeners.get('message') ?? []) {
+          listener({ data: msg });
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      } finally {
+        delete Object.prototype.href;
+      }
+      parentPort.postMessage({ posted, closed, getterCalled });
+    `;
+    return new Promise((resolveOutcome, rejectOutcome) => {
+      const worker = new NodeWorker(script, {
+        eval: true,
+        workerData: { runtimeUrl, wasmHref: wasmUrl.href, caseName },
+      });
+      worker.once('message', resolveOutcome);
+      worker.once('error', rejectOutcome);
+    });
+  };
+
+  for (const caseName of [
+    'inherited-href',
+    'getter-href',
+    'sparse-array',
+    'extra-array-prop',
+    'extra-entry-key',
+    'symbol-iterator-own',
+  ]) {
+    const outcome = await runCase(caseName);
+    assert.equal(outcome.closed, true, `${caseName} closes worker`);
+    assert.equal(outcome.getterCalled, false, `${caseName} must not invoke getters or iterators`);
+    assert.equal(outcome.posted.length, 1, `${caseName} posts one error`);
+    assert.equal(outcome.posted[0]?.type, 'error', `${caseName} posts error response`);
+    assert.equal(outcome.posted[0]?.error?.code, 'WORKER_PROTOCOL_ERROR', `${caseName} rejects with WORKER_PROTOCOL_ERROR`);
+  }
+});
+
+test('Review 6 L-2: createWorkerAnnotator transfers internal reference.bytes directly without detaching caller storage', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+  const callerCopy = new Uint8Array(fixture);
+  let capturedMessage = null;
+  let capturedTransfer = null;
+  await withBrowserWorker(
+    class extends ScriptedWorker {
+      postMessage(message, transfer = []) {
+        if (message.type === 'initialize') {
+          capturedMessage = message;
+          capturedTransfer = transfer;
+        }
+        super.postMessage(message, transfer);
+      }
+      onPost(message) {
+        if (message.type === 'initialize') {
+          this.emitMessage(initializedResponse());
+        }
+      }
+    },
+    async () => {
+      const annotator = await createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: callerCopy },
+        locateAsset: () => wasmUrl,
+      });
+      try {
+        assert.equal(callerCopy.buffer.byteLength, fixture.byteLength, 'caller buffer must remain attached');
+        assert.equal(Array.isArray(capturedTransfer), true);
+        assert.equal(capturedTransfer.length, 1);
+        assert.equal(
+          capturedTransfer[0],
+          capturedMessage.reference.bytes,
+          'transfer list must transfer reference.bytes directly',
+        );
+        assert.notEqual(
+          capturedTransfer[0],
+          callerCopy.buffer,
+          'transferred buffer must not alias caller buffer',
+        );
+      } finally {
+        annotator.dispose();
+      }
+    },
+  );
+});
+
 async function rejectionOf(promise) {
   try {
     await promise;
