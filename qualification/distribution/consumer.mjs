@@ -168,13 +168,13 @@ export async function verifyInstalledRuntimeExports(
     const runtimeExports = [...importAudit.runtimeExports].sort();
     const declaration = decodeUtf8(fs.readFileSync(typesFile), `${subpath} installed declaration`);
     const declarationExports = publicDeclarationExports(declaration);
+    const declaredValueExports = publicDeclarationValueExports(declaration);
     assert.ok(runtimeExports.length > 0, `${subpath} runtime export is empty`);
     assertDeclarationExports(declaration, runtimeExports, subpath);
     assert.ok(declarationExports.length > 0, `${subpath} declaration export is empty`);
-    const declarationRuntimeExports = declarationExports.filter((name) => runtimeExports.includes(name)).sort();
     assert.deepEqual(
       runtimeExports,
-      declarationRuntimeExports,
+      declaredValueExports,
       `${subpath} runtime/declaration value export set drift`,
     );
     exports.push({
@@ -437,21 +437,116 @@ export function assertInstalledTypeConsumerCoverage(source, declarations) {
 }
 
 export function publicDeclarationExports(declaration) {
-  const names = new Set();
-  for (const match of declaration.matchAll(
-    /\bexport\s+(?:declare\s+)?(?:const|class|function|interface|type)\s+([A-Za-z_$][\w$]*)/gu,
-  )) {
-    names.add(match[1]);
+  return publicDeclarationExportBreakdown(declaration).all;
+}
+
+export function publicDeclarationValueExports(declaration) {
+  return publicDeclarationExportBreakdown(declaration).values;
+}
+
+function publicDeclarationExportBreakdown(declaration) {
+  const cleaned = stripDeclarationComments(declaration);
+  const localTypes = new Set();
+  const localValues = new Set();
+  for (const match of cleaned.matchAll(/\b(?:declare\s+)?(?:interface|type)\s+([A-Za-z_$][\w$]*)/gu)) {
+    localTypes.add(match[1]);
   }
-  for (const block of declaration.matchAll(/\bexport\s*(?:type\s*)?\{([^}]*)\}/gu)) {
-    for (const part of block[1].split(',')) {
-      const value = part.trim().replace(/^type\s+/u, '');
-      if (value === '') continue;
+  for (const match of cleaned.matchAll(
+    /\b(?:declare\s+)?(?:const|let|var|function|(?:abstract\s+)?class|enum|namespace)\s+([A-Za-z_$][\w$]*)/gu,
+  )) {
+    localValues.add(match[1]);
+  }
+  const all = new Set();
+  const values = new Set();
+  for (const match of cleaned.matchAll(
+    /\bexport\s+(?:declare\s+)?(?:const|let|var|function|(?:abstract\s+)?class|enum|namespace)\s+([A-Za-z_$][\w$]*)/gu,
+  )) {
+    all.add(match[1]);
+    values.add(match[1]);
+  }
+  for (const match of cleaned.matchAll(/\bexport\s+(?:declare\s+)?(?:interface|type)\s+([A-Za-z_$][\w$]*)/gu)) {
+    all.add(match[1]);
+  }
+  for (const match of cleaned.matchAll(/\bexport\s+default\s+(?:declare\s+)?(interface|type)?\b/gu)) {
+    all.add('default');
+    if (!match[1]) values.add('default');
+  }
+  for (const block of cleaned.matchAll(/\bexport\s*(type\s*)?\{([^}]*)\}(?:\s*from\s*["'][^"']+["'])?/gu)) {
+    const blockIsTypeOnly = Boolean(block[1]);
+    const isReexport = /\bfrom\s*["']/u.test(block[0]);
+    for (const part of block[2].split(',')) {
+      const trimmed = part.trim();
+      if (trimmed === '') continue;
+      const itemIsTypeOnly = blockIsTypeOnly || /^type\s+/u.test(trimmed);
+      const value = trimmed.replace(/^type\s+/u, '');
       const match = /^([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/u.exec(value);
-      if (match) names.add(match[2] ?? match[1]);
+      if (!match) continue;
+      const localName = match[1];
+      const exportedName = match[2] ?? localName;
+      all.add(exportedName);
+      if (!itemIsTypeOnly) {
+        const isLocalTypeOnly = !isReexport && localTypes.has(localName) && !localValues.has(localName);
+        if (!isLocalTypeOnly) values.add(exportedName);
+      }
     }
   }
-  return Object.freeze([...names].sort());
+  return Object.freeze({
+    all: Object.freeze([...all].sort()),
+    values: Object.freeze([...values].sort()),
+  });
+}
+
+function stripDeclarationComments(text) {
+  let output = '';
+  let quote;
+  let escaped = false;
+  let lineComment = false;
+  let blockComment = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    const next = text[index + 1];
+    if (lineComment) {
+      if (character === '\n' || character === '\r') {
+        lineComment = false;
+        output += character;
+      }
+      continue;
+    }
+    if (blockComment) {
+      if (character === '*' && next === '/') {
+        blockComment = false;
+        index += 1;
+        output += ' ';
+      } else if (character === '\n' || character === '\r') {
+        output += character;
+      }
+      continue;
+    }
+    if (quote !== undefined) {
+      output += character;
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === quote) quote = undefined;
+      continue;
+    }
+    if (character === '"' || character === "'" || character === '`') {
+      quote = character;
+      output += character;
+      continue;
+    }
+    if (character === '/' && next === '/') {
+      lineComment = true;
+      index += 1;
+      continue;
+    }
+    if (character === '/' && next === '*') {
+      blockComment = true;
+      index += 1;
+      continue;
+    }
+    output += character;
+  }
+  return output;
 }
 
 export function deriveCandidateInventory(candidatePath) {

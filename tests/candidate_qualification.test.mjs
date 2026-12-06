@@ -7,9 +7,11 @@ import zlib from "node:zlib";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { openDirectoryPath, removeDirectoryContents } from "../qualification/controlled-files.mjs";
+import { createEvidenceStaging, openDirectoryPath, removeDirectoryContents } from "../qualification/controlled-files.mjs";
+import { installAnnotationMutantWebAssembly } from "../qualification/candidate/annotation-mutant-injection.mjs";
 import { parseActualPackOutput } from "../qualification/candidate/pack-provenance.mjs";
-import { readCandidateTarFiles } from "../qualification/candidate/pack-tar.mjs";
+import { readCandidateTarArchive, readCandidateTarFiles } from "../qualification/candidate/pack-tar.mjs";
+import { buildRelevantPixiManifest } from "../qualification/candidate/prepare.mjs";
 import { identifyWorkspace } from "../qualification/distribution/storage-control.mjs";
 import { verifyPreparedSourceBuild } from "../qualification/candidate/source-build.mjs";
 import { annotationRecordMutants } from "./support/annotation_record_mutants.mjs";
@@ -2478,6 +2480,7 @@ test("verifyPreparedSourceBuild verifies toolchain_exact digests and tooling man
       },
       pixi_executable: pixi,
       process_environment: { LC_ALL: "C", TZ: "UTC" },
+      runtime_libraries: [],
       schema: "cdr3po.candidate-native-build/1",
       source,
       toolchain: { cargo: "1.98.1", node: "24.22.3", npm: "11.19.1", pixi: "0.77.1", rustc: "1.98.1" },
@@ -2485,14 +2488,16 @@ test("verifyPreparedSourceBuild verifies toolchain_exact digests and tooling man
     mutate?.(receipt);
     writeCanonicalJson(buildReceiptPath, receipt);
   };
-  const makeContext = (toolchainExact) => {
+  const makeContext = (toolchainExact, { runtimeLibraries = [], repositoryRoot = toolingRoot } = {}) => {
     const buildReceiptIdentity = { path: buildReceiptPath, ...measurement(buildReceiptPath) };
     const buildEntries = Object.fromEntries(Object.entries(artifactFiles).map(([k, file]) => [k, { path: file, ...measurement(file) }]));
     const packedWasm = measurement(artifactFiles.wasm);
     const packageWasm = { path: artifactFiles.wasm, ...packedWasm };
     const contract = {
       build_receipt: buildReceiptIdentity,
+      runtime_libraries: runtimeLibraries,
       source,
+      source_reconciliation: { repository_root: repositoryRoot },
       surfaces: {
         "direct-annotator": {
           inputs: [
@@ -2575,7 +2580,7 @@ test("verifyPreparedSourceBuild verifies toolchain_exact digests and tooling man
 
   fs.writeFileSync(path.join(toolingRoot, "pixi.lock"), "tampered tooling lock\n");
   assert.throws(
-    () => verifyPreparedSourceBuild(ok.contract, ok.preparation, path.join(preparedRoot, "preparation-receipt.json"), ok.packedWasm),
+    () => verifyPreparedSourceBuild(withLibs.contract, withLibs.preparation, path.join(preparedRoot, "preparation-receipt.json"), withLibs.packedWasm),
     /source build receipt tooling_pixi_lock drift/,
   );
 });
@@ -2727,7 +2732,7 @@ test("Review4 Medium #11: candidate qualification rejects preparation.package.ma
 
 test("Review4 Medium #12: parseActualPackOutput rejects concatenated pack JSON arrays while allowing prepack chatter", () => {
   const single = parseActualPackOutput(
-    Buffer.from('> @obenno/cdr3po@1.0.0 prepublishOnly\n[{"prepack":true}]\n[{"name":"@obenno/cdr3po"}]\n'),
+    Buffer.from('> @obenno/cdr3po@1.0.0 prepublishOnly\nnpm notice filename: pkg.tgz\n[{"name":"@obenno/cdr3po"}]\n'),
   );
   assert.deepEqual(single, [{ name: "@obenno/cdr3po" }]);
 
@@ -2737,6 +2742,14 @@ test("Review4 Medium #12: parseActualPackOutput rejects concatenated pack JSON a
   );
   assert.throws(
     () => parseActualPackOutput(Buffer.from('[{"filename":"first.tgz"}]\n[{"name":"second"}]\n')),
+    /npm pack stdout must contain exactly one terminal JSON array/,
+  );
+  assert.throws(
+    () => parseActualPackOutput(Buffer.from('[[{"filename":"first.tgz","shasum":"aaa"}]]\n[{"filename":"second.tgz","shasum":"bbb"}]\n')),
+    /npm pack stdout must contain exactly one terminal JSON array/,
+  );
+  assert.throws(
+    () => parseActualPackOutput(Buffer.from('[{"a":1}]\n[{"name":"@obenno/cdr3po"}]\n')),
     /npm pack stdout must contain exactly one terminal JSON array/,
   );
 });
@@ -2772,4 +2785,294 @@ test("Review4 Low #23: readCandidateTarFiles rejects non-zero data-block padding
     () => readCandidateTarFiles(dirtyTar),
     /candidate archive entry has non-zero block padding/,
   );
+});
+
+function buildReview6TarEntry(name, payload = Buffer.alloc(0), {
+  type = "0",
+  magicVersion = "ustar\u000000",
+  modeRaw = "0000644\0",
+  sizeRaw,
+  prefix = "",
+} = {}) {
+  const bytes = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
+  const header = Buffer.alloc(512, 0);
+  header.write(name, 0, Math.min(name.length, 100), "ascii");
+  if (modeRaw !== null) header.write(modeRaw, 100, Math.min(modeRaw.length, 8), "ascii");
+  header.write("0000000\0", 108, "ascii");
+  header.write("0000000\0", 116, "ascii");
+  if (sizeRaw !== null) {
+    const raw = sizeRaw ?? `${bytes.length.toString(8).padStart(11, "0")}\0`;
+    header.write(raw, 124, Math.min(raw.length, 12), "ascii");
+  }
+  header.write("00000000000\0", 136, "ascii");
+  header.fill(0x20, 148, 156);
+  header[156] = type.charCodeAt(0);
+  header.write(magicVersion, 257, 8, "latin1");
+  if (prefix) header.write(prefix, 345, Math.min(prefix.length, 155), "ascii");
+  let checksum = 0;
+  for (let i = 0; i < 512; i += 1) checksum += header[i];
+  header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, "ascii");
+  const pad = (512 - (bytes.length % 512)) % 512;
+  return Buffer.concat([header, bytes, Buffer.alloc(pad, 0)]);
+}
+
+test("Review6 H1/L1/Scripts-H3: pack-tar enforces 8-byte magic+version, required safe mode/size, bare package dir, duplicate dir rejection, and allowedPaths", () => {
+  // Reject non-00 POSIX ustar version bytes (prevents prefix differential with node-tar).
+  const badPosixVersion = zlib.gzipSync(Buffer.concat([
+    buildReview6TarEntry("evil.js", "x", { magicVersion: "ustar\u0000\u0000\u0000", prefix: "package" }),
+    Buffer.alloc(1024),
+  ]));
+  assert.throws(() => readCandidateTarFiles(badPosixVersion), /unsupported tar magic/);
+
+  // Accept valid GNU tar 8-byte magic+version ("ustar  \0"), reject 7-byte/corrupt GNU version.
+  const validGnu = zlib.gzipSync(Buffer.concat([
+    buildReview6TarEntry("package/README.md", "hi\n", { magicVersion: "ustar  \u0000" }),
+    Buffer.alloc(1024),
+  ]));
+  assert.equal(readCandidateTarFiles(validGnu).get("README.md").bytes.toString("utf8"), "hi\n");
+
+  const badGnuVersion = zlib.gzipSync(Buffer.concat([
+    buildReview6TarEntry("package/README.md", "hi\n", { magicVersion: "ustar \u0000\u0000" }),
+    Buffer.alloc(1024),
+  ]));
+  assert.throws(() => readCandidateTarFiles(badGnuVersion), /unsupported tar magic/);
+
+  // Reject empty size or mode fields, and reject setuid/setgid/sticky/world-writable modes.
+  assert.throws(
+    () => readCandidateTarFiles(zlib.gzipSync(Buffer.concat([
+      buildReview6TarEntry("package/a.txt", "", { sizeRaw: null }),
+      Buffer.alloc(1024),
+    ]))),
+    /empty size field/,
+  );
+  assert.throws(
+    () => readCandidateTarFiles(zlib.gzipSync(Buffer.concat([
+      buildReview6TarEntry("package/a.txt", "x", { modeRaw: null }),
+      Buffer.alloc(1024),
+    ]))),
+    /empty mode field/,
+  );
+  for (const unsafeMode of ["0004755\0", "0002755\0", "0001755\0", "0000666\0", "0000777\0", "0000000\0"]) {
+    assert.throws(
+      () => readCandidateTarFiles(zlib.gzipSync(Buffer.concat([
+        buildReview6TarEntry("package/a.txt", "x", { modeRaw: unsafeMode }),
+        Buffer.alloc(1024),
+      ]))),
+      /unsafe or invalid mode/,
+      unsafeMode,
+    );
+  }
+
+  // Accept bare "package" directory header, track explicitDirectories, reject duplicates and unexpected dirs.
+  const barePackageArchive = zlib.gzipSync(Buffer.concat([
+    buildReview6TarEntry("package", "", { type: "5", modeRaw: "0000755\0" }),
+    buildReview6TarEntry("package/sub/", "", { type: "5", modeRaw: "0000755\0" }),
+    buildReview6TarEntry("package/sub/file.txt", "ok\n"),
+    Buffer.alloc(1024),
+  ]));
+  const parsedArchive = readCandidateTarArchive(barePackageArchive, { allowedPaths: ["sub/file.txt"] });
+  assert.deepEqual([...parsedArchive.files.keys()], ["sub/file.txt"]);
+  assert.deepEqual([...parsedArchive.explicitDirectories].sort(), ["", "sub"]);
+
+  // Duplicate explicit directory ("package" + "package/" or repeated "package/sub/") is rejected.
+  const dupRoot = zlib.gzipSync(Buffer.concat([
+    buildReview6TarEntry("package", "", { type: "5", modeRaw: "0000755\0" }),
+    buildReview6TarEntry("package/", "", { type: "5", modeRaw: "0000755\0" }),
+    Buffer.alloc(1024),
+  ]));
+  assert.throws(() => readCandidateTarFiles(dupRoot), /directory is duplicated: package/);
+
+  const extraDir = zlib.gzipSync(Buffer.concat([
+    buildReview6TarEntry("package/unexpected/", "", { type: "5", modeRaw: "0000755\0" }),
+    buildReview6TarEntry("package/file.txt", "ok\n"),
+    Buffer.alloc(1024),
+  ]));
+  assert.throws(
+    () => readCandidateTarFiles(extraDir, { allowedPaths: ["file.txt"] }),
+    /unexpected directory: unexpected/,
+  );
+});
+
+test("Review6 M4: parseActualPackOutput scans unbalanced '[' in linear time", () => {
+  const prefix = "[".repeat(100_000);
+  const start = performance.now();
+  const parsed = parseActualPackOutput(Buffer.from(`${prefix}\n[{"name":"@obenno/cdr3po"}]\n`));
+  const elapsedMs = performance.now() - start;
+  assert.deepEqual(parsed, [{ name: "@obenno/cdr3po" }]);
+  assert.ok(elapsedMs < 2000, `expected linear-time scan, took ${elapsedMs}ms`);
+});
+
+test("Review6 M7: buildRelevantPixiManifest handles trailing TOML comments and [[array.table]] headers", () => {
+  const input = [
+    "[feature.browser.dependencies]",
+    'playwright = "1.58.0"',
+    "[dependencies] # default runtime deps",
+    'rust = "1.98.1"',
+    "[[tasks.extra]] # array table",
+    'cmd = "echo ok"',
+    "",
+  ].join("\n");
+  const relevant = buildRelevantPixiManifest(input);
+  assert.equal(relevant.includes("playwright"), false);
+  assert.equal(relevant.includes('rust = "1.98.1"'), true);
+  assert.equal(relevant.includes("[[tasks.extra]]"), true);
+});
+
+test("Review6 M8: controlled-files rejects stagingPath matching outputPath and opens existing dirs with create:true", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-r6-m8-"));
+  try {
+    const existing = path.join(root, "existing");
+    fs.mkdirSync(existing);
+    const fd = openDirectoryPath(existing, { create: true });
+    fs.closeSync(fd);
+
+    const output = path.join(root, "out");
+    assert.throws(
+      () => createEvidenceStaging(output, { stagingPath: output }),
+      /evidence staging must not match evidence destination/,
+    );
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test("Review6 H6: verifyPreparedSourceBuild requires toolchain_exact, runtime_libraries, and toolingRoot in production mode", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-r6-h6-"));
+  try {
+    const preparedRoot = path.join(root, "prepared");
+    const archivedRoot = path.join(preparedRoot, "source");
+    const buildRoot = path.join(preparedRoot, "build");
+    const toolingRoot = path.join(root, "tooling");
+    const envDir = path.join(toolingRoot, ".pixi/envs/default");
+    for (const dir of [archivedRoot, buildRoot, envDir]) fs.mkdirSync(dir, { recursive: true });
+    const makeExec = (file) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, `#!/bin/sh\n# ${path.basename(file)}\n`, { mode: 0o700 });
+      return { path: fs.realpathSync.native(file), ...measurement(file) };
+    };
+    const executables = {
+      cargo: makeExec(path.join(envDir, "bin/cargo")),
+      node: makeExec(path.join(envDir, "bin/node")),
+      npm_cli: makeExec(path.join(envDir, "lib/node_modules/npm/bin/npm-cli.js")),
+      rustc: makeExec(path.join(envDir, "bin/rustc")),
+    };
+    const pixi = makeExec(path.join(root, "bin/pixi"));
+    for (const rel of ["Cargo.lock", "Cargo.toml", "qualification/candidate/rust-library-runner.rs", "pixi.lock", "pixi.toml"]) {
+      const f = path.join(archivedRoot, rel);
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, `content ${rel}\n`);
+    }
+    fs.copyFileSync(path.join(archivedRoot, "pixi.lock"), path.join(toolingRoot, "pixi.lock"));
+    fs.copyFileSync(path.join(archivedRoot, "pixi.toml"), path.join(toolingRoot, "pixi.toml"));
+    const artifacts = {};
+    for (const [k, rel] of Object.entries({ native: "bin/cdr3po", rlib: "lib/libcdr3po.rlib", rust_harness: "bin/rust-library-runner", wasm: "wasm/cdr3po.wasm" })) {
+      const f = path.join(buildRoot, rel);
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, `artifact ${k}\n`);
+      artifacts[k] = { path: f, ...measurement(f) };
+    }
+    const stagingSource = path.join(root, ".prepared.staging-1/source");
+    const pixiRun = [pixi.path, "run", "--manifest-path", path.join(toolingRoot, "pixi.toml"), "--frozen", "--offline", "--no-install", "--no-progress", "--executable"];
+    const cargoBuild = [...pixiRun, executables.cargo.path, "build", "--manifest-path", path.join(stagingSource, "Cargo.toml"), "--target-dir", path.join(stagingSource, "target")];
+    const release = ["--release", "--locked", "--offline"];
+    const emptyDiag = { bytes: 0, lines: 0, sha256: sha256(Buffer.alloc(0)) };
+    const source = { commit: "1".repeat(40), tree: "2".repeat(40) };
+    const buildReceiptPath = path.join(buildRoot, "build-receipt.json");
+    writeCanonicalJson(buildReceiptPath, {
+      artifacts: {
+        native_cli: { bytes: artifacts.native.bytes, sha256: artifacts.native.sha256 },
+        rust_library_harness: { bytes: artifacts.rust_harness.bytes, sha256: artifacts.rust_harness.sha256 },
+        rust_library_rlib: { bytes: artifacts.rlib.bytes, sha256: artifacts.rlib.sha256 },
+        wasm: { bytes: artifacts.wasm.bytes, sha256: artifacts.wasm.sha256 },
+      },
+      commands: [
+        { argv: [...cargoBuild, ...release], cwd: stagingSource },
+        { argv: [...cargoBuild, "--lib", "--target", "wasm32-unknown-unknown", ...release], cwd: stagingSource },
+        {
+          argv: [
+            ...pixiRun, executables.rustc.path, "--edition=2021",
+            path.join(stagingSource, "qualification/candidate/rust-library-runner.rs"),
+            "-O", "-L", `dependency=${path.join(stagingSource, "target/release/deps")}`,
+            "--extern", `cdr3po=${path.join(stagingSource, "target/release/libcdr3po.rlib")}`,
+            "-o", path.join(root, ".prepared.staging-1/build/bin/rust-library-runner"),
+          ],
+          cwd: stagingSource,
+        },
+      ],
+      diagnostics: { native_release_build: emptyDiag, rust_library_harness_build: emptyDiag, wasm_release_build: emptyDiag },
+      executables,
+      inputs: {
+        cargo_lock: measurement(path.join(archivedRoot, "Cargo.lock")),
+        cargo_manifest: measurement(path.join(archivedRoot, "Cargo.toml")),
+        harness_source: measurement(path.join(archivedRoot, "qualification/candidate/rust-library-runner.rs")),
+        pixi_lock: measurement(path.join(archivedRoot, "pixi.lock")),
+        pixi_manifest: measurement(path.join(archivedRoot, "pixi.toml")),
+        tooling_pixi_lock: measurement(path.join(toolingRoot, "pixi.lock")),
+        tooling_pixi_manifest: measurement(path.join(toolingRoot, "pixi.toml")),
+      },
+      pixi_executable: pixi,
+      process_environment: { LC_ALL: "C", TZ: "UTC" },
+      runtime_libraries: [],
+      schema: "cdr3po.candidate-native-build/1",
+      source,
+      toolchain: { cargo: "1.98.1", node: "24.22.3", npm: "11.19.1", pixi: "0.77.1", rustc: "1.98.1" },
+    });
+    const buildReceiptId = { path: buildReceiptPath, ...measurement(buildReceiptPath) };
+    const packedWasm = { bytes: artifacts.wasm.bytes, sha256: artifacts.wasm.sha256 };
+    const baseContract = {
+      build_receipt: buildReceiptId,
+      runtime_libraries: [],
+      source,
+      source_reconciliation: { repository_root: toolingRoot },
+      surfaces: {
+        "direct-annotator": { inputs: [{ ...artifacts.wasm, role: "rebuilt-wasm" }, { ...artifacts.wasm, role: "installed:npm/dist/cdr3po.wasm" }] },
+        "native-cli": { inputs: [{ ...artifacts.native, role: "native-cli" }] },
+        "rust-library": { inputs: [{ ...artifacts.rlib, role: "rust-library-rlib" }, { ...artifacts.rust_harness, role: "rust-library-runner" }] },
+        "worker-annotator": { inputs: [{ ...artifacts.wasm, role: "installed:npm/dist/cdr3po.wasm" }] },
+      },
+      toolchain: { cargo: "cargo 1.98.1", node: "v24.22.3", npm: "11.19.1", pixi: "pixi 0.77.1", rustc: "rustc 1.98.1" },
+      toolchain_exact: { node: executables.node, npmCli: executables.npm_cli },
+    };
+    const preparation = { build: artifacts, build_receipt: buildReceiptId, package: { wasm: artifacts.wasm } };
+    const prepPath = path.join(preparedRoot, "preparation-receipt.json");
+
+    assert.throws(
+      () => verifyPreparedSourceBuild({ ...baseContract, toolchain_exact: undefined }, preparation, prepPath, packedWasm),
+      /source build provenance requires toolchain_exact/,
+    );
+    assert.throws(
+      () => verifyPreparedSourceBuild({ ...baseContract, runtime_libraries: undefined }, preparation, prepPath, packedWasm),
+      /source build provenance requires runtime_libraries/,
+    );
+    assert.throws(
+      () => verifyPreparedSourceBuild({ ...baseContract, source_reconciliation: { repository_root: root } }, preparation, prepPath, packedWasm),
+      /source build receipt tooling manifest root drift/,
+    );
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test("Review6 L3: installAnnotationMutantWebAssembly validates alloc/dealloc/memory exports", async () => {
+  const mutantName = annotationRecordMutants()[0].name;
+  const originalInstantiate = WebAssembly.instantiate;
+  WebAssembly.instantiate = async () => ({
+    instance: {
+      exports: {
+        cdr3po_runtime_annotate_bound_json: () => 0,
+        cdr3po_runtime_take_result_binding_json: () => 0,
+        cdr3po_free_string: () => {},
+      },
+    },
+  });
+  const handle = installAnnotationMutantWebAssembly(mutantName);
+  try {
+    await assert.rejects(
+      () => WebAssembly.instantiate(new Uint8Array()),
+      /annotation mutant injection requires the retained runtime exports/,
+    );
+  } finally {
+    handle.restore();
+    WebAssembly.instantiate = originalInstantiate;
+  }
 });

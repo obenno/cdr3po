@@ -5,6 +5,15 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 
+import {
+  descriptorPath,
+  openDirectoryPath,
+  openRegularFilePath,
+  readBoundedFileDescriptor,
+  renameExclusive,
+  sameFile,
+} from "../controlled-files.mjs";
+
 const SCHEMA = "cdr3po.qualification-corpus/1";
 const SIDES = ["heavy", "light"];
 const LOCUS_NAME = { H: "IGH", K: "IGK", L: "IGL" };
@@ -198,10 +207,14 @@ function splitCsvRecords(text) {
 }
 
 function readSource(source, inputRoot) {
-  const sourcePath = path.resolve(inputRoot, source.relative_path);
+  const resolvedInputRoot = path.resolve(inputRoot);
+  const sourcePath = path.resolve(resolvedInputRoot, source.relative_path);
+  const lexicalRelation = path.relative(resolvedInputRoot, sourcePath);
   if (
-    sourcePath !== inputRoot &&
-    !sourcePath.startsWith(`${inputRoot}${path.sep}`)
+    lexicalRelation === "" ||
+    lexicalRelation === ".." ||
+    lexicalRelation.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(lexicalRelation)
   ) {
     fail(`source path escapes input root: ${source.relative_path}`);
   }
@@ -210,7 +223,24 @@ function readSource(source, inputRoot) {
       `source filename contract mismatch: ${source.relative_path} does not end in ${source.filename}`,
     );
   }
-  const bytes = fs.readFileSync(sourcePath);
+  const realInputRoot = fs.realpathSync.native(resolvedInputRoot);
+  let bytes;
+  const fd = openRegularFilePath(sourcePath);
+  try {
+    const openedRealPath = fs.realpathSync.native(fs.readlinkSync(descriptorPath(fd)));
+    const canonicalRelation = path.relative(realInputRoot, openedRealPath);
+    if (
+      canonicalRelation === "" ||
+      canonicalRelation === ".." ||
+      canonicalRelation.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(canonicalRelation)
+    ) {
+      fail(`source path escapes input root: ${source.relative_path}`);
+    }
+    bytes = readBoundedFileDescriptor(fd, MAX_SOURCE_CSV_BYTES, `source ${source.filename}`);
+  } finally {
+    fs.closeSync(fd);
+  }
   if (bytes.length !== source.bytes) {
     fail(
       `source byte length drift for ${source.filename}: expected ${source.bytes}, got ${bytes.length}`,
@@ -312,7 +342,7 @@ function collectCandidates(sourceManifest, inputRoot) {
         const sequence = cell(fields, headerIndex, `sequence_${side}`)
           .replaceAll(/\s/g, "")
           .toUpperCase();
-        if (sequence.length === 0 || !/^[ACGTN]+$/.test(sequence)) continue;
+        if (sequence.length === 0 || !/^[ACGT]+$/.test(sequence)) continue;
 
         candidates.push({
           donor:
@@ -542,32 +572,75 @@ function writeOutputs(args, sourceManifest, selected) {
 }
 
 function publishOutputs(args, sourceManifest, selected) {
-  const outputParent = path.dirname(args.output);
-  const outputName = path.basename(args.output);
-  fs.mkdirSync(outputParent, { recursive: true });
-
-  const outputExisted = fs.existsSync(args.output);
-  if (outputExisted && fs.readdirSync(args.output).length > 0) {
-    fail(`output directory must be empty: ${args.output}`);
-  }
-
-  const stagingOutput = fs.mkdtempSync(
-    path.join(outputParent, `.${outputName}.staging-`),
-  );
+  const outputPath = path.resolve(args.output);
+  const outputParent = path.dirname(outputPath);
+  const outputName = path.basename(outputPath);
+  const parentFd = openDirectoryPath(outputParent, { create: true });
+  const anchoredParent = descriptorPath(parentFd);
+  const anchoredOutput = path.join(anchoredParent, outputName);
+  let emptyDestination;
+  let stagingName;
+  let stagingOutput;
   try {
-    writeOutputs({ ...args, output: stagingOutput }, sourceManifest, selected);
-    if (args.identity) {
-      verifyCanonicalIdentity(
-        args.identity,
-        stagingOutput,
-        sourceManifest.corpus_id,
+    const existing = fs.lstatSync(anchoredOutput, { bigint: true, throwIfNoEntry: false });
+    if (existing !== undefined) {
+      if (existing.isSymbolicLink() || !existing.isDirectory()) {
+        fail(`output directory is not an empty directory: ${args.output}`);
+      }
+      const targetFd = fs.openSync(
+        anchoredOutput,
+        fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
       );
+      try {
+        if (fs.readdirSync(descriptorPath(targetFd)).length > 0) {
+          fail(`output directory must be empty: ${args.output}`);
+        }
+        emptyDestination = fs.fstatSync(targetFd, { bigint: true });
+      } finally {
+        fs.closeSync(targetFd);
+      }
     }
-    if (outputExisted) fs.rmdirSync(args.output);
-    fs.renameSync(stagingOutput, args.output);
-  } catch (error) {
-    fs.rmSync(stagingOutput, { force: true, recursive: true });
-    throw error;
+
+    const anchoredStaging = fs.mkdtempSync(
+      path.join(anchoredParent, `.${outputName}.staging-`),
+    );
+    stagingName = path.basename(anchoredStaging);
+    stagingOutput = path.join(outputParent, stagingName);
+    try {
+      writeOutputs({ ...args, output: stagingOutput }, sourceManifest, selected);
+      if (args.identity) {
+        verifyCanonicalIdentity(
+          args.identity,
+          stagingOutput,
+          sourceManifest.corpus_id,
+        );
+      }
+      let removedEmptyMode;
+      if (emptyDestination !== undefined) {
+        const current = fs.lstatSync(anchoredOutput, { bigint: true, throwIfNoEntry: false });
+        if (!current || !sameFile(emptyDestination, current)) {
+          fail(`output directory identity changed during replay: ${args.output}`);
+        }
+        removedEmptyMode = Number(emptyDestination.mode & 0o777n);
+        fs.rmdirSync(anchoredOutput);
+      }
+      try {
+        renameExclusive(parentFd, stagingName, outputName);
+      } catch (renameError) {
+        if (
+          removedEmptyMode !== undefined &&
+          fs.lstatSync(anchoredOutput, { throwIfNoEntry: false }) === undefined
+        ) {
+          try { fs.mkdirSync(anchoredOutput, { mode: removedEmptyMode }); } catch {}
+        }
+        throw renameError;
+      }
+    } catch (error) {
+      fs.rmSync(stagingOutput, { force: true, recursive: true });
+      throw error;
+    }
+  } finally {
+    fs.closeSync(parentFd);
   }
 }
 

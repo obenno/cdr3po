@@ -99,13 +99,12 @@ function verifyBuildProvenance(
   const toolingManifest = native.argv?.[3];
   assertAbsolutePath(toolingManifest, "source build receipt tooling manifest");
   assert.equal(path.basename(toolingManifest), "pixi.toml", "source build receipt tooling manifest drift");
-  if (toolingRoot !== undefined) {
-    assert.equal(
-      toolingManifest,
-      path.join(path.resolve(toolingRoot), "pixi.toml"),
-      "source build receipt tooling manifest root drift",
-    );
-  }
+  assertAbsolutePath(toolingRoot, "source build provenance tooling root");
+  assert.equal(
+    toolingManifest,
+    path.join(path.resolve(toolingRoot), "pixi.toml"),
+    "source build receipt tooling manifest root drift",
+  );
   const toolingDir = path.dirname(toolingManifest);
   const toolingEnvironment = path.join(toolingDir, ".pixi/envs/default");
   for (const [name, relative] of Object.entries(BUILD_TOOLS)) {
@@ -119,22 +118,24 @@ function verifyBuildProvenance(
       `source build receipt ${name} digest drift against disk`,
     );
   }
-  if (toolchainExact !== undefined) {
-    for (const [receiptKey, exactKey] of [["node", "node"], ["npm_cli", "npmCli"]]) {
-      const expectedTool = toolchainExact[exactKey];
-      assertMeasurement(expectedTool, `toolchain_exact ${exactKey}`);
-      assert.deepEqual(
-        measuredFields(receipt.executables[receiptKey]),
-        measuredFields(expectedTool),
-        `source build receipt ${receiptKey} digest drift against toolchain_exact`,
+  assert.ok(
+    toolchainExact && typeof toolchainExact === "object" && !Array.isArray(toolchainExact),
+    "source build provenance requires toolchain_exact",
+  );
+  for (const [receiptKey, exactKey] of [["node", "node"], ["npm_cli", "npmCli"]]) {
+    const expectedTool = toolchainExact[exactKey];
+    assertMeasurement(expectedTool, `toolchain_exact ${exactKey}`);
+    assert.deepEqual(
+      measuredFields(receipt.executables[receiptKey]),
+      measuredFields(expectedTool),
+      `source build receipt ${receiptKey} digest drift against toolchain_exact`,
+    );
+    if (typeof expectedTool.path === "string") {
+      assert.equal(
+        receipt.executables[receiptKey].path,
+        expectedTool.path,
+        `source build receipt ${receiptKey} path drift against toolchain_exact`,
       );
-      if (typeof expectedTool.path === "string") {
-        assert.equal(
-          receipt.executables[receiptKey].path,
-          expectedTool.path,
-          `source build receipt ${receiptKey} path drift against toolchain_exact`,
-        );
-      }
     }
   }
   const pixi = receipt.pixi_executable;
@@ -145,30 +146,27 @@ function verifyBuildProvenance(
     measuredFields(pixi),
     "source build receipt Pixi digest drift against disk",
   );
-  if (receipt.runtime_libraries !== undefined || runtimeLibraries !== undefined) {
-    assert.ok(Array.isArray(receipt.runtime_libraries), "source build receipt runtime_libraries must be an array");
-    const seenLibraries = new Set();
-    for (const entry of receipt.runtime_libraries) {
-      assert.ok(entry && typeof entry === "object" && !Array.isArray(entry), "source build receipt runtime library entry is malformed");
-      assert.deepEqual(Object.keys(entry).sort(), ["bytes", "name", "path", "sha256"], "source build receipt runtime library fields drift");
-      assert.ok(
-        typeof entry.name === "string" && entry.name === path.basename(entry.name) && SHARED_LIBRARY_NAME.test(entry.name),
-        `source build receipt runtime library name is malformed: ${entry.name}`,
-      );
-      assert.ok(!seenLibraries.has(entry.name), `source build receipt duplicate runtime library: ${entry.name}`);
-      seenLibraries.add(entry.name);
-      assertAbsolutePath(entry.path, `source build receipt runtime library path ${entry.name}`);
-      assertMeasurement(entry, `source build receipt runtime library ${entry.name}`);
-      assert.deepEqual(
-        measurement(readRegularFile(entry.path, MAX_SHARED_LIBRARY_BYTES)),
-        measuredFields(entry),
-        `source build receipt runtime library digest drift against disk: ${entry.name}`,
-      );
-    }
-    if (runtimeLibraries !== undefined) {
-      assert.deepEqual(receipt.runtime_libraries, runtimeLibraries, "source build receipt runtime_libraries drift");
-    }
+  assert.ok(Array.isArray(runtimeLibraries), "source build provenance requires runtime_libraries");
+  assert.ok(Array.isArray(receipt.runtime_libraries), "source build receipt runtime_libraries must be an array");
+  const seenLibraries = new Set();
+  for (const entry of receipt.runtime_libraries) {
+    assert.ok(entry && typeof entry === "object" && !Array.isArray(entry), "source build receipt runtime library entry is malformed");
+    assert.deepEqual(Object.keys(entry).sort(), ["bytes", "name", "path", "sha256"], "source build receipt runtime library fields drift");
+    assert.ok(
+      typeof entry.name === "string" && entry.name === path.basename(entry.name) && SHARED_LIBRARY_NAME.test(entry.name),
+      `source build receipt runtime library name is malformed: ${entry.name}`,
+    );
+    assert.ok(!seenLibraries.has(entry.name), `source build receipt duplicate runtime library: ${entry.name}`);
+    seenLibraries.add(entry.name);
+    assertAbsolutePath(entry.path, `source build receipt runtime library path ${entry.name}`);
+    assertMeasurement(entry, `source build receipt runtime library ${entry.name}`);
+    assert.deepEqual(
+      measurement(readRegularFile(entry.path, MAX_SHARED_LIBRARY_BYTES)),
+      measuredFields(entry),
+      `source build receipt runtime library digest drift against disk: ${entry.name}`,
+    );
   }
+  assert.deepEqual(receipt.runtime_libraries, runtimeLibraries, "source build receipt runtime_libraries drift");
   for (const name of ["cargo", "node", "npm", "pixi", "rustc"]) {
     const declared = toolchain?.[name];
     const version = typeof declared === "string"
@@ -255,6 +253,7 @@ export function verifyPreparedSourceBuild(contract, preparation, preparationPath
     runtimeLibraries: contract.runtime_libraries,
     toolchain: contract.toolchain,
     toolchainExact: contract.toolchain_exact,
+    toolingRoot: contract.source_reconciliation?.repository_root,
   });
   assert.deepEqual(receipt, preparation.build_receipt, "source build receipt identity drift");
   assert.deepEqual(measuredFields(artifacts.wasm), packedWasm, "packed WASM does not match the exact candidate-source WASM build");

@@ -1543,9 +1543,9 @@ function indexStageReceiptFiles(stageReceipt) {
 }
 
 function verifyPackedInventory(candidateBytes, stageReceipt, receipt) {
-  const entries = readCandidateTarFiles(candidateBytes);
   const expectedFiles = indexStageReceiptFiles(stageReceipt);
   const expectedPaths = stageReceipt.paths;
+  const entries = readCandidateTarFiles(candidateBytes, { allowedPaths: expectedPaths });
   const actualPaths = [...entries.keys()].sort();
   if (!sameValue(actualPaths, [...expectedPaths].sort())) {
     fail("candidate packed path inventory drift");
@@ -3403,7 +3403,14 @@ async function main() {
       `qualified ${report.totals.suite_rows} suite rows across ${report.totals.suites} suites and ${report.totals.surfaces} surfaces at ${args.evidenceRoot}\n`,
     );
   } catch (error) {
-    staging.rollback();
+    try {
+      staging.rollback();
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        `${error.message} (and controlled rollback failed: ${cleanupError.message})`,
+      );
+    }
     throw error;
   } finally {
     staging.close();

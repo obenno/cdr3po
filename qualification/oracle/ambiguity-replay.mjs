@@ -7,6 +7,13 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import {
+  descriptorPath,
+  openDirectoryPath,
+  renameExclusive,
+  sameFile,
+} from "../controlled-files.mjs";
+
 const AIRR_COLUMNS = [
   "sequence_id",
   "sequence",
@@ -1109,12 +1116,36 @@ function compareRuns(first, second) {
     for (const field of ["id", "referenceId"]) {
       if (left[field] !== right[field]) differences.push(`${left.id}:${field}`);
     }
-    for (const field of ["rawAirr", "comparatorMeasurement", "normalizedStderr"]) {
+    for (const field of ["command", "rawAirr", "comparatorMeasurement", "normalizedStderr"]) {
       if (!sameValue(left[field], right[field])) differences.push(`${left.id}:${field}`);
     }
   }
   for (const field of ["aggregate", "command_index", "per_row_index", "stderr_index"]) {
     if (!sameValue(first.summary[field], second.summary[field])) differences.push(`run:${field}`);
+  }
+  for (const filename of [
+    "aggregate.jsonl",
+    "commands.sha256.tsv",
+    "rows.sha256.tsv",
+    "stderr.sha256.tsv",
+  ]) {
+    const left = fs.readFileSync(path.join(first.root, filename));
+    const right = fs.readFileSync(path.join(second.root, filename));
+    if (!left.equals(right)) differences.push(`run:${filename}:bytes`);
+  }
+  for (let index = 0; index < first.rows.length; index += 1) {
+    const leftRoot = path.join(first.root, "jobs", first.rows[index].id);
+    const rightRoot = path.join(second.root, "jobs", second.rows[index].id);
+    for (const filename of [
+      "airr.raw.tsv",
+      "command.json",
+      "comparator.json",
+      "stderr.normalized.txt",
+    ]) {
+      const left = fs.readFileSync(path.join(leftRoot, filename));
+      const right = fs.readFileSync(path.join(rightRoot, filename));
+      if (!left.equals(right)) differences.push(`${first.rows[index].id}:${filename}:bytes`);
+    }
   }
   if (differences.length > 0) {
     fail(
@@ -1215,16 +1246,56 @@ This controlled artifact establishes deterministic upstream oracle evidence only
 }
 
 function publish(evidenceRoot, stagingRoot) {
-  const existing = fs.lstatSync(evidenceRoot, { throwIfNoEntry: false });
-  if (existing !== undefined) {
-    if (existing.isSymbolicLink() || !existing.isDirectory()) {
-      fail(`evidence root is not an empty directory: ${evidenceRoot}`);
-    }
-    const entries = fs.readdirSync(evidenceRoot);
-    if (entries.length > 0) fail(`evidence root must be empty: ${evidenceRoot}`);
-    fs.rmdirSync(evidenceRoot);
+  const outputPath = path.resolve(evidenceRoot);
+  const parentPath = path.dirname(outputPath);
+  const outputName = path.basename(outputPath);
+  const stagingName = path.basename(path.resolve(stagingRoot));
+  if (path.dirname(path.resolve(stagingRoot)) !== parentPath) {
+    fail(`staging root must be a sibling of evidence root: ${evidenceRoot}`);
   }
-  fs.renameSync(stagingRoot, evidenceRoot);
+  const parentFd = openDirectoryPath(parentPath);
+  try {
+    const anchoredOutput = path.join(descriptorPath(parentFd), outputName);
+    const existing = fs.lstatSync(anchoredOutput, { bigint: true, throwIfNoEntry: false });
+    let removedEmptyMode;
+    if (existing !== undefined) {
+      if (existing.isSymbolicLink() || !existing.isDirectory()) {
+        fail(`evidence root is not an empty directory: ${evidenceRoot}`);
+      }
+      const targetFd = fs.openSync(
+        anchoredOutput,
+        fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
+      );
+      let targetStat;
+      try {
+        if (fs.readdirSync(descriptorPath(targetFd)).length > 0) {
+          fail(`evidence root must be empty: ${evidenceRoot}`);
+        }
+        targetStat = fs.fstatSync(targetFd, { bigint: true });
+      } finally {
+        fs.closeSync(targetFd);
+      }
+      const current = fs.lstatSync(anchoredOutput, { bigint: true, throwIfNoEntry: false });
+      if (!current || !sameFile(targetStat, current)) {
+        fail(`evidence root identity changed during publication: ${evidenceRoot}`);
+      }
+      removedEmptyMode = Number(targetStat.mode & 0o777n);
+      fs.rmdirSync(anchoredOutput);
+    }
+    try {
+      renameExclusive(parentFd, stagingName, outputName);
+    } catch (renameError) {
+      if (
+        removedEmptyMode !== undefined &&
+        fs.lstatSync(anchoredOutput, { throwIfNoEntry: false }) === undefined
+      ) {
+        try { fs.mkdirSync(anchoredOutput, { mode: removedEmptyMode }); } catch {}
+      }
+      throw renameError;
+    }
+  } finally {
+    fs.closeSync(parentFd);
+  }
 }
 
 function main() {
@@ -1234,8 +1305,13 @@ function main() {
   validateContract(contract);
   const approved = verifyControlledEvidenceRoot(args.evidenceRoot, contract.storage);
   const existingEvidence = fs.lstatSync(args.evidenceRoot, { throwIfNoEntry: false });
-  if (existingEvidence && fs.readdirSync(args.evidenceRoot).length > 0) {
-    fail(`evidence root must be empty: ${args.evidenceRoot}`);
+  if (existingEvidence !== undefined) {
+    if (existingEvidence.isSymbolicLink() || !existingEvidence.isDirectory()) {
+      fail(`evidence root is not an empty directory: ${args.evidenceRoot}`);
+    }
+    if (fs.readdirSync(args.evidenceRoot).length > 0) {
+      fail(`evidence root must be empty: ${args.evidenceRoot}`);
+    }
   }
   verifyRuntime(args, contract);
   const corpus = loadCorpus(args, contract);

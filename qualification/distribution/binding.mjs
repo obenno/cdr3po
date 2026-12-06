@@ -374,6 +374,19 @@ export function verifyFinalCandidateBinding({
     ["direct-annotator", "worker-annotator"],
     "qualification contract mutation surface drift",
   );
+  assert.ok(
+    receipt.toolchainExact && typeof receipt.toolchainExact === "object" && !Array.isArray(receipt.toolchainExact),
+    "candidate receipt toolchainExact is missing",
+  );
+  assert.deepEqual(
+    contract.toolchain_exact,
+    receipt.toolchainExact,
+    "qualification contract toolchain_exact drift",
+  );
+  assert.ok(
+    Array.isArray(contract.runtime_libraries),
+    "qualification contract runtime_libraries must be an array",
+  );
   verifyProductionLineage(contract.lineage, contract.source, contract.source_reconciliation);
 
   assert.equal(preparation.schema, PREPARATION_RECEIPT_SCHEMA, "preparation receipt schema drift");
@@ -455,7 +468,7 @@ export function verifyFinalCandidateBinding({
   assert.equal(packRecord.entryCount, receipt.artifact?.entryCount, "candidate entry-count drift");
   assert.equal(packRecord.unpackedSize, receipt.artifact?.unpackedSize, "candidate unpacked-size drift");
 
-  const archive = readCandidateTarFiles(candidateBytes);
+  const archive = readCandidateTarFiles(candidateBytes, { allowedPaths: stage.paths });
   const inventory = tarInventory(archive);
   const expectedPackedPaths = [...stage.paths].sort();
   assert.deepEqual(inventory.paths, expectedPackedPaths, "candidate packed path inventory drift");

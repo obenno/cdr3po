@@ -16,7 +16,7 @@ import { matchProhibitedCommandArgv } from './audits.mjs';
 import { assertNoSymlinkComponents, isOutsidePath } from './storage-control.mjs';
 
 const NETWORK_SYSCALL = /^(?:socket|socketpair|bind|listen|accept|accept4|connect|sendto|sendmsg|sendmmsg|recvfrom|recvmsg|recvmmsg|getsockname|getpeername|shutdown)\(/u;
-const SUCCESSFUL_FILE_OPEN = /^(?:open|openat|openat2)\(.*\)\s+= (?:0|[1-9]\d*)$/u;
+const SUCCESSFUL_FILE_OPEN = /^(?:open|openat|openat2)\(.*\)\s+= (?:0|[1-9]\d*)(?:<.*>)?$/u;
 const PROCESS_SYSCALL = /^(?:execve|execveat|clone|clone3|fork|vfork)\(/u;
 const PROCESS_CREATION_SYSCALL = /^(?:clone|clone3|fork|vfork)\(/u;
 const SUCCESSFUL_EXEC = /^(?:execve|execveat)\(.*\)\s+= 0$/u;
@@ -24,6 +24,16 @@ const UNFINISHED_SYSCALL = /^([a-zA-Z0-9_]+)\((.*?) ?<unfinished \.\.\.>$/u;
 const RESUMED_SYSCALL = /^<\.\.\. ([a-zA-Z0-9_]+) resumed>(.*)$/u;
 const ALLOWED_SOCKET_FAMILIES = new Set(['AF_INET', 'AF_INET6', 'AF_UNIX', 'AF_NETLINK']);
 const CRITICAL_UNFINISHED_SYSCALLS = new Set([
+  'socket',
+  'socketpair',
+  'open',
+  'openat',
+  'openat2',
+  'accept',
+  'accept4',
+  'recvfrom',
+  'recvmsg',
+  'recvmmsg',
   'connect',
   'bind',
   'sendto',
@@ -88,8 +98,9 @@ export function networkConfinementCommand(
     false,
     `network trace directory must not be a symbolic link: ${traceDirectory}`,
   );
-  const writableBinds = writablePaths.map((candidate) => {
-    const writable = path.resolve(candidate);
+  const resolvedReadablePaths = readablePaths.map((candidate) => path.resolve(candidate));
+  const resolvedWritablePaths = writablePaths.map((candidate) => path.resolve(candidate));
+  const writableBinds = resolvedWritablePaths.map((writable) => {
     assertNoSymlinkComponents(writable, `writable confinement path ${writable}`);
     const metadata = fs.lstatSync(writable);
     assert.ok(metadata.isDirectory() || metadata.isFile(), `writable confinement path is unsupported: ${writable}`);
@@ -102,7 +113,7 @@ export function networkConfinementCommand(
     );
     return Object.freeze(['--bind', writable, writable]);
   });
-  const accessiblePaths = new Set([
+  const baseReadablePaths = [
     '/usr',
     '/etc/ld.so.cache',
     '/etc/ld.so.conf',
@@ -113,23 +124,38 @@ export function networkConfinementCommand(
     '/etc/ssl',
     '/etc/ca-certificates',
     '/var/cache/fontconfig',
-    ...readablePaths.map((candidate) => path.resolve(candidate)),
-    ...writablePaths.map((candidate) => path.resolve(candidate)),
-  ]);
-  for (const bind of inheritedFileBinds) {
-    const destination = path.resolve(bind?.path ?? '');
-    for (const candidate of [...accessiblePaths]) {
-      if (isWithinOrEqualPath(destination, candidate)) accessiblePaths.delete(candidate);
+    ...resolvedReadablePaths,
+  ];
+  const outerAccessiblePaths = new Set();
+  const nestedReadOnlyCandidates = new Set();
+  for (const candidate of baseReadablePaths) {
+    if (resolvedWritablePaths.some((writable) => candidate === writable)) continue;
+    if (resolvedWritablePaths.some((writable) => isContainedPath(writable, candidate))) {
+      nestedReadOnlyCandidates.add(candidate);
+    } else {
+      outerAccessiblePaths.add(candidate);
     }
   }
-  const readOnlyBinds = [...accessiblePaths]
-    .filter((candidate) => fs.existsSync(candidate))
-    .sort(compareCodeUnits)
-    .filter((candidate, index, candidates) =>
-      !candidates.some((parent, parentIndex) =>
-        parentIndex !== index && isContainedPath(parent, candidate)),
-    )
-    .map((candidate) => Object.freeze(['--ro-bind', candidate, candidate]));
+  for (const bind of inheritedFileBinds) {
+    const destination = path.resolve(bind?.path ?? '');
+    for (const candidate of [...outerAccessiblePaths]) {
+      if (isWithinOrEqualPath(destination, candidate)) outerAccessiblePaths.delete(candidate);
+    }
+    for (const candidate of [...nestedReadOnlyCandidates]) {
+      if (isWithinOrEqualPath(destination, candidate)) nestedReadOnlyCandidates.delete(candidate);
+    }
+  }
+  const deduplicateReadOnlyBinds = (candidatesSet) =>
+    [...candidatesSet]
+      .filter((candidate) => fs.existsSync(candidate))
+      .sort(compareCodeUnits)
+      .filter((candidate, index, candidates) =>
+        !candidates.some((parent, parentIndex) =>
+          parentIndex !== index && isContainedPath(parent, candidate)),
+      )
+      .map((candidate) => Object.freeze(['--ro-bind', candidate, candidate]));
+  const readOnlyBinds = deduplicateReadOnlyBinds(outerAccessiblePaths);
+  const nestedReadOnlyBinds = deduplicateReadOnlyBinds(nestedReadOnlyCandidates);
   const descriptorDestinations = new Set();
   const descriptorBinds = inheritedFileBinds.map((bind, index) => {
     assert.deepEqual(
@@ -140,8 +166,8 @@ export function networkConfinementCommand(
     assert.ok(Number.isSafeInteger(bind.fd) && bind.fd >= 3, `inherited file bind ${index} fd drift`);
     const destination = path.resolve(bind.path);
     assert.ok(
-      isWithinOrEqualPath(PINNED_RUNTIME_ROOT, destination) || readablePaths.includes(destination) ||
-        writablePaths.some((candidate) => isWithinOrEqualPath(path.resolve(candidate), destination)),
+      isWithinOrEqualPath(PINNED_RUNTIME_ROOT, destination) || resolvedReadablePaths.includes(destination) ||
+        resolvedWritablePaths.some((candidate) => isWithinOrEqualPath(candidate, destination)),
       `inherited file bind ${index} destination is outside the declared confinement paths`,
     );
     assert.equal(
@@ -153,6 +179,7 @@ export function networkConfinementCommand(
     return Object.freeze(['--ro-bind-fd', String(bind.fd), destination]);
   });
   const runtimeMountDestinations = new Set();
+  const normalizedRuntimeMounts = [];
   const runtimeMounts = pinnedRuntimeMounts.map((mount, index) => {
     assert.deepEqual(
       Object.keys(mount ?? {}).sort(),
@@ -172,6 +199,7 @@ export function networkConfinementCommand(
       `pinned runtime mount ${index} destination is duplicated`,
     );
     runtimeMountDestinations.add(destination);
+    normalizedRuntimeMounts.push(Object.freeze({ destination, source }));
     return Object.freeze(['--ro-bind', source, destination]);
   });
   const runtimeDirectories = pinnedRuntimeDirectories([
@@ -190,6 +218,7 @@ export function networkConfinementCommand(
       // Retain strace's exit status even for threads that made no selected syscalls.
       '-q',
       '-f',
+      '-y',
       '-s',
       redactExecArguments ? '0' : '65535',
       '-e',
@@ -235,6 +264,7 @@ export function networkConfinementCommand(
       ...runtimeDirectories.flatMap((directory) => ['--dir', directory]),
       ...runtimeMounts.flat(),
       ...writableBinds.flat(),
+      ...nestedReadOnlyBinds.flat(),
       ...descriptorBinds.flat(),
       ...environmentArguments.flat(),
       '--',
@@ -242,8 +272,9 @@ export function networkConfinementCommand(
       ...args,
     ]),
     tracePrefix: trace,
-    readablePaths: Object.freeze(readablePaths.map((candidate) => path.resolve(candidate))),
-    writablePaths: Object.freeze(writablePaths.map((candidate) => path.resolve(candidate))),
+    readablePaths: Object.freeze(resolvedReadablePaths),
+    writablePaths: Object.freeze(resolvedWritablePaths),
+    pinnedRuntimeMounts: Object.freeze(normalizedRuntimeMounts),
   });
 }
 
@@ -278,12 +309,37 @@ export function runNetworkConfinement(
 }
 
 export function openNetworkConfinement(command, args, { inheritedFileDescriptors = [], ...options }) {
+  const expectedFds = inheritedFileDescriptors.map((_, index) => 3 + index);
+  const boundFds = (options.inheritedFileBinds ?? []).map((bind) => bind?.fd).sort((a, b) => a - b);
+  assert.deepEqual(
+    boundFds,
+    expectedFds,
+    'inherited file descriptors must match inherited file binds',
+  );
   const plan = networkConfinementCommand(command, args, options);
   const tools = openConfinementTools();
-  const straceExec = `/proc/self/fd/${3 + inheritedFileDescriptors.length}`;
-  const bubblewrapExec = `/proc/self/fd/${4 + inheritedFileDescriptors.length}`;
+  const straceFd = 3 + inheritedFileDescriptors.length;
+  const bubblewrapFd = 4 + inheritedFileDescriptors.length;
+  const straceExec = `/proc/self/fd/${straceFd}`;
+  const bubblewrapExec = `/proc/self/fd/${bubblewrapFd}`;
   const confinementArgs = [...plan.args];
   confinementArgs[confinementArgs.indexOf(NETWORK_CONFINEMENT_EXECUTABLES.bubblewrap)] = bubblewrapExec;
+  // Consume the host strace/bwrap descriptors inside bubblewrap before mounting
+  // the clean /run tmpfs over them so neither FD leaks into the confined child.
+  const runTmpfsIndex = confinementArgs.findIndex(
+    (token, index) => token === '--tmpfs' && confinementArgs[index + 1] === '/run',
+  );
+  assert.ok(runTmpfsIndex >= 0, 'bubblewrap /run tmpfs mount is missing');
+  confinementArgs.splice(
+    runTmpfsIndex,
+    0,
+    '--ro-bind-fd',
+    String(straceFd),
+    '/run/.confinement-strace',
+    '--ro-bind-fd',
+    String(bubblewrapFd),
+    '/run/.confinement-bwrap',
+  );
   return Object.freeze({
     confined: Object.freeze({ ...plan, command: straceExec, args: Object.freeze(confinementArgs), bubblewrapExec }),
     descriptors: Object.freeze([...inheritedFileDescriptors, tools.descriptors.strace, tools.descriptors.bubblewrap]),
@@ -380,6 +436,7 @@ export function auditNetworkTrace(
     readablePaths = [],
     writablePaths = [],
     privateRuntimePaths = [],
+    pinnedRuntimeMounts = [],
     monitoredFileReads = [],
     bubblewrapExec = NETWORK_CONFINEMENT_EXECUTABLES.bubblewrap,
     bootstrapReexec,
@@ -395,16 +452,26 @@ export function auditNetworkTrace(
   const prefix = path.resolve(tracePrefix);
   const traceFiles = networkTraceFiles(prefix);
   assert.ok(traceFiles.length > 0, `network trace is missing: ${prefix}`);
-  const traces = traceFiles.map((file) => {
+  const rawTraces = traceFiles.map((file) => {
     const bytes = readRegularTraceFile(file);
     const contents = decodeUtf8(bytes, `network trace ${path.basename(file)}`);
-    const lines = reassembleTraceLines(contents.split('\n'), file);
-    return Object.freeze({
+    return {
       file,
       bytes,
       contents,
-      lines,
+      rawLines: contents.split('\n'),
       processId: traceProcessId(prefix, file),
+    };
+  });
+  const reassembled = reassembleAllTraceFiles(rawTraces);
+  const traces = rawTraces.map((entry, index) => {
+    const lines = reassembled[index];
+    return Object.freeze({
+      file: entry.file,
+      bytes: entry.bytes,
+      contents: entry.contents,
+      lines,
+      processId: entry.processId,
       bubblewrapTrace: lines.some(isBubblewrapExec),
     });
   });
@@ -587,6 +654,12 @@ export function auditNetworkTrace(
       readablePaths: Object.freeze(readablePaths.map((candidate) => path.resolve(candidate))),
       writablePaths: Object.freeze(writablePaths.map((candidate) => path.resolve(candidate))),
       privateRuntimePaths: Object.freeze(privateRuntimePaths.map((candidate) => path.resolve(candidate))),
+      pinnedRuntimeMounts: Object.freeze(
+        pinnedRuntimeMounts.map((mount) => Object.freeze({
+          destination: path.resolve(mount.destination),
+          source: path.resolve(mount.source),
+        })),
+      ),
     }),
     namespace: Object.freeze({ externalInterfaces: false, loopbackOnly: true }),
     traceFiles: Object.freeze(traces.map(({ file, bytes }) => Object.freeze({
@@ -741,58 +814,85 @@ function runtimeDescendantProcessIds(traces, isRuntimeExec) {
   return inheritedRuntimeProcessIds;
 }
 
-function reassembleTraceLines(rawLines, file) {
-  const output = [];
-  const pendingByName = new Map();
-  for (const line of rawLines) {
-    const unfinished = UNFINISHED_SYSCALL.exec(line);
-    if (unfinished !== null) {
-      const name = unfinished[1];
-      const prefix = `${name}(${unfinished[2]}`;
-      const slot = output.length;
-      output.push(undefined);
-      if (!pendingByName.has(name)) pendingByName.set(name, []);
-      pendingByName.get(name).push({ name, prefix, slot });
-      continue;
-    }
-    const resumed = RESUMED_SYSCALL.exec(line);
-    if (resumed !== null) {
-      const name = resumed[1];
-      const rawSuffix = resumed[2];
-      const suffix = rawSuffix.startsWith(' )') ? rawSuffix.slice(1) : rawSuffix;
-      const stack = pendingByName.get(name);
-      if (stack !== undefined && stack.length > 0) {
-        const entry = stack.pop();
-        output[entry.slot] = `${entry.prefix}${suffix}`;
-      } else {
-        assert.ok(
-          !CRITICAL_UNFINISHED_SYSCALLS.has(name),
-          `orphan resumed syscall in trace ${path.basename(file)}: ${name}`,
-        );
-        output.push(line);
+function reassembleAllTraceFiles(rawTraces) {
+  const states = rawTraces.map(({ rawLines, file }) => {
+    const output = [];
+    const pendingByName = new Map();
+    const orphanResumed = [];
+    for (const line of rawLines) {
+      const unfinished = UNFINISHED_SYSCALL.exec(line);
+      if (unfinished !== null) {
+        const name = unfinished[1];
+        const prefix = `${name}(${unfinished[2]}`;
+        const slot = output.length;
+        output.push(undefined);
+        if (!pendingByName.has(name)) pendingByName.set(name, []);
+        pendingByName.get(name).push({ name, prefix, slot });
+        continue;
       }
-      continue;
+      const resumed = RESUMED_SYSCALL.exec(line);
+      if (resumed !== null) {
+        const name = resumed[1];
+        const rawSuffix = resumed[2];
+        const suffix = rawSuffix.startsWith(' )') ? rawSuffix.slice(1) : rawSuffix;
+        const stack = pendingByName.get(name);
+        if (stack !== undefined && stack.length > 0) {
+          const entry = stack.pop();
+          output[entry.slot] = `${entry.prefix}${suffix}`;
+        } else if (name === 'execve' || name === 'execveat') {
+          const slot = output.length;
+          output.push(undefined);
+          orphanResumed.push({ name, suffix, slot });
+        } else {
+          assert.ok(
+            !CRITICAL_UNFINISHED_SYSCALLS.has(name),
+            `orphan resumed syscall in trace ${path.basename(file)}: ${name}`,
+          );
+          output.push(line);
+        }
+        continue;
+      }
+      output.push(line);
     }
-    output.push(line);
+    return { file, output, pendingByName, orphanResumed };
+  });
+
+  // Linux transitions a non-leader thread calling execve() to the TGID, so strace -ff
+  // writes `<unfinished ...>` in the caller TID file and `<... execve resumed>` in the TGID file.
+  for (const state of states) {
+    for (const orphan of state.orphanResumed) {
+      const donor = states.find(
+        (candidate) => candidate !== state && (candidate.pendingByName.get(orphan.name)?.length ?? 0) > 0,
+      );
+      assert.ok(
+        donor !== undefined,
+        `orphan resumed syscall in trace ${path.basename(state.file)}: ${orphan.name}`,
+      );
+      const pending = donor.pendingByName.get(orphan.name).pop();
+      state.output[orphan.slot] = `${pending.prefix}${orphan.suffix}`;
+    }
   }
-  const unresumed = [];
-  for (const stack of pendingByName.values()) {
-    for (const entry of stack) {
-      if (CRITICAL_UNFINISHED_SYSCALLS.has(entry.name)) {
-        unresumed.push(entry.name);
+
+  return states.map(({ file, output, pendingByName }) => {
+    const unresumed = [];
+    for (const stack of pendingByName.values()) {
+      for (const entry of stack) {
+        if (CRITICAL_UNFINISHED_SYSCALLS.has(entry.name)) {
+          unresumed.push(entry.name);
+        }
       }
     }
-  }
-  assert.deepEqual(
-    unresumed,
-    [],
-    `unresumed network or process syscall in trace ${path.basename(file)}: ${unresumed.join(', ')}`,
-  );
-  return Object.freeze(output.filter((line) => line !== undefined));
+    assert.deepEqual(
+      unresumed,
+      [],
+      `unresumed network or process syscall in trace ${path.basename(file)}: ${unresumed.join(', ')}`,
+    );
+    return Object.freeze(output.filter((line) => line !== undefined));
+  });
 }
 
 function syscallSucceeded(line) {
-  return /\)\s+= (?:0|[1-9]\d*)$/u.test(line);
+  return /\)\s+= (?:0|[1-9]\d*)(?:<.*>)?$/u.test(line);
 }
 
 function syscallInitiatedOrSucceeded(line) {
@@ -813,6 +913,14 @@ function isPrivateUnixSocketOperation(syscallName, sockaddr, writablePaths) {
   return writablePaths.some((candidate) => isWithinOrEqualPath(path.resolve(candidate), socketPath));
 }
 
+function isZeroOutputMsgNamelen(value) {
+  return typeof value === 'string' && /^(?:\d+\s*=>\s*)?0$/u.test(value.trim());
+}
+
+function isZeroOutputAddrlen(value) {
+  return typeof value === 'string' && /^\[(?:\d+\s*=>\s*)?0\]$/u.test(value.trim());
+}
+
 function extractNetworkAddressOperands({ name, args }) {
   if (name === 'connect' || name === 'bind') {
     if (args.length < 2) return { error: 'unparseable-network-address' };
@@ -820,12 +928,18 @@ function extractNetworkAddressOperands({ name, args }) {
   }
   if (name === 'accept' || name === 'accept4') {
     if (args.length < 2) return { error: 'unparseable-network-address' };
-    return { operands: args[1] === 'NULL' ? [] : [args[1]], addressBearing: false };
+    if (args[1] === 'NULL' || isZeroOutputAddrlen(args[2])) {
+      return { operands: [], addressBearing: false };
+    }
+    return { operands: [args[1]], addressBearing: false };
   }
   if (name === 'sendto' || name === 'recvfrom') {
     if (args.length < 5) return { error: 'unparseable-network-address' };
+    if (args[4] === 'NULL' || (name === 'recvfrom' && isZeroOutputAddrlen(args[5]))) {
+      return { operands: [], addressBearing: name === 'sendto' };
+    }
     return {
-      operands: args[4] === 'NULL' ? [] : [args[4]],
+      operands: [args[4]],
       addressBearing: name === 'sendto',
     };
   }
@@ -834,8 +948,12 @@ function extractNetworkAddressOperands({ name, args }) {
     const msghdr = parseStraceStruct(args[1]);
     if (msghdr === undefined) return { error: 'unparseable-network-address' };
     const msgName = msghdr.fields.get('msg_name');
+    const msgNamelen = msghdr.fields.get('msg_namelen');
+    if (name === 'recvmsg' && isZeroOutputMsgNamelen(msgNamelen)) {
+      return { operands: [], addressBearing: false };
+    }
     if (msgName === undefined) {
-      if (msghdr.fields.get('msg_namelen') === '0') {
+      if (msgNamelen === '0') {
         return { operands: [], addressBearing: name === 'sendmsg' };
       }
       return { error: 'unparseable-network-address' };
@@ -857,8 +975,10 @@ function extractNetworkAddressOperands({ name, args }) {
       const msghdr = parseStraceStruct(hdrToken);
       if (msghdr === undefined) return { error: 'unparseable-network-address' };
       const msgName = msghdr.fields.get('msg_name');
+      const msgNamelen = msghdr.fields.get('msg_namelen');
+      if (name === 'recvmmsg' && isZeroOutputMsgNamelen(msgNamelen)) continue;
       if (msgName === undefined) {
-        if (msghdr.fields.get('msg_namelen') === '0') continue;
+        if (msgNamelen === '0') continue;
         return { error: 'unparseable-network-address' };
       }
       if (msgName === 'NULL') continue;
@@ -964,11 +1084,22 @@ function fileOpenMatches(line, monitoredPath) {
   } else {
     return false;
   }
-  const openedPath = parseStraceString(pathArg);
-  if (openedPath === undefined) return false;
   const flags = normalizeOpenFlags(parsed.name, flagsArg);
   if (flags === undefined || /(?:^|\|)O_WRONLY(?:\||$)/u.test(flags)) return false;
+  const returnedPath = extractReturnedFdPath(line);
+  if (returnedPath !== undefined) {
+    return path.resolve(returnedPath) === monitoredPath;
+  }
+  const openedPath = parseStraceString(pathArg);
+  if (openedPath === undefined) return false;
   return openedPathMatchesMonitored(openedPath, dirfdArg, monitoredPath);
+}
+
+function extractReturnedFdPath(line) {
+  const match = /\)\s+= (?:0|[1-9]\d*)<(.+)>$/u.exec(line);
+  if (!match) return undefined;
+  const target = match[1];
+  return path.isAbsolute(target) ? target : undefined;
 }
 
 function normalizeOpenFlags(syscallName, flagsArg) {
@@ -1000,7 +1131,7 @@ function openedPathMatchesMonitored(openedPath, dirfdArg, monitoredPath) {
 
 function extractDirfdPath(dirfdArg) {
   if (typeof dirfdArg !== 'string') return undefined;
-  const match = /^\d+<([^>]+)>$/u.exec(dirfdArg.trim());
+  const match = /^(?:AT_FDCWD|\d+)<(.+)>$/u.exec(dirfdArg.trim());
   if (!match) return undefined;
   const target = match[1];
   return path.isAbsolute(target) ? target : undefined;

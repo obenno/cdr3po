@@ -57,8 +57,9 @@ export function spawnQualificationProcess(command, args, options = {}) {
       throw new Error("qualification subprocess stdio must be an array of at least three entries");
     }
     const resolvedCommand = path.resolve(command);
-    // Already descriptor-mounted at an immutable private mountpoint by bubblewrap.
-    const privatelyMounted = resolvedCommand.startsWith(PINNED_QUALIFICATION_BIN_ROOT);
+    // Only skip FD-path execution when both this runner and the target binary are
+    // read-only descriptor-mounted under the private bubblewrap runtime root.
+    const privatelyMounted = isPrivatelyMountedPinnedBinary(resolvedCommand);
     const execPath = privatelyMounted ? resolvedCommand : `/proc/self/fd/${stdio.length}`;
     return spawnSync(execPath, args, {
       argv0: command,
@@ -73,6 +74,29 @@ export function spawnQualificationProcess(command, args, options = {}) {
   } finally {
     fs.closeSync(fd);
   }
+}
+
+function isPrivatelyMountedPinnedBinary(resolvedCommand) {
+  if (!resolvedCommand.startsWith(PINNED_QUALIFICATION_BIN_ROOT)) return false;
+  const relative = resolvedCommand.slice(PINNED_QUALIFICATION_BIN_ROOT.length);
+  if (relative.length === 0 || relative.includes("/")) return false;
+  if (!path.resolve(process.execPath).startsWith(PINNED_QUALIFICATION_BIN_ROOT)) return false;
+  let mountInfo;
+  try {
+    mountInfo = fs.readFileSync("/proc/self/mountinfo", "utf8");
+  } catch {
+    return false;
+  }
+  for (const line of mountInfo.split("\n")) {
+    const fields = line.split(" ");
+    if (fields.length < 6) continue;
+    const mountPoint = fields[4];
+    const mountOptions = fields[5].split(",");
+    if (mountPoint === resolvedCommand && mountOptions.includes("ro")) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function decodeUtf8(bytes, label) {
