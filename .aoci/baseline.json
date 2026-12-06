@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-22T15:59:47Z",
-  "updated_at": "2026-12-06T07:46:19Z",
+  "updated_at": "2026-12-06T07:52:00Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -35,9 +35,9 @@
     },
     "DEVELOPMENT.md": {
       "role": "index",
-      "sha256": "d816347e73bc47393ba13c7f7effa42c40f1f8e61f6edbf7dd355ebd415c2f52",
-      "size": 26990,
-      "normalized_sha256": "d816347e73bc47393ba13c7f7effa42c40f1f8e61f6edbf7dd355ebd415c2f52"
+      "sha256": "b42d8867618a02c08bc18e30bcf7fa9a462346d70265ccf2e50efb51e2dbeb68",
+      "size": 27960,
+      "normalized_sha256": "b42d8867618a02c08bc18e30bcf7fa9a462346d70265ccf2e50efb51e2dbeb68"
     },
     "GLOSSARY.md": {
       "role": "index",
@@ -83,9 +83,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "f044f2ee628564650ae204a0d58d0a4f903706109f1befc2e682bd0f57a744c0",
-      "size": 82277,
-      "normalized_sha256": "f044f2ee628564650ae204a0d58d0a4f903706109f1befc2e682bd0f57a744c0"
+      "sha256": "f34e79b9727a5a55b38e313aad734f58bacc93c0c3238fbeb5b4085599e8b457",
+      "size": 82332,
+      "normalized_sha256": "f34e79b9727a5a55b38e313aad734f58bacc93c0c3238fbeb5b4085599e8b457"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -167,9 +167,9 @@
     },
     "docs/browser-example.md": {
       "role": "index",
-      "sha256": "f1e8a9255a0e15897e0e65240d66a4886d41424346237bdc2bdca34d55ee06d8",
-      "size": 13724,
-      "normalized_sha256": "f1e8a9255a0e15897e0e65240d66a4886d41424346237bdc2bdca34d55ee06d8"
+      "sha256": "de07515151aa4e67928c6a82d8ba66053e0b4c2204d826dd81df8882083da0ae",
+      "size": 13747,
+      "normalized_sha256": "de07515151aa4e67928c6a82d8ba66053e0b4c2204d826dd81df8882083da0ae"
     },
     "docs/compatibility-profiles.md": {
       "role": "index",
@@ -203,9 +203,9 @@
     },
     "docs/reference-publication-gate.md": {
       "role": "index",
-      "sha256": "e40bec397669d507195d4640f746a2a28f1f2d3f11dbac65d50e96a9eacb1748",
-      "size": 6520,
-      "normalized_sha256": "e40bec397669d507195d4640f746a2a28f1f2d3f11dbac65d50e96a9eacb1748"
+      "sha256": "3803720532aebefcc6814cc27d5e079c5ec2f820217cd91d2156682e2269cb9c",
+      "size": 7834,
+      "normalized_sha256": "3803720532aebefcc6814cc27d5e079c5ec2f820217cd91d2156682e2269cb9c"
     },
     "docs/research/trust4-reference-redistribution.md": {
       "role": "index",

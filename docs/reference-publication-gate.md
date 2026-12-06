@@ -4,7 +4,7 @@ The release approver may approve redistribution of the exact `human-bcr@1` and `
 
 ## Scope while the gate is open
 
-**Current decision:** The project requester approved both pinned packs for public npm with the reviewed `NOTICE` and `LICENSES.md`. The [accepted review](research/trust4-reference-redistribution.md#component-review-for-public-npm--december-3-2026) records the component decisions and exact notice hashes. The remaining gate is qualification and release acceptance of the exact tarball. Controlled handling still applies until then.
+**Current decision:** **Approved for public npm publication** (`@obenno/cdr3po@1.0.0`, tarball SHA-256 `52f69aa37beeb88b4a1918d43e8d12e96de1698b7ea622e4ca8f5c36bc4784b3`). The project maintainer approved both pinned packs under `trust4-npm-rights-review-2026-12-03` ([accepted review](research/trust4-reference-redistribution.md#component-review-for-public-npm--december-3-2026)), finalized `NOTICE` and `LICENSES.md`, and completed formal #13 and #14 qualification on the unchanged release tarball.
 
 Allowed:
 
@@ -67,11 +67,18 @@ Recorded in `trust4-npm-rights-review-2026-12-03` ([accepted review](research/tr
 
 ## Release acceptance
 
-- [ ] A designated approver records name, date, **approve or hold**, and rationale for each component, including contrary evidence and remaining uncertainty. Use targeted clarification or counsel when needed. If the intended use is incompatible or no defensible basis covers a component, hold the composite.
-- [ ] Accepted evidence has stable identifiers and is mapped to each covered component.
-- [ ] `LICENSE`, `NOTICE`, `LICENSES.md`, README, package metadata, and `references/manifest.json` match the accepted evidence.
-- [ ] The packed inventory contains no unreviewed data or omitted notice.
-- [ ] The evidence, manifest, inventory, notices, and approval bind to the exact tarball SHA-256.
-- [ ] Any changed reference, compression, manifest, notice, metadata, or package byte creates a new candidate and requires complete requalification.
+Recorded December 6, 2026 by project maintainer (`oben`) — **approve** for public npm publication of `@obenno/cdr3po@1.0.0` (`74da687a5176e794e26c4512e660b7f6afc28fe0`), bound to:
+
+- Candidate tarball (`obenno-cdr3po-1.0.0.tgz`, 416,522 B, 41 entries): SHA-256 `52f69aa37beeb88b4a1918d43e8d12e96de1698b7ea622e4ca8f5c36bc4784b3`, npm integrity `sha512-IlFTFluQiubTu6zgKpoP7++pVDq+PLj10Dn8IkD/htTn8HE9dB645/5y1j5Q5vL7ZW4IEN38Z4NmfGp3B7Ak6w==`
+- Rights evidence: `trust4-npm-rights-review-2026-12-03` (all four components `APPROVED_FOR_PUBLIC_NPM`)
+- Qualification evidence ID: `cdr3po-1.0.0-bcr-qualification-2026-12-06` (#13 report SHA-256 `20b0a92e49945c44e8377c24584c359ff58d94d91965aac7abc0182eea91367e`; #14 verified terminal envelope SHA-256 `e59f22ed6f51b975392e92ea25d47dff6bdd3b5fadc7b56ccb248ba8c115ee2f`)
+- Notices & manifest: `NOTICE` SHA-256 `f3cddeece4fb34448845cb4d33d7b074eff1fe7b5a2c325b73d1432a37d28389`; `LICENSES.md` SHA-256 `18757033e005d893ff2b671d7648f16af205fd2b7ee2251598e3f92508659b0c`; `references/manifest.json` SHA-256 `6f3f76483c42de3d86f7806b19c3cd5da453073870f3041801dcb5ce73069f50`; `qualification/reference-packs/packed-inventory.json` SHA-256 `9daa6b23a93919644418f66892cbe8158e183620601a5b29c9fb634ca2420377`
+
+- [x] A designated approver records name, date, **approve or hold**, and rationale for each component, including contrary evidence and remaining uncertainty. Use targeted clarification or counsel when needed. If the intended use is incompatible or no defensible basis covers a component, hold the composite.
+- [x] Accepted evidence has stable identifiers and is mapped to each covered component.
+- [x] `LICENSE`, `NOTICE`, `LICENSES.md`, README, package metadata, and `references/manifest.json` match the accepted evidence.
+- [x] The packed inventory contains no unreviewed data or omitted notice.
+- [x] The evidence, manifest, inventory, notices, and approval bind to the exact tarball SHA-256.
+- [x] Any changed reference, compression, manifest, notice, metadata, or package byte creates a new candidate and requires complete requalification.
 
 TRUST4’s distribution and an archive sequence match help identify the material; neither alone establishes permission. Only the scopes and channels in the recorded approval are cleared.
