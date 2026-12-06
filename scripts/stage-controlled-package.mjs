@@ -672,7 +672,7 @@ async function verifyPackApproval({ buildReceiptPath, buildReceiptSha256, buildR
     assert.deepEqual(build.executables?.node, toolchainInput.exact?.node, 'archived build Node identity drift');
     assert.deepEqual(build.executables?.npm_cli, toolchainInput.exact?.npmCli, 'archived build npm CLI identity drift');
     const attested = attestBuildReceipt(buildReceiptPath, source, artifacts, {
-      archivedRoot, buildRoot, toolchain: toolchainInput.toolchain,
+      archivedRoot, buildRoot, toolchain: toolchainInput.toolchain, toolchainExact: toolchainInput.exact,
     });
     assert.equal(attested.sha256, buildReceiptSha256, 'reviewed build receipt changed during attestation');
   }
@@ -976,7 +976,7 @@ function verifyPackRecord(record, contract, stageReceipt, tarballBytes) {
   assert.equal(record.size, tarballBytes.length, 'npm pack tarball size mismatch');
   assert.equal(record.shasum, sha1(tarballBytes), 'npm pack tarball shasum mismatch');
   assert.equal(record.integrity, integrity(tarballBytes), 'npm pack tarball integrity mismatch');
-  const archive = readCandidateTarFiles(tarballBytes);
+  const archive = readCandidateTarFiles(tarballBytes, { allowedPaths: contract.paths });
   assert.deepEqual(
     record.files.map(({ path }) => path).sort(),
     [...contract.paths].sort(),
@@ -1107,13 +1107,16 @@ function confinedPackRuntime(nodeFd, npmFd, environmentRoot, nodeExecutable, npm
       const tracePrefix = resolve(traces, label);
       const descriptors = [nodeFd, npmFd, stageFd];
       const writablePaths = writableDirectories.map(({ path }) => path);
-      const writableBinds = writableDirectories.flatMap(({ path, fd }) => {
+      const writableFileBinds = writableDirectories.map(({ path, fd }) => {
         const childFd = 3 + descriptors.length;
         descriptors.push(fd);
-        return ['--bind-fd', String(childFd), path];
+        return { fd: childFd, path, writable: true };
       });
       const launch = openNetworkConfinement(node, argv, {
-        tracePrefix, pinnedRuntimeMounts, inheritedFileBinds,
+        tracePrefix,
+        pinnedRuntimeMounts,
+        writablePaths,
+        inheritedFileBinds: [...inheritedFileBinds, ...writableFileBinds],
         inheritedFileDescriptors: descriptors,
       });
       // strace runs outside bwrap and writes to the validated canonical tracePrefix;
@@ -1125,7 +1128,7 @@ function confinedPackRuntime(nodeFd, npmFd, environmentRoot, nodeExecutable, npm
       const separatorIndex = confinementArgv.indexOf('--', bubblewrapIndex + 1);
       assert.ok(separatorIndex > bubblewrapIndex, 'confinement argv missing bubblewrap separator');
       confinementArgv.splice(separatorIndex, 0,
-        ...writableBinds, '--unshare-pid', '--die-with-parent', '--new-session', '--chdir', PACK_STAGE);
+        '--unshare-pid', '--die-with-parent', '--new-session', '--chdir', PACK_STAGE);
       return {
         plan: {
           argv: [node, ...argv], cwd: PACK_STAGE,

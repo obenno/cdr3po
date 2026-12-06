@@ -100,7 +100,12 @@ export function networkConfinementCommand(
   );
   const resolvedReadablePaths = readablePaths.map((candidate) => path.resolve(candidate));
   const resolvedWritablePaths = writablePaths.map((candidate) => path.resolve(candidate));
-  const writableBinds = resolvedWritablePaths.map((writable) => {
+  const inheritedWritableDestinations = new Set(
+    inheritedFileBinds
+      .filter((bind) => bind?.writable === true && typeof bind?.path === 'string' && bind.path.length > 0)
+      .map((bind) => path.resolve(bind.path)),
+  );
+  const writableBinds = resolvedWritablePaths.flatMap((writable) => {
     assertNoSymlinkComponents(writable, `writable confinement path ${writable}`);
     const metadata = fs.lstatSync(writable);
     assert.ok(metadata.isDirectory() || metadata.isFile(), `writable confinement path is unsupported: ${writable}`);
@@ -111,7 +116,8 @@ export function networkConfinementCommand(
       isOutsidePath(traceRelation) && isOutsidePath(writableRelation),
       `network trace must be outside writable confinement paths: ${trace}`,
     );
-    return Object.freeze(['--bind', writable, writable]);
+    if (inheritedWritableDestinations.has(writable)) return [];
+    return [Object.freeze(['--bind', writable, writable])];
   });
   const baseReadablePaths = [
     '/usr',
@@ -158,25 +164,35 @@ export function networkConfinementCommand(
   const nestedReadOnlyBinds = deduplicateReadOnlyBinds(nestedReadOnlyCandidates);
   const descriptorDestinations = new Set();
   const descriptorBinds = inheritedFileBinds.map((bind, index) => {
-    assert.deepEqual(
-      Object.keys(bind ?? {}).sort(),
-      ['fd', 'path'],
-      `inherited file bind ${index} keys drift`,
-    );
+    const keys = Object.keys(bind ?? {}).sort();
+    const isReadOnlyShape = keys.length === 2 && keys[0] === 'fd' && keys[1] === 'path';
+    const isWritableShape = keys.length === 3 && keys[0] === 'fd' && keys[1] === 'path' && keys[2] === 'writable';
+    assert.ok(isReadOnlyShape || isWritableShape, `inherited file bind ${index} keys drift`);
+    if (isWritableShape) {
+      assert.equal(typeof bind.writable, 'boolean', `inherited file bind ${index} writable flag drift`);
+    }
+    const writable = bind.writable === true;
     assert.ok(Number.isSafeInteger(bind.fd) && bind.fd >= 3, `inherited file bind ${index} fd drift`);
     const destination = path.resolve(bind.path);
-    assert.ok(
-      isWithinOrEqualPath(PINNED_RUNTIME_ROOT, destination) || resolvedReadablePaths.includes(destination) ||
-        resolvedWritablePaths.some((candidate) => isWithinOrEqualPath(candidate, destination)),
-      `inherited file bind ${index} destination is outside the declared confinement paths`,
-    );
+    if (writable) {
+      assert.ok(
+        resolvedWritablePaths.includes(destination),
+        `inherited writable file bind ${index} destination is outside declared writablePaths`,
+      );
+    } else {
+      assert.ok(
+        isWithinOrEqualPath(PINNED_RUNTIME_ROOT, destination) || resolvedReadablePaths.includes(destination) ||
+          resolvedWritablePaths.some((candidate) => isWithinOrEqualPath(candidate, destination)),
+        `inherited file bind ${index} destination is outside the declared confinement paths`,
+      );
+    }
     assert.equal(
       descriptorDestinations.has(destination),
       false,
       `inherited file bind ${index} destination is duplicated`,
     );
     descriptorDestinations.add(destination);
-    return Object.freeze(['--ro-bind-fd', String(bind.fd), destination]);
+    return Object.freeze([writable ? '--bind-fd' : '--ro-bind-fd', String(bind.fd), destination]);
   });
   const runtimeMountDestinations = new Set();
   const normalizedRuntimeMounts = [];

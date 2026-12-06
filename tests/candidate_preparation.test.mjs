@@ -707,7 +707,7 @@ test("prepares independently identified ambiguity-conformance and ACGT-regressio
   const output = path.join(workspace, "prepared");
   const packStdout = fs.readFileSync(fixture.actualPackJson);
   fs.writeFileSync(fixture.actualPackJson, Buffer.concat([
-    Buffer.from('prepack chatter\n[{"prepack":true}]\n'),
+    Buffer.from('prepack chatter\n> @obenno/cdr3po@1.0.0 prepack\n'),
     packStdout,
   ]));
   const sealedReceipt = JSON.parse(fs.readFileSync(fixture.receipt, "utf8"));

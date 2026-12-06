@@ -347,7 +347,7 @@ test('production package staging rejects assets outside the workspace before cre
 
 test('controlled candidate pack seals one immutable tarball and exact emitted one-record evidence', async () => {
   const fixture = await createCandidatePackFixture('success', {
-    prepackStdout: 'prepack chatter\n[{"prepack":true}]',
+    prepackStdout: 'prepack chatter\n> @obenno/cdr3po@1.0.0 prepack',
   });
   try {
     await runCandidatePack(fixture);
@@ -637,14 +637,23 @@ test('controlled candidate pack preflight measures and launches version probes i
     assert.equal(traceArg.startsWith('/proc/self/fd/'), false, 'strace -o must not use /proc/self/fd/');
     assert.match(traceArg, /\/\.candidate\.pack-\d+\/traces\/pack$/u);
     const boundFds = [];
-    for (let index = 0; index < confinementArgv.length - 1; index += 1) {
+    const consumedToolFds = [];
+    for (let index = 0; index < confinementArgv.length - 2; index += 1) {
       if (confinementArgv[index] === '--ro-bind-fd' || confinementArgv[index] === '--bind-fd') {
-        boundFds.push(Number(confinementArgv[index + 1]));
+        const fd = Number(confinementArgv[index + 1]);
+        const target = confinementArgv[index + 2];
+        if (target === '/run/.confinement-strace' || target === '/run/.confinement-bwrap') {
+          consumedToolFds.push(fd);
+        } else {
+          boundFds.push(fd);
+        }
       }
     }
     boundFds.sort((left, right) => left - right);
+    consumedToolFds.sort((left, right) => left - right);
     assert.deepEqual(boundFds, [3, 4, 5, 6, 7, 8]);
     const expectedStraceFd = boundFds.at(-1) + 1;
+    assert.deepEqual(consumedToolFds, [expectedStraceFd, expectedStraceFd + 1]);
     assert.equal(confinementArgv[0], `/proc/self/fd/${expectedStraceFd}`);
     assert.equal(confinementArgv[traceOptionIndex + 2], `/proc/self/fd/${expectedStraceFd + 1}`);
     assert.equal(report.toolchainExact.node.path, fixture.nodeExecutable);
