@@ -14,7 +14,7 @@
 ## STATE
 
 - Source: Full pinned offline validation passed on `dev` after merging all four review-6 hardening branches (`d851d24`, `6d39398`, `665133f`, `a2927b6`) and refreshing software inventory digests: 1,479/1,479 tests (352 Rust, 1,127 Node), 0 failed, 0 skipped; native/WASM parity, Bundler+NodeNext types, 39-file inventory, and browser Worker smoke passed.
-- Evidence: Prior `be31de8` `1.0.0` freeze (#13/#14) remains invalidated by review-2/review-3/review-4/review-5/review-6 updates; fresh staging, pack, #13, and #14 runs are required. Nothing uploaded; publication remains blocked.
+- Evidence: The `1.0.0` candidate from `2abe5e6` passed formal #13 (564 rows, 90,240 TRUST4 v1.1.10 comparisons, zero mismatches; 310 adapter mutation executions, zero survivors; report `2a72ee43`) and formal #14 (clean npm/Bun installs, localhost Chrome 156 browser check, leak/no-upload audits, immutable freeze; tarball `6239e1cf`, verified terminal envelope `d7c1800a`). Nothing uploaded; publication remains blocked.
 - AOCI: Aligned on `dev` (Volumes v1) after review-6 hardening.
 - Cargo, Pixi and `@obenno/cdr3po` = 1.0.0. Rust owns the native/CLI/WASM contract: `cdr3po.annotation/2` wraps the legacy `/1` projection and `cdr3po.annotation-provenance/1`; failures use `cdr3po.error/1`. JS root is inert; Direct and Worker share the Rust engine (`cdr3po.worker/1` transport).
 - `src/runtime.rs`, `references/manifest.json`, `npm/src/metadata.ts`: `trust4-standalone-port`, TRUST4 v1.1.10 @4032f90; `cdr3po.compatibility-profile/1` human-bcr and mouse-bcr revision 2; `cdr3po.reference-manifest/1` packs `human-bcr@1` and `mouse-bcr@1`. Both profiles are pending, evidence IDs null; custom references stay unqualified.
@@ -27,6 +27,8 @@
 - November decisions: [docs/dev-log/2026-11.md](docs/dev-log/2026-11.md). Exact pre-migration working-tree notes, including December evidence: [docs/dev-log/archive-2026-12-pre-aoci.md](docs/dev-log/archive-2026-12-pre-aoci.md).
 
 ## LOG
+
+2026-12-06T04:44Z DISTRIBUTION-FREEZE-V3[AQG]: D:Privately freeze review-6 1.0.0 candidate after #13/#14 pass on unchanged bytes. | C:Tarball 6239e1cf and envelope d7c1800a bind frozen sidecars; input or byte drift invalidates freeze. | F:docs/browser-example.md, DEVELOPMENT.md | V:#13 564 rows/90,240 comps/310 mutants 0 err; #14 npm+Bun+Chrome 156+leak audits PASS @2abe5e6 #13 #14 | L:No upload; publication blocked pending release acceptance.
 
 2026-12-06T03:45Z CODE-REVIEW-HARDENING-V6[AMB]: D:Merge 4 review-6 branches (13H/20M/13L). | C:Split-FASTA domain hash, junction seq, own-key schema, safeDetailValue, abort readFile, post-pub guard, 8B ustar+dir, JS CSP, strace -y/0-len/FD, npm/curl/SRI audits. | F:src/, npm/src/, scripts/, examples/, qualification/ | V:offline validate 1,479/1,479 @6e243e1 | L:Fresh stage/pack/#13/#14 required. | P:TRUST4 v1.1.10 @4032f90
 
