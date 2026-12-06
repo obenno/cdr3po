@@ -1,0 +1,63 @@
+---
+title: Installation
+description: Install @obenno/cdr3po with npm or Bun, or build the native Rust library and CLI from source.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+`@obenno/cdr3po` is distributed as a single versioned ESM package on npm containing the JavaScript adapters, TypeScript declarations, `cdr3po.wasm`, exact `human-bcr@1` and `mouse-bcr@1` reference packs, and `references/manifest.json`. It has **zero runtime dependencies**.
+
+## Install `@obenno/cdr3po`
+
+<Tabs>
+  <TabItem label="npm">
+```bash
+npm install @obenno/cdr3po
+```
+  </TabItem>
+  <TabItem label="Bun">
+```bash
+bun add @obenno/cdr3po
+```
+  </TabItem>
+  <TabItem label="Rust / CLI (Pixi)">
+```bash
+git clone https://github.com/obenno/cdr3po.git
+cd cdr3po
+pixi run build
+```
+  </TabItem>
+</Tabs>
+
+### Supported Runtimes
+
+- **Node.js:** `>= 22` (ESM-only; no CommonJS build). Use `@obenno/cdr3po/direct` on Node.js (standard Node does not expose the browser-global `Worker` constructor).
+- **Bun:** `>= 1.4`. Both `@obenno/cdr3po/direct` and `@obenno/cdr3po/worker` are supported and tested against the same packed npm artifact.
+- **Browsers:** Modern Chromium, Firefox, and Safari with WebAssembly and ES module workers (`new Worker(..., { type: "module" })`).
+- **Rust & Native CLI:** Pinned via `pixi.toml` / `pixi.lock` (`Rust 1.98.*` + `wasm32-unknown-unknown`). `v1.1.0` does not publish a crates.io release or prebuilt native binaries.
+
+## Package Entry Points
+
+`@obenno/cdr3po` exposes exactly three entry points in `package.json`:
+
+| Import specifier | Exports | Side effects |
+|---|---|---|
+| `@obenno/cdr3po` | `VERSION`, `PACKAGE_METADATA`, `RUNTIME_LIMITS`, `COMPATIBILITY_PROFILES`, `REFERENCE_PACKS`, `COMPARED_FIELDS`, `CDR3PO_ERROR_CODES`, `Cdr3poError`, `isCdr3poError`, and all TypeScript types | **None** — never loads WASM, references, workers, or network |
+| `@obenno/cdr3po/direct` | `createDirectAnnotator`, asset/source types | Loads WASM + reference only when `createDirectAnnotator()` is called |
+| `@obenno/cdr3po/worker` | `createWorkerAnnotator`, worker options/types | Spawns a module worker (`./npm/dist/worker-runtime.js`) on call |
+
+## Verifying Your Install
+
+```ts
+import {
+  PACKAGE_METADATA,
+  COMPATIBILITY_PROFILES,
+  RUNTIME_LIMITS,
+} from "@obenno/cdr3po";
+
+console.log(PACKAGE_METADATA.version); // "1.1.0"
+console.log(COMPATIBILITY_PROFILES.map((p) => p.id)); // ["human-bcr", "mouse-bcr"]
+console.log(RUNTIME_LIMITS.queryBytes); // 8192
+```
+
+Next: run a real annotation in [Quick Start](/cdr3po/getting-started/quickstart/).

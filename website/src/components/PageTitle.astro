@@ -1,0 +1,66 @@
+---
+import { docIdToMarkdownHref, normalizeBase } from '../lib/markdown-export';
+
+const { entry, id } = Astro.locals.starlightRoute;
+const base = normalizeBase(import.meta.env.BASE_URL);
+const mdHref = docIdToMarkdownHref(id, base);
+const llmsHref = `${base}llms.txt`;
+const llmsFullHref = `${base}llms-full.txt`;
+const isSplash = entry.data.template === 'splash';
+---
+
+<div class="cdr3po-page-header">
+  <h1 id="_top">{entry.data.title}</h1>
+  {
+    !isSplash && (
+      <div class="cdr3po-agent-bar" aria-label="Markdown and AI agent resources">
+        <button
+          type="button"
+          class="cdr3po-action-btn"
+          data-copy-markdown={mdHref}
+          aria-live="polite"
+        >
+          Copy Markdown
+        </button>
+        <a class="cdr3po-action-link" href={mdHref}>
+          View .md
+        </a>
+        <span class="cdr3po-action-sep" aria-hidden="true">
+          ·
+        </span>
+        <a class="cdr3po-action-link" href={llmsHref}>
+          llms.txt
+        </a>
+        <a class="cdr3po-action-link" href={llmsFullHref}>
+          llms-full.txt
+        </a>
+      </div>
+    )
+  }
+</div>
+
+<script>
+  const buttons = document.querySelectorAll<HTMLButtonElement>('[data-copy-markdown]');
+  for (const btn of buttons) {
+    btn.addEventListener('click', async () => {
+      const mdUrl = btn.getAttribute('data-copy-markdown');
+      if (!mdUrl) return;
+      const originalLabel = 'Copy Markdown';
+      try {
+        const response = await fetch(mdUrl);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const text = await response.text();
+        await navigator.clipboard.writeText(text);
+        btn.textContent = 'Copied Markdown';
+        btn.setAttribute('data-copied', 'true');
+      } catch {
+        btn.textContent = 'Copy Failed';
+        btn.removeAttribute('data-copied');
+      }
+      window.setTimeout(() => {
+        btn.textContent = originalLabel;
+        btn.removeAttribute('data-copied');
+      }, 1800);
+    });
+  }
+</script>
