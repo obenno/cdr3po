@@ -915,6 +915,123 @@ test('reference-pack ingestion cleans staging if chmod fails and does not mask r
   }
 });
 
+test('reference-pack ingestion and manifest writer format invalid CLI arguments cleanly without stack traces', async () => {
+  for (const [script, expected] of [
+    [prepareScript, /unknown argument: --bogus/u],
+    [manifestScript, /usage: write-manifest\.mjs --output PATH/u],
+  ]) {
+    await assert.rejects(
+      execFileAsync(process.execPath, [script, '--bogus'], { cwd: root }),
+      (error) => {
+        assert.match(error.stderr, expected);
+        assert.doesNotMatch(error.stderr, /AssertionError|^\s+at /mu);
+        return true;
+      },
+      script,
+    );
+  }
+});
+
+test('reference-pack ingestion fails fast on FIFO inputs and rejects symlinked controlled inputs', async () => {
+  const workspace = await controlledWorkspace('fifo-and-symlink-input');
+  try {
+    const contract = resolve(workspace, 'contract.json');
+    const output = resolve(workspace, 'output');
+    const realInput = resolve(workspace, 'real.fa');
+    const linkInput = resolve(workspace, 'link.fa');
+    await writeFile(realInput, await readFile(fixturePath));
+    await symlink(realInput, linkInput);
+    const controlledContract = repositoryFixtureContract();
+    controlledContract.controlledOnly = true;
+    await writeFile(contract, `${JSON.stringify(controlledContract, null, 2)}\n`);
+
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [prepareScript, '--contract', contract, '--input', `repository-test-bcr@1=${linkInput}`, '--output', output],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /must not contain symbolic links|ELOOP/u);
+        return true;
+      },
+    );
+
+    const mkfifoResult = await execFileAsync('which', ['mkfifo']).catch(() => null);
+    if (mkfifoResult !== null) {
+      const fifoInput = resolve(workspace, 'input.fifo');
+      await execFileAsync('mkfifo', [fifoInput]);
+      await assert.rejects(
+        execFileAsync(
+          process.execPath,
+          [prepareScript, '--contract', contract, '--input', `repository-test-bcr@1=${fifoInput}`, '--output', output],
+          { cwd: root, timeout: 3_000 },
+        ),
+        (error) => {
+          assert.equal(error.killed, false);
+          assert.match(error.stderr, /must be a regular file/u);
+          return true;
+        },
+      );
+    }
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('reference-pack ingestion refuses to overwrite a racing empty output directory created after preflight', async () => {
+  const workspace = await controlledWorkspace('race-appearing-output');
+  try {
+    const output = resolve(workspace, 'output');
+    const contract = resolve(workspace, 'contract.json');
+    const hook = resolve(workspace, 'create-output-before-promote.mjs');
+    await writeFile(contract, `${JSON.stringify(repositoryFixtureContract(), null, 2)}\n`);
+    await writeFile(
+      hook,
+      [
+        `import fs from 'node:fs';`,
+        `import { syncBuiltinESMExports } from 'node:module';`,
+        `const originalWriteFile = fs.promises.writeFile;`,
+        `fs.promises.writeFile = async function wrappedWriteFile(target, ...rest) {`,
+        `  const result = await originalWriteFile.call(this, target, ...rest);`,
+        `  if (typeof target === 'string' && target.endsWith('/ingestion-receipt.json')) {`,
+        `    fs.mkdirSync(${JSON.stringify(output)}, { mode: 0o700 });`,
+        `  }`,
+        `  return result;`,
+        `};`,
+        `syncBuiltinESMExports();`,
+      ].join('\n') + '\n',
+    );
+
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [
+          '--import', pathToFileURL(hook).href,
+          prepareScript,
+          '--contract', contract,
+          '--input', `repository-test-bcr@1=${fixturePath}`,
+          '--output', output,
+        ],
+        { cwd: root },
+      ),
+      (error) => {
+        assert.match(error.stderr, /exclusive evidence promotion failed/u);
+        return true;
+      },
+    );
+    assert.equal((await lstat(output)).isDirectory(), true);
+    assert.deepEqual(await readdir(output), []);
+    assert.deepEqual(
+      (await readdir(workspace)).filter((entry) => entry.includes('.staging-')),
+      [],
+      'staging directory must be cleaned up after failed exclusive promotion',
+    );
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 function repositoryFixtureContract() {
   return {
     schema: 'cdr3po.reference-ingestion-contract/1',

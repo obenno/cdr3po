@@ -88,6 +88,7 @@ async function requireControlledMutationPath(path, label) {
 
 async function assertNoSymlinkComponents(base, path, label) {
   const relation = relative(base, path);
+  assert.ok(relation !== '' && !isOutsidePath(relation), `${label} is unsafe`);
   let current = base;
   for (const part of relation.split(sep).filter(Boolean)) {
     current = resolve(current, part);
@@ -157,6 +158,7 @@ import { copyFile, mkdir, readFile } from 'node:fs/promises';
 import { Worker as NodeWorker } from 'node:worker_threads';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 const exactQuerySha256 = Object.freeze({
   'human-igh.fa': '2bee3e236d1a01f66b55b644a94c5da4ef37b4699896d34b17ae18973ddf56d1',
@@ -423,8 +425,14 @@ if (process.env.CDR3PO_EXACT_QUERY_ROOT !== undefined) {
           scope: { kind: 'known', organism: profile.organism, locus: 'IGH' },
         };
         const directRecord = direct.annotate(request);
-        assert.deepEqual(await defaultWorker.annotate(request), directRecord);
-        assert.deepEqual(await relocatedWorker.annotate(request), directRecord);
+        assert.ok(
+          isDeepStrictEqual(await defaultWorker.annotate(request), directRecord),
+          profile.profile + ' default Worker record differed from Direct record',
+        );
+        assert.ok(
+          isDeepStrictEqual(await relocatedWorker.annotate(request), directRecord),
+          profile.profile + ' relocated Worker record differed from Direct record',
+        );
         assert.deepEqual(workerLocated, ['wasm', profile.pack]);
       } finally {
         relocatedWorker?.dispose();
@@ -436,10 +444,87 @@ if (process.env.CDR3PO_EXACT_QUERY_ROOT !== undefined) {
 }
 console.log(${JSON.stringify(runtime)} + ' packed consumer passed');
 
+async function waitForWorkerTerminations(promises, timeoutMs = 10_000) {
+  if (promises.length === 0) return true;
+  let timeout;
+  const settled = await Promise.race([
+    Promise.all(promises).then(() => true),
+    new Promise((resolveTimeout) => {
+      timeout = setTimeout(() => resolveTimeout(false), timeoutMs);
+      timeout.unref?.();
+    }),
+  ]);
+  if (timeout !== undefined) clearTimeout(timeout);
+  return settled;
+}
+
 async function withWorkerRuntime(run) {
   if (${JSON.stringify(runtime)} === 'bun') {
     assert.equal(typeof globalThis.Worker, 'function', 'Bun must expose its native Worker implementation');
-    await run();
+    const OriginalWorker = globalThis.Worker;
+    const activeWorkers = new Set();
+    const unterminatedWorkers = new Set();
+    const terminationPromises = [];
+    class TrackedBunWorker {
+      constructor(...args) {
+        const worker = new OriginalWorker(...args);
+        const terminate = worker.terminate.bind(worker);
+        let terminated = false;
+        let resolveTermination;
+        const termination = new Promise((resolve) => {
+          resolveTermination = resolve;
+        });
+        const markTerminated = () => {
+          if (terminated) return;
+          terminated = true;
+          activeWorkers.delete(worker);
+          unterminatedWorkers.delete(worker);
+          resolveTermination();
+        };
+        activeWorkers.add(worker);
+        unterminatedWorkers.add(worker);
+        terminationPromises.push(termination);
+        worker.addEventListener('close', markTerminated, { once: true });
+        Object.defineProperty(worker, 'terminate', {
+          configurable: true,
+          value() {
+            unterminatedWorkers.delete(worker);
+            const result = terminate();
+            if (
+              result !== null &&
+              (typeof result === 'object' || typeof result === 'function') &&
+              typeof result.then === 'function'
+            ) {
+              void Promise.resolve(result).finally(markTerminated);
+            }
+            return result;
+          },
+        });
+        return worker;
+      }
+    }
+    globalThis.Worker = TrackedBunWorker;
+    let runFailed = false;
+    try {
+      await run();
+    } catch (error) {
+      runFailed = true;
+      throw error;
+    } finally {
+      globalThis.Worker = OriginalWorker;
+      const leakedWorkers = runFailed ? 0 : unterminatedWorkers.size;
+      if (runFailed || leakedWorkers > 0) {
+        for (const worker of activeWorkers) worker.terminate();
+      }
+      const exited = await waitForWorkerTerminations(terminationPromises);
+      if (!exited) {
+        for (const worker of activeWorkers) worker.terminate();
+      }
+      if (!runFailed) {
+        assert.equal(leakedWorkers, 0, 'Bun worker runtime leaked ' + leakedWorkers + ' active worker(s)');
+        assert.equal(exited, true, 'Bun worker runtime timed out waiting for worker termination');
+      }
+    }
     return;
   }
   const terminationPromises = [];
@@ -529,7 +614,7 @@ async function exerciseProfile(profile, query, locateAsset) {
       scope: { kind: 'known', organism: profile.organism, locus: 'IGH' },
     });
     assert.equal(record.schema, 'cdr3po.annotation/2');
-    assert.equal(record.result.airr.sequence, query);
+    assert.ok(record.result.airr.sequence === query, profile.profile + ' annotated sequence differed from input query');
     assert.equal(record.provenance.compatibilityProfile.id, profile.profile);
     assert.equal(record.provenance.reference.packId, profile.pack);
     assert.equal(record.provenance.reference.rawSha256, profile.rawSha256);

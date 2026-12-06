@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { lstat, readFile, readlink, realpath, stat } from 'node:fs/promises';
+import { constants as fsConstants, createReadStream } from 'node:fs';
+import { lstat, open, readlink, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 
 export const CONTROLLED_ROOT = '/data/tmp/opencode';
+const MAX_CANDIDATE_BYTES = 64 * 1024 * 1024;
+const MAX_JSON_BYTES = 16 * 1024 * 1024;
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
 export function decodeUtf8(bytes, label) {
@@ -16,7 +18,10 @@ export function decodeUtf8(bytes, label) {
 }
 
 export async function readBrowserJson(path, label) {
-  return parseBrowserJson(decodeUtf8(await readFile(path), label), label);
+  return parseBrowserJson(
+    decodeUtf8(await readBoundedRegularFile(path, MAX_JSON_BYTES, label), label),
+    label,
+  );
 }
 
 function parseBrowserJson(text, label) {
@@ -55,13 +60,9 @@ export async function verifyCandidateBinding({ candidatePath, receiptPath, contr
   await requireControlledReadPath(candidate, 'candidate');
   await requireControlledReadPath(receiptFile, 'qualification receipt');
 
-  const [candidateMetadata, receiptMetadata] = await Promise.all([stat(candidate), stat(receiptFile)]);
-  assert.ok(candidateMetadata.isFile(), 'candidate must be a regular file');
-  assert.ok(receiptMetadata.isFile(), 'qualification receipt must be a regular file');
-
   const [candidateIdentity, receiptBytes] = await Promise.all([
     candidateHashes(candidate),
-    readFile(receiptFile),
+    readBoundedRegularFile(receiptFile, MAX_JSON_BYTES, 'qualification receipt'),
   ]);
   const { sha256: candidateSha256, integrity: candidateIntegrity } = candidateIdentity;
   const receiptSha256 = createHash('sha256').update(receiptBytes).digest('hex');
@@ -101,15 +102,58 @@ export async function verifyCandidateBinding({ candidatePath, receiptPath, contr
 }
 
 async function candidateHashes(path) {
-  const sha256 = createHash('sha256');
-  const sha512 = createHash('sha512');
-  let bytes = 0;
-  for await (const chunk of createReadStream(path)) {
-    bytes += chunk.length;
-    sha256.update(chunk);
-    sha512.update(chunk);
+  let handle;
+  try {
+    handle = await open(
+      path,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
+    const metadata = await handle.stat();
+    assert.ok(metadata.isFile(), 'candidate must be a regular file');
+    assert.ok(metadata.size <= MAX_CANDIDATE_BYTES, 'candidate exceeds maximum byte limit');
+    const sha256 = createHash('sha256');
+    const sha512 = createHash('sha512');
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    let bytes = 0;
+    while (true) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      bytes += bytesRead;
+      assert.ok(bytes <= MAX_CANDIDATE_BYTES, 'candidate exceeds maximum byte limit');
+      const chunk = buffer.subarray(0, bytesRead);
+      sha256.update(chunk);
+      sha512.update(chunk);
+    }
+    return { bytes, sha256: sha256.digest('hex'), integrity: `sha512-${sha512.digest('base64')}` };
+  } finally {
+    await handle?.close();
   }
-  return { bytes, sha256: sha256.digest('hex'), integrity: `sha512-${sha512.digest('base64')}` };
+}
+
+async function readBoundedRegularFile(path, maxBytes, label) {
+  let handle;
+  try {
+    handle = await open(
+      path,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
+    const metadata = await handle.stat();
+    assert.ok(metadata.isFile(), `${label} must be a regular file`);
+    assert.ok(metadata.size <= maxBytes, `${label} exceeds maximum byte limit`);
+    const chunks = [];
+    let total = 0;
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      assert.ok(total <= maxBytes, `${label} exceeds maximum byte limit`);
+      chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    await handle?.close();
+  }
 }
 
 export async function requireControlledReadPath(path, label) {

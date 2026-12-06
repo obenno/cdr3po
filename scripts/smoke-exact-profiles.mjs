@@ -5,6 +5,7 @@ import { Worker as NodeWorker } from 'node:worker_threads';
 import { copyFile, lstat, mkdir, readFile, readlink, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 const QUERY_ROOT_SHA256 = Object.freeze({
   'human-igh.fa': '2bee3e236d1a01f66b55b644a94c5da4ef37b4699896d34b17ae18973ddf56d1',
@@ -96,8 +97,14 @@ try {
           scope: { kind: 'known', organism: profile.organism, locus: 'IGH' },
         };
         const directRecord = direct.annotate(request);
-        assert.deepEqual(await defaultWorker.annotate(request), directRecord);
-        assert.deepEqual(await relocatedWorker.annotate(request), directRecord);
+        assert.ok(
+          isDeepStrictEqual(await defaultWorker.annotate(request), directRecord),
+          `${profile.profile} default Worker record differed from Direct record`,
+        );
+        assert.ok(
+          isDeepStrictEqual(await relocatedWorker.annotate(request), directRecord),
+          `${profile.profile} relocated Worker record differed from Direct record`,
+        );
         assert.deepEqual(workerSeen, ['wasm', profile.pack]);
       } finally {
         relocatedWorker?.dispose();
@@ -123,7 +130,10 @@ async function exerciseProfile(createDirectAnnotator, profile, query, locateAsse
       scope: { kind: 'known', organism: profile.organism, locus: 'IGH' },
     });
     assert.equal(record.schema, 'cdr3po.annotation/2');
-    assert.equal(record.result.airr.sequence, query);
+    assert.ok(
+      record.result.airr.sequence === query,
+      `${profile.profile} annotated sequence differed from input query`,
+    );
     assert.equal(record.provenance.compatibilityProfile.id, profile.profile);
     assert.equal(record.provenance.reference.packId, profile.pack);
     assert.equal(record.provenance.reference.rawSha256, profile.rawSha256);
@@ -269,6 +279,7 @@ async function requireControlledMutationPath(path, label) {
 
 async function assertNoSymlinkComponents(base, path, label) {
   const relation = relative(base, path);
+  assert.ok(relation !== '' && !isOutsidePath(relation), `${label} is unsafe`);
   let current = base;
   for (const part of relation.split(sep).filter(Boolean)) {
     current = resolve(current, part);
