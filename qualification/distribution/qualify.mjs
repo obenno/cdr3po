@@ -1539,6 +1539,8 @@ export async function verifyRootImportSideEffects(
         args,
         {
           cwd: path.dirname(harnessPath),
+          writablePaths: [],
+          readablePaths: [installedRoot],
           label: 'root import side-effect audit',
           traceRoot,
           retainTraceRoot,
@@ -1637,6 +1639,8 @@ async function verifyInstalledExportImportSideEffects({
       : [];
     const result = runAndRecord(runProcess, commandNow, executable, args, {
       cwd: path.dirname(runtimeFile),
+      writablePaths: [],
+      readablePaths: installedRoot === undefined ? [] : [installedRoot],
       label: `${runtime} ${subpath} installed export import audit`,
       traceRoot: stagingRoot,
       retainTraceRoot: consumerEvidenceRoot,
@@ -2136,6 +2140,22 @@ function openPinnedToolchainSubjects(subjects, label) {
   });
 }
 
+function companionEntryBundleSpec(kind, canonicalPath) {
+  if (kind === 'npm') {
+    return {
+      path: path.resolve(path.dirname(canonicalPath), '..', 'lib', 'cli.js'),
+      relativePath: 'lib/cli.js',
+    };
+  }
+  if (kind === 'typescript') {
+    return {
+      path: path.resolve(path.dirname(canonicalPath), '..', 'lib', 'tsc.js'),
+      relativePath: 'lib/tsc.js',
+    };
+  }
+  return undefined;
+}
+
 export function openDistributionExecutables(
   executables = DISTRIBUTION_EXECUTABLES,
   { environmentRoot = DEFAULT_ENVIRONMENT_ROOT } = {},
@@ -2143,6 +2163,7 @@ export function openDistributionExecutables(
   const opened = {};
   const descriptors = [];
   const canonicalEnvironmentRoot = fs.realpathSync.native(environmentRoot);
+  const requireEntryBundles = executables === DISTRIBUTION_EXECUTABLES;
   try {
     for (const [name, kind] of [
       ['node', 'node'],
@@ -2165,8 +2186,30 @@ export function openDistributionExecutables(
         path: canonicalPath,
         ...identityForBytes(bytes),
       });
+      let entryBundle;
+      const bundleSpec = companionEntryBundleSpec(kind, canonicalPath);
+      if (bundleSpec !== undefined && (requireEntryBundles || fs.existsSync(bundleSpec.path))) {
+        const canonicalBundlePath = fs.realpathSync.native(bundleSpec.path);
+        const bundleDescriptor = openRegularFilePath(canonicalBundlePath);
+        descriptors.push(bundleDescriptor);
+        const bundleBytes = readBoundedFileDescriptor(
+          bundleDescriptor,
+          MAX_DISTRIBUTION_EXECUTABLE_BYTES,
+          `pinned distribution ${name} entry bundle`,
+        );
+        entryBundle = Object.freeze({
+          descriptor: bundleDescriptor,
+          identity: Object.freeze({
+            path: canonicalBundlePath,
+            ...identityForBytes(bundleBytes),
+          }),
+          path: canonicalBundlePath,
+          relativePath: bundleSpec.relativePath,
+        });
+      }
       opened[name] = Object.freeze({
         descriptor,
+        ...(entryBundle === undefined ? {} : { entryBundle }),
         environmentRoot: canonicalEnvironmentRoot,
         identity,
         kind,
@@ -2186,6 +2229,7 @@ export function verifyPinnedDistributionExecutables(
   executables = DISTRIBUTION_EXECUTABLES,
   phase = 'before publication',
 ) {
+  const requireEntryBundles = executables === DISTRIBUTION_EXECUTABLES;
   for (const name of ['node', 'npmCli', 'bun', 'typescript']) {
     const pinned = pinnedExecutables?.[name];
     assert.ok(pinned?.identity, `pinned distribution ${name} executable identity is missing`);
@@ -2223,11 +2267,52 @@ export function verifyPinnedDistributionExecutables(
     } finally {
       fs.closeSync(descriptor);
     }
+    const bundleSpec = companionEntryBundleSpec(pinned.kind, canonicalPath);
+    if (bundleSpec !== undefined && (requireEntryBundles || pinned.entryBundle !== undefined)) {
+      assert.ok(
+        pinned.entryBundle?.identity,
+        `pinned distribution ${name} entry bundle identity is missing`,
+      );
+      const pinnedBundleBytes = readBoundedFileDescriptor(
+        pinned.entryBundle.descriptor,
+        MAX_DISTRIBUTION_EXECUTABLE_BYTES,
+        `pinned distribution ${name} entry bundle`,
+      );
+      assert.deepEqual(
+        identityForBytes(pinnedBundleBytes),
+        { bytes: pinned.entryBundle.identity.bytes, sha256: pinned.entryBundle.identity.sha256 },
+        `pinned distribution ${name} entry bundle descriptor drift ${phase}`,
+      );
+      const canonicalBundlePath = fs.realpathSync.native(bundleSpec.path);
+      assert.equal(
+        canonicalBundlePath,
+        pinned.entryBundle.identity.path,
+        `pinned distribution ${name} entry bundle path drift ${phase}`,
+      );
+      const bundleDescriptor = openRegularFilePath(canonicalBundlePath);
+      try {
+        const onDiskBundleBytes = readBoundedFileDescriptor(
+          bundleDescriptor,
+          MAX_DISTRIBUTION_EXECUTABLE_BYTES,
+          `on-disk distribution ${name} entry bundle`,
+        );
+        assert.deepEqual(
+          { path: canonicalBundlePath, ...identityForBytes(onDiskBundleBytes) },
+          pinned.entryBundle.identity,
+          `pinned distribution ${name} entry bundle drift ${phase}`,
+        );
+      } finally {
+        fs.closeSync(bundleDescriptor);
+      }
+    }
   }
 }
 
 export function closePinnedFiles(files) {
-  for (const file of Object.values(files)) fs.closeSync(file.descriptor);
+  for (const file of Object.values(files)) {
+    fs.closeSync(file.descriptor);
+    if (file.entryBundle !== undefined) fs.closeSync(file.entryBundle.descriptor);
+  }
 }
 
 function distributionPinnedKind(file) {
@@ -2295,6 +2380,9 @@ function portableCommandManifest(manifest, stagingRoot) {
       if (command.argvPrefix === true) {
         Object.defineProperty(portable, 'argvPrefix', { enumerable: false, value: true });
       }
+      if (typeof command.argvTailMatcher === 'function') {
+        Object.defineProperty(portable, 'argvTailMatcher', { enumerable: false, value: command.argvTailMatcher });
+      }
       return Object.freeze(portable);
     })),
   });
@@ -2312,15 +2400,23 @@ function commandPhysicalPath(value, stagingRoot) {
     : absolute;
 }
 
-function assertExecutedCommandsPlanned(planned, executed) {
+export function assertExecutedCommandsPlanned(planned, executed) {
   for (const command of executed.commands) {
     const matched = planned.commands.some((plannedCommand) => {
       if (plannedCommand.argvPrefix !== true) return commandKey(plannedCommand) === commandKey(command);
-      return (
-        path.resolve(plannedCommand.cwd) === path.resolve(command.cwd) &&
-        canonicalJson(plannedCommand.environment) === canonicalJson(command.environment) &&
-        plannedCommand.argv.every((value, index) => command.argv[index] === value)
-      );
+      if (
+        plannedCommand.bindAddress !== command.bindAddress ||
+        path.resolve(plannedCommand.cwd) !== path.resolve(command.cwd) ||
+        canonicalJson(plannedCommand.environment) !== canonicalJson(command.environment) ||
+        command.argv.length < plannedCommand.argv.length ||
+        !plannedCommand.argv.every((value, index) => command.argv[index] === value)
+      ) {
+        return false;
+      }
+      if (typeof plannedCommand.argvTailMatcher === 'function') {
+        return plannedCommand.argvTailMatcher(command.argv.slice(plannedCommand.argv.length));
+      }
+      return command.argv.length === plannedCommand.argv.length;
     });
     assert.ok(matched, `executed command was not in the reviewed plan: ${command.argv[0]}`);
   }
@@ -2569,7 +2665,10 @@ function plannedCommandManifest({ binding, options }) {
       commandPlan(
         rootImportCommandPrefix(path.join(npmRoot, 'node_modules/@obenno/cdr3po'), binding, 'npm'),
         path.join(npmRoot, 'node_modules/@obenno'),
-        { prefix: true },
+        {
+          prefix: true,
+          tailMatcher: rootImportTailMatcher(path.join(npmRoot, 'node_modules/@obenno/cdr3po'), binding),
+        },
       ),
       ...installedExportImportCommandPlans(npmRoot, binding, 'npm'),
       commandPlan(
@@ -2604,7 +2703,10 @@ function plannedCommandManifest({ binding, options }) {
       commandPlan(
         rootImportCommandPrefix(path.join(bunRoot, 'node_modules/@obenno/cdr3po'), binding, 'bun'),
         path.join(bunRoot, 'node_modules/@obenno'),
-        { prefix: true },
+        {
+          prefix: true,
+          tailMatcher: rootImportTailMatcher(path.join(bunRoot, 'node_modules/@obenno/cdr3po'), binding),
+        },
       ),
       ...installedExportImportCommandPlans(bunRoot, binding, 'bun'),
       commandPlan(
@@ -2690,7 +2792,50 @@ function commandPlan(argv, cwd, options = {}) {
   if (options.prefix === true) {
     Object.defineProperty(command, 'argvPrefix', { enumerable: false, value: true });
   }
+  if (typeof options.tailMatcher === 'function') {
+    Object.defineProperty(command, 'argvTailMatcher', { enumerable: false, value: options.tailMatcher });
+  }
   return Object.freeze(command);
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+function rootImportTailMatcher(installedRoot, binding) {
+  const harnessPath = path.join(path.dirname(installedRoot), '.root-import-audit.mjs');
+  const rootUrlPrefix = `${pathToFileURL(path.join(installedRoot, 'npm/dist/index.js')).href}?root=`;
+  const expectedTrailing = [
+    binding.candidate.package,
+    binding.candidate.version,
+    binding.policy.publicationStatus,
+    binding.policy.queryPreparationPolicy,
+    binding.policy.runtimeLimitPolicy,
+  ];
+  return (tail) => (
+    tail.length === 7 &&
+    tail[0] === harnessPath &&
+    typeof tail[1] === 'string' &&
+    tail[1].startsWith(rootUrlPrefix) &&
+    UUID_PATTERN.test(tail[1].slice(rootUrlPrefix.length)) &&
+    expectedTrailing.every((expected, index) => tail[index + 2] === expected)
+  );
+}
+
+function installedExportImportTailMatcher(runtimeFile, subpath) {
+  const expectedDirectory = path.resolve(path.dirname(runtimeFile));
+  const harnessPrefix = `.export-import-audit-${commandSafeLabel(subpath)}-`;
+  const runtimeUrlPrefix = `${pathToFileURL(runtimeFile).href}?distribution=`;
+  return (tail) => {
+    if (tail.length !== 2) return false;
+    const [harnessArg, urlArg] = tail;
+    if (typeof harnessArg !== 'string' || typeof urlArg !== 'string') return false;
+    if (path.resolve(path.dirname(harnessArg)) !== expectedDirectory) return false;
+    const base = path.basename(harnessArg);
+    if (!base.startsWith(harnessPrefix) || !base.endsWith('.mjs')) return false;
+    const harnessUuid = base.slice(harnessPrefix.length, -'.mjs'.length);
+    if (!UUID_PATTERN.test(harnessUuid)) return false;
+    if (!urlArg.startsWith(runtimeUrlPrefix)) return false;
+    return UUID_PATTERN.test(urlArg.slice(runtimeUrlPrefix.length));
+  };
 }
 
 function rootImportCommandPrefix(installedRoot, binding, runtime) {
@@ -2733,7 +2878,10 @@ function installedExportImportCommandPlans(consumerRoot, binding, runtime) {
         ...(runtime === 'npm' ? [] : ['--no-install']),
       ],
       path.dirname(runtimeFile),
-      { prefix: true },
+      {
+        prefix: true,
+        tailMatcher: installedExportImportTailMatcher(runtimeFile, subpath),
+      },
     );
   });
 }
@@ -3293,6 +3441,7 @@ function runAndRecord(
     retainTraceRoot = traceRoot,
     recordedRetainTraceRoot = retainTraceRoot,
     readablePaths = [],
+    writablePaths = [cwd],
     monitoredFileReads = [],
     pinnedFiles = [],
     recordedArgv,
@@ -3329,6 +3478,7 @@ function runAndRecord(
       env: pinnedRuntime.environment,
       label,
       readablePaths: confinementReadablePaths,
+      writablePaths,
       retainTraceRoot,
       recordedRetainTraceRoot,
       monitoredFileReads,
@@ -3350,7 +3500,8 @@ function runAndRecord(
     injectedTestRunner
       ? injectedTestNetworkConfinement({
           readablePaths: confinementReadablePaths,
-          writablePaths: [cwd],
+          writablePaths,
+          pinnedRuntimeMounts: pinnedRuntime.mounts,
           monitoredFileReads,
         })
       : undefined
@@ -3403,8 +3554,14 @@ export function preparePinnedRuntime(pinnedFiles, command, args) {
     assert.equal(seenPaths.has(originalPath), false, `pinned runtime file is duplicated: ${originalPath}`);
     seenPaths.add(originalPath);
     const layout = distributionPinnedRuntimeLayout(file, index);
+    const binaryFd = 3 + descriptors.length;
     descriptors.push(file.descriptor);
-    binds.push(Object.freeze({ fd: 3 + index, path: layout.path }));
+    binds.push(Object.freeze({ fd: binaryFd, path: layout.path }));
+    if (file.entryBundle !== undefined) {
+      const bundleFd = 3 + descriptors.length;
+      descriptors.push(file.entryBundle.descriptor);
+      binds.push(Object.freeze({ fd: bundleFd, path: path.join(layout.root, file.entryBundle.relativePath) }));
+    }
     for (const sourcePath of distributionPinnedFileSourcePaths(file)) {
       const existing = pinnedByPath.get(sourcePath);
       assert.ok(
@@ -3457,6 +3614,7 @@ function distributionPinnedRuntimeLayout(file, index) {
     const environmentRoot = file.environmentRoot;
     const root = path.join(PINNED_RUNTIME_ROOT, `${file.kind}-${id}`);
     return Object.freeze({
+      root,
       path: path.join(root, 'bin', path.basename(file.path)),
       mounts: Object.freeze([
         Object.freeze({ source: path.join(environmentRoot, 'lib'), destination: path.join(root, 'lib') }),
@@ -3468,6 +3626,7 @@ function distributionPinnedRuntimeLayout(file, index) {
     const sourceRoot = path.dirname(path.dirname(file.path));
     const root = path.join(PINNED_RUNTIME_ROOT, `npm-${id}`);
     return Object.freeze({
+      root,
       path: path.join(root, 'bin', path.basename(file.path)),
       mounts: Object.freeze([
         Object.freeze({ source: path.join(sourceRoot, 'lib'), destination: path.join(root, 'lib') }),
@@ -3481,6 +3640,7 @@ function distributionPinnedRuntimeLayout(file, index) {
     const sourceRoot = path.dirname(path.dirname(file.path));
     const root = path.join(PINNED_RUNTIME_ROOT, `typescript-${id}`);
     return Object.freeze({
+      root,
       path: path.join(root, 'bin', path.basename(file.path)),
       mounts: Object.freeze([
         Object.freeze({ source: path.join(sourceRoot, 'lib'), destination: path.join(root, 'lib') }),
@@ -3493,6 +3653,9 @@ function distributionPinnedRuntimeLayout(file, index) {
 }
 
 function buildCommandReadAudit(commands, { stagingRoot, candidatePath }) {
+  const allowedRuntimeRoot = fs.existsSync(DEFAULT_ENVIRONMENT_ROOT)
+    ? fs.realpathSync.native(DEFAULT_ENVIRONMENT_ROOT)
+    : path.resolve(DEFAULT_ENVIRONMENT_ROOT);
   const commandScopes = commands.map((command, index) => {
     const filesystem = command.networkConfinement?.filesystem;
     assert.equal(
@@ -3500,22 +3663,38 @@ function buildCommandReadAudit(commands, { stagingRoot, candidatePath }) {
       'cdr3po.filesystem-confinement/1',
       `command ${index} filesystem confinement is missing`,
     );
+    const pinnedRuntimeMounts = Array.isArray(filesystem.pinnedRuntimeMounts)
+      ? filesystem.pinnedRuntimeMounts.map((mount) => Object.freeze({
+          destination: path.resolve(mount.destination),
+          source: path.resolve(mount.source),
+        }))
+      : [];
     return Object.freeze({
       index,
       mode: command.networkConfinement.mode,
       readablePaths: Object.freeze([...filesystem.readablePaths]),
       writablePaths: Object.freeze([...filesystem.writablePaths]),
+      pinnedRuntimeMounts: Object.freeze(pinnedRuntimeMounts),
     });
   });
   const exposedPaths = commandScopes.flatMap(({ readablePaths, writablePaths }) => [
     ...readablePaths,
     ...writablePaths,
   ]);
+  const pinnedMountSources = commandScopes.flatMap(({ pinnedRuntimeMounts }) =>
+    pinnedRuntimeMounts.map(({ source }) => source),
+  );
   const allowedRepositoryPaths = [];
-  const unexpectedRepositoryPaths = [...new Set(exposedPaths.filter((candidate) => {
-    if (!pathsOverlap(candidate, REPOSITORY_ROOT)) return false;
-    return !allowedRepositoryPaths.some((allowed) => isWithinOrEqual(allowed, candidate));
-  }))].sort();
+  const unexpectedRepositoryPaths = [...new Set([
+    ...exposedPaths.filter((candidate) => {
+      if (!pathsOverlap(candidate, REPOSITORY_ROOT)) return false;
+      return !allowedRepositoryPaths.some((allowed) => isWithinOrEqual(allowed, candidate));
+    }),
+    ...pinnedMountSources.filter((candidate) => {
+      if (isWithinOrEqual(allowedRuntimeRoot, candidate)) return false;
+      return pathsOverlap(candidate, REPOSITORY_ROOT);
+    }),
+  ])].sort();
   const unexpectedWritablePaths = [...new Set(commandScopes.flatMap(({ writablePaths }) =>
     writablePaths.filter((candidate) => !isWithinOrEqual(stagingRoot, candidate)),
   ))].sort();
@@ -3530,7 +3709,7 @@ function buildCommandReadAudit(commands, { stagingRoot, candidatePath }) {
     path.join(REPOSITORY_ROOT, 'qualification'),
     path.join(REPOSITORY_ROOT, 'tests/fixtures'),
   ];
-  const sensitiveSourceExposures = [...new Set(exposedPaths.filter((candidate) =>
+  const sensitiveSourceExposures = [...new Set([...exposedPaths, ...pinnedMountSources].filter((candidate) =>
     sensitiveSourcePaths.some((sensitive) => pathsOverlap(candidate, sensitive)),
   ))].sort();
   assert.equal(candidateReadable, true, 'candidate tarball was not mounted read-only for consumer installation');
@@ -3575,6 +3754,7 @@ function pathsOverlap(left, right) {
 function injectedTestNetworkConfinement({
   readablePaths = [],
   writablePaths = [],
+  pinnedRuntimeMounts = [],
   monitoredFileReads = [],
 } = {}) {
   return Object.freeze({
@@ -3586,6 +3766,12 @@ function injectedTestNetworkConfinement({
       readablePaths: Object.freeze(readablePaths.map((candidate) => path.resolve(candidate))),
       writablePaths: Object.freeze(writablePaths.map((candidate) => path.resolve(candidate))),
       privateRuntimePaths: Object.freeze([]),
+      pinnedRuntimeMounts: Object.freeze(
+        pinnedRuntimeMounts.map((mount) => Object.freeze({
+          destination: path.resolve(mount.destination),
+          source: path.resolve(mount.source),
+        })),
+      ),
     }),
     namespace: Object.freeze({ externalInterfaces: false, loopbackOnly: true }),
     traceFiles: Object.freeze([]),
@@ -3620,7 +3806,7 @@ function defaultRunProcess(command, args, options) {
     inheritedFileDescriptors: options.inheritedFileDescriptors,
     tracePrefix: options.tracePrefix,
     readablePaths: options.readablePaths,
-    writablePaths: [options.cwd],
+    writablePaths: options.writablePaths ?? [options.cwd],
     inheritedFileBinds: options.inheritedFileBinds,
     pinnedRuntimeMounts: options.pinnedRuntimeMounts,
     environment: options.pinnedRuntimeEnvironment,
@@ -3653,10 +3839,11 @@ function defaultRunProcess(command, args, options) {
             'network-traces',
             traceId,
           ),
-            readablePaths: confined.readablePaths,
-            writablePaths: confined.writablePaths,
-            bubblewrapExec: confined.bubblewrapExec,
-            monitoredFileReads: options.monitoredFileReads,
+          readablePaths: confined.readablePaths,
+          writablePaths: confined.writablePaths,
+          pinnedRuntimeMounts: confined.pinnedRuntimeMounts,
+          bubblewrapExec: confined.bubblewrapExec,
+          monitoredFileReads: options.monitoredFileReads,
         });
       })(),
     };
@@ -3683,13 +3870,21 @@ async function loadBrowserRunner(options) {
   return module.runBrowserValidation(options);
 }
 
-function parseSingleJson(text, label) {
-  try {
-    const lines = text.trim().split('\n').filter(Boolean);
-    return JSON.parse(lines.at(-1));
-  } catch {
-    throw new Error(`${label} must end with one JSON object`);
+export function parseSingleJson(text, label) {
+  const lines = text.trim().split('\n').filter(Boolean);
+  if (lines.length !== 1) {
+    throw new Error(`${label} must emit exactly one JSON object`);
   }
+  let parsed;
+  try {
+    parsed = JSON.parse(lines[0]);
+  } catch {
+    throw new Error(`${label} must emit exactly one JSON object`);
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${label} must emit exactly one JSON object`);
+  }
+  return parsed;
 }
 
 function writeChecksumSidecar(file) {

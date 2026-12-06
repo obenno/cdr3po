@@ -36,71 +36,98 @@ function sortKeys(value) {
 
 export function parseActualPackOutput(stdout) {
   const text = decodeUtf8(stdout, 'npm pack stdout');
-  let parsed;
-  let packRecordArrays = 0;
-  let terminalArrays = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    if (text[index] !== '[') continue;
-    let value;
-    try {
-      value = parseJsonValue(text, index);
-    } catch {
-      continue;
-    }
-    if (!Array.isArray(value.value)) continue;
-    const isTerminal = text.slice(value.end).trim().length === 0;
-    if (isTerminal) {
-      terminalArrays += 1;
-      parsed = value.value;
-    }
-    if (isTerminal || isPackRecordArray(value.value)) {
-      packRecordArrays += 1;
-    }
-    index = value.end - 1;
-  }
+  const trimmedEnd = text.trimEnd();
+  const terminal = extractTerminalJsonArray(trimmedEnd);
   assert.ok(
-    packRecordArrays === 1 && terminalArrays === 1,
+    terminal !== undefined,
+    'npm pack stdout must contain exactly one terminal JSON array',
+  );
+  const { start, value: parsed } = terminal;
+  const preamble = trimmedEnd.slice(0, start);
+  assert.equal(
+    containsJsonArray(preamble),
+    false,
     'npm pack stdout must contain exactly one terminal JSON array',
   );
   assert.equal(parsed.length, 1, 'npm pack JSON must contain exactly one package record');
+  assert.ok(
+    parsed[0] !== null && typeof parsed[0] === 'object' && !Array.isArray(parsed[0]),
+    'npm pack JSON must contain exactly one package record',
+  );
   return parsed;
 }
 
-function isPackRecordArray(array) {
-  return array.some(
-    (item) =>
-      item !== null &&
-      typeof item === 'object' &&
-      !Array.isArray(item) &&
-      ('filename' in item ||
-        'shasum' in item ||
-        'integrity' in item ||
-        'entryCount' in item ||
-        'name' in item),
-  );
-}
-
-function parseJsonValue(text, start) {
+function extractTerminalJsonArray(text) {
+  if (!text.endsWith(']')) return undefined;
   let depth = 0;
   let inString = false;
-  let escaped = false;
-  for (let index = start; index < text.length; index += 1) {
+  for (let index = text.length - 1; index >= 0; index -= 1) {
     const character = text[index];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (character === '\\') escaped = true;
-      else if (character === '"') inString = false;
+    if (character === '"') {
+      let backslashes = 0;
+      for (let probe = index - 1; probe >= 0 && text[probe] === '\\'; probe -= 1) {
+        backslashes += 1;
+      }
+      if (backslashes % 2 === 0) inString = !inString;
       continue;
     }
-    if (character === '"') inString = true;
-    else if (character === '[' || character === '{') depth += 1;
-    else if (character === ']' || character === '}') {
+    if (inString) continue;
+    if (character === ']' || character === '}') depth += 1;
+    else if (character === '[' || character === '{') {
       depth -= 1;
+      if (depth < 0) return undefined;
       if (depth === 0) {
-        const end = index + 1;
-        return { end, value: JSON.parse(text.slice(start, end)) };
+        if (character !== '[') return undefined;
+        try {
+          const value = JSON.parse(text.slice(index));
+          return Array.isArray(value) ? { start: index, value } : undefined;
+        } catch {
+          return undefined;
+        }
       }
     }
   }
-  throw new Error('incomplete JSON value');
+  return undefined;
+}
+
+function containsJsonArray(text) {
+  if (!text.includes(']') || !text.includes('[')) return false;
+  const stack = [];
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (inString) {
+      if (character === '\n' || character === '\r') {
+        inString = false;
+        escaped = false;
+      } else if (escaped) {
+        escaped = false;
+      } else if (character === '\\') {
+        escaped = true;
+      } else if (character === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (character === '"') {
+      if (stack.length > 0) inString = true;
+    } else if (character === '[') {
+      stack.push({ start: index, poisoned: false });
+    } else if (character === ']') {
+      if (stack.length === 0) continue;
+      const entry = stack.pop();
+      if (!entry.poisoned) {
+        try {
+          const parsed = JSON.parse(text.slice(entry.start, index + 1));
+          if (Array.isArray(parsed)) return true;
+        } catch {
+          if (stack.length > 0) stack[stack.length - 1].poisoned = true;
+        }
+      } else if (stack.length > 0) {
+        stack[stack.length - 1].poisoned = true;
+      }
+    }
+  }
+  return false;
 }

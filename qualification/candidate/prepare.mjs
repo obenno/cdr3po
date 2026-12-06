@@ -129,7 +129,11 @@ function fail(message) {
   throw new Error(message);
 }
 
-reexecWithQualificationEnvironment();
+const IS_DIRECT_ENTRY =
+  typeof process.argv[1] === "string" &&
+  path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1]);
+
+if (IS_DIRECT_ENTRY) reexecWithQualificationEnvironment();
 
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
@@ -829,7 +833,24 @@ function defaultPixiLock(text) {
   return `${[...headerLines, "environments:", ...defaultLines, "packages:", ...retainedPackages, ...trailingSections].join("\n")}\n`;
 }
 
-function buildRelevantPixiManifest(text) {
+function stripTomlComment(line) {
+  let inString;
+  let escaped = false;
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line[index];
+    if (inString !== undefined) {
+      if (inString === '"' && escaped) escaped = false;
+      else if (inString === '"' && character === "\\") escaped = true;
+      else if (character === inString) inString = undefined;
+      continue;
+    }
+    if (character === '"' || character === "'") inString = character;
+    else if (character === "#") return line.slice(0, index);
+  }
+  return line;
+}
+
+export function buildRelevantPixiManifest(text) {
   const lines = text.split(/\r?\n/);
   const retained = [];
   let section = "";
@@ -841,10 +862,11 @@ function buildRelevantPixiManifest(text) {
     environmentBuffer = null;
   };
   for (const line of lines) {
-    const sectionMatch = line.match(/^\[([^\]]+)\]\s*$/);
+    const trimmed = stripTomlComment(line).trim();
+    const sectionMatch = trimmed.match(/^\[\[([^\]]+)\]\]$/) ?? trimmed.match(/^\[([^\]]+)\]$/);
     if (sectionMatch) {
       flushEnvironments();
-      section = sectionMatch[1];
+      section = sectionMatch[1].split(".").map((part) => part.trim()).join(".");
       if (section === "environments") {
         environmentBuffer = [line];
         continue;
@@ -852,12 +874,12 @@ function buildRelevantPixiManifest(text) {
     }
     if (section === "feature.browser" || section.startsWith("feature.browser.")) continue;
     if (section === "environments") {
-      if (/^browser-example-validate\s*=/.test(line)) continue;
+      if (/^browser-example-validate\s*=/.test(trimmed)) continue;
       environmentBuffer.push(line);
       continue;
     }
     if (section === "tasks") {
-      if (/^(?:browser-example-(?:test|validate)|validate)\s*=/.test(line)) continue;
+      if (/^(?:browser-example-(?:test|validate)|validate)\s*=/.test(trimmed)) continue;
     }
     retained.push(line);
   }
@@ -1093,17 +1115,17 @@ function indexStageReceiptFiles(stageReceipt) {
 }
 
 function extractCandidate(candidateBytes, stageReceipt, outputRoot) {
+  const expected = indexStageReceiptFiles(stageReceipt);
+  const expectedPaths = [...stageReceipt.paths].sort();
   let entries;
   try {
-    entries = readCandidateTarFiles(candidateBytes);
+    entries = readCandidateTarFiles(candidateBytes, { allowedPaths: expectedPaths });
   } catch (error) {
     if (error.message === "candidate gzip could not be decoded") {
       fail(`sealed candidate could not be decoded: ${error.message}`);
     }
     throw error;
   }
-  const expected = indexStageReceiptFiles(stageReceipt);
-  const expectedPaths = [...stageReceipt.paths].sort();
   const actualPaths = [...entries.keys()].sort();
   if (JSON.stringify(actualPaths) !== JSON.stringify(expectedPaths)) {
     fail("candidate packed path inventory drift");
@@ -2237,16 +2259,25 @@ async function main() {
     if (storage) await recheckWorkspace(storage, { ...storageInputs, ...storageOutputs });
     process.stdout.write(`prepared exact candidate qualification workspace at ${args.output_root}\n`);
   } catch (error) {
-    staging.rollback();
+    try {
+      staging.rollback();
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        `${error.message} (and controlled rollback failed: ${cleanupError.message})`,
+      );
+    }
     throw error;
   } finally {
     staging.close();
   }
 }
 
-try {
-  await main();
-} catch (error) {
-  process.stderr.write(`candidate qualification preparation failed: ${error.message}\n`);
-  process.exitCode = 1;
+if (IS_DIRECT_ENTRY) {
+  try {
+    await main();
+  } catch (error) {
+    process.stderr.write(`candidate qualification preparation failed: ${error.message}\n`);
+    process.exitCode = 1;
+  }
 }

@@ -12,6 +12,10 @@ const RUNTIME_ROOT = path.join(PINNED_RUNTIME_ROOT, "qualification");
 const NODE = path.join(RUNTIME_ROOT, "bin/node");
 const NATIVE = path.join(RUNTIME_ROOT, "bin/native");
 const LDD_EXECUTABLE = "/usr/bin/ldd";
+const LDD_EXECUTABLE_IDENTITY = Object.freeze({
+  bytes: 5390,
+  sha256: "c1e7e48ebb430dc26245c77811202791937f2eee9283d153dff6c4d74effa6df",
+});
 const MAX_SHARED_LIBRARY_BYTES = 256 * 1024 * 1024;
 const SHARED_LIBRARY_NAME = /^lib.*\.so(?:\.|$)/u;
 
@@ -24,51 +28,77 @@ function isWithinDirectory(root, candidate) {
   return relation !== "" && !isOutsidePath(relation);
 }
 
+function openPinnedLdd(label) {
+  const fd = openRegularFilePath(LDD_EXECUTABLE);
+  try {
+    const bytes = readBoundedFileDescriptor(fd, LDD_EXECUTABLE_IDENTITY.bytes, `${label} ldd executable`);
+    assert.deepEqual(identityForBytes(bytes), LDD_EXECUTABLE_IDENTITY, `${label} ldd executable identity drift`);
+    return fd;
+  } catch (error) {
+    fs.closeSync(fd);
+    throw error;
+  }
+}
+
 function discoverRuntimeLibraries(executables, libDir, label) {
   const libStat = fs.lstatSync(libDir, { throwIfNoEntry: false });
   if (libStat === undefined) return [];
   assert.ok(libStat.isDirectory() || libStat.isSymbolicLink(), `${label} runtime library root is not a directory`);
   const libReal = fs.realpathSync.native(libDir);
   const discovered = new Map();
-  for (const executable of executables) {
-    const result = spawnSync(LDD_EXECUTABLE, [executable], {
-      encoding: null,
-      env: QUALIFICATION_PROCESS_ENVIRONMENT,
-      maxBuffer: 4 * 1024 * 1024,
-      timeout: 30_000,
-    });
-    assert.ok(!result.error, `${label} failed to inspect shared libraries with ldd: ${result.error?.message}`);
-    assert.ok(!result.signal, `${label} ldd terminated by signal ${result.signal}`);
-    const stdout = decodeUtf8(Buffer.from(result.stdout ?? []), `${label} ldd stdout`);
-    const stderr = decodeUtf8(Buffer.from(result.stderr ?? []), `${label} ldd stderr`);
-    if (result.status !== 0) {
-      if (/not a dynamic executable|statically linked/u.test(`${stdout}\n${stderr}`)) continue;
-      throw new Error(`${label} ldd exited ${result.status}`);
-    }
-    for (const line of stdout.split("\n")) {
-      assert.ok(!/=>\s+not found/u.test(line), `${label} has unresolved shared library: ${line.trim()}`);
-      const arrow = line.match(/^\s*(\S+)\s+=>\s+(\/\S+)\s+\(/u);
-      if (!arrow) continue;
-      const [, soname, resolvedPath] = arrow;
-      const lexicalPath = path.resolve(resolvedPath);
-      const canonicalPath = fs.realpathSync.native(lexicalPath);
-      const underLib = isWithinDirectory(libDir, lexicalPath) || isWithinDirectory(libReal, canonicalPath);
-      if (!underLib) continue;
-      assert.ok(
-        isWithinDirectory(libReal, canonicalPath),
-        `${label} shared library escapes pinned runtime lib root: ${soname}`,
-      );
-      assert.ok(
-        soname === path.basename(soname) && SHARED_LIBRARY_NAME.test(soname),
-        `${label} shared library name is unsafe: ${soname}`,
-      );
-      const previous = discovered.get(soname);
-      if (previous !== undefined) {
-        assert.equal(previous, canonicalPath, `${label} conflicting shared library target for ${soname}`);
-      } else {
-        discovered.set(soname, canonicalPath);
+  const lddFd = openPinnedLdd(label);
+  try {
+    for (const entry of executables) {
+      const ownedTargetFd = typeof entry === "string" ? openRegularFilePath(entry) : undefined;
+      const targetFd = ownedTargetFd ?? entry.fd;
+      let result;
+      try {
+        result = spawnSync("/proc/self/fd/3", ["/proc/self/fd/4"], {
+          argv0: LDD_EXECUTABLE,
+          encoding: null,
+          env: QUALIFICATION_PROCESS_ENVIRONMENT,
+          maxBuffer: 4 * 1024 * 1024,
+          stdio: ["ignore", "pipe", "pipe", lddFd, targetFd],
+          timeout: 30_000,
+        });
+      } finally {
+        if (ownedTargetFd !== undefined) fs.closeSync(ownedTargetFd);
+      }
+      assert.ok(!result.error, `${label} failed to inspect shared libraries with ldd: ${result.error?.message}`);
+      assert.ok(!result.signal, `${label} ldd terminated by signal ${result.signal}`);
+      const stdout = decodeUtf8(Buffer.from(result.stdout ?? []), `${label} ldd stdout`);
+      const stderr = decodeUtf8(Buffer.from(result.stderr ?? []), `${label} ldd stderr`);
+      if (result.status !== 0) {
+        if (/not a dynamic executable|statically linked/u.test(`${stdout}\n${stderr}`)) continue;
+        throw new Error(`${label} ldd exited ${result.status}`);
+      }
+      for (const line of stdout.split("\n")) {
+        assert.ok(!/=>\s+not found/u.test(line), `${label} has unresolved shared library: ${line.trim()}`);
+        const arrow = line.match(/^\s*(\S+)\s+=>\s+(\/\S+)\s+\(/u);
+        if (!arrow) continue;
+        const [, soname, resolvedPath] = arrow;
+        const lexicalPath = path.resolve(resolvedPath);
+        const canonicalPath = fs.realpathSync.native(lexicalPath);
+        const underLib = isWithinDirectory(libDir, lexicalPath) || isWithinDirectory(libReal, canonicalPath);
+        if (!underLib) continue;
+        assert.ok(
+          isWithinDirectory(libReal, canonicalPath),
+          `${label} shared library escapes pinned runtime lib root: ${soname}`,
+        );
+        assert.ok(
+          soname === path.basename(soname) && SHARED_LIBRARY_NAME.test(soname),
+          `${label} shared library name is unsafe: ${soname}`,
+        );
+        const previous = discovered.get(soname);
+        if (previous !== undefined) {
+          assert.equal(previous, canonicalPath, `${label} conflicting shared library target for ${soname}`);
+        } else {
+          discovered.set(soname, canonicalPath);
+        }
       }
     }
+  } finally {
+    fs.closeSync(lddFd);
   }
   return [...discovered.entries()]
     .sort(([left], [right]) => compareCodeUnits(left, right))
@@ -143,8 +173,11 @@ export function runConfinedQualification({
     assert.deepEqual(identityForBytes(bytes), { bytes: expected.bytes, sha256: expected.sha256 }, `${label} executable identity drift`);
   };
   try {
+    const nodeFdIndex = descriptors.length;
     pin(node, NODE);
+    let nativeFdIndex;
     if (native !== undefined) {
+      nativeFdIndex = descriptors.length;
       pin(native, NATIVE);
       expectedExecutableCounts[NATIVE] = native.executions;
     }
@@ -152,7 +185,9 @@ export function runConfinedQualification({
     for (const input of inputs) pin(input, input.path);
     const lib = path.join(path.dirname(path.dirname(node.path)), "lib");
     const requiredLibraries = discoverRuntimeLibraries(
-      native !== undefined ? [node.path, native.path] : [node.path],
+      native !== undefined
+        ? [{ fd: descriptors[nodeFdIndex] }, { fd: descriptors[nativeFdIndex] }]
+        : [{ fd: descriptors[nodeFdIndex] }],
       lib,
       label,
     );

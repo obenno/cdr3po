@@ -103,7 +103,10 @@ export function installAnnotationMutantWebAssembly(mutantName) {
     if (
       typeof originalAnnotate !== "function" ||
       typeof originalTakeBinding !== "function" ||
-      typeof originalFreeString !== "function"
+      typeof originalFreeString !== "function" ||
+      typeof exports.cdr3po_alloc !== "function" ||
+      typeof exports.cdr3po_dealloc !== "function" ||
+      !(exports.memory instanceof WebAssembly.Memory)
     ) {
       throw new Error("annotation mutant injection requires the retained runtime exports");
     }
@@ -158,12 +161,13 @@ export function installAnnotationMutantWebAssembly(mutantName) {
     Object.defineProperty(wrappedExports, "cdr3po_runtime_take_result_binding_json", {
       enumerable: true,
       value() {
+        const pending = injectedBinding;
+        injectedBinding = undefined;
         const originalPointer = originalTakeBinding();
-        if (injectedBinding === undefined || originalPointer === 0) return originalPointer;
+        if (pending === undefined || originalPointer === 0) return originalPointer;
         try {
-          return allocate(injectedBinding);
+          return allocate(pending);
         } finally {
-          injectedBinding = undefined;
           originalFreeString(originalPointer);
         }
       },

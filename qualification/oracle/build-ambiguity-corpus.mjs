@@ -4,6 +4,13 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+import {
+  descriptorPath,
+  openDirectoryPath,
+  renameExclusive,
+  sameFile,
+} from "../controlled-files.mjs";
+
 const AMBIGUITY_CODES = [..."RYSWKMBDHVN"];
 const RUN_CLASSES = ["raw-code", "explicit-n", "unchanged-source"];
 const RESULT_ORIENTATION_CLASSES = ["forward-result"];
@@ -286,16 +293,24 @@ function sourceContext(sourceManifest, aggregate) {
     }
     const unaligned = vInterval.start > 0 ? vInterval.start - 1 : null;
     const positions = {
-      cdr1: cdr1Start + 3,
-      cdr2: cdr2Start + 3,
-      junction: junctionStart + 3,
-      "j-overlap": jInterval ? jInterval.start + 3 : null,
-      "kmer-boundary": vInterval.start + 7,
-      "kmer-interior": vInterval.start + 3,
+      cdr1: oracle.fields.cdr1.length > 3 ? cdr1Start + 3 : null,
+      cdr2: oracle.fields.cdr2.length > 3 ? cdr2Start + 3 : null,
+      junction: oracle.fields.junction.length > 3 ? junctionStart + 3 : null,
+      "j-overlap": jInterval && jInterval.start + 3 < jInterval.endExclusive ? jInterval.start + 3 : null,
+      "kmer-boundary": vInterval.start + 7 < vInterval.endExclusive ? vInterval.start + 7 : null,
+      "kmer-interior": vInterval.start + 3 < vInterval.endExclusive ? vInterval.start + 3 : null,
       "unaligned-flank": unaligned,
-      "v-overlap": vInterval.start,
+      "v-overlap": vInterval.start < vInterval.endExclusive ? vInterval.start : null,
     };
-    if (Object.entries(positions).some(([, value]) => value !== null && value >= row.sequence.length)) {
+    if (
+      positions.cdr1 === null ||
+      positions.cdr2 === null ||
+      positions.junction === null ||
+      positions["kmer-boundary"] === null ||
+      positions["kmer-interior"] === null ||
+      positions["v-overlap"] === null ||
+      Object.entries(positions).some(([, value]) => value !== null && value >= row.sequence.length)
+    ) {
       continue;
     }
     contexts.set(row.id, { oracle, positions, row });
@@ -448,14 +463,56 @@ function writeCorpus(stagingRoot, rows, args) {
 }
 
 function publish(outputRoot, stagingRoot) {
-  const existing = fs.lstatSync(outputRoot, { throwIfNoEntry: false });
-  if (existing !== undefined) {
-    if (existing.isSymbolicLink() || !existing.isDirectory()) {
-      fail(`ambiguity corpus output is not an empty directory: ${outputRoot}`);
-    }
-    fs.rmdirSync(outputRoot);
+  const outputPath = path.resolve(outputRoot);
+  const parentPath = path.dirname(outputPath);
+  const outputName = path.basename(outputPath);
+  const stagingName = path.basename(path.resolve(stagingRoot));
+  if (path.dirname(path.resolve(stagingRoot)) !== parentPath) {
+    fail(`staging root must be a sibling of ambiguity corpus output: ${outputRoot}`);
   }
-  fs.renameSync(stagingRoot, outputRoot);
+  const parentFd = openDirectoryPath(parentPath, { create: true });
+  try {
+    const anchoredOutput = path.join(descriptorPath(parentFd), outputName);
+    const existing = fs.lstatSync(anchoredOutput, { bigint: true, throwIfNoEntry: false });
+    let removedEmptyMode;
+    if (existing !== undefined) {
+      if (existing.isSymbolicLink() || !existing.isDirectory()) {
+        fail(`ambiguity corpus output is not an empty directory: ${outputRoot}`);
+      }
+      const targetFd = fs.openSync(
+        anchoredOutput,
+        fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
+      );
+      let targetStat;
+      try {
+        if (fs.readdirSync(descriptorPath(targetFd)).length > 0) {
+          fail(`ambiguity corpus output must be empty: ${outputRoot}`);
+        }
+        targetStat = fs.fstatSync(targetFd, { bigint: true });
+      } finally {
+        fs.closeSync(targetFd);
+      }
+      const current = fs.lstatSync(anchoredOutput, { bigint: true, throwIfNoEntry: false });
+      if (!current || !sameFile(targetStat, current)) {
+        fail(`ambiguity corpus output identity changed during publication: ${outputRoot}`);
+      }
+      removedEmptyMode = Number(targetStat.mode & 0o777n);
+      fs.rmdirSync(anchoredOutput);
+    }
+    try {
+      renameExclusive(parentFd, stagingName, outputName);
+    } catch (renameError) {
+      if (
+        removedEmptyMode !== undefined &&
+        fs.lstatSync(anchoredOutput, { throwIfNoEntry: false }) === undefined
+      ) {
+        try { fs.mkdirSync(anchoredOutput, { mode: removedEmptyMode }); } catch {}
+      }
+      throw renameError;
+    }
+  } finally {
+    fs.closeSync(parentFd);
+  }
 }
 
 function main() {

@@ -7,6 +7,13 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import {
+  descriptorPath,
+  openDirectoryPath,
+  renameExclusive,
+  sameFile,
+} from "../controlled-files.mjs";
+
 const AIRR_COLUMNS = [
   "sequence_id",
   "sequence",
@@ -588,7 +595,7 @@ function parseFasta(file) {
       validateRowId(id, "corpus FASTA");
       current = { id, sequence: "" };
     } else {
-      if (!current || !/^[ACGTN]+$/.test(line)) {
+      if (!current || !/^[ACGT]+$/.test(line)) {
         fail(`corpus FASTA has invalid sequence content: ${path.basename(file)}`);
       }
       current.sequence += line;
@@ -1103,16 +1110,56 @@ This artifact is deterministic upstream oracle evidence only. It does **not** es
 }
 
 function publish(args, stagingRoot) {
-  const existing = fs.lstatSync(args.evidenceRoot, { throwIfNoEntry: false });
-  if (existing !== undefined) {
-    if (existing.isSymbolicLink() || !existing.isDirectory()) {
-      fail(`evidence root is not an empty directory: ${args.evidenceRoot}`);
-    }
-    const entries = fs.readdirSync(args.evidenceRoot);
-    if (entries.length > 0) fail(`evidence root must be empty: ${args.evidenceRoot}`);
-    fs.rmdirSync(args.evidenceRoot);
+  const outputPath = path.resolve(args.evidenceRoot);
+  const parentPath = path.dirname(outputPath);
+  const outputName = path.basename(outputPath);
+  const stagingName = path.basename(path.resolve(stagingRoot));
+  if (path.dirname(path.resolve(stagingRoot)) !== parentPath) {
+    fail(`staging root must be a sibling of evidence root: ${args.evidenceRoot}`);
   }
-  fs.renameSync(stagingRoot, args.evidenceRoot);
+  const parentFd = openDirectoryPath(parentPath);
+  try {
+    const anchoredOutput = path.join(descriptorPath(parentFd), outputName);
+    const existing = fs.lstatSync(anchoredOutput, { bigint: true, throwIfNoEntry: false });
+    let removedEmptyMode;
+    if (existing !== undefined) {
+      if (existing.isSymbolicLink() || !existing.isDirectory()) {
+        fail(`evidence root is not an empty directory: ${args.evidenceRoot}`);
+      }
+      const targetFd = fs.openSync(
+        anchoredOutput,
+        fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
+      );
+      let targetStat;
+      try {
+        if (fs.readdirSync(descriptorPath(targetFd)).length > 0) {
+          fail(`evidence root must be empty: ${args.evidenceRoot}`);
+        }
+        targetStat = fs.fstatSync(targetFd, { bigint: true });
+      } finally {
+        fs.closeSync(targetFd);
+      }
+      const current = fs.lstatSync(anchoredOutput, { bigint: true, throwIfNoEntry: false });
+      if (!current || !sameFile(targetStat, current)) {
+        fail(`evidence root identity changed during publication: ${args.evidenceRoot}`);
+      }
+      removedEmptyMode = Number(targetStat.mode & 0o777n);
+      fs.rmdirSync(anchoredOutput);
+    }
+    try {
+      renameExclusive(parentFd, stagingName, outputName);
+    } catch (renameError) {
+      if (
+        removedEmptyMode !== undefined &&
+        fs.lstatSync(anchoredOutput, { throwIfNoEntry: false }) === undefined
+      ) {
+        try { fs.mkdirSync(anchoredOutput, { mode: removedEmptyMode }); } catch {}
+      }
+      throw renameError;
+    }
+  } finally {
+    fs.closeSync(parentFd);
+  }
 }
 
 function main() {
@@ -1125,8 +1172,13 @@ function main() {
     contract.storage,
   );
   const existingEvidence = fs.lstatSync(args.evidenceRoot, { throwIfNoEntry: false });
-  if (existingEvidence && fs.readdirSync(args.evidenceRoot).length > 0) {
-    fail(`evidence root must be empty: ${args.evidenceRoot}`);
+  if (existingEvidence !== undefined) {
+    if (existingEvidence.isSymbolicLink() || !existingEvidence.isDirectory()) {
+      fail(`evidence root is not an empty directory: ${args.evidenceRoot}`);
+    }
+    if (fs.readdirSync(args.evidenceRoot).length > 0) {
+      fail(`evidence root must be empty: ${args.evidenceRoot}`);
+    }
   }
   verifyRuntime(args, contract);
   const corpus = loadCorpus(args, contract);

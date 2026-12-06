@@ -20,12 +20,16 @@ export function openDirectoryPath(directory, { create = false } = {}) {
   try {
     for (const component of absolute.split(path.sep).filter(Boolean)) {
       const child = path.join(descriptorPath(fd), component);
-      if (create) {
-        try { fs.mkdirSync(child, { mode: 0o700 }); } catch (error) {
-          if (error.code !== 'EEXIST') throw error;
+      let next;
+      try {
+        next = fs.openSync(child, DIR);
+      } catch (error) {
+        if (!create || error.code !== 'ENOENT') throw error;
+        try { fs.mkdirSync(child, { mode: 0o700 }); } catch (mkdirError) {
+          if (mkdirError.code !== 'EEXIST') throw mkdirError;
         }
+        next = fs.openSync(child, DIR);
       }
-      const next = fs.openSync(child, DIR);
       fs.closeSync(fd);
       fd = next;
     }
@@ -187,8 +191,10 @@ export function createEvidenceStaging(outputPath, { stagingPath, allowEmptyDesti
       stagingName = path.basename(fs.mkdtempSync(path.join(anchoredParent, `.${outputName}.staging-`)));
       createdStaging = true;
     } else {
-      assert.equal(path.dirname(stagingPath), parentPath, 'evidence staging must be a sibling');
-      stagingName = path.basename(stagingPath);
+      const resolvedStaging = path.resolve(stagingPath);
+      assert.equal(path.dirname(resolvedStaging), parentPath, 'evidence staging must be a sibling');
+      stagingName = path.basename(resolvedStaging);
+      assert.notEqual(stagingName, outputName, 'evidence staging must not match evidence destination');
       fs.mkdirSync(path.join(anchoredParent, stagingName), { mode: 0o700 });
       createdStaging = true;
     }
@@ -219,13 +225,22 @@ export function createEvidenceStaging(outputPath, { stagingPath, allowEmptyDesti
     promote(freezeOptions) {
       this.assertStaged();
       verifyFrozenDirectory(fd, freezeOptions);
+      let removedEmptyMode;
       if (emptyDestination !== undefined) {
         const current = lstatIfPresent(anchoredOutput);
         assert.ok(current && sameFile(emptyDestination, current), 'empty evidence destination identity changed');
+        removedEmptyMode = Number(emptyDestination.mode & 0o777n);
         fs.rmdirSync(anchoredOutput);
       }
-      renameExclusive(parentFd, stagingName, outputName);
-      this.assertPublished();
+      try {
+        renameExclusive(parentFd, stagingName, outputName);
+        this.assertPublished();
+      } catch (error) {
+        if (removedEmptyMode !== undefined && lstatIfPresent(anchoredOutput) === undefined) {
+          try { fs.mkdirSync(anchoredOutput, { mode: removedEmptyMode }); } catch {}
+        }
+        throw error;
+      }
     },
     rollback() {
       // Find our inode even when the parent or staging entry was renamed. Do not

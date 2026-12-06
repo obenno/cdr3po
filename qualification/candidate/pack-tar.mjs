@@ -3,13 +3,13 @@ import { gunzipSync } from 'node:zlib';
 import { decodeUtf8 } from './subprocess.mjs';
 
 const BLOCK_BYTES = 512;
-const POSIX_USTAR_MAGIC = Buffer.from('ustar\0', 'ascii');
-const GNU_USTAR_MAGIC = Buffer.from('ustar ', 'ascii');
+const POSIX_USTAR_MAGIC_VERSION = Buffer.from('ustar\u000000', 'ascii');
+const GNU_USTAR_MAGIC_VERSION = Buffer.from('ustar  \u0000', 'ascii');
 export const MAX_CANDIDATE_TAR_BYTES = 64 * 1024 * 1024;
 
 // Seal and distribution use the same framing and path rules; they compare
 // the returned files to their own receipts and preserve their own evidence.
-export function readCandidateTarFiles(candidateBytes) {
+export function readCandidateTarArchive(candidateBytes, { allowedPaths } = {}) {
   let tar;
   try {
     tar = gunzipSync(candidateBytes, { maxOutputLength: MAX_CANDIDATE_TAR_BYTES });
@@ -19,24 +19,29 @@ export function readCandidateTarFiles(candidateBytes) {
   assert.equal(tar.length % BLOCK_BYTES, 0, 'candidate tarball has trailing data or invalid block alignment');
   const files = new Map();
   const directories = new Set();
+  const explicitDirectories = new Set();
   let offset = 0;
   while (offset + BLOCK_BYTES <= tar.length) {
     const header = tar.subarray(offset, offset + BLOCK_BYTES);
     if (header.every((byte) => byte === 0)) {
       assert.ok(tar.subarray(offset).every((byte) => byte === 0), 'candidate tarball has trailing data');
       assert.ok(tar.length - offset >= 2 * BLOCK_BYTES, 'candidate tarball end marker is incomplete');
-      return files;
+      if (allowedPaths !== undefined) {
+        assertAllowedExplicitDirectories(explicitDirectories, allowedPaths);
+      }
+      return Object.freeze({ files, explicitDirectories });
     }
     verifyHeaderChecksum(header);
-    const magic = header.subarray(257, 263);
-    const isPosixUstar = magic.equals(POSIX_USTAR_MAGIC);
-    const isGnuUstar = magic.equals(GNU_USTAR_MAGIC);
+    const magicVersion = header.subarray(257, 265);
+    const isPosixUstar = magicVersion.equals(POSIX_USTAR_MAGIC_VERSION);
+    const isGnuUstar = magicVersion.equals(GNU_USTAR_MAGIC_VERSION);
     assert.ok(isPosixUstar || isGnuUstar, 'candidate tarball header has unsupported tar magic');
     const name = tarString(header, 0, 100);
     const prefix = isPosixUstar ? tarString(header, 345, 155) : '';
     const archivePath = prefix ? `${prefix}/${name}` : name;
-    const size = tarNumber(header, 124, 12, 'size');
-    const mode = tarNumber(header, 100, 8, 'mode');
+    const size = tarNumber(header, 124, 12, 'size', { required: true });
+    const mode = tarNumber(header, 100, 8, 'mode', { required: true });
+    assertValidEntryMode(mode, archivePath);
     const type = header[156] || 48;
     const dataStart = offset + BLOCK_BYTES;
     const next = dataStart + Math.ceil(size / BLOCK_BYTES) * BLOCK_BYTES;
@@ -45,8 +50,12 @@ export function readCandidateTarFiles(candidateBytes) {
       isZeroBlock(tar.subarray(dataStart + size, next)),
       `candidate archive entry has non-zero block padding: ${archivePath}`,
     );
-    assert.ok(archivePath.startsWith('package/'), `candidate archive path is outside package/: ${archivePath}`);
-    const rawRelative = archivePath.slice('package/'.length);
+    const isBarePackageDir = type === 53 && archivePath === 'package';
+    assert.ok(
+      isBarePackageDir || archivePath.startsWith('package/'),
+      `candidate archive path is outside package/: ${archivePath}`,
+    );
+    const rawRelative = isBarePackageDir ? '' : archivePath.slice('package/'.length);
     if (type === 48) {
       assert.ok(!rawRelative.endsWith('/'), `candidate archive regular file path ends with slash: ${archivePath}`);
       assertSafeRelative(rawRelative, archivePath);
@@ -59,8 +68,14 @@ export function readCandidateTarFiles(candidateBytes) {
       files.set(rawRelative, { bytes: tar.subarray(dataStart, dataStart + size), mode });
     } else if (type === 53) {
       assert.equal(size, 0, `candidate archive directory entry must be empty: ${archivePath}`);
-      if (rawRelative !== '') {
-        const relative = rawRelative.endsWith('/') ? rawRelative.slice(0, -1) : rawRelative;
+      const relative = rawRelative === ''
+        ? ''
+        : (rawRelative.endsWith('/') ? rawRelative.slice(0, -1) : rawRelative);
+      assert.ok(
+        !explicitDirectories.has(relative),
+        `candidate archive directory is duplicated: ${relative || 'package'}`,
+      );
+      if (relative !== '') {
         assertSafeRelative(relative, archivePath);
         assert.ok(!files.has(relative), `candidate archive directory collides with file: ${relative}`);
         for (const ancestor of ancestorDirectories(relative)) {
@@ -69,12 +84,42 @@ export function readCandidateTarFiles(candidateBytes) {
         }
         directories.add(relative);
       }
+      explicitDirectories.add(relative);
     } else {
       assert.fail(`candidate archive entry type is unsupported: ${archivePath}`);
     }
     offset = next;
   }
   throw new Error('candidate tarball end marker is missing');
+}
+
+export function readCandidateTarFiles(candidateBytes, options) {
+  return readCandidateTarArchive(candidateBytes, options).files;
+}
+
+function assertValidEntryMode(mode, archivePath) {
+  assert.ok(
+    Number.isSafeInteger(mode) &&
+      (mode & ~0o777) === 0 &&
+      (mode & 0o002) === 0 &&
+      (mode & 0o400) !== 0,
+    `candidate archive entry has unsafe or invalid mode: ${archivePath}`,
+  );
+}
+
+function assertAllowedExplicitDirectories(explicitDirectories, allowedPaths) {
+  const allowedAncestors = new Set(['']);
+  for (const relative of allowedPaths) {
+    for (const ancestor of ancestorDirectories(relative)) {
+      allowedAncestors.add(ancestor);
+    }
+  }
+  for (const directory of explicitDirectories) {
+    assert.ok(
+      allowedAncestors.has(directory),
+      `candidate archive contains unexpected directory: ${directory || 'package'}`,
+    );
+  }
 }
 
 function isZeroBlock(bytes) {
