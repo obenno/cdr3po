@@ -157,13 +157,18 @@ export function snapshotErrorEnvelope(value: unknown): Cdr3poErrorEnvelope | nul
   }
 }
 
+const SAFE_DIAGNOSTIC_STRING = /^[A-Za-z0-9_.@-]{0,64}$/;
+
 export function safeDetailValue(value: unknown): string | number | boolean | null {
   if (value === null) return null;
   if (typeof value === "number") {
     return Number.isFinite(value) ? value : String(value);
   }
-  if (typeof value === "string" || typeof value === "boolean") {
+  if (typeof value === "boolean") {
     return value;
+  }
+  if (typeof value === "string") {
+    return SAFE_DIAGNOSTIC_STRING.test(value) ? value : "string";
   }
   return typeof value;
 }
@@ -532,7 +537,7 @@ function isSafeDiagnosticValue(value: unknown): boolean {
   return value === null ||
     typeof value === "boolean" ||
     isNonnegativeSafeInteger(value) ||
-    (typeof value === "string" && /^[A-Za-z0-9_.@-]{0,64}$/.test(value));
+    (typeof value === "string" && SAFE_DIAGNOSTIC_STRING.test(value));
 }
 
 const MAX_U64_JSON_NUMBER = 18446744073709552000;

@@ -263,18 +263,27 @@ export function qualificationContractForReference(
     evidenceId: null,
     reason: "SCOPE_UNVERIFIED"
   } as const;
-  const knownScope = profile.qualificationState === "qualified" &&
-      profile.qualificationEvidenceId !== null
-    ? {
-        status: "qualified" as const,
-        evidenceId: profile.qualificationEvidenceId,
-        reason: null
-      }
-    : {
-        status: "unqualified" as const,
-        evidenceId: null,
-        reason: "PROFILE_NOT_QUALIFIED"
-      };
+  const knownScope =
+    profile.trust4Baseline.version !== INTERNAL_RUNTIME_ALGORITHM.sourceBaselineVersion ||
+    profile.trust4Baseline.commit !== INTERNAL_RUNTIME_ALGORITHM.sourceBaselineCommit
+      ? {
+          status: "unqualified" as const,
+          evidenceId: null,
+          reason: "ALGORITHM_BASELINE_MISMATCH"
+        }
+      : profile.qualificationState === "qualified" &&
+          profile.qualificationEvidenceId !== null &&
+          profile.qualificationEvidenceId.length > 0
+        ? {
+            status: "qualified" as const,
+            evidenceId: profile.qualificationEvidenceId,
+            reason: null
+          }
+        : {
+            status: "unqualified" as const,
+            evidenceId: null,
+            reason: "PROFILE_NOT_QUALIFIED"
+          };
   return deepFreeze({ unspecifiedScope, knownScope });
 }
 

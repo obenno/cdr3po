@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -3317,6 +3318,500 @@ test('B-4: Direct rejects explicit locateAsset: null instead of silently falling
   assert.equal(err?.code, 'ASSET_LOAD_FAILED');
   assert.equal(err?.operation, 'asset.load');
   assert.deepEqual(err?.details, { asset: 'wasm' });
+});
+
+test('Review 6 H-1: Object.prototype.schema pollution does not break DirectAnnotator or RuntimeValidator on valid WASM responses', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const { createRuntimeValidator } = await import(
+    pathToFileURL(resolve(root, 'npm/dist/runtime-validator.js')).href
+  );
+  const annotator = await createDirectAnnotator({
+    reference: { kind: 'custom', bytes: fixture },
+    locateAsset: () => wasmUrl,
+  });
+  const validator = await createRuntimeValidator(
+    { kind: 'custom', bytes: fixture },
+    () => wasmUrl,
+  );
+  Object.defineProperty(Object.prototype, 'schema', {
+    value: 'cdr3po.error/1',
+    configurable: true,
+    writable: true,
+    enumerable: true,
+  });
+  try {
+    const record = annotator.annotate('ATGC');
+    assert.equal(record.schema, 'cdr3po.annotation/2');
+    assert.equal(record.result.airr.sequence, 'ATGC');
+
+    const prepared = validator.prepareQueryBinding({
+      sequence: 'ATGC',
+      scope: { kind: 'unspecified' },
+    });
+    assert.equal(prepared.schema, 'cdr3po.prepared-query-binding/1');
+    assert.equal(prepared.queryLength, 4);
+
+    // Genuine own error envelope is still parsed as an error.
+    const err = caughtError(() => annotator.annotate('   '));
+    assert.equal(err?.code, 'QUERY_REQUIRED');
+  } finally {
+    delete Object.prototype.schema;
+    annotator.dispose();
+    validator.dispose();
+  }
+});
+
+test('Review 6 H-2: safeDetailValue collapses unsafe or >64-char strings to "string" and preserves workerErrorFromEnvelope symmetry', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const { safeDetailValue, workerErrorFromEnvelope } = await import(
+    pathToFileURL(resolve(root, 'npm/dist/errors.js')).href
+  );
+
+  // Safe short tokens are preserved.
+  for (const token of ['rat', 'IGM', 'other', 'a'.repeat(64), 'foo_bar.1@2-3', '']) {
+    assert.equal(safeDetailValue(token), token, `safe token preserved: ${token}`);
+  }
+  // Unsafe or >64-char strings collapse to "string".
+  const unsafeStrings = [
+    'a'.repeat(65),
+    '/private/patient/ACGT' + 'X'.repeat(1000),
+    'has space',
+    'IGH\nleaked-sequence',
+    '../secret/path',
+    'tab\tchar',
+  ];
+  for (const unsafe of unsafeStrings) {
+    assert.equal(safeDetailValue(unsafe), 'string', `unsafe string collapsed: ${JSON.stringify(unsafe.slice(0, 32))}`);
+  }
+
+  // End-to-end DirectAnnotator error envelopes round-trip symmetrically through workerErrorFromEnvelope.
+  const annotator = await createDirectAnnotator({
+    reference: { kind: 'custom', bytes: fixture },
+    locateAsset: () => wasmUrl,
+  });
+  try {
+    const scopeErr = caughtError(() =>
+      annotator.annotate({
+        sequence: 'ATGC',
+        scope: { kind: 'known', organism: `/private/patient/${'A'.repeat(200)}`, locus: 'IGH' },
+      }),
+    );
+    assert.equal(scopeErr?.code, 'QUERY_INVALID');
+    assert.deepEqual(scopeErr?.details, { field: 'scope.organism', value: 'string' });
+    const roundTrippedScope = workerErrorFromEnvelope(scopeErr.toJSON());
+    assert.notEqual(roundTrippedScope, null);
+    assert.equal(roundTrippedScope?.code, scopeErr.code);
+    assert.equal(roundTrippedScope?.operation, scopeErr.operation);
+    assert.deepEqual(roundTrippedScope?.details, scopeErr.details);
+
+    const locusErr = caughtError(() =>
+      annotator.annotate({
+        sequence: 'ATGC',
+        scope: { kind: 'known', organism: 'human', locus: 'IGH\nnewline' },
+      }),
+    );
+    assert.equal(locusErr?.code, 'QUERY_INVALID');
+    assert.deepEqual(locusErr?.details, { field: 'scope.locus', value: 'string' });
+    const roundTrippedLocus = workerErrorFromEnvelope(locusErr.toJSON());
+    assert.notEqual(roundTrippedLocus, null);
+    assert.equal(roundTrippedLocus?.code, locusErr.code);
+    assert.equal(roundTrippedLocus?.operation, locusErr.operation);
+    assert.deepEqual(roundTrippedLocus?.details, locusErr.details);
+  } finally {
+    annotator.dispose();
+  }
+
+  const profileErr = await rejectionOf(
+    createDirectAnnotator({
+      reference: { kind: 'profile', profile: '/etc/passwd' },
+      locateAsset: () => wasmUrl,
+    }),
+  );
+  assert.equal(profileErr?.code, 'PROFILE_UNSUPPORTED');
+  assert.deepEqual(profileErr?.details, { field: 'profile', value: 'string' });
+  const roundTrippedProfile = workerErrorFromEnvelope(profileErr.toJSON());
+  assert.notEqual(roundTrippedProfile, null);
+  assert.deepEqual(roundTrippedProfile?.toJSON(), profileErr.toJSON());
+
+  const encodingErr = await rejectionOf(
+    createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture, encoding: 'x'.repeat(65) },
+      locateAsset: () => wasmUrl,
+    }),
+  );
+  assert.equal(encodingErr?.code, 'REFERENCE_FORMAT_INVALID');
+  assert.deepEqual(encodingErr?.details, { field: 'encoding', value: 'string' });
+  const roundTrippedEncoding = workerErrorFromEnvelope(encodingErr.toJSON());
+  assert.notEqual(roundTrippedEncoding, null);
+  assert.deepEqual(roundTrippedEncoding?.toJSON(), encodingErr.toJSON());
+});
+
+test('Review 6 M-1: bounded readFileBytes honors pre-aborted and mid-read AbortSignal without hanging', async () => {
+  const { loadAssetBytes } = await import(pathToFileURL(resolve(root, 'npm/dist/assets.js')).href);
+  const limit = { policy: 'runtime-limits/1', resource: 'compressed_reference_bytes', bytes: 65_536 };
+
+  // 1. Pre-aborted signal rejects immediately with ASSET_LOAD_FAILED.
+  const preAborted = new AbortController();
+  preAborted.abort();
+  const preErr = await rejectionOf(loadAssetBytes(fixtureUrl, 'human-bcr@1', limit, preAborted.signal));
+  assert.equal(preErr?.code, 'ASSET_LOAD_FAILED');
+  assert.equal(preErr?.operation, 'asset.load');
+  assert.deepEqual(preErr?.details, { asset: 'human-bcr@1' });
+
+  // 2. Stalled FIFO read rejects immediately when AbortSignal fires.
+  const dir = await mkdtemp(resolve(tmpdir(), 'cdr3po-m1-fifo-'));
+  const fifoPath = resolve(dir, 'stalled.fa.gz');
+  let writer;
+  try {
+    execFileSync('mkfifo', [fifoPath]);
+    writer = await open(fifoPath, 'w+');
+    const controller = new AbortController();
+    const pendingRead = loadAssetBytes(pathToFileURL(fifoPath), 'human-bcr@1', limit, controller.signal);
+    setTimeout(() => controller.abort(), 25);
+    const stalledErr = await rejectionOf(pendingRead);
+    assert.equal(stalledErr?.code, 'ASSET_LOAD_FAILED');
+    assert.equal(stalledErr?.operation, 'asset.load');
+    assert.deepEqual(stalledErr?.details, { asset: 'human-bcr@1' });
+  } finally {
+    await writer?.close().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Review 6 M-2: createDirectAnnotator and createRuntimeValidator normalize non-initialization error codes during init to INITIALIZATION_FAILED', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const { createRuntimeValidator } = await import(
+    pathToFileURL(resolve(root, 'npm/dist/runtime-validator.js')).href
+  );
+  const originalInstantiate = WebAssembly.instantiate;
+  const unexpectedEnvelopes = [
+    {
+      schema: 'cdr3po.error/1',
+      code: 'RESULT_CONTRACT_VIOLATION',
+      operation: 'annotation.annotate',
+      message: 'annotation runtime returned an invalid Annotation Record',
+      details: { path: 'record', category: 'value' },
+    },
+    {
+      schema: 'cdr3po.error/1',
+      code: 'QUERY_REQUIRED',
+      operation: 'annotation.annotate',
+      message: 'annotation sequence is required',
+      details: {},
+    },
+    {
+      schema: 'cdr3po.error/1',
+      code: 'ANNOTATION_FAILED',
+      operation: 'annotation.annotate',
+      message: 'annotation failed',
+      details: {},
+    },
+    {
+      schema: 'cdr3po.error/1',
+      code: 'RESOURCE_LIMIT_EXCEEDED',
+      operation: 'annotation.annotate',
+      message: 'runtime resource limit exceeded',
+      details: { policy: 'runtime-limits/1', resource: 'query_bytes', actual: 1025, limit: 1024 },
+    },
+  ];
+  try {
+    for (const envelope of unexpectedEnvelopes) {
+      for (const exportName of ['cdr3po_runtime_create_custom', 'cdr3po_custom_reference_binding_json']) {
+        const fake = fakeRuntimeExports([]);
+        let disposeAllCalls = 0;
+        fake.exports.cdr3po_runtime_dispose_all = () => {
+          disposeAllCalls += 1;
+          return 1;
+        };
+        fake.exports[exportName] = () => fake.writeJson(envelope);
+        WebAssembly.instantiate = async () => ({ instance: { exports: fake.exports } });
+
+        const err = await rejectionOf(
+          createDirectAnnotator({
+            reference: { kind: 'custom', bytes: fixture },
+            locateAsset: () => wasmUrl,
+          }),
+        );
+        assert.equal(err?.code, 'INITIALIZATION_FAILED', `direct ${exportName} ${envelope.code}`);
+        assert.equal(err?.operation, 'runtime.initialize', `direct ${exportName} ${envelope.code}`);
+        assert.equal(disposeAllCalls, 1, `direct ${exportName} ${envelope.code} terminates runtime`);
+      }
+
+      const validatorFake = fakeRuntimeExports([]);
+      validatorFake.exports.cdr3po_prepare_scoped_query_binding_json = () => 0;
+      validatorFake.exports.cdr3po_runtime_validation_custom_json = () => validatorFake.writeJson(envelope);
+      validatorFake.exports.cdr3po_runtime_validation_verified_json = () => validatorFake.writeJson(envelope);
+      WebAssembly.instantiate = async () => ({ instance: { exports: validatorFake.exports } });
+
+      const validatorErr = await rejectionOf(
+        createRuntimeValidator({ kind: 'custom', bytes: fixture }, () => wasmUrl),
+      );
+      assert.equal(validatorErr?.code, 'INITIALIZATION_FAILED', `validator ${envelope.code}`);
+      assert.equal(validatorErr?.operation, 'runtime.initialize', `validator ${envelope.code}`);
+    }
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Review 6 M-3: qualificationContractForReference enforces ALGORITHM_BASELINE_MISMATCH and non-empty qualificationEvidenceId', async () => {
+  const { COMPATIBILITY_PROFILES, qualificationContractForReference } = await import(metadataEntry);
+  const baseProfile = structuredClone(COMPATIBILITY_PROFILES[0]);
+
+  // Empty qualificationEvidenceId with qualificationState: "qualified" must remain PROFILE_NOT_QUALIFIED.
+  const emptyEvidence = qualificationContractForReference({
+    ...baseProfile,
+    qualificationState: 'qualified',
+    qualificationEvidenceId: '',
+  });
+  assert.deepEqual(emptyEvidence.unspecifiedScope, {
+    status: 'unqualified',
+    evidenceId: null,
+    reason: 'SCOPE_UNVERIFIED',
+  });
+  assert.deepEqual(emptyEvidence.knownScope, {
+    status: 'unqualified',
+    evidenceId: null,
+    reason: 'PROFILE_NOT_QUALIFIED',
+  });
+
+  // Version mismatch takes precedence and returns ALGORITHM_BASELINE_MISMATCH.
+  const versionMismatch = qualificationContractForReference({
+    ...baseProfile,
+    trust4Baseline: { ...baseProfile.trust4Baseline, version: 'v9.9.9' },
+    qualificationState: 'qualified',
+    qualificationEvidenceId: 'evidence-1',
+  });
+  assert.deepEqual(versionMismatch.knownScope, {
+    status: 'unqualified',
+    evidenceId: null,
+    reason: 'ALGORITHM_BASELINE_MISMATCH',
+  });
+
+  // Commit mismatch takes precedence and returns ALGORITHM_BASELINE_MISMATCH.
+  const commitMismatch = qualificationContractForReference({
+    ...baseProfile,
+    trust4Baseline: { ...baseProfile.trust4Baseline, commit: '0'.repeat(40) },
+    qualificationState: 'qualified',
+    qualificationEvidenceId: 'evidence-1',
+  });
+  assert.deepEqual(commitMismatch.knownScope, {
+    status: 'unqualified',
+    evidenceId: null,
+    reason: 'ALGORITHM_BASELINE_MISMATCH',
+  });
+
+  // Matching baseline + qualified + non-empty evidenceId produces qualified knownScope.
+  const qualified = qualificationContractForReference({
+    ...baseProfile,
+    qualificationState: 'qualified',
+    qualificationEvidenceId: 'evidence-1',
+  });
+  assert.deepEqual(qualified.knownScope, {
+    status: 'qualified',
+    evidenceId: 'evidence-1',
+    reason: null,
+  });
+});
+
+test('Review 6 M-4: readResponseBytes rejects Content-Length > Number.MAX_SAFE_INTEGER immediately and cancels stream', async () => {
+  const { loadAssetBytes } = await import(pathToFileURL(resolve(root, 'npm/dist/assets.js')).href);
+  const { workerErrorFromEnvelope } = await import(pathToFileURL(resolve(root, 'npm/dist/errors.js')).href);
+  const limit = { policy: 'runtime-limits/1', resource: 'compressed_reference_bytes', bytes: 65_536 };
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const declared of ['9007199254740992', '18446744073709551615', '999999999999999999999999999999']) {
+      let pulled = false;
+      let canceled = false;
+      const body = new ReadableStream(
+        {
+          pull() {
+            pulled = true;
+          },
+          cancel() {
+            canceled = true;
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      globalThis.fetch = async () =>
+        new Response(body, {
+          status: 200,
+          headers: { 'content-length': declared },
+        });
+      const err = await rejectionOf(
+        loadAssetBytes(new URL('https://example.invalid/human-bcr@1.fa.gz'), 'human-bcr@1', limit),
+      );
+      assert.equal(err?.code, 'RESOURCE_LIMIT_EXCEEDED', declared);
+      assert.equal(err?.operation, 'reference.load', declared);
+      assert.deepEqual(
+        err?.details,
+        {
+          policy: 'runtime-limits/1',
+          resource: 'compressed_reference_bytes',
+          actual: Number.MAX_SAFE_INTEGER,
+          limit: 65_536,
+        },
+        declared,
+      );
+      assert.equal(pulled, false, `stream must not be pulled for Content-Length: ${declared}`);
+      assert.equal(canceled, true, `stream must be canceled for Content-Length: ${declared}`);
+      assert.notEqual(workerErrorFromEnvelope(err.toJSON()), null, `envelope round-trips for ${declared}`);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Review 6 M-5 & L-4: invalid/out-of-bounds WASM pointers do not invoke cdr3po_free_string and binding-string free traps are caught', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const { createRuntimeValidator } = await import(
+    pathToFileURL(resolve(root, 'npm/dist/runtime-validator.js')).href
+  );
+  const originalInstantiate = WebAssembly.instantiate;
+  try {
+    // 1. Out-of-bounds, signed-negative-out-of-bounds (-1, -0x80000000), out-of-range, and non-integer result pointers never call cdr3po_free_string.
+    const badPointers = [-1, -0x8000_0000, -0x8000_0001, 0x1_0000_0000, 1.5, 999_999_999];
+    for (const badPointer of badPointers) {
+      const fake = fakeRuntimeExports([]);
+      let freeCalls = 0;
+      fake.exports.cdr3po_free_string = () => {
+        freeCalls += 1;
+      };
+      WebAssembly.instantiate = async () => ({ instance: { exports: fake.exports } });
+      const annotator = await createDirectAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      });
+      freeCalls = 0;
+      fake.exports.cdr3po_runtime_annotate_bound_json = () => badPointer;
+      try {
+        const err = caughtError(() => annotator.annotate('ATGC'));
+        assert.equal(err?.code, 'RUNTIME_TERMINATED', `direct annotate ptr=${badPointer}`);
+        assert.equal(freeCalls, 0, `direct annotate must not free invalid ptr=${badPointer}`);
+      } finally {
+        annotator.dispose();
+      }
+
+      // Also test binding pointer paths in DirectAnnotator.
+      const fakeBinding = fakeRuntimeExports([]);
+      let bindingFreeCalls = 0;
+      fakeBinding.exports.cdr3po_free_string = () => {
+        bindingFreeCalls += 1;
+      };
+      WebAssembly.instantiate = async () => ({ instance: { exports: fakeBinding.exports } });
+      const bindingAnnotator = await createDirectAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      });
+      bindingFreeCalls = 0;
+      fakeBinding.exports.cdr3po_runtime_annotate_bound_json = () => {
+        const envelope = annotationEnvelopeFor({});
+        fakeBinding.setPendingResultBinding(envelope.binding);
+        return fakeBinding.writeJson(envelope);
+      };
+      fakeBinding.exports.cdr3po_runtime_take_result_binding_json = () => badPointer;
+      try {
+        const err = caughtError(() => bindingAnnotator.annotate('ATGC'));
+        assert.equal(err?.code, 'RUNTIME_TERMINATED', `direct binding ptr=${badPointer}`);
+        assert.equal(bindingFreeCalls, 1, `only annotate output string freed, never invalid binding ptr=${badPointer}`);
+      } finally {
+        bindingAnnotator.dispose();
+      }
+
+      // Also test RuntimeValidator.
+      const vFake = fakeRuntimeExports([]);
+      let vFreeCalls = 0;
+      vFake.exports.cdr3po_free_string = () => {
+        vFreeCalls += 1;
+      };
+      vFake.exports.cdr3po_runtime_validation_custom_json = () => vFake.writeJson(runtimeValidationFor({}));
+      vFake.exports.cdr3po_runtime_validation_verified_json = () => vFake.writeJson(runtimeValidationFor({}));
+      vFake.exports.cdr3po_prepare_scoped_query_binding_json = () => badPointer;
+      WebAssembly.instantiate = async () => ({ instance: { exports: vFake.exports } });
+      const validator = await createRuntimeValidator({ kind: 'custom', bytes: fixture }, () => wasmUrl);
+      vFreeCalls = 0;
+      try {
+        const err = caughtError(() =>
+          validator.prepareQueryBinding({ sequence: 'ATGC', scope: { kind: 'unspecified' } }),
+        );
+        assert.equal(err?.code, 'RUNTIME_TERMINATED', `validator ptr=${badPointer}`);
+        assert.equal(vFreeCalls, 0, `validator must not free invalid ptr=${badPointer}`);
+      } finally {
+        validator.dispose();
+      }
+    }
+
+    // 2. Invalid cdr3po_alloc pointer does not call cdr3po_dealloc.
+    const allocFake = fakeRuntimeExports([]);
+    let deallocCalls = 0;
+    allocFake.exports.cdr3po_dealloc = () => {
+      deallocCalls += 1;
+    };
+    WebAssembly.instantiate = async () => ({ instance: { exports: allocFake.exports } });
+    const allocAnnotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    deallocCalls = 0;
+    allocFake.exports.cdr3po_alloc = () => -1;
+    try {
+      const err = caughtError(() => allocAnnotator.annotate('ATGC'));
+      assert.equal(err?.code, 'RUNTIME_TERMINATED');
+      assert.equal(deallocCalls, 0, 'invalid allocation pointer must not be passed to cdr3po_dealloc');
+    } finally {
+      allocAnnotator.dispose();
+    }
+
+    // 3. Binding-string cdr3po_free_string trap does not mask readCString's specific RUNTIME_TERMINATED diagnostic.
+    const trapFake = fakeRuntimeExports([]);
+    WebAssembly.instantiate = async () => ({ instance: { exports: trapFake.exports } });
+    const trapAnnotator = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    const invalidUtf8Ptr = trapFake.reserve(4);
+    new Uint8Array(trapFake.exports.memory.buffer, invalidUtf8Ptr, 3).set([0xff, 0xfe, 0x00]);
+    trapFake.exports.cdr3po_runtime_annotate_bound_json = () => {
+      const envelope = annotationEnvelopeFor({});
+      trapFake.setPendingResultBinding(envelope.binding);
+      return trapFake.writeJson(envelope);
+    };
+    trapFake.exports.cdr3po_runtime_take_result_binding_json = () => invalidUtf8Ptr;
+    trapFake.exports.cdr3po_free_string = (ptr) => {
+      if (ptr === invalidUtf8Ptr) throw new WebAssembly.RuntimeError('unreachable');
+    };
+    try {
+      const err = caughtError(() => trapAnnotator.annotate('ATGC'));
+      assert.equal(err?.code, 'RUNTIME_TERMINATED');
+      assert.equal(err?.message, 'WebAssembly runtime returned invalid UTF-8');
+    } finally {
+      trapAnnotator.dispose();
+    }
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Review 6 L-5: resolveAssetLocation reads URL-like .href getter once', async () => {
+  const { resolveAssetLocation } = await import(pathToFileURL(resolve(root, 'npm/dist/assets.js')).href);
+  let hrefReads = 0;
+  const statefulUrlLike = {
+    [Symbol.toStringTag]: 'URL',
+    get href() {
+      hrefReads += 1;
+      if (hrefReads > 1) throw new Error('second href read must not happen');
+      return wasmUrl.href;
+    },
+  };
+  const resolved = await resolveAssetLocation(() => statefulUrlLike, 'wasm');
+  assert.equal(hrefReads, 1);
+  assert.equal(resolved.href, wasmUrl.href);
+});
+
+test('Review 6 L-3: package.json marks worker-runtime.js in sideEffects', async () => {
+  const pkg = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
+  assert.deepEqual(pkg.sideEffects, ['./npm/dist/worker-runtime.js']);
 });
 
 function publicMetadataSnapshot(module) {

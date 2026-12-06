@@ -181,7 +181,7 @@ export async function createDirectAnnotator(
     runtimeValidation = runtime.validation;
   } catch (error) {
     terminateRuntimeInstance(exports);
-    if (isCdr3poError(error) && error.code !== "RUNTIME_TERMINATED") throw error;
+    if (isCdr3poError(error) && isInitializationError(error)) throw error;
     throw lifecycleError("INITIALIZATION_FAILED", "annotation runtime could not be initialized");
   }
 
@@ -237,8 +237,8 @@ export async function createDirectAnnotator(
         }
         const envelope = bound as Record<string, unknown>;
         const returnedBinding = decodeResultBinding(envelope.binding);
-        const bindingPointer = exports.cdr3po_runtime_take_result_binding_json();
-        if (bindingPointer === 0) {
+        const rawBindingPointer = exports.cdr3po_runtime_take_result_binding_json();
+        if (rawBindingPointer === 0) {
           throw new Cdr3poError({
             code: "RESULT_CONTRACT_VIOLATION",
             operation: "annotation.annotate",
@@ -246,12 +246,8 @@ export async function createDirectAnnotator(
             details: Object.freeze({ path: "binding", category: "missing" })
           });
         }
-        let binding: import("./record-validation.js").ResultBinding;
-        try {
-          binding = decodeResultBinding(parseBindingJson(readCString(exports.memory, bindingPointer), "binding"));
-        } finally {
-          exports.cdr3po_free_string(bindingPointer);
-        }
+        const bindingJson = readAndFreeOwnedCString(exports, rawBindingPointer);
+        const binding = decodeResultBinding(parseBindingJson(bindingJson, "binding"));
         requireSameResultBinding(returnedBinding, binding);
         const preparedQueryBinding = takePreparedQueryBinding(exports);
         const record = decodeAnnotationRecord(envelope.record, {
@@ -557,15 +553,37 @@ function requireRuntimeExports(value: WebAssembly.Exports): RuntimeExports {
 }
 
 function takePreparedQueryBinding(exports: RuntimeExports): PreparedQueryBinding {
-  const pointer = exports.cdr3po_runtime_take_query_binding_json();
-  if (pointer === 0) throw canonicalContractViolation({ path: "preparedQueryBinding", category: "missing" });
+  const rawPointer = exports.cdr3po_runtime_take_query_binding_json();
+  if (rawPointer === 0) throw canonicalContractViolation({ path: "preparedQueryBinding", category: "missing" });
+  const json = readAndFreeOwnedCString(exports, rawPointer);
+  return decodePreparedQueryBinding(parseBindingJson(json, "preparedQueryBinding"));
+}
+
+function readAndFreeOwnedCString(exports: RuntimeExports, rawPointer: number): string {
+  const pointer = validateResultPointer(exports.memory, rawPointer);
+  let output = "";
+  let failed = false;
+  let failure: unknown;
   try {
-    return decodePreparedQueryBinding(
-      parseBindingJson(readCString(exports.memory, pointer), "preparedQueryBinding")
-    );
-  } finally {
-    exports.cdr3po_free_string(pointer);
+    output = readCString(exports.memory, pointer);
+  } catch (error) {
+    failed = true;
+    failure = error;
   }
+  let cleanupFailed = false;
+  try {
+    exports.cdr3po_free_string(pointer);
+  } catch {
+    cleanupFailed = true;
+  }
+  if (cleanupFailed) {
+    if (failed && isCdr3poError(failure) && failure.code === "RUNTIME_TERMINATED") {
+      throw failure;
+    }
+    throw runtimeTerminatedError();
+  }
+  if (failed) throw failure;
+  return output;
 }
 
 function customReferenceBinding(
@@ -649,21 +667,37 @@ function callWithAllocations(
   let failure: unknown;
   try {
     for (const bytes of values) {
-      const pointer = bytes.length === 0 ? 0 : exports.cdr3po_alloc(bytes.length);
+      if (bytes.length === 0) {
+        allocations.push({ pointer: 0, length: 0 });
+        continue;
+      }
+      const pointer = normalizeWasmPointer(exports.cdr3po_alloc(bytes.length));
+      if (pointer === null) {
+        throw new Cdr3poError({
+          code: "RUNTIME_TERMINATED",
+          operation: "runtime.lifecycle",
+          message: "WebAssembly runtime returned an invalid allocation pointer",
+          details: Object.freeze({})
+        });
+      }
       if (pointer === 0) {
-        if (bytes.length !== 0) {
-          throw allocationFailureError(allocationFailure, bytes.length);
-        }
+        throw allocationFailureError(allocationFailure, bytes.length);
       }
-      const allocation = { pointer, length: bytes.length };
-      allocations.push(allocation);
       // memory.grow can occur in cdr3po_alloc; always acquire the view after the call.
-      if (bytes.length !== 0) {
-        new Uint8Array(exports.memory.buffer, pointer, bytes.length).set(bytes);
+      const memoryBytes = new Uint8Array(exports.memory.buffer);
+      if (pointer > memoryBytes.length || bytes.length > memoryBytes.length - pointer) {
+        throw new Cdr3poError({
+          code: "RUNTIME_TERMINATED",
+          operation: "runtime.lifecycle",
+          message: "WebAssembly runtime returned an invalid allocation pointer",
+          details: Object.freeze({})
+        });
       }
+      allocations.push({ pointer, length: bytes.length });
+      memoryBytes.set(bytes, pointer);
     }
-    resultPointer = call(allocations);
-    if (resultPointer === 0) {
+    const rawResultPointer = call(allocations);
+    if (rawResultPointer === 0) {
       throw new Cdr3poError({
         code: "RUNTIME_TERMINATED",
         operation: "runtime.lifecycle",
@@ -672,6 +706,7 @@ function callWithAllocations(
       });
     }
     // The call can grow memory; do not retain an earlier buffer/view.
+    resultPointer = validateResultPointer(exports.memory, rawResultPointer);
     output = readCString(exports.memory, resultPointer);
   } catch (error) {
     failed = true;
@@ -724,9 +759,17 @@ function allocationFailureError(failure: AllocationFailure, bytes: number): Cdr3
   });
 }
 
-function readCString(memory: WebAssembly.Memory, pointer: number): string {
+function normalizeWasmPointer(raw: number): number | null {
+  if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < -0x8000_0000 || raw > 0xffff_ffff) {
+    return null;
+  }
+  return raw >>> 0;
+}
+
+function validateResultPointer(memory: WebAssembly.Memory, rawPointer: number): number {
+  const pointer = normalizeWasmPointer(rawPointer);
   const bytes = new Uint8Array(memory.buffer);
-  if (!Number.isSafeInteger(pointer) || pointer <= 0 || pointer >= bytes.length) {
+  if (pointer === null || pointer === 0 || pointer >= bytes.length) {
     throw new Cdr3poError({
       code: "RUNTIME_TERMINATED",
       operation: "runtime.lifecycle",
@@ -734,6 +777,12 @@ function readCString(memory: WebAssembly.Memory, pointer: number): string {
       details: Object.freeze({})
     });
   }
+  return pointer;
+}
+
+function readCString(memory: WebAssembly.Memory, rawPointer: number): string {
+  const pointer = validateResultPointer(memory, rawPointer);
+  const bytes = new Uint8Array(memory.buffer);
   let end = pointer;
   while (end < bytes.length && bytes[end] !== 0) end += 1;
   if (end >= bytes.length) {
@@ -767,16 +816,11 @@ function decodeHandle(
     details: Object.freeze({})
   });
   if (
-    typeof value !== "object" ||
-    value === null ||
-    !("schema" in value) ||
+    !hasExactDataProperties(value, ["handle", "schema", "validation"]) ||
     value.schema !== "cdr3po.runtime-handle/1" ||
-    !("handle" in value) ||
     typeof value.handle !== "number" ||
     !Number.isSafeInteger(value.handle) ||
-    value.handle <= 0 ||
-    !("validation" in value) ||
-    !hasExactDataProperties(value, ["handle", "schema", "validation"])
+    value.handle <= 0
   ) {
     throw lifecycleError("INITIALIZATION_FAILED", "annotation runtime returned an invalid handle");
   }
@@ -840,6 +884,32 @@ const annotationFailure = Object.freeze({
   details: Object.freeze({})
 });
 
+function isErrorEnvelopeObject(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Object.getPrototypeOf(value) === Object.prototype &&
+    Object.hasOwn(value, "schema") &&
+    (value as { readonly schema?: unknown }).schema === "cdr3po.error/1"
+  );
+}
+
+function isInitializationError(error: Cdr3poError): boolean {
+  return error.code === "ASSET_LOAD_FAILED" ||
+    error.code === "INITIALIZATION_FAILED" ||
+    error.code === "REFERENCE_DECOMPRESSION_FAILED" ||
+    error.code === "REFERENCE_INTEGRITY_MISMATCH" ||
+    error.code === "REFERENCE_FORMAT_INVALID" ||
+    error.code === "REFERENCE_MANIFEST_INVALID" ||
+    error.code === "REFERENCE_PROFILE_MISMATCH" ||
+    error.code === "PROFILE_UNSUPPORTED" ||
+    error.code === "CONTEXT_BUILD_FAILED" ||
+    (
+      error.code === "RESOURCE_LIMIT_EXCEEDED" &&
+      (error.operation === "reference.load" || error.operation === "runtime.lifecycle")
+    );
+}
+
 function parseBindingJson(json: string, path: "binding" | "preparedQueryBinding"): unknown {
   let value: unknown;
   try {
@@ -847,7 +917,7 @@ function parseBindingJson(json: string, path: "binding" | "preparedQueryBinding"
   } catch {
     throw canonicalContractViolation({ path, category: "json" });
   }
-  if (typeof value === "object" && value !== null && "schema" in value && value.schema === "cdr3po.error/1") {
+  if (isErrorEnvelopeObject(value)) {
     throw canonicalContractViolation({ path, category: "type" });
   }
   return value;
@@ -871,7 +941,7 @@ function parseOutput(
     }
     throw lifecycleError("INITIALIZATION_FAILED", "annotation runtime returned malformed JSON");
   }
-  if (typeof value === "object" && value !== null && "schema" in value && value.schema === "cdr3po.error/1") {
+  if (isErrorEnvelopeObject(value)) {
     const error = errorFromEnvelope(value, fallback);
     if (error.code === "RESULT_CONTRACT_VIOLATION") {
       throw canonicalContractViolation(error.details);

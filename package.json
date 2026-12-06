@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Research-only native and WebAssembly V(D)J annotation engine aligned with the TRUST4 standalone path.",
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": ["./npm/dist/worker-runtime.js"],
   "engines": {
     "node": ">=22",
     "bun": ">=1.4"

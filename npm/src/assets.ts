@@ -29,7 +29,8 @@ export async function resolveAssetLocation(locateAsset: LocateAsset, asset: Asse
     throw assetError(asset, "asset location could not be resolved");
   }
   try {
-    if (isUrlLike(value)) return new URL(value.href);
+    const urlHref = readUrlLikeHref(value);
+    if (urlHref !== null) return new URL(urlHref);
     if (typeof value === "string" && value.trim().length > 0) {
       return new URL(value, import.meta.url);
     }
@@ -39,12 +40,17 @@ export async function resolveAssetLocation(locateAsset: LocateAsset, asset: Asse
   throw assetError(asset, "asset location is not a valid URL");
 }
 
-function isUrlLike(value: unknown): value is URL {
-  if (value instanceof URL) return true;
-  return typeof value === "object" &&
+function readUrlLikeHref(value: unknown): string | null {
+  if (value instanceof URL) return value.href;
+  if (
+    typeof value === "object" &&
     value !== null &&
-    Object.prototype.toString.call(value) === "[object URL]" &&
-    typeof (value as { readonly href?: unknown }).href === "string";
+    Object.prototype.toString.call(value) === "[object URL]"
+  ) {
+    const href = (value as { readonly href?: unknown }).href;
+    if (typeof href === "string") return href;
+  }
+  return null;
 }
 
 export async function loadAssetBytes(
@@ -113,17 +119,41 @@ async function readFileBytes(
   const { open } = await loadNodeFsPromises();
   if (signal?.aborted) throw new Error("aborted");
   const file = await open(location, "r");
+  let closed = false;
+  const closeFile = (): Promise<void> => {
+    if (closed) return Promise.resolve();
+    closed = true;
+    return file.close();
+  };
+  let rejectOnAbort: ((reason: Error) => void) | undefined;
+  const onAbort = (): void => {
+    void closeFile().catch(() => {});
+    rejectOnAbort?.(new Error("aborted"));
+  };
+  const abortPromise =
+    signal === undefined
+      ? undefined
+      : new Promise<never>((_, reject) => {
+          rejectOnAbort = reject;
+        });
+  abortPromise?.catch(() => {});
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
+    if (signal?.aborted) throw new Error("aborted");
     const bytes = new Uint8Array(sentinel);
     let offset = 0;
     while (offset < sentinel) {
       if (signal?.aborted) throw new Error("aborted");
-      const { bytesRead } = await file.read({
+      const readPromise = file.read({
         buffer: bytes,
         offset,
         length: sentinel - offset,
         position: null
       });
+      if (abortPromise !== undefined) readPromise.catch(() => {});
+      const { bytesRead } = await (abortPromise === undefined
+        ? readPromise
+        : Promise.race([readPromise, abortPromise]));
       if (bytesRead === 0) break;
       offset += bytesRead;
     }
@@ -131,7 +161,8 @@ async function readFileBytes(
     enforceAssetLimit(limit, offset);
     return bytes.slice(0, offset);
   } finally {
-    await file.close();
+    signal?.removeEventListener("abort", onAbort);
+    await closeFile();
   }
 }
 
@@ -157,10 +188,13 @@ async function readResponseBytes(
   if (isIdentityEncoding && contentLength !== null) {
     const trimmed = contentLength.trim();
     if (/^\d+$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (Number.isSafeInteger(parsed) && parsed > limit.bytes) {
+      const normalized = trimmed.replace(/^0+/, "") || "0";
+      const exceedsMaxSafe = normalized.length > 16;
+      if (exceedsMaxSafe || BigInt(normalized) > BigInt(limit.bytes)) {
         await cancelResponseBody(response);
-        enforceAssetLimit(limit, parsed);
+        const parsed = exceedsMaxSafe ? Number.MAX_SAFE_INTEGER : Number(normalized);
+        const actual = Number.isSafeInteger(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
+        throw resourceLimitError(limit, actual);
       }
     }
   }
