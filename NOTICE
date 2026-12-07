@@ -1,70 +1,92 @@
-cdr3po contains Rust code derived from and aligned with portions of TRUST4's
-standalone annotation implementation.
+# Legal Notices and Third-Party Attributions
 
-cdr3po, including its JavaScript/TypeScript and WebAssembly package adapter, is
-for research use only and is not validated for clinical diagnosis or treatment.
-The `@obenno/cdr3po` package includes deterministic compressed copies of
-the exact historical TRUST4 `human_IMGT+C.fa` and `mouse/mouse_IMGT+C.fa`
-composite references. The packaged bytes preserve the upstream content after
-decompression; packaging adds deterministic gzip transport and package metadata
-without rewriting headers, records, ordering, or sequence content.
+## 1. Software Overview and Use Limitation
 
-The reference files contain separately governed components. IMGT-derived V/D/J,
-human coordinate-derived C records, and mouse C records are identified
-separately in `LICENSES.md` and `references/manifest.json`. Their accepted
-rights review (`trust4-npm-rights-review-2026-12-03`) approves public npm
-redistribution with the credits and conditions below. The research-only
-statement describes the software's validation; it does not restrict recipients'
-rights in CC BY data.
+cdr3po is an independent, product-neutral Rust and WebAssembly reimplementation
+of the standalone V(D)J annotation path from TRUST4, reconciled to upstream
+TRUST4 `v1.1.10` (commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`; see
+`TRUST4_PORT.md` for the source-alignment record).
 
-IMGT, IMGT/GENE-DB, GENCODE, GRCh38, INSDC, NCBI, TRUST4, and other upstream
-names are used only for truthful source identification and attribution. cdr3po
-is independent; no sponsorship, affiliation, or endorsement is implied. No
-upstream logo or trademark license is claimed.
+cdr3po—including its Rust crate, command-line interface, JavaScript/TypeScript
+adapters, and WebAssembly binary—is for research use only and is not validated
+for clinical diagnosis or treatment. This research-only statement describes the
+validation boundary of the software; it does not restrict recipients' rights in
+third-party data licensed under Creative Commons Attribution 4.0 (CC BY 4.0).
 
-IMGT data and metadata: Copyright 1995-2026 IMGT®, founded by Marie-Paule
-Lefranc, Montpellier, France (Institut de Génétique Humaine, Université de
-Montpellier and CNRS). IMGT offers its data under CC BY 4.0:
-https://creativecommons.org/licenses/by/4.0/ . Source terms and warranty
-disclaimer: https://www.imgt.org/about/termsofuse.php . Source collections:
-https://www.imgt.org/download/V-QUEST/ and https://www.imgt.org/download/GENE-DB/ .
-Requested IMGT and IMGT/GENE-DB citations: Lefranc et al., NAR (2015),
-doi:10.1093/nar/gku1056; Lefranc, Frontiers in Immunology (2014),
-doi:10.3389/fimmu.2014.00022; Lefranc et al., NAR (2009),
-doi:10.1093/nar/gkn838; Giudicelli, Chaume and Lefranc, NAR (2005),
-doi:10.1093/nar/gki010 (PMID:15608191).
+## 2. Bundled Reference Packs and Separate Governance
 
-Modification notice: TRUST4's historical files contain selected alleles,
-shortened headers, changes in case, gaps and sequence boundaries, and constant
-regions. The original IMGT release is not known. cdr3po adds gzip transport
-without changing those FASTA bytes. For TRUST4 file identities see the shipped
-references/manifest.json and https://github.com/liulab-dfci/TRUST4/tree/v1.1.10 .
+The `@obenno/cdr3po` npm package distributes deterministic gzip-compressed copies
+of the exact historical TRUST4 composite reference files (`human_IMGT+C.fa` as
+`human-bcr@1` and `mouse/mouse_IMGT+C.fa` as `mouse-bcr@1`). Decompression
+reproduces the upstream FASTA bytes verbatim without rewriting headers, record
+order, or sequence content.
 
-GRCh38/GENCODE/INSDC/NCBI provenance (human constant regions): Genome
-Reference Consortium Human Build 38, base GenBank accession GCA_000001405.15;
-exact historical assembly patch and GENCODE annotation release (v31 or v32)
-are unconfirmed. TRUST4 joined annotated exons. Compared with its hg38 file,
-the bundled TRAC and IGHM records are shorter by two and three bases,
-respectively, consistent with terminal trims. Credit the Genome Reference
-Consortium and GENCODE (Mudge et al., NAR 2025, doi:10.1093/nar/gkae1078).
-See https://www.gencodegenes.org/pages/data_access and the original assembly
-at https://www.ncbi.nlm.nih.gov/grc/human/data?asm=GRCh38 . INSDC does not
-restrict redistribution; original submitters' or other third-party rights
-may still apply. The IMGT license does not cover these records by association.
+Each reference pack contains separately governed components—IMGT-derived V/D/J
+records, human coordinate-derived constant-region (C) records, and mouse C
+records—documented individually in `LICENSES.md` and `references/manifest.json`.
+Public npm redistribution is covered by rights review
+`trust4-npm-rights-review-2026-12-03`, subject to retaining the credits,
+modification notices, and disclaimers below.
 
-The initial cdr3po Rust adaptation was migrated from AbStitcher's
-`packages/annotator-rs` implementation at Git commit
-`71105c308ebff1a711f6b348ee6fe9dee29a4ec0`. That implementation targeted
-TRUST4 v1.1.9 at commit `40373e451152750c8bd4371bc6458685223f1800`.
-The cdr3po implementation was subsequently reconciled to TRUST4 v1.1.10 at
-commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`; see `TRUST4_PORT.md` for the
-complete source-delta classification and port record.
+## 3. No-Endorsement and Trademark Notice
+
+IMGT®, IMGT/GENE-DB, GENCODE, GRCh38, INSDC, NCBI, TRUST4, and other upstream
+names are referenced solely for accurate source identification and attribution.
+cdr3po is an independent project; no sponsorship, affiliation, or endorsement is
+implied, and no upstream logo or trademark license is claimed.
+
+## 4. IMGT® Data Attribution (CC BY 4.0)
+
+- **Copyright and License:** IMGT data and metadata: Copyright 1995-2026 IMGT®,
+  founded by Marie-Paule Lefranc, Montpellier, France (Institut de Génétique
+  Humaine, Université de Montpellier and CNRS). IMGT publishes its data and
+  metadata under CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
+- **Source Terms and Collections:**
+  - Terms of use and warranty disclaimer:
+    https://www.imgt.org/about/termsofuse.php
+  - Source collections: https://www.imgt.org/download/V-QUEST/ and
+    https://www.imgt.org/download/GENE-DB/
+- **Requested IMGT and IMGT/GENE-DB citations:**
+  - Lefranc et al., *Nucleic Acids Research* (2015), doi:10.1093/nar/gku1056
+  - Lefranc, *Frontiers in Immunology* (2014), doi:10.3389/fimmu.2014.00022
+  - Lefranc et al., *Nucleic Acids Research* (2009), doi:10.1093/nar/gkn838
+  - Giudicelli, Chaume, and Lefranc, *Nucleic Acids Research* (2005),
+    doi:10.1093/nar/gki010 (PMID: 15608191)
+
+## 5. Modification Notice
+
+The historical TRUST4 reference files contain selected alleles, shortened
+headers, case and gap differences, adjusted sequence boundaries, and constant
+regions; the original upstream IMGT release is unconfirmed. cdr3po applies
+deterministic gzip compression for transport without modifying the underlying
+FASTA bytes. Exact file digests and upstream commits are recorded in
+`references/manifest.json` and
+https://github.com/liulab-dfci/TRUST4/tree/v1.1.10 .
+
+## 6. GRCh38/GENCODE/INSDC/NCBI Provenance (Human Constant Regions)
+
+The human constant-region records in `human-bcr@1` derive from Genome Reference
+Consortium Human Build 38 (base GenBank accession `GCA_000001405.15`); the exact
+historical assembly patch and GENCODE annotation release (v31 or v32) are
+unconfirmed. TRUST4 joined annotated exons; compared with its `hg38` source, the
+bundled `TRAC` and `IGHM` records are shorter by two and three bases,
+respectively, consistent with terminal trims.
+
+- **Attribution:** Credit the Genome Reference Consortium and GENCODE (Mudge et
+  al., *Nucleic Acids Research* 2025, doi:10.1093/nar/gkae1078).
+- **Source Links:** https://www.gencodegenes.org/pages/data_access and
+  https://www.ncbi.nlm.nih.gov/grc/human/data?asm=GRCh38
+- **Rights Boundary:** INSDC does not restrict redistribution, though original
+  submitters' or other third-party rights may still apply. The IMGT CC BY 4.0
+  license does not extend to these records by association.
+
+## 7. Upstream TRUST4 Software License
 
 TRUST4
 Copyright (c) 2018 Li Song, X. Shirley Liu
 Licensed under the MIT License.
 
-The TRUST4 software notice is reproduced below:
+The upstream TRUST4 software license is reproduced below:
 
 MIT License
 

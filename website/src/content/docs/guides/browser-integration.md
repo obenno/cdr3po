@@ -18,6 +18,28 @@ Browser integration requires explicit static asset hosting for three artifact cl
 Disable `Content-Encoding: gzip` on `human-bcr@1.fa.gz` and `mouse-bcr@1.fa.gz` in Nginx, Cloudflare, S3/CloudFront, or Vite dev servers. Serve them as raw `application/gzip` bytes.
 :::
 
+### Example Nginx Configuration
+
+```nginx
+location /assets/cdr3po/ {
+  # Required for WebAssembly compilation and same-origin module workers
+  add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self';" always;
+
+  location ~* \.wasm$ {
+    types { application/wasm wasm; }
+    default_type application/wasm;
+  }
+
+  location ~* \.fa\.gz$ {
+    # Serve exact compressed bytes without transparent browser decompression
+    gzip off;
+    types { application/gzip gz; }
+    default_type application/gzip;
+    add_header Cache-Control "private, no-cache" always;
+  }
+}
+```
+
 ## Asset Hosting Strategies
 
 ### Option A: Package-Relative Static Copy + Import Map (Recommended for Vite)
@@ -94,12 +116,72 @@ Content-Security-Policy:
 
 ## Teardown & Cleanup
 
-Always dispose annotators when leaving the page or unmounting a component:
+Always dispose annotators when leaving the page or unmounting a component so background workers and WebAssembly memory are released immediately:
 
 ```ts
+// Vanilla browser teardown
 window.addEventListener("pagehide", () => {
   annotator.dispose();
 });
+```
+
+### Example Framework Component Lifecycle (React)
+
+```tsx
+import { useEffect, useRef, useState } from "react";
+import { isCdr3poError, type AnnotationRecord } from "@obenno/cdr3po";
+import { createWorkerAnnotator, type WorkerAnnotator } from "@obenno/cdr3po/worker";
+
+export function useHumanBcrAnnotator() {
+  const annotatorRef = useRef<WorkerAnnotator | null>(null);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    createWorkerAnnotator({
+      reference: { kind: "profile", profile: "human-bcr" },
+      locateAsset: (asset) =>
+        asset === "wasm"
+          ? new URL("/assets/cdr3po/cdr3po.wasm", window.location.origin)
+          : new URL(`/assets/cdr3po/references/${asset}.fa.gz`, window.location.origin),
+    }).then((instance) => {
+      if (cancelled) {
+        instance.dispose();
+        return;
+      }
+      annotatorRef.current = instance;
+      setReady(true);
+    });
+
+    const onPageHide = () => annotatorRef.current?.dispose();
+    window.addEventListener("pagehide", onPageHide);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("pagehide", onPageHide);
+      annotatorRef.current?.dispose();
+      annotatorRef.current = null;
+    };
+  }, []);
+
+  async function annotateIgh(sequence: string): Promise<AnnotationRecord> {
+    if (!annotatorRef.current) throw new Error("Annotator is still initializing");
+    try {
+      return await annotatorRef.current.annotate({
+        sequence,
+        scope: { kind: "known", organism: "human", locus: "IGH" },
+      });
+    } catch (err) {
+      if (isCdr3poError(err)) {
+        console.error(`Annotation failed (${err.code})`, err.details);
+      }
+      throw err;
+    }
+  }
+
+  return { ready, annotateIgh };
+}
 ```
 
 ## Runnable Browser Example in the Repository

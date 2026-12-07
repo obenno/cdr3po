@@ -11,3 +11,124 @@ const llmsHref = `${base}llms.txt`;
 <Default><slot /></Default>
 <link rel="alternate" type="text/markdown" href={mdHref} />
 <link rel="alternate" type="text/plain" title="llms.txt" href={llmsHref} />
+
+<script>
+  function extractMermaidSource(pre: HTMLElement): string {
+    const lines = Array.from(pre.querySelectorAll<HTMLElement>('.ec-line .code'));
+    if (lines.length > 0) {
+      return lines.map((line) => line.textContent ?? '').join('\n').trim();
+    }
+    return (pre.textContent ?? '').trim();
+  }
+
+  function upgradeMermaidCodeBlocks(): HTMLElement[] {
+    const preBlocks = Array.from(
+      document.querySelectorAll<HTMLElement>('pre[data-language="mermaid"], pre.language-mermaid'),
+    );
+    for (const pre of preBlocks) {
+      const source = extractMermaidSource(pre);
+      if (!source) continue;
+      const figure = document.createElement('figure');
+      figure.className = 'cdr3po-mermaid not-content';
+      figure.dataset.mermaidSource = source;
+      const wrapper = pre.closest('.expressive-code') ?? pre;
+      wrapper.replaceWith(figure);
+    }
+    return Array.from(document.querySelectorAll<HTMLElement>('.cdr3po-mermaid[data-mermaid-source]'));
+  }
+
+  async function renderMermaidDiagrams() {
+    const containers = upgradeMermaidCodeBlocks();
+    if (containers.length === 0) return;
+
+    const { default: mermaid } = await import('mermaid');
+    const isLight = document.documentElement.dataset.theme === 'light';
+
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'strict',
+      theme: 'base',
+      fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+      fontSize: 15,
+      themeVariables: isLight
+        ? {
+            background: '#ffffff',
+            primaryColor: '#f0fdfa',
+            primaryTextColor: '#0f172a',
+            primaryBorderColor: '#0f766e',
+            secondaryColor: '#f8fafc',
+            secondaryTextColor: '#0f172a',
+            secondaryBorderColor: '#64748b',
+            tertiaryColor: '#eef2ff',
+            tertiaryTextColor: '#0f172a',
+            tertiaryBorderColor: '#475569',
+            lineColor: '#334155',
+            textColor: '#0f172a',
+            clusterBkg: '#f8fafc',
+            clusterBorder: '#cbd5e1',
+            edgeLabelBackground: '#ffffff',
+            fontSize: '15px',
+          }
+        : {
+            background: '#0f172a',
+            primaryColor: '#113a3d',
+            primaryTextColor: '#f1f5f9',
+            primaryBorderColor: '#2dd4bf',
+            secondaryColor: '#1e293b',
+            secondaryTextColor: '#f1f5f9',
+            secondaryBorderColor: '#64748b',
+            tertiaryColor: '#172554',
+            tertiaryTextColor: '#f1f5f9',
+            tertiaryBorderColor: '#38bdf8',
+            lineColor: '#94a3b8',
+            textColor: '#f1f5f9',
+            clusterBkg: '#111827',
+            clusterBorder: '#334155',
+            edgeLabelBackground: '#0f172a',
+            fontSize: '15px',
+          },
+      flowchart: {
+        htmlLabels: true,
+        curve: 'basis',
+        nodeSpacing: 36,
+        rankSpacing: 44,
+        padding: 14,
+        wrappingWidth: 320,
+        useMaxWidth: true,
+      },
+    });
+
+    let index = 0;
+    for (const el of containers) {
+      const source = el.dataset.mermaidSource;
+      if (!source) continue;
+      const id = `cdr3po-mermaid-svg-${Date.now()}-${index++}`;
+      try {
+        const { svg } = await mermaid.render(id, source);
+        el.innerHTML = svg;
+        el.setAttribute('data-mermaid-rendered', 'true');
+      } catch (err) {
+        console.error('Mermaid render failed:', err);
+      }
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => void renderMermaidDiagrams());
+  } else {
+    void renderMermaidDiagrams();
+  }
+
+  const themeObserver = new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      if (m.attributeName === 'data-theme') {
+        void renderMermaidDiagrams();
+        break;
+      }
+    }
+  });
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['data-theme'],
+  });
+</script>

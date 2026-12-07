@@ -3,12 +3,12 @@ title: Direct Annotator (JS/WASM)
 description: Asynchronous WASM initialization, synchronous singleton annotation, asset resolution, and disposal via @obenno/cdr3po/direct.
 ---
 
-`@obenno/cdr3po/direct` creates an in-process annotator backed by a single retained Rust/WASM `AnnotationRuntime`.
+`@obenno/cdr3po/direct` loads a single WebAssembly annotator instance directly inside the current JavaScript thread. It is designed for environments where synchronous execution after startup is desirable and main-thread responsiveness is not a concern.
 
-- **Initialization:** Asynchronous (`Promise<DirectAnnotator>`).
-- **Annotation:** **Synchronous** after initialization (`annotate()` returns `AnnotationRecord` immediately).
+- **Initialization:** Asynchronous (`Promise<DirectAnnotator>`), loading the WebAssembly binary and verifying the reference pack once.
+- **Annotation:** **Synchronous** after initialization (`annotate()` returns an `AnnotationRecord` immediately with no message-passing overhead).
 - **Disposal:** Synchronous and idempotent (`dispose()`).
-- **Best for:** Node.js `>= 22`, Bun `>= 1.4`, CLI tools, server workers, or small browser workloads where blocking the current thread is acceptable. For interactive browser UIs, use [`@obenno/cdr3po/worker`](/cdr3po/guides/worker-annotator/).
+- **Best for:** Node.js `>= 22`, Bun `>= 1.4`, command-line scripts, server workers, and test runners. For interactive browser UIs, prefer [`@obenno/cdr3po/worker`](/cdr3po/guides/worker-annotator/).
 
 ## API Surface
 
@@ -73,13 +73,26 @@ Under Node.js and Bun, `file:` URLs are read bounded from disk via `node:fs/prom
 Custom references accept strict combined V/D/J/C FASTA (`encoding: "fasta"`, default) or gzip-compressed FASTA (`encoding: "gzip"`):
 
 ```ts
-const bytes = new TextEncoder().encode(combinedFastaString);
+import { readFile } from "node:fs/promises";
+import { createDirectAnnotator } from "@obenno/cdr3po/direct";
 
-const annotator = await createDirectAnnotator({
+// Plain-text combined FASTA
+const fastaBytes = new TextEncoder().encode(combinedFastaString);
+const fastaAnnotator = await createDirectAnnotator({
   reference: {
     kind: "custom",
-    bytes,
+    bytes: fastaBytes,
     encoding: "fasta",
+  },
+});
+
+// Gzip-compressed combined FASTA
+const gzipBytes = await readFile("./custom-vdj.fa.gz");
+const gzipAnnotator = await createDirectAnnotator({
+  reference: {
+    kind: "custom",
+    bytes: gzipBytes,
+    encoding: "gzip",
   },
 });
 ```
@@ -118,11 +131,61 @@ const qualified = annotator.annotate({
 const unverified = annotator.annotate(querySequence);
 ```
 
+### Reusing an Annotator Across Many Sequences
+
+Create the annotator once and call `annotate()` in a tight synchronous loop:
+
+```ts
+const results = sequences.map((sequence) =>
+  annotator.annotate({
+    sequence,
+    scope: { kind: "known", organism: "human", locus: "IGH" },
+  }),
+);
+```
+
 ### Transport & Validation Guarantees
 
-1. **Pre-allocation UTF-8 guard:** Raw UTF-8 byte length is checked against `RUNTIME_LIMITS.queryTransportBytes` (`32,768` B) before WASM memory allocation.
-2. **Rust-owned preparation:** Rust strips ECMAScript whitespace, normalizes under `iupac-query-preparation/1`, rejects empty queries (`QUERY_REQUIRED`), and enforces the `8,192`-byte prepared limit (`RESOURCE_LIMIT_EXCEEDED`).
-3. **Double contract check:** Every returned record is checked by both the JS deep validator and the Rust/WASM `cdr3po_validate_annotation_record_json` verifier against the initialization contract, prepared-query binding, and scope.
+1. **Pre-allocation UTF-8 guard:** Raw UTF-8 byte length is checked against `RUNTIME_LIMITS.queryTransportBytes` (`32,768` B) before WebAssembly memory allocation.
+2. **Engine-owned query preparation:** The engine strips whitespace, normalizes nucleotide symbols, rejects empty queries (`QUERY_REQUIRED`), and enforces the `8,192`-byte prepared limit (`RESOURCE_LIMIT_EXCEEDED`).
+3. **Double contract check:** Every returned record is verified by both the JavaScript adapter and the WebAssembly engine against the active reference, query, and scope before it is returned to your code.
+
+## Typed Error Handling
+
+Always check `isCdr3poError(err)` and branch on `err.code` rather than matching error message text:
+
+```ts
+import { isCdr3poError } from "@obenno/cdr3po";
+
+try {
+  const record = annotator.annotate({
+    sequence: userInput,
+    scope: { kind: "known", organism: "human", locus: "IGH" },
+  });
+  console.log(record.result.junction?.aminoAcids);
+} catch (err) {
+  if (!isCdr3poError(err)) throw err;
+
+  switch (err.code) {
+    case "QUERY_REQUIRED":
+    case "QUERY_INVALID_CHARACTER":
+    case "RESOURCE_LIMIT_EXCEEDED":
+      // Recoverable input error: annotator remains healthy for the next call
+      console.warn("Invalid query:", err.code, err.details);
+      break;
+    case "PROFILE_SCOPE_MISMATCH":
+      console.warn("Requested organism/locus does not match loaded profile");
+      break;
+    case "ANNOTATOR_DISPOSED":
+    case "RUNTIME_TERMINATED":
+      // Terminal state: recreate the annotator before trying again
+      console.error("Annotator is no longer usable:", err.code);
+      break;
+    default:
+      throw err;
+  }
+}
+```
 
 ## Disposal & Terminal Errors
 

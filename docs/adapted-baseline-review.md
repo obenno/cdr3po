@@ -1,10 +1,10 @@
-# Adapted AbStitcher Baseline Review
+# Adapted Rust Baseline Review
 
 ## Review Boundary
 
-This review compares cdr3po against AbStitcher commit
-`71105c308ebff1a711f6b348ee6fe9dee29a4ec0`, using a local checkout verified at
-that exact commit. The inherited AbStitcher implementation targets TRUST4 `v1.1.9` commit
+This review compares cdr3po against the initial standalone Rust V(D)J baseline
+(commit `71105c308ebff1a711f6b348ee6fe9dee29a4ec0`), verified at that exact
+snapshot. That inherited implementation targeted TRUST4 `v1.1.9` commit
 `40373e451152750c8bd4371bc6458685223f1800`.
 
 The review covers source mapping, correctness and determinism, query and
@@ -16,7 +16,7 @@ the evidence boundary in `TRUST4_PORT.md`.
 
 ## Adapted-Area Inventory
 
-| cdr3po area | Pinned AbStitcher source | Classification |
+| cdr3po area | Pinned baseline source | Classification |
 | --- | --- | --- |
 | `src/trust4/align_algo.rs` | `packages/annotator-rs/src/trust4/align_algo.rs` | Byte-identical. |
 | `src/trust4/port.rs` | `packages/annotator-rs/src/trust4/port.rs` | Byte-identical. |
@@ -27,7 +27,7 @@ the evidence boundary in `TRUST4_PORT.md`.
 | `src/main.rs` | `packages/annotator-rs/src/main.rs` | Intentional crate/binary rename and typed engine-error conversion; argument and annotation flow otherwise retained. |
 | `src/json_contract.rs` | `packages/annotator-rs/src/json_contract.rs` | Intentionally replaced hand-built JSON with the Rust-owned checked `AnnotationResult`; segment/database entry points remain as inherited construction paths. |
 | `src/wasm.rs` | `packages/annotator-rs/src/wasm.rs` | Intentional ABI rename plus explicit allocator layout, zero-length rejection, and documented unsafe ownership contracts. |
-| `src/contract.rs` | no upstream Rust counterpart | cdr3po-specific typed result, validation, JSON round trip, retained `Annotator`, and canonical public query normalization. It adapts validation responsibilities that previously lived in AbStitcher’s TypeScript boundary. |
+| `src/contract.rs` | no upstream Rust counterpart | cdr3po-specific typed result, validation, JSON round trip, retained `Annotator`, and canonical public query normalization. It adapts validation responsibilities that previously lived in a downstream TypeScript boundary. |
 | `tests/annotator_cli.rs` | `packages/annotator-rs/tests/annotator_cli.rs` | Inherited positive CLI tests plus cdr3po contract/error and normalization coverage. |
 | `tests/annotation_contract.rs` | no upstream Rust counterpart | cdr3po-specific public Rust contract tests. |
 | `tests/wasm_abi.rs` | no upstream Rust counterpart | cdr3po-specific native exercise of the C/WASM ownership ABI. |
@@ -38,7 +38,7 @@ the evidence boundary in `TRUST4_PORT.md`.
 
 ## Intentional Differences
 
-- Product and symbol names changed from AbStitcher to cdr3po.
+- Product and symbol names were standardized to product-neutral `cdr3po` names.
 - The public contract is a strict Rust type shared by library, CLI, and WASM;
   hand-built JSON is no longer an independent contract.
 - A reusable `Annotator` retains the parsed/indexed TRUST4 context.
@@ -48,19 +48,19 @@ the evidence boundary in `TRUST4_PORT.md`.
 - The C ABI uses explicit allocation layouts and declares pointer-consuming
   functions unsafe.
 - cdr3po adds native/WASM exact-result checks and records the upstream evidence
-  boundary without importing AbStitcher product policy or controlled data.
+  boundary without importing downstream host product policy or controlled data.
 
 ## Corrected Unexplained Drift
 
-AbStitcher’s public request preparation removes query whitespace before DNA
+The prior public request preparation removed query whitespace before DNA
 normalization. The initial cdr3po Rust boundaries called `normalize_dna`
 directly, which converted spaces, tabs, and newlines into `N`. The same formatted
 query therefore changed length, coordinates, junction calls, and complete-VDJ
 state.
 
 cdr3po now applies one typed runtime-owned `iupac-query-preparation/1` policy.
-It removes the ECMAScript whitespace set used by AbStitcher's JavaScript `\s`
-boundary, including BOM; uppercases and preserves `ACGTRYSWKMBDHVN`; maps every
+It removes the ECMAScript whitespace set used by JavaScript `\s`
+boundaries, including BOM; uppercases and preserves `ACGTRYSWKMBDHVN`; maps every
 other non-whitespace Unicode scalar one-for-one to `N`; and rejects an empty
 prepared query. Execution, checked-result validation, provenance, CLI, native
 ABI, compiled WASM, Direct, and Worker all consume that same prepared value.
@@ -167,7 +167,7 @@ profile/reference work, and formal qualification tracked under #3 through #14.
   is explicitly sorted with deterministic tie-break fields; hash maps are used
   for keyed lookup/index buckets rather than output iteration.
 - Production `expect`/`unreachable!` calls in the active TRUST4 module guard
-  locally established invariants and are unchanged from the pinned AbStitcher
+  locally established invariants and are unchanged from the pinned baseline
   source. They remain candidates for fuzzing, not for an unproven parity rewrite.
 - The active alignment and overlap code contains unchecked length products,
   `usize`/`isize`/`i32` casts, and score arithmetic. Ordinary biological inputs
@@ -178,7 +178,7 @@ profile/reference work, and formal qualification tracked under #3 through #14.
   checked for nonzero ordering but cannot yet be bounded against a retained
   public reference descriptor; the planned runtime/profile provenance should
   supply that authority.
-- Public preparation now matches the approved AbStitcher ambiguity alphabet and
+- Public preparation now matches the approved IUPAC ambiguity alphabet and
   all repository-safe target seams share one contract. Controlled TRUST4
   evidence still determines the narrow final compatibility claim.
 

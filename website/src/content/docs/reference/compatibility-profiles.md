@@ -21,7 +21,7 @@ Compatibility claims in `cdr3po` are stated narrowly and bound to an exact upstr
   LC_ALL=C TZ=UTC annotator -f {reference} -a {query} --fasta --noImpute --outputFormat 1 -t 1 -o {output_prefix}
   (one query per fresh isolated job directory)
   ```
-- **Ported modules:** `src/trust4/align_algo.rs` (`AlignAlgo.hpp`, including 4-bit compact DP traceback matching bit-exact TRUST4 global/one-end alignment) and `src/trust4/seq_set.rs` (`SeqSet.hpp` + `Annotator.cpp::AnnotationTieBreak`, including the `v1.1.10` J-side CDR3 end-anchor `--k` and 2-op indel window fix).
+- **Ported scope:** Standalone alignment (global, one-end, local, and alignment scoring with compact traceback), k-mer seeding, V/D/J/C gene assignment and tie-breaking, CDR1/CDR2/CDR3 coordinate inference, J-side short-anchor rescue (including the TRUST4 `v1.1.10` end-anchor boundary fix), amino acid translation, and 20-field AIRR projection. See [`TRUST4_PORT.md`](https://github.com/obenno/cdr3po/blob/dev/TRUST4_PORT.md) in the repository for the file-level upstream port map.
 
 ## `v1.1.0` Qualification Evidence
 
@@ -42,8 +42,8 @@ Do **not** extrapolate `v1.1.0` BCR qualification to any of the following:
 3. **Reverse-oriented queries / `rev_comp=T`:** Unqualified in `v1.1.0` (0 approved `rev_comp=T` sources in the `qualification-natural-v1` search).
 4. **Mouse ambiguity & IGK/IGL ambiguity:** Only Human IGH forward-result ambiguity was qualified in `v1.1.0`.
 5. **Custom references & unspecified scope:** Always emitted as `qualification.status = "unqualified"` (`CUSTOM_REFERENCE` or `SCOPE_UNVERIFIED`).
-6. **Unported TRUST4 components:**
-   - `SeqSet::ImputeCDR3` and anchor imputation helpers (oracle runs with `--noImpute`),
-   - `--imgtAdditionalGap` custom gap descriptors,
-   - Read extraction, assembly (`ReadFormatter.hpp`), `run-trust4` wrapper, and Perl post-report scripts (`trust-airr.pl`, `trust-barcoderep.pl`, `trust-simplerep.pl`).
+6. **Unported TRUST4 workflow stages:**
+   - Partial CDR3 anchor imputation (the qualification oracle runs with `--noImpute`),
+   - Custom IMGT additional gap descriptors (`--imgtAdditionalGap`),
+   - Upstream read extraction, assembly, `run-trust4` pipeline wrapper, and post-processing Perl reporting scripts (`trust-airr.pl`, `trust-barcoderep.pl`, `trust-simplerep.pl`).
 7. **Clinical use:** cdr3po is for research use only and is not validated for clinical diagnosis or treatment.

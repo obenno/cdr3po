@@ -1461,19 +1461,19 @@ above. They remain immutable historical evidence but do not satisfy final ticket
 - No annotation implementation, package interface, release artifact, or compatibility claim was added by this setup.
 - Future implementation must establish exact native, CLI, JavaScript, WASM, package, and parity contracts through specification and ADR work before release.
 
-## November 22, 2026: Initial AbStitcher Engine Adaptation
+## November 22, 2026: Initial Standalone Engine Adaptation
 
 ### Scope
 
-- Adapted the Rust TRUST4 annotation-path implementation, native CLI, low-level WASM ABI, synthetic toy fixture, and `compare-trust4` diagnostics from AbStitcher's `packages/annotator-rs` package.
-- Renamed the crate, executable, imports, and exported C ABI from AbStitcher-specific names to `cdr3po`.
-- Kept AbStitcher's browser lifecycle, reference manifest, release tooling, Human BCR product policy, and TypeScript contracts outside this repository.
+- Adapted the Rust TRUST4 annotation-path implementation, native CLI, low-level WASM ABI, synthetic toy fixture, and `compare-trust4` diagnostics from the initial `packages/annotator-rs` baseline.
+- Standardized the crate, executable, imports, and exported C ABI to product-neutral `cdr3po` names.
+- Kept host-application browser lifecycle, reference manifest, release tooling, Human BCR product policy, and TypeScript contracts outside this repository.
 
 ### Interface Decisions
 
 - Added a product-neutral `Annotator` interface that loads a combined V/D/J/C FASTA once and annotates multiple queries through one retained TRUST4-port context.
 - Added a Rust-owned, serde-backed `AnnotationResult` contract shared by the library, CLI, and WASM ABI.
-- Moved AbStitcher's result checks into the cdr3po contract: exact root, AIRR, and junction JSON fields; engine identity; normalized query length; AIRR query equality; valid flags; and bounded 1-based gene/junction coordinates.
+- Moved downstream result checks into the cdr3po contract: exact root, AIRR, and junction JSON fields; engine identity; normalized query length; AIRR query equality; valid flags; and bounded 1-based gene/junction coordinates.
 - Kept the low-level C ABI as an adapter seam for the future npm/Bun package; it is not the intended direct browser interface.
 - Kept the historical assignment-first implementation crate-private by moving comparator logic into a private native-only library module and leaving `src/bin/compare-trust4.rs` as a thin process/error adapter through one hidden bridge function. The module is excluded from `wasm32` builds.
 - Clarified in `PRODUCT.md` that the JavaScript/npm/Bun distribution remains an accepted target rather than an already delivered artifact.
@@ -1483,7 +1483,7 @@ above. They remain immutable historical evidence but do not satisfy final ticket
 - Added public-seam tests for typed library annotation, JSON round trips, malformed result rejection, CLI output and failure behavior, low-level WASM ABI output/errors/allocation, compiled native/WASM exact parity with a pinned canonical SHA-256 and deliberate one-field digest mutant, and existing TRUST4 comparison behavior.
 - Preserved the imported internal Rust tests from the source-aligned implementation.
 - Added pinned Rust, WASM standard-library, and Node.js tooling plus Pixi tasks for formatting, native checks/tests/builds, a library-only `wasm32-unknown-unknown` release build, and native/WASM parity. Building only `--lib` avoids the native CLI and `cdylib` colliding at the same `cdr3po.wasm` output path.
-- Recorded TRUST4 `v1.1.9` commit `40373e451152750c8bd4371bc6458685223f1800` and AbStitcher source commit `71105c308ebff1a711f6b348ee6fe9dee29a4ec0` as the migration provenance boundary. Omitted inherited oracle pass counts until cdr3po imports and reruns a complete, redistributable evidence corpus.
+- Recorded TRUST4 `v1.1.9` commit `40373e451152750c8bd4371bc6458685223f1800` and initial baseline commit `71105c308ebff1a711f6b348ee6fe9dee29a4ec0` as the migration provenance boundary. Omitted inherited oracle pass counts until cdr3po imports and reruns a complete, redistributable evidence corpus.
 - Recorded the synthetic toy reference/query provenance, redistribution status, and SHA-256 identities in `tests/fixtures/README.md`.
 - Completed the direct locked validation gate: formatting, all-target checks, 92 library/comparator tests, 6 contract tests, 3 CLI tests, 4 ABI tests, native release build, library-only `wasm32-unknown-unknown` release build, `wasm-tools validate`, exact native/WASM parity at SHA-256 `4a3da39e49678e64b3bcde0cdbd951638bd76b69e598e87a89d809aab16677b1`, deliberate-mutant rejection, and verified `cargo package` assembly.
 - Strict Clippy is not yet a release gate: Rust 1.98 reports an imported baseline of source-shape lints across the source-aligned TRUST4 and historical prototype code. Avoid broad lint-driven rewrites of parity-sensitive code; address that baseline separately with oracle comparison.
@@ -1572,33 +1572,33 @@ above. They remain immutable historical evidence but do not satisfy final ticket
 - `imgt-lineage-index.json` is retained only as superseded historical evidence because its generator used overbroad sequence normalization and an incorrect mouse C classifier; release findings use `comparison-summary.json`, `compare_trust_archives.py`, and `constant-provenance-summary.json`.
 - TRUST4's current MIT license remains software evidence, not a data sublicense; the release record must preserve its no-root-license, GPLv3, and later MIT chronology where relevant.
 
-## November 24, 2026: Adapted AbStitcher Baseline Review
+## November 24, 2026: Adapted Rust Baseline Review
 
 ### Scope
 
-- Performed the source-aware adversarial review in #2 against AbStitcher commit `71105c308ebff1a711f6b348ee6fe9dee29a4ec0`, using a local checkout verified at that exact commit.
+- Performed the source-aware adversarial review in #2 against initial baseline commit `71105c308ebff1a711f6b348ee6fe9dee29a4ec0`, using a local checkout verified at that exact commit.
 - Inventoried annotation, contract, CLI, comparator, C/WASM ABI, fixture, build, documentation, and test areas in `docs/adapted-baseline-review.md` and classified intentional changes versus unexplained drift.
 - Reviewed correctness, determinism, normalization, FASTA behavior, malformed input, integer and coordinate assumptions, allocation/resource exposure, panic paths, ABI ownership, comparator strictness, target configuration, historical prototype code, public interface depth, and missing tests.
 
 ### Source Comparison
 
-- `src/trust4/align_algo.rs`, `src/trust4/port.rs`, and `src/trust4/mod.rs` are byte-identical to the pinned AbStitcher source.
+- `src/trust4/align_algo.rs`, `src/trust4/port.rs`, and `src/trust4/mod.rs` are byte-identical to the pinned baseline source.
 - `src/trust4/seq_set.rs` differs only in the comment that records `annotate_read` as active rather than unwired; executable behavior is unchanged.
 - The comparator implementation is source-equivalent after its intentional extraction from the upstream binary into a crate-private native module and crate-path normalization.
 - cdr3po-specific behavior is concentrated in the Rust-owned contract, retained `Annotator`, serde serialization, renamed/documented allocator ABI, private comparator bridge, product-neutral package configuration, and native/WASM conformance tests.
 
 ### Behavior-Preserving Fix
 
-- Restored AbStitcher's public query-preparation behavior: the exact ECMAScript whitespace set used by JavaScript `\s`, including a byte-order mark but excluding Unicode separators outside that set, is removed before DNA normalization. Previously cdr3po converted formatting whitespace into `N`, changing query length, coordinates, junction output, and complete-VDJ state.
+- Restored public query-preparation behavior: the exact ECMAScript whitespace set used by JavaScript `\s`, including a byte-order mark but excluding Unicode separators outside that set, is removed before DNA normalization. Previously cdr3po converted formatting whitespace into `N`, changing query length, coordinates, junction output, and complete-VDJ state.
 - Added one shared public-boundary normalizer used by `Annotator`, checked-result validation, the segment/database JSON path used by the CLI, and the low-level WASM path.
-- Restored AbStitcher's required-sequence check so a query that is empty after canonical whitespace removal fails rather than returning a successful zero-length annotation.
+- Restored the required-sequence check so a query that is empty after canonical whitespace removal fails rather than returning a successful zero-length annotation.
 - Added focused regression tests proving exact canonical-query equivalence through Rust library, native CLI, native C/WASM ABI, and compiled native/WASM seams. The source-aligned TRUST4 modules were not changed, and no new biological parity claim was made.
 
 ### Findings and Follow-up
 
 - No additional Blocking finding was introduced beyond the existing release dependency chain #3–#14.
 - Required follow-up issues were created as sub-issues of #1: strict verified-reference FASTA validation (#15), target-independent input and memory limits with checked arithmetic (#16), low-level WASM ownership/lifecycle qualification and encapsulation (#17), and broader negative, determinism, lifecycle, and mutation coverage (#18).
-- The final spec review identified one additional parity-sensitive drift: AbStitcher preserves IUPAC query symbols `RYSWKMBDHVN`, while inherited Rust normalization collapses them to `N`. No ambiguity behavior changed in this ticket; the runtime alphabet, oracle comparison, and cross-target tests are tracked in #19.
+- The final spec review identified one additional parity-sensitive drift: the prior boundary preserves IUPAC query symbols `RYSWKMBDHVN`, while inherited Rust normalization collapses them to `N`. No ambiguity behavior changed in this ticket; the runtime alphabet, oracle comparison, and cross-target tests are tracked in #19.
 - Architecture and migration tickets #3 and #4 were updated with the review consequences: one deep runtime must own query preparation, reference validation, limits, context construction, result checks, and typed failures; adapters must not retain independent construction or normalization paths.
 - Excluded the internal baseline-review record from the published Rust crate alongside the existing development and agent-governance documents.
 - Strict Clippy remains outside the release gate. Rust 1.98 reports inherited source-shape lints in parity-sensitive TRUST4 and prototype code; broad lint-only rewrites require oracle evidence.

@@ -3,7 +3,7 @@ title: Output Format & Field Reference
 description: Complete cdr3po.annotation/2 JSON output examples, field definitions, 20-column TRUST4 AIRR TSV mapping, and upstream format citations.
 ---
 
-Every `cdr3po` interface—Native Rust (`AnnotationRuntime`), Native CLI (`--record` or verified-profile mode), Direct WASM (`@obenno/cdr3po/direct`), and Worker WASM (`@obenno/cdr3po/worker`)—returns the same validated, deterministic **`cdr3po.annotation/2`** JSON object.
+Every `cdr3po` interface—Native Rust library, Native CLI (`--record` or verified-profile mode), Direct WASM (`@obenno/cdr3po/direct`), and Worker WASM (`@obenno/cdr3po/worker`)—returns the same validated, deterministic **`cdr3po.annotation/2`** JSON object.
 
 Unlike [TRUST4](https://github.com/liulab-dfci/TRUST4/blob/v1.1.10/README.md#output)'s tab-separated AIRR output (`annotator --outputFormat 1`), `cdr3po` outputs structured JSON with typed coordinates, explicit `null` values for unassigned calls, a closed `warnings` allowlist, and deterministic `provenance`.
 
@@ -192,6 +192,56 @@ TRUST4's standalone annotator (`annotator --fasta --noImpute --outputFormat 1`) 
 | 20 | `complete_vdj` | `airr.completeVdj` | `"T" \| "F" \| ""` | `""` |
 
 > **Converting `cdr3po` JSON to an AIRR TSV row:** Project the 20 columns above in order, converting `null` to `""` and `junction?.productive` (`true`/`false`/`null`) to `"T"`/`"F"`/`""`.
+
+### Example: Exporting `AnnotationRecord` to TRUST4 AIRR TSV
+
+```ts
+import type { AnnotationRecord } from "@obenno/cdr3po";
+
+export const TRUST4_AIRR_COLUMNS = [
+  "sequence", "rev_comp", "v_call", "d_call", "j_call", "c_call",
+  "v_cigar", "d_cigar", "j_cigar", "c_cigar",
+  "sequence_alignment", "germline_alignment", "cdr1", "cdr2",
+  "junction", "junction_aa", "productive",
+  "v_identity", "j_identity", "complete_vdj",
+] as const;
+
+export function toTrust4AirrTsvRow(record: AnnotationRecord): string {
+  const { result } = record;
+  const productive =
+    result.junction?.productive === true
+      ? "T"
+      : result.junction?.productive === false
+        ? "F"
+        : "";
+
+  return [
+    result.airr.sequence,
+    result.revComp,
+    result.vCall?.id ?? "",
+    result.dCall?.id ?? "",
+    result.jCall?.id ?? "",
+    result.cCall?.id ?? "",
+    result.airr.vCigar,
+    result.airr.dCigar,
+    result.airr.jCigar,
+    result.airr.cCigar,
+    result.airr.sequenceAlignment,
+    result.airr.germlineAlignment,
+    result.airr.cdr1,
+    result.airr.cdr2,
+    result.junction?.sequence ?? "",
+    result.junction?.aminoAcids ?? "",
+    productive,
+    result.airr.vIdentity,
+    result.airr.jIdentity,
+    result.airr.completeVdj,
+  ].join("\t");
+}
+
+// Usage:
+// const tsv = [TRUST4_AIRR_COLUMNS.join("\t"), ...records.map(toTrust4AirrTsvRow)].join("\n");
+```
 
 ---
 

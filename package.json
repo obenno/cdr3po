@@ -17,6 +17,10 @@
   "publishConfig": {
     "access": "public"
   },
+  "homepage": "https://obenno.github.io/cdr3po/",
+  "bugs": {
+    "url": "https://github.com/obenno/cdr3po/issues"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/obenno/cdr3po.git"
