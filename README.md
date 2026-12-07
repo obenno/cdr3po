@@ -27,12 +27,16 @@ pixi run annotate "ATGC..." reference.fa
 
 ### Choose the Right Entry Point
 
-| Your environment / goal | Import / command | Execution model |
-|---|---|---|
-| Metadata, types, limits, `isCdr3poError` | `@obenno/cdr3po` | Side-effect-free (no WASM, fetch, or worker) |
-| Node.js `>= 22`, Bun `>= 1.4`, scripts, server workers | `@obenno/cdr3po/direct` | Async init, **synchronous** `annotate()`, sync `dispose()` |
-| Browser UI or Bun background queue | `@obenno/cdr3po/worker` | Async init, **async FIFO** `annotate()` (`maxPending=64`), sync `dispose()` |
-| Shell pipelines & native Rust apps | `cdr3po` CLI / `cdr3po` crate | Native `AnnotationRuntime` (same core & contracts) |
+All targets execute the exact same Rust `AnnotationRuntime` and return the same `cdr3po.annotation/2` JSON contract. They differ only in **runtime compatibility, threading model, and what gets loaded**:
+
+| Entry point | Runtime | Execution & threading | What it loads | When to use |
+|---|---|---|---|---|
+| `@obenno/cdr3po` | Node `>= 22`, Bun `>= 1.4`, Browser | Pure constants, types, `Cdr3poError`, `isCdr3poError` | **Nothing** (side-effect-free, tree-shakeable) | Shared helpers, type imports, error handling, reading `RUNTIME_LIMITS` or `COMPATIBILITY_PROFILES` without bundling WASM or workers |
+| `@obenno/cdr3po/direct` | Node `>= 22`, Bun `>= 1.4`, Browser | Async `createDirectAnnotator()`, **synchronous** `annotate()`, sync `dispose()` | Loads `cdr3po.wasm` + reference pack in the **current thread** | **Default for Node.js**, Bun scripts, server workers, or small batch jobs where blocking the calling thread is fine |
+| `@obenno/cdr3po/worker` | Browser (module workers), Bun `>= 1.4` *(not standard Node.js)* | Async `createWorkerAnnotator()`, **async FIFO** `annotate()` (`maxPending=64`), sync `dispose()` | Spawns one ES module `Worker` (`worker-runtime.js`) + host validator | **Default for browser UIs** (keeps rendering responsive off the main thread) and bounded async queues in Bun |
+| `cdr3po` CLI / `cdr3po` crate | Native binary / Rust (`1.98.*`) | Native compiled Rust (`AnnotationRuntime::load` + `annotate`) | No WASM overhead; direct native execution | Shell pipelines, HPC/batch workflows, or Rust applications |
+
+> **Why not `/worker` in Node.js?** `@obenno/cdr3po/worker` uses the Web Standard `new Worker(..., { type: "module" })` API supported by browsers and Bun `>= 1.4`. Standard Node.js does not expose that global constructor—use `@obenno/cdr3po/direct` in Node.js (or wrap `/direct` inside Node `worker_threads` if you need a custom thread pool).
 
 ---
 
@@ -119,9 +123,9 @@ try {
 }
 ```
 
-#### Example `cdr3po.annotation/2` Output Shape
+#### Example Output (`cdr3po.annotation/2` JSON) & TRUST4 AIRR Field Mapping
 
-All coordinates (`queryStart`, `queryEnd`, `referenceStart`, `referenceEnd`) are **1-based inclusive**:
+Unlike TRUST4's tabular TSV files (`annotator --outputFormat 1`), `cdr3po` returns a typed, validated **`cdr3po.annotation/2` JSON** object with **1-based inclusive** coordinates (`queryStart`, `queryEnd`, `referenceStart`, `referenceEnd`) and deterministic provenance:
 
 ```json
 {
@@ -134,15 +138,49 @@ All coordinates (`queryStart`, `queryEnd`, `referenceStart`, `referenceEnd`) are
     "dCall": { "id": "IGHD3-10*01", "queryStart": 302, "queryEnd": 318, "referenceStart": 7, "referenceEnd": 23 },
     "jCall": { "id": "IGHJ4*02", "queryStart": 321, "queryEnd": 360, "referenceStart": 9, "referenceEnd": 48 },
     "cCall": null,
-    "junction": { "sequence": "TGTGCG...", "aminoAcids": "CAK...", "productive": true, "queryStart": 286, "queryEnd": 333 },
-    "airr": { "sequence": "CAGGTG...", "vCigar": "296M64S", "vIdentity": "98.31", "jIdentity": "97.50", "completeVdj": "T" },
+    "junction": {
+      "sequence": "TGTGCGAAAGATCGGGGCTATGGTTCGGGGAGTTATTACTTTGACTACTGG",
+      "aminoAcids": "CAKDRGYGSGSYYFDYW",
+      "productive": true,
+      "queryStart": 286,
+      "queryEnd": 336
+    },
+    "airr": {
+      "sequence": "CAGGTGCAGCTGGTGGAGTCTGGGGGAGG...",
+      "vCigar": "296M64S",
+      "dCigar": "301S17M42S",
+      "jCigar": "320S40M",
+      "cCigar": "",
+      "sequenceAlignment": "CAGGTGCAGCTGGTGGAGTCTGGGGGAGG...",
+      "germlineAlignment": "CAGGTGCAGCTGGTGGAGTCTGGGGGAGG...",
+      "cdr1": "GGATTCACCTTTAGCAGCTATGCC",
+      "cdr2": "ATTAGTGGTAGTGGTGGTAGCACA",
+      "vIdentity": "98.31",
+      "jIdentity": "97.50",
+      "completeVdj": "T"
+    },
     "warnings": []
   },
   "provenance": {
     "schema": "cdr3po.annotation-provenance/1",
     "cdr3poVersion": "1.1.0",
+    "algorithm": {
+      "id": "trust4-standalone-port",
+      "sourceBaselineVersion": "v1.1.10",
+      "sourceBaselineCommit": "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c"
+    },
+    "queryPreparationPolicy": "iupac-query-preparation/1",
+    "runtimeLimitPolicy": "runtime-limits/2",
     "compatibilityProfile": { "id": "human-bcr", "revision": 3 },
-    "reference": { "kind": "pack", "packId": "human-bcr@1", "rawSha256": "f9bb9200..." },
+    "reference": {
+      "kind": "pack",
+      "packId": "human-bcr@1",
+      "rawSha256": "f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2"
+    },
+    "trust4Baseline": {
+      "version": "v1.1.10",
+      "commit": "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c"
+    },
     "qualification": {
       "status": "qualified",
       "evidenceId": "cdr3po-1.1.0-bcr-qualification-2026-12-06",
@@ -151,6 +189,22 @@ All coordinates (`queryStart`, `queryEnd`, `referenceStart`, `referenceEnd`) are
   }
 }
 ```
+
+**How `cdr3po` JSON maps to TRUST4's 20 AIRR TSV columns (`--outputFormat 1`):**
+
+| TRUST4 AIRR TSV Column | `cdr3po` JSON Path (`record.result.*`) | Notes / Semantics |
+|---|---|---|
+| `sequence` | `airr.sequence` | Prepared uppercase query sequence (length = `queryLength`) |
+| `rev_comp` | `revComp` | `"F"`, `"T"`, or `""` |
+| `v_call`, `d_call`, `j_call`, `c_call` | `vCall?.id`, `dCall?.id`, `jCall?.id`, `cCall?.id` | Germline allele ID (or `null` when unassigned); `vCall`..`cCall` also include 1-based inclusive query/reference coordinates |
+| `v_cigar`, `d_cigar`, `j_cigar`, `c_cigar` | `airr.vCigar`, `airr.dCigar`, `airr.jCigar`, `airr.cCigar` | Alignment CIGAR strings (`""` when unassigned) |
+| `sequence_alignment`, `germline_alignment` | `airr.sequenceAlignment`, `airr.germlineAlignment` | IMGT-gapped query and germline alignments |
+| `cdr1`, `cdr2` | `airr.cdr1`, `airr.cdr2` | Nucleotide CDR1 / CDR2 substrings (`""` if absent) |
+| `junction`, `junction_aa`, `productive` | `junction?.sequence`, `junction?.aminoAcids`, `junction?.productive` | Conserved-anchor CDR3 junction (`productive` is `boolean \| null` in JSON vs `"T"`/`"F"`/`""` in AIRR TSV) |
+| `v_identity`, `j_identity` | `airr.vIdentity`, `airr.jIdentity` | Two-decimal percent string `"0.00"`..`"100.00"` or `""` |
+| `complete_vdj` | `airr.completeVdj` | `"T"`, `"F"`, or `""` |
+
+- **Output format references:** [TRUST4 `v1.1.10` Output Format Docs](https://github.com/liulab-dfci/TRUST4/blob/v1.1.10/README.md#output) · [AIRR Rearrangement TSV Specification](https://docs.airr-community.org/en/stable/datarep/rearrangements.html) · [cdr3po Contracts, Limits & Errors Reference](https://obenno.github.io/cdr3po/reference/contracts-and-limits/)
 
 ### 2. Run Off the Main Thread in a Browser or Bun (`@obenno/cdr3po/worker`)
 

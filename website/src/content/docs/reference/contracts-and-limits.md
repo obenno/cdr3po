@@ -184,27 +184,31 @@ All structured failures share one envelope shape. **Always branch on `code` (and
 
 ---
 
-## 5. Ordered 20 `COMPARED_FIELDS`
+## 5. Ordered 20 `COMPARED_FIELDS` & TRUST4 AIRR TSV Mapping
 
-Qualification compares all 20 AIRR fields in this exact order:
+Unlike TRUST4's tabular TSV output (`annotator --outputFormat 1`), `cdr3po` emits structured `cdr3po.annotation/2` JSON. Qualification compares all 20 AIRR columns in this exact order:
 
-1. `sequence`
-2. `rev_comp`
-3. `v_call`
-4. `d_call`
-5. `j_call`
-6. `c_call`
-7. `v_cigar`
-8. `d_cigar`
-9. `j_cigar`
-10. `c_cigar`
-11. `sequence_alignment`
-12. `germline_alignment`
-13. `cdr1`
-14. `cdr2`
-15. `junction`
-16. `junction_aa`
-17. `productive`
-18. `v_identity`
-19. `j_identity`
-20. `complete_vdj`
+| # | TRUST4 AIRR TSV Column | `cdr3po` JSON Path (`record.result.*`) | Notes |
+|---:|---|---|---|
+| 1 | `sequence` | `airr.sequence` | Prepared uppercase query (`length === queryLength`) |
+| 2 | `rev_comp` | `revComp` | `"T"`, `"F"`, or `""` |
+| 3 | `v_call` | `vCall?.id` | Germline V allele ID or `null` |
+| 4 | `d_call` | `dCall?.id` | Germline D allele ID or `null` |
+| 5 | `j_call` | `jCall?.id` | Germline J allele ID or `null` |
+| 6 | `c_call` | `cCall?.id` | Germline C allele ID or `null` |
+| 7 | `v_cigar` | `airr.vCigar` | V alignment CIGAR (`""` if unassigned) |
+| 8 | `d_cigar` | `airr.dCigar` | D alignment CIGAR (`""` if unassigned) |
+| 9 | `j_cigar` | `airr.jCigar` | J alignment CIGAR (`""` if unassigned) |
+| 10 | `c_cigar` | `airr.cCigar` | C alignment CIGAR (`""` if unassigned) |
+| 11 | `sequence_alignment` | `airr.sequenceAlignment` | IMGT-gapped query alignment |
+| 12 | `germline_alignment` | `airr.germlineAlignment` | IMGT-gapped germline alignment |
+| 13 | `cdr1` | `airr.cdr1` | Nucleotide CDR1 substring (`""` if absent) |
+| 14 | `cdr2` | `airr.cdr2` | Nucleotide CDR2 substring (`""` if absent) |
+| 15 | `junction` | `junction?.sequence` | Conserved-anchor junction nucleotide sequence |
+| 16 | `junction_aa` | `junction?.aminoAcids` | Translated junction amino acids |
+| 17 | `productive` | `junction?.productive` | `boolean \| null` in JSON (`"T"` / `"F"` / `""` in AIRR TSV) |
+| 18 | `v_identity` | `airr.vIdentity` | Two-decimal percent `"0.00"`..`"100.00"` or `""` |
+| 19 | `j_identity` | `airr.jIdentity` | Two-decimal percent `"0.00"`..`"100.00"` or `""` |
+| 20 | `complete_vdj` | `airr.completeVdj` | `"T"`, `"F"`, or `""` |
+
+- **Upstream format specifications:** [TRUST4 `v1.1.10` Output Format Docs](https://github.com/liulab-dfci/TRUST4/blob/v1.1.10/README.md#output) · [AIRR Rearrangement TSV Specification](https://docs.airr-community.org/en/stable/datarep/rearrangements.html)
