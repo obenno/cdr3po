@@ -28,6 +28,11 @@ jobs:
           environments: default
           cache: true
 
+      - name: Prepare runner scratch root for harness fixture tests
+        run: |
+          sudo mkdir -p /data/tmp/opencode
+          sudo chown "$USER:$USER" /data/tmp/opencode
+
       - name: Format, check, and Rust tests
         run: |
           pixi run fmt
