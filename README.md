@@ -1,12 +1,11 @@
 # cdr3po
 
-**Product-neutral V(D)J annotation in Rust and WebAssembly**, source-aligned to the standalone [TRUST4](https://github.com/liulab-dfci/TRUST4) `v1.1.10` annotation path.
+**V(D)J sequence annotation in Rust and WebAssembly**, source-aligned to the standalone [TRUST4](https://github.com/liulab-dfci/TRUST4) `v1.1.10` annotation path.
 
-One Rust core (`AnnotationRuntime`) drives the native Rust library, native CLI, Node.js/Bun Direct WASM adapter, and browser Module Worker adapter—producing deterministic `cdr3po.annotation/2` records with explicit provenance and typed `cdr3po.error/1` failures across every target.
+One Rust core (`AnnotationRuntime`) powers the native Rust crate, native CLI, Node.js/Bun Direct WASM adapter, and browser Module Worker adapter—producing identical `cdr3po.annotation/2` JSON records with explicit provenance and typed `cdr3po.error/1` errors everywhere.
 
-- **Documentation:** [obenno.github.io/cdr3po](https://obenno.github.io/cdr3po/)
-- **For AI Agents:** [`llms.txt`](https://obenno.github.io/cdr3po/llms.txt) · [`llms-full.txt`](https://obenno.github.io/cdr3po/llms-full.txt) · raw `.md` mirror on every docs page
-- **Package:** `@obenno/cdr3po` `v1.1.0` (ESM-only, zero runtime dependencies, Node `>= 22`, Bun `>= 1.4`)
+- **Docs:** [obenno.github.io/cdr3po](https://obenno.github.io/cdr3po/) · **Agent Docs:** [`llms.txt`](https://obenno.github.io/cdr3po/llms.txt) · [`llms-full.txt`](https://obenno.github.io/cdr3po/llms-full.txt) · [`agents.md`](https://obenno.github.io/cdr3po/agents.md)
+- **Package:** `@obenno/cdr3po` (ESM-only, zero runtime dependencies, Node `>= 22`, Bun `>= 1.4`, modern browsers)
 
 > **Research Use Only:** cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
 
@@ -14,38 +13,77 @@ One Rust core (`AnnotationRuntime`) drives the native Rust library, native CLI, 
 
 ## Install
 
-### JavaScript / TypeScript (Node.js, Bun, Browser)
-
 ```bash
-# npm
-npm install @obenno/cdr3po
-
-# Bun
-bun add @obenno/cdr3po
+npm install @obenno/cdr3po   # Node.js >= 22 or browser bundlers
+bun add @obenno/cdr3po       # Bun >= 1.4
 ```
 
-`@obenno/cdr3po` ships three ESM entry points:
-
-| Entry point | Purpose | Side effects |
-|---|---|---|
-| `@obenno/cdr3po` | Frozen metadata, profile/pack descriptors, `RUNTIME_LIMITS`, `Cdr3poError`, types | None (no WASM, fetch, or worker) |
-| `@obenno/cdr3po/direct` | Async initialization, synchronous `annotate()`, synchronous idempotent `dispose()` | Loads WASM + reference on call |
-| `@obenno/cdr3po/worker` | Module-worker FIFO async `annotate()` (`maxPending=64` default), browser & Bun | Spawns module worker on call |
-
-### Native Rust & CLI (from source)
-
-Use the pinned [Pixi](https://pixi.sh/) workspace (Rust `1.98.*`, `wasm32-unknown-unknown`, Node `24.*`, Bun `1.4.*`):
+Building the native Rust library or `cdr3po` CLI from source uses the pinned [Pixi](https://pixi.sh/) workspace:
 
 ```bash
 pixi run build
 pixi run annotate "ATGC..." reference.fa
 ```
 
+### Choose the Right Entry Point
+
+| Your environment / goal | Import / command | Execution model |
+|---|---|---|
+| Metadata, types, limits, `isCdr3poError` | `@obenno/cdr3po` | Side-effect-free (no WASM, fetch, or worker) |
+| Node.js `>= 22`, Bun `>= 1.4`, scripts, server workers | `@obenno/cdr3po/direct` | Async init, **synchronous** `annotate()`, sync `dispose()` |
+| Browser UI or Bun background queue | `@obenno/cdr3po/worker` | Async init, **async FIFO** `annotate()` (`maxPending=64`), sync `dispose()` |
+| Shell pipelines & native Rust apps | `cdr3po` CLI / `cdr3po` crate | Native `AnnotationRuntime` (same core & contracts) |
+
 ---
 
-## Quick Start
+## Using cdr3po with an AI Coding Agent
 
-### Direct Annotator (Node.js, Bun, or single-threaded JS)
+If you use **Claude Code, Cursor, Codex, Antigravity, OpenCode, or Copilot** to integrate `@obenno/cdr3po`, paste one of the prompts below directly into your agent. It gives the agent the exact docs URLs and every non-negotiable integration constraint up front.
+
+### Copy-Paste Prompt (Node.js / Bun)
+
+```text
+Integrate `@obenno/cdr3po` into this project for BCR V(D)J annotation.
+Before writing code, read the official agent docs:
+- https://obenno.github.io/cdr3po/agents.md
+- https://obenno.github.io/cdr3po/guides/direct-annotator.md
+- https://obenno.github.io/cdr3po/reference/contracts-and-limits.md
+(Or read `node_modules/@obenno/cdr3po/README.md` and `node_modules/@obenno/cdr3po/docs/direct-annotator.md` offline.)
+
+Follow these exact rules:
+1. Use `@obenno/cdr3po/direct` in Node.js (>= 22) or Bun (>= 1.4). `createDirectAnnotator()` is async; `annotator.annotate()` is synchronous.
+2. Load built-in profiles via `{ reference: { kind: "profile", profile: "human-bcr" | "mouse-bcr" } }`.
+3. Pass explicit caller scope `{ sequence, scope: { kind: "known", organism: "human" | "mouse", locus: "IGH" | "IGK" | "IGL" } }` so `record.provenance.qualification.status === "qualified"`.
+4. Always call `annotator.dispose()` in `finally` / teardown (synchronous, idempotent).
+5. Handle failures with `isCdr3poError(err)` and branch on `err.code` (never `err.message`). Treat `RUNTIME_TERMINATED` and `ANNOTATOR_DISPOSED` as terminal.
+6. Keep query inputs <= 32,768 raw UTF-8 bytes (<= 8,192 bytes prepared) and preserve the research-only / non-clinical limitation in UI and docs.
+```
+
+### Copy-Paste Prompt (Browser App / Vite)
+
+```text
+Integrate `@obenno/cdr3po/worker` into this browser app so V(D)J annotation runs off the main thread.
+Before writing code, read the official agent docs:
+- https://obenno.github.io/cdr3po/agents.md
+- https://obenno.github.io/cdr3po/guides/worker-annotator.md
+- https://obenno.github.io/cdr3po/guides/browser-integration.md
+- https://obenno.github.io/cdr3po/reference/contracts-and-limits.md
+(Or read `node_modules/@obenno/cdr3po/docs/worker-annotator.md` offline.)
+
+Follow these exact rules:
+1. Use `createWorkerAnnotator({ reference: { kind: "profile", profile: "human-bcr" | "mouse-bcr" }, maxPending: 64, locateAsset })`. Both init and `annotate()` return Promises.
+2. Serve `cdr3po.wasm` as `application/wasm` and `*.fa.gz` packs as `application/gzip` WITHOUT `Content-Encoding: gzip` (Rust verifies the exact gzip SHA-256 and decompresses inside WASM).
+3. Keep `npm/dist/*.js` sibling files together so `worker-runtime.js` resolves via `new URL("./worker-runtime.js", import.meta.url)`, and allow `'wasm-unsafe-eval'` + `worker-src 'self'` in CSP.
+4. Pass explicit `scope: { kind: "known", organism, locus }` for qualified BCR output; handle `WORKER_CAPACITY_EXCEEDED`, `PROFILE_SCOPE_MISMATCH`, and terminal `WORKER_TERMINATED` / `WORKER_PROTOCOL_ERROR` via `isCdr3poError(err)` + `err.code`.
+5. Call `annotator.dispose()` on component unmount / `pagehide` to terminate the worker cleanly.
+6. Display or preserve the notice that cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
+```
+
+---
+
+## Human Usage Recipes
+
+### 1. Annotate a BCR Sequence in Node.js or Bun (`@obenno/cdr3po/direct`)
 
 ```ts
 import { isCdr3poError } from "@obenno/cdr3po";
@@ -61,32 +99,70 @@ try {
     scope: { kind: "known", organism: "human", locus: "IGH" },
   });
 
-  console.log(record.result.vCall?.id, record.result.junction?.aminoAcids);
-  console.log(record.provenance.qualification);
-  // { status: "qualified", evidenceId: "cdr3po-1.1.0-bcr-qualification-2026-12-06", reason: null }
+  console.log({
+    vCall: record.result.vCall?.id,
+    dCall: record.result.dCall?.id,
+    jCall: record.result.jCall?.id,
+    junctionAa: record.result.junction?.aminoAcids,
+    productive: record.result.junction?.productive,
+    vIdentity: record.result.airr.vIdentity,
+    qualification: record.provenance.qualification,
+  });
 } catch (err) {
   if (isCdr3poError(err)) {
+    // Always branch on err.code (cdr3po.error/1), never err.message
     console.error(err.code, err.operation, err.details);
   }
   throw err;
 } finally {
-  annotator.dispose();
+  annotator.dispose(); // synchronous and idempotent
 }
 ```
 
-### Worker Annotator (Browser UI & Bun)
+#### Example `cdr3po.annotation/2` Output Shape
 
-Keep annotation off the main thread with bounded FIFO queueing (`maxPending` defaults to `64`, max `65,536`):
+All coordinates (`queryStart`, `queryEnd`, `referenceStart`, `referenceEnd`) are **1-based inclusive**:
+
+```json
+{
+  "schema": "cdr3po.annotation/2",
+  "result": {
+    "engine": "trust4-port",
+    "queryLength": 360,
+    "revComp": "F",
+    "vCall": { "id": "IGHV3-23*01", "queryStart": 1, "queryEnd": 296, "referenceStart": 1, "referenceEnd": 296 },
+    "dCall": { "id": "IGHD3-10*01", "queryStart": 302, "queryEnd": 318, "referenceStart": 7, "referenceEnd": 23 },
+    "jCall": { "id": "IGHJ4*02", "queryStart": 321, "queryEnd": 360, "referenceStart": 9, "referenceEnd": 48 },
+    "cCall": null,
+    "junction": { "sequence": "TGTGCG...", "aminoAcids": "CAK...", "productive": true, "queryStart": 286, "queryEnd": 333 },
+    "airr": { "sequence": "CAGGTG...", "vCigar": "296M64S", "vIdentity": "98.31", "jIdentity": "97.50", "completeVdj": "T" },
+    "warnings": []
+  },
+  "provenance": {
+    "schema": "cdr3po.annotation-provenance/1",
+    "cdr3poVersion": "1.1.0",
+    "compatibilityProfile": { "id": "human-bcr", "revision": 3 },
+    "reference": { "kind": "pack", "packId": "human-bcr@1", "rawSha256": "f9bb9200..." },
+    "qualification": {
+      "status": "qualified",
+      "evidenceId": "cdr3po-1.1.0-bcr-qualification-2026-12-06",
+      "reason": null
+    }
+  }
+}
+```
+
+### 2. Run Off the Main Thread in a Browser or Bun (`@obenno/cdr3po/worker`)
 
 ```ts
 import { createWorkerAnnotator } from "@obenno/cdr3po/worker";
 
 const annotator = await createWorkerAnnotator({
   reference: { kind: "profile", profile: "human-bcr" },
-  maxPending: 64,
+  maxPending: 64, // default 64, allowed 1..=65,536; strict FIFO queue
   locateAsset: (asset) => {
-    if (asset === "wasm") return new URL("./assets/cdr3po.wasm", import.meta.url);
-    return new URL(`./assets/references/${asset}.fa.gz`, import.meta.url);
+    if (asset === "wasm") return new URL("./assets/cdr3po/cdr3po.wasm", document.baseURI);
+    return new URL(`./assets/cdr3po/references/${asset}.fa.gz`, document.baseURI);
   },
 });
 
@@ -95,13 +171,32 @@ const record = await annotator.annotate({
   scope: { kind: "known", organism: "human", locus: "IGH" },
 });
 
-// Dispose synchronously during pagehide / unmount to terminate the worker.
+// Dispose synchronously on unmount / pagehide to terminate the worker
+window.addEventListener("pagehide", () => annotator.dispose());
+```
+
+**Browser static-hosting checklist:**
+- Serve `cdr3po.wasm` as `application/wasm` and `*.js` as `text/javascript; charset=utf-8`.
+- Serve `human-bcr@1.fa.gz` and `mouse-bcr@1.fa.gz` as `application/gzip` **without `Content-Encoding: gzip`** (auto-decompression breaks Rust's SHA-256 verification).
+- CSP needs `script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self'`, and `connect-src 'self'`.
+- Full Vite example: [Browser Integration Guide](https://obenno.github.io/cdr3po/guides/browser-integration/) (`examples/browser/` in source checkout).
+
+### 3. Annotate with a Custom Reference FASTA / Gzip
+
+```ts
+import { createDirectAnnotator } from "@obenno/cdr3po/direct";
+
+const fastaBytes = new TextEncoder().encode(combinedVdjFasta);
+const annotator = await createDirectAnnotator({
+  reference: { kind: "custom", bytes: fastaBytes, encoding: "fasta" }, // or "gzip"
+});
+
+const record = annotator.annotate("CAGGTGCAGCTGGTGGAGTCTGGG...");
+// record.provenance.qualification => { status: "unqualified", evidenceId: null, reason: "CUSTOM_REFERENCE" }
 annotator.dispose();
 ```
 
-> **Static hosting note:** Serve `.wasm` as `application/wasm` and `.fa.gz` reference packs as `application/gzip` **without** `Content-Encoding: gzip`—Rust verifies and decompresses the exact gzip bytes itself. See the [Browser Integration guide](https://obenno.github.io/cdr3po/guides/browser-integration/).
-
-### Native CLI
+### 4. Native CLI & Rust Library
 
 ```bash
 # Verified profile mode (emits cdr3po.annotation/2 JSON; errors emit cdr3po.error/1 JSON on stderr)
@@ -113,11 +208,9 @@ cdr3po \
   --locus IGH \
   "CAGGTGCAGCTGGTGGAGTCTGGG..."
 
-# Custom combined V/D/J/C FASTA (legacy AnnotationResult JSON; add --record for annotation/2)
+# Custom combined V/D/J/C FASTA (add --record for cdr3po.annotation/2)
 cdr3po --record "CAGGTGCAGCTGGTGGAGTCTGGG..." combined-vdj.fa
 ```
-
-### Native Rust Library
 
 ```rust
 use cdr3po::{
@@ -128,88 +221,64 @@ use cdr3po::{
 
 let manifest = ReferencePackManifest::from_bytes(manifest_bytes)?;
 let entry = manifest.entry_for_profile(ProfileId::HumanBcr)?;
-
 let runtime = AnnotationRuntime::load(RuntimeConfig {
     reference: ReferenceInput::verified_pack(pack_gzip_bytes, entry),
     profile: ProfileSelection::BuiltIn(ProfileId::HumanBcr),
     limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
 })?;
-
 let record = runtime.annotate(AnnotationRequest {
     sequence: "CAGGTGCAGCTGGTGGAGTCTGGG...",
-    scope: QueryScopeEvidence::Known {
-        organism: Organism::Human,
-        locus: ReceptorLocus::Igh,
-    },
+    scope: QueryScopeEvidence::Known { organism: Organism::Human, locus: ReceptorLocus::Igh },
 })?;
 ```
 
 ---
 
-## Qualified Scope & Hard Limits
+## Agent Quick Reference (Contracts, Scope & Limits)
 
-Compatibility claims are strictly scoped to the pinned upstream TRUST4 baseline **`v1.1.10`** (`4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`, invoked with `--fasta --noImpute --outputFormat 1 -t 1`).
+*Context pointers for AI agents — fetch only the raw `.md` page needed:*
+- **Task decision tree & invariants:** [`https://obenno.github.io/cdr3po/agents.md`](https://obenno.github.io/cdr3po/agents.md)
+- **All schemas, 21 error codes & ceilings:** [`https://obenno.github.io/cdr3po/reference/contracts-and-limits.md`](https://obenno.github.io/cdr3po/reference/contracts-and-limits.md)
+- **Index / single-file bundle:** [`llms.txt`](https://obenno.github.io/cdr3po/llms.txt) · [`llms-small.txt`](https://obenno.github.io/cdr3po/llms-small.txt) · [`llms-full.txt`](https://obenno.github.io/cdr3po/llms-full.txt)
+- **Offline in npm package:** [docs/direct-annotator.md](docs/direct-annotator.md) · [docs/worker-annotator.md](docs/worker-annotator.md) · [docs/reference-packs.md](docs/reference-packs.md)
 
-| Dimension | `v1.1.0` Qualified Scope (`cdr3po-1.1.0-bcr-qualification-2026-12-06`) |
-|---|---|
-| **Built-in profiles** | `human-bcr` (`human-bcr@1`, rev 3) and `mouse-bcr` (`mouse-bcr@1`, rev 3) |
-| **Qualified loci** | `IGH`, `IGK`, `IGL` (natural forward-oriented nucleotide queries) |
-| **Compared fields** | All 20 ordered AIRR fields (`sequence`, `rev_comp`, `v_call`..`c_call`, CIGARs, alignments, `cdr1`/`cdr2`, `junction`, `junction_aa`, `productive`, `v_identity`, `j_identity`, `complete_vdj`) |
-| **Oracle evidence** | 564 rows (300 natural forward BCR + 264 Human IGH forward ambiguity) × 20 fields × 4 interfaces × 2 clean runs = **90,240 comparisons, 0 mismatches**; 310 adapter mutants, **0 survivors** |
-| **Query preparation** | `iupac-query-preparation/1` (Rust-owned): strips ECMAScript whitespace, uppercases `ACGTRYSWKMBDHVN`, maps other non-whitespace Unicode scalars to `N`, rejects empty queries |
-| **Runtime limits (`runtime-limits/2`)** | `8,192` B prepared query · `32,768` B raw UTF-8 transport · `65,536` B gzip pack · `524,288` B raw FASTA · `2,048` records · `380,000` total reference bases · `publicBatchSize = 1` |
+### Scope → Qualification Matrix
 
-### Explicitly Unqualified or Unsupported
+| Reference | Caller `scope` | Behavior |
+|---|---|---|
+| `human-bcr` (`human-bcr@1`) | `{ kind: "known", organism: "human", locus: "IGH" \| "IGK" \| "IGL" }` | `qualification.status = "qualified"` (`cdr3po-1.1.0-bcr-qualification-2026-12-06`) |
+| `mouse-bcr` (`mouse-bcr@1`) | `{ kind: "known", organism: "mouse", locus: "IGH" \| "IGK" \| "IGL" }` | `qualification.status = "qualified"` (`cdr3po-1.1.0-bcr-qualification-2026-12-06`) |
+| Built-in BCR profile | Omitted / string shorthand / `{ kind: "unspecified" }` | `qualification.status = "unqualified"`, `reason = "SCOPE_UNVERIFIED"` |
+| Built-in BCR profile | Wrong organism or TCR (`TRA`/`TRB`/`TRD`/`TRG`) | Throws `Cdr3poError` with `code: "PROFILE_SCOPE_MISMATCH"` |
+| Custom FASTA / gzip | Any | `qualification.status = "unqualified"`, `reason = "CUSTOM_REFERENCE"` |
 
-- **Out-of-profile scope:** TCR loci (`TRA`, `TRB`, `TRD`, `TRG`) or mismatched organisms under a BCR profile fail with `PROFILE_SCOPE_MISMATCH`.
-- **Unverified / custom runs:** `{ kind: "unspecified" }` scope yields `SCOPE_UNVERIFIED`; custom FASTA/gzip references yield `CUSTOM_REFERENCE`—neither inherits built-in profile qualification.
-- **Unqualified biological regimes:** Reverse-oriented queries (`rev_comp=T`), mouse ambiguity, IGK/IGL ambiguity, and other organisms are not qualified in `1.1.0`.
-- **Not ported from TRUST4:** `ImputeCDR3` (`--noImpute`), `--imgtAdditionalGap`, read extraction/assembly, `run-trust4`, and Perl post-processing scripts.
-- **Non-clinical use:** Not validated for clinical diagnosis or treatment.
+### Hard Limits (`runtime-limits/2`) & Query Policy (`iupac-query-preparation/1`)
+
+- **Query preparation (Rust-owned):** strips ECMAScript whitespace, uppercases `ACGTRYSWKMBDHVN`, maps any other non-whitespace scalar to `N`, rejects empty queries (`QUERY_REQUIRED`). Ambiguity letters follow pinned TRUST4 `v1.1.10` rules (only `N` is a global alignment wildcard).
+- **Ceilings:** `32,768` B raw UTF-8 query transport · `8,192` B prepared query · `65,536` B gzip reference pack · `524,288` B raw FASTA · `2,048` records · `380,000` total reference bases · `publicBatchSize = 1` · Worker `maxPending` default `64` (max `65,536`, 30s startup deadline).
+- **Common error codes (`err.code`):** `QUERY_REQUIRED`, `QUERY_INVALID`, `RESOURCE_LIMIT_EXCEEDED`, `PROFILE_SCOPE_MISMATCH`, `ASSET_LOAD_FAILED`, `REFERENCE_INTEGRITY_MISMATCH`, `WORKER_CAPACITY_EXCEEDED`, `ANNOTATOR_DISPOSED` (recreate annotator on `RUNTIME_TERMINATED`, `WORKER_TERMINATED`, `WORKER_PROTOCOL_ERROR`).
 
 ---
 
-## Documentation Map
+## Qualified Scope & Non-Claims
 
-| Topic | Web Docs | Raw / Repo Source |
-|---|---|---|
-| **Full Documentation Site** | [obenno.github.io/cdr3po](https://obenno.github.io/cdr3po/) | `website/` |
-| **AI Agent Index & Bundle** | [`llms.txt`](https://obenno.github.io/cdr3po/llms.txt) · [`llms-full.txt`](https://obenno.github.io/cdr3po/llms-full.txt) | Append `.md` to any docs route |
-| **Direct Annotator (JS/WASM)** | [Direct Annotator Guide](https://obenno.github.io/cdr3po/guides/direct-annotator/) | [docs/direct-annotator.md](docs/direct-annotator.md) *(in npm package)* |
-| **Worker Annotator (Browser/Bun)** | [Worker Annotator Guide](https://obenno.github.io/cdr3po/guides/worker-annotator/) | [docs/worker-annotator.md](docs/worker-annotator.md) *(in npm package)* |
-| **Reference Packs & Assembly** | [Reference Packs Guide](https://obenno.github.io/cdr3po/guides/reference-packs/) | [docs/reference-packs.md](docs/reference-packs.md) *(in npm package)* |
-| **Contracts, Schemas & Error Codes** | [Contracts & Limits Reference](https://obenno.github.io/cdr3po/reference/contracts-and-limits/) | [docs/compatibility-profiles.md](docs/compatibility-profiles.md) *(source checkout)* |
-| **Browser Hosting & Example** | [Browser Integration Guide](https://obenno.github.io/cdr3po/guides/browser-integration/) | `docs/browser-example.md` · `examples/browser/` *(source checkout)* |
-| **TRUST4 Port & Parity Evidence** | [Compatibility Profiles](https://obenno.github.io/cdr3po/reference/compatibility-profiles/) | `TRUST4_PORT.md` · `qualification/corpus/README.md` *(source checkout)* |
+Compatibility claims are narrowly bound to **TRUST4 `v1.1.10`** (`4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`, invoked with `--fasta --noImpute --outputFormat 1 -t 1`):
+- **Qualified (`cdr3po-1.1.0-bcr-qualification-2026-12-06`):** `human-bcr` & `mouse-bcr` (rev 3) across `IGH`, `IGK`, `IGL` natural forward-oriented queries — **564 rows** (300 natural BCR + 264 Human IGH ambiguity) × 20 ordered AIRR fields × 4 interfaces × 2 runs = **90,240 comparisons, 0 mismatches**; 310 adapter mutants, **0 survivors**.
+- **Explicitly unqualified / not ported:** TCR loci, other organisms, reverse-oriented queries (`rev_comp=T`), mouse/IGK/IGL ambiguity, custom references, unspecified scope, TRUST4 `ImputeCDR3`, `--imgtAdditionalGap`, read extraction/assembly, `run-trust4`, Perl scripts, and clinical use.
 
 ---
 
 ## Development & Verification
 
-All offline build, parity, contract, package, and browser-smoke gates run in the pinned Pixi workspace:
-
 ```bash
-# Run the complete offline validation suite
-pixi run validate
-
-# Common focused gates
-pixi run test                    # Rust library, CLI, and contract tests
-pixi run wasm-build              # Compile cdr3po.wasm
-pixi run wasm-parity             # Native vs WASM parity check
-pixi run package-build           # Build npm/dist ESM + declarations
-pixi run package-test            # Direct & Worker package tests
-pixi run worker-browser-smoke    # Localhost module-worker browser smoke
+pixi run validate   # Full offline suite: Rust, WASM parity, 664 package tests, inventory, browser smoke
 ```
 
-- Controlled biological inputs (exact reference sidecars, `qualification-natural-v1` natural queries, oracle outputs, and candidate tarballs) remain outside Git; see `qualification/corpus/README.md` and `docs/reference-packs.md` in a source checkout for deterministic local replay and controlled assembly.
-- Build and preview the documentation website locally from `website/` (`npm install && npm run dev` / `npm run build`).
-- See `DEVELOPMENT.md` for current engineering state and release history.
-
----
+- Continuous TRUST4 `v1.1.10` golden oracle verification (564 rows × 20 AIRR fields across Direct, CLI, and Worker) runs in GitHub Actions (`.github/workflows/ci.yml`); see `qualification/oracle/golden/RUN_LOG.md` and `DEVELOPMENT.md` in a source checkout.
 
 ## Licensing & Notices
 
 - **Software (`cdr3po` Rust/JS/TS/WASM & adapted TRUST4 standalone path):** MIT License ([LICENSE](LICENSE), [NOTICE](NOTICE)).
-- **Bundled Reference Packs (`human-bcr@1`, `mouse-bcr@1`):** Mixed third-party biological data notices (IMGT® CC BY 4.0, GRCh38/GENCODE/INSDC reuse notices, attribution, modification, and no-endorsement clauses). See [LICENSES.md](LICENSES.md) and [NOTICE](NOTICE). The MIT software license does not relicense biological reference data.
+- **Bundled Reference Packs (`human-bcr@1`, `mouse-bcr@1`):** Mixed third-party biological data notices (IMGT® CC BY 4.0, GRCh38/GENCODE/INSDC reuse notices, attribution, modification, and no-endorsement clauses). See [LICENSES.md](LICENSES.md) and [NOTICE](NOTICE). MIT does not relicense biological reference data.
 
 cdr3po is for research use only and is not validated for clinical diagnosis or treatment.

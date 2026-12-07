@@ -1,9 +1,54 @@
 ---
 title: Agent Integration Guide
-description: Machine-readable endpoints, context pointers, and non-negotiable invariants for AI coding agents integrating cdr3po v1.1.0.
+description: Ready-to-paste prompts for humans using AI coding agents, machine-readable endpoints, context pointers, and non-negotiable invariants for cdr3po v1.1.0.
 ---
 
-This page is designed for AI coding agents (Claude Code, Cursor, Codex, Antigravity, OpenCode, and custom workflows) consuming `cdr3po` documentation.
+This page serves two audiences: **humans using AI coding agents** to integrate `@obenno/cdr3po`, and **AI agents themselves** consuming `cdr3po` documentation directly.
+
+## Copy-Paste Prompts for Humans Using AI Agents
+
+Paste one of these prompts directly into **Claude Code, Cursor, Codex, Antigravity, OpenCode, or Copilot** to integrate `@obenno/cdr3po` cleanly on the first try.
+
+### Node.js / Bun Integration Prompt
+
+```text
+Integrate `@obenno/cdr3po` into this project for BCR V(D)J annotation.
+Before writing code, fetch and read:
+- https://obenno.github.io/cdr3po/agents.md
+- https://obenno.github.io/cdr3po/guides/direct-annotator.md
+- https://obenno.github.io/cdr3po/reference/contracts-and-limits.md
+(Offline fallback: read `node_modules/@obenno/cdr3po/README.md` and `node_modules/@obenno/cdr3po/docs/direct-annotator.md`.)
+
+Enforce these invariants:
+1. Use `@obenno/cdr3po/direct` in Node.js (>= 22) or Bun (>= 1.4). `createDirectAnnotator()` is async; `annotator.annotate()` is synchronous.
+2. Load built-in profiles via `{ reference: { kind: "profile", profile: "human-bcr" | "mouse-bcr" } }`.
+3. Pass explicit caller scope `{ sequence, scope: { kind: "known", organism: "human" | "mouse", locus: "IGH" | "IGK" | "IGL" } }` so `record.provenance.qualification.status === "qualified"`.
+4. Always call `annotator.dispose()` in `finally` / teardown (synchronous, idempotent).
+5. Catch errors via `isCdr3poError(err)` and branch on `err.code` (never `err.message`). Treat `RUNTIME_TERMINATED` and `ANNOTATOR_DISPOSED` as terminal.
+6. Respect `runtime-limits/2` (<= 32,768 raw UTF-8 query bytes, <= 8,192 prepared bytes) and state that cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
+```
+
+### Browser / Vite Integration Prompt
+
+```text
+Integrate `@obenno/cdr3po/worker` into this browser app so V(D)J annotation runs off the main thread.
+Before writing code, fetch and read:
+- https://obenno.github.io/cdr3po/agents.md
+- https://obenno.github.io/cdr3po/guides/worker-annotator.md
+- https://obenno.github.io/cdr3po/guides/browser-integration.md
+- https://obenno.github.io/cdr3po/reference/contracts-and-limits.md
+(Offline fallback: read `node_modules/@obenno/cdr3po/docs/worker-annotator.md`.)
+
+Enforce these invariants:
+1. Use `createWorkerAnnotator({ reference: { kind: "profile", profile: "human-bcr" | "mouse-bcr" }, maxPending: 64, locateAsset })`. Both init and `annotate()` return Promises.
+2. Serve `cdr3po.wasm` as `application/wasm` and `*.fa.gz` packs as `application/gzip` WITHOUT `Content-Encoding: gzip` (Rust verifies the exact gzip SHA-256 and decompresses inside WASM).
+3. Keep `npm/dist/*.js` sibling files together so `worker-runtime.js` resolves via `new URL("./worker-runtime.js", import.meta.url)`, and allow `'wasm-unsafe-eval'` + `worker-src 'self'` in CSP.
+4. Pass explicit `scope: { kind: "known", organism, locus }` for qualified BCR output; handle `WORKER_CAPACITY_EXCEEDED`, `PROFILE_SCOPE_MISMATCH`, and terminal `WORKER_TERMINATED` / `WORKER_PROTOCOL_ERROR` via `isCdr3poError(err)` + `err.code`.
+5. Call `annotator.dispose()` on component unmount / `pagehide` to terminate the worker cleanly.
+6. Preserve the notice that cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
+```
+
+---
 
 ## Machine-Readable Endpoints
 
