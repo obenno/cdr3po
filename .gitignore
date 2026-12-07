@@ -41,6 +41,7 @@
 /qualification/oracle/**/command.json
 /qualification/oracle/**/run.json
 /qualification/oracle/**/deterministic-identity.json
+!/qualification/oracle/golden/**/deterministic-identity.json
 /qualification/oracle/**/runs/
 /qualification/reference-packs/controlled-inputs/
 /qualification/reference-packs/controlled-output/

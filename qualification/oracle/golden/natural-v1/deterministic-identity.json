@@ -1,0 +1,19 @@
+{
+  "aggregate": {
+    "bytes": 559483,
+    "sha256": "8021bedd8192affa4d8fffb51a8ef3e33d0484b39d2fee56abcca1a69d5843a7"
+  },
+  "command_index": {
+    "bytes": 27000,
+    "sha256": "381a934c57328a0613016d0a2362b4e8a66010b4648f9825bdaab36e8b063348"
+  },
+  "per_row_index": {
+    "bytes": 66000,
+    "sha256": "831eb47712dd131a679353cd16db74ed8d8b4eb824863bde923014cea5009693"
+  },
+  "rows": 300,
+  "stderr_index": {
+    "bytes": 27000,
+    "sha256": "689fbb2056fd95ab07d35f183336d9e16357c6b9026f7423a1342e8d998fcf50"
+  }
+}
