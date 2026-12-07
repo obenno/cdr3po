@@ -42,45 +42,25 @@ All targets execute the exact same Rust `AnnotationRuntime` and return the same 
 
 ## Using cdr3po with an AI Coding Agent
 
-If you use **Claude Code, Cursor, Codex, Antigravity, OpenCode, or Copilot** to integrate `@obenno/cdr3po`, paste one of the prompts below directly into your agent. It gives the agent the exact docs URLs and every non-negotiable integration constraint up front.
-
-### Copy-Paste Prompt (Node.js / Bun)
+If you use **Claude Code, Cursor, Codex, Antigravity, OpenCode, or Copilot** to integrate `@obenno/cdr3po`, paste this prompt directly into your agent. It points the agent to the raw Markdown docs and enforces every non-negotiable rule for both Node.js/Bun and browser apps:
 
 ```text
 Integrate `@obenno/cdr3po` into this project for BCR V(D)J annotation.
-Before writing code, read the official agent docs:
+Before writing code, fetch and read:
 - https://obenno.github.io/cdr3po/agents.md
-- https://obenno.github.io/cdr3po/guides/direct-annotator.md
+- https://obenno.github.io/cdr3po/reference/output-format.md
 - https://obenno.github.io/cdr3po/reference/contracts-and-limits.md
-(Or read `node_modules/@obenno/cdr3po/README.md` and `node_modules/@obenno/cdr3po/docs/direct-annotator.md` offline.)
+- For Node.js / Bun scripts: https://obenno.github.io/cdr3po/guides/direct-annotator.md
+- For Browser apps / Vite: https://obenno.github.io/cdr3po/guides/worker-annotator.md and https://obenno.github.io/cdr3po/guides/browser-integration.md
+(Offline fallback: read `node_modules/@obenno/cdr3po/README.md` and `node_modules/@obenno/cdr3po/docs/*.md`.)
 
 Follow these exact rules:
-1. Use `@obenno/cdr3po/direct` in Node.js (>= 22) or Bun (>= 1.4). `createDirectAnnotator()` is async; `annotator.annotate()` is synchronous.
-2. Load built-in profiles via `{ reference: { kind: "profile", profile: "human-bcr" | "mouse-bcr" } }`.
-3. Pass explicit caller scope `{ sequence, scope: { kind: "known", organism: "human" | "mouse", locus: "IGH" | "IGK" | "IGL" } }` so `record.provenance.qualification.status === "qualified"`.
-4. Always call `annotator.dispose()` in `finally` / teardown (synchronous, idempotent).
-5. Handle failures with `isCdr3poError(err)` and branch on `err.code` (never `err.message`). Treat `RUNTIME_TERMINATED` and `ANNOTATOR_DISPOSED` as terminal.
-6. Keep query inputs <= 32,768 raw UTF-8 bytes (<= 8,192 bytes prepared) and preserve the research-only / non-clinical limitation in UI and docs.
-```
-
-### Copy-Paste Prompt (Browser App / Vite)
-
-```text
-Integrate `@obenno/cdr3po/worker` into this browser app so V(D)J annotation runs off the main thread.
-Before writing code, read the official agent docs:
-- https://obenno.github.io/cdr3po/agents.md
-- https://obenno.github.io/cdr3po/guides/worker-annotator.md
-- https://obenno.github.io/cdr3po/guides/browser-integration.md
-- https://obenno.github.io/cdr3po/reference/contracts-and-limits.md
-(Or read `node_modules/@obenno/cdr3po/docs/worker-annotator.md` offline.)
-
-Follow these exact rules:
-1. Use `createWorkerAnnotator({ reference: { kind: "profile", profile: "human-bcr" | "mouse-bcr" }, maxPending: 64, locateAsset })`. Both init and `annotate()` return Promises.
-2. Serve `cdr3po.wasm` as `application/wasm` and `*.fa.gz` packs as `application/gzip` WITHOUT `Content-Encoding: gzip` (Rust verifies the exact gzip SHA-256 and decompresses inside WASM).
-3. Keep `npm/dist/*.js` sibling files together so `worker-runtime.js` resolves via `new URL("./worker-runtime.js", import.meta.url)`, and allow `'wasm-unsafe-eval'` + `worker-src 'self'` in CSP.
-4. Pass explicit `scope: { kind: "known", organism, locus }` for qualified BCR output; handle `WORKER_CAPACITY_EXCEEDED`, `PROFILE_SCOPE_MISMATCH`, and terminal `WORKER_TERMINATED` / `WORKER_PROTOCOL_ERROR` via `isCdr3poError(err)` + `err.code`.
-5. Call `annotator.dispose()` on component unmount / `pagehide` to terminate the worker cleanly.
-6. Display or preserve the notice that cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
+1. Pick the entry point by runtime: `@obenno/cdr3po/direct` for Node.js (>= 22) or Bun scripts (async init, synchronous `annotate()`), `@obenno/cdr3po/worker` for browser UIs or Bun async queues (async init and `annotate()`, `maxPending=64` default), and `@obenno/cdr3po` for side-effect-free types/metadata/error helpers.
+2. Load built-in profiles via `{ reference: { kind: "profile", profile: "human-bcr" | "mouse-bcr" } }`, and pass explicit caller scope `{ sequence, scope: { kind: "known", organism: "human" | "mouse", locus: "IGH" | "IGK" | "IGL" } }` so `record.provenance.qualification.status === "qualified"`.
+3. In browsers, serve `cdr3po.wasm` as `application/wasm` and `*.fa.gz` packs as `application/gzip` WITHOUT `Content-Encoding: gzip` (Rust verifies the exact gzip SHA-256), keep `npm/dist/*.js` sibling files together for `worker-runtime.js`, and allow `'wasm-unsafe-eval'` + `worker-src 'self'` in CSP.
+4. Always call synchronous idempotent `annotator.dispose()` in `finally`, component unmount, or `pagehide`.
+5. Catch failures with `isCdr3poError(err)` and branch on `err.code` (never `err.message`); recreate the annotator on terminal errors (`RUNTIME_TERMINATED`, `WORKER_TERMINATED`, `WORKER_PROTOCOL_ERROR`, `ANNOTATOR_DISPOSED`).
+6. Respect `runtime-limits/2` (<= 32,768 raw UTF-8 query bytes, <= 8,192 prepared bytes) and state that cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
 ```
 
 ---
