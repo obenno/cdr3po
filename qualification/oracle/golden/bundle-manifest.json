@@ -1,0 +1,133 @@
+{
+  "schema": "cdr3po.golden-oracle-bundle/1",
+  "researchOnly": true,
+  "useLimitation": "not-validated-for-clinical-diagnosis-or-treatment",
+  "trust4Baseline": {
+    "version": "v1.1.10",
+    "commit": "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c",
+    "biocondaPackage": "trust4-1.1.10-h5814d7d_0",
+    "executableSha256": "cb4618bb6287b98731a3e20e0a8f2c277bf06a8735dea9908893dfb6fb76df10",
+    "invocation": "LC_ALL=C TZ=UTC annotator -f {reference} -a {query} --fasta --noImpute --outputFormat 1 -t 1 -o {output_prefix}"
+  },
+  "references": {
+    "human-bcr@1": {
+      "profile": "human-bcr",
+      "upstreamCommit": "3ba7cac983ca110eb06d6759085e990440886a09",
+      "upstreamPath": "human_IMGT+C.fa",
+      "rawBytes": 346201,
+      "rawSha256": "f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2",
+      "compressedBytes": 35931,
+      "compressedSha256": "81ec9f11362b52a24d74e79fc57e087014fe162eb5cf69132b4e174ecbcb7327"
+    },
+    "mouse-bcr@1": {
+      "profile": "mouse-bcr",
+      "upstreamCommit": "cfc3f59a1969a329a075f116e422140ba8436653",
+      "upstreamPath": "mouse/mouse_IMGT+C.fa",
+      "rawBytes": 369194,
+      "rawSha256": "76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2",
+      "compressedBytes": 39860,
+      "compressedSha256": "f26e3ee7c4e61ace9962aa4a6803e006f6b51eda5a4b776ee7f6c5ce52c00a75"
+    }
+  },
+  "suites": {
+    "natural-v1": {
+      "corpusId": "qualification-natural-v1",
+      "rows": 300,
+      "fastas": [
+        {
+          "path": "natural-v1/human-igh.fa.gz",
+          "rawBytes": 31013,
+          "rawSha256": "2bee3e236d1a01f66b55b644a94c5da4ef37b4699896d34b17ae18973ddf56d1",
+          "compressedBytes": 4384,
+          "compressedSha256": "4cff5c4000241677eae626043aae33ca6f74e1346aad3f7dba1307c95a3727d5"
+        },
+        {
+          "path": "natural-v1/human-igk.fa.gz",
+          "rawBytes": 29414,
+          "rawSha256": "ece148f4cdb882143311d9ffe0c1f2695ddb256f98457cb7db83f0742a4bad82",
+          "compressedBytes": 2593,
+          "compressedSha256": "bd92a59f7653fc83421a1b87fda3ebb1f2e89963abb1a6d30d7accdbff06197b"
+        },
+        {
+          "path": "natural-v1/human-igl.fa.gz",
+          "rawBytes": 33683,
+          "rawSha256": "37f164ae9d3d50ba9100719dba692d42419b5f3f5dfbeeb9edff8e103058898d",
+          "compressedBytes": 3464,
+          "compressedSha256": "8de7bcfb5f2c9d924fb3e904a52aa5ffa0545cbfc1660185a26818ba51f64f94"
+        },
+        {
+          "path": "natural-v1/mouse-igh.fa.gz",
+          "rawBytes": 30998,
+          "rawSha256": "95b5811017138235ccf64cc116bd2eed573fdb026a7fca538b1fe29c4c1e00d7",
+          "compressedBytes": 3945,
+          "compressedSha256": "87dd10629cc4a28961c5d78d51b8adce1bf85b708c570cb1fbb23d1a28852f53"
+        },
+        {
+          "path": "natural-v1/mouse-igk.fa.gz",
+          "rawBytes": 27941,
+          "rawSha256": "42295de0e6c113cd50a271b66065c018748d5b1f91683dc29f7d951a6ef027f1",
+          "compressedBytes": 3096,
+          "compressedSha256": "cb13a5a42325ba79591fa6ca1dc24c19d57703156272409d03ca2ea3f3b95a2f"
+        },
+        {
+          "path": "natural-v1/mouse-igl.fa.gz",
+          "rawBytes": 27798,
+          "rawSha256": "3687165fbdfe59aa6f3129be001dd61e9b47eb850c9b8f86ae5f41587252b614",
+          "compressedBytes": 961,
+          "compressedSha256": "56e676b2d7075ef7d59f4371ed7d7c437a63445f1c9e97d2db350a3cb64ce103"
+        }
+      ],
+      "manifest": {
+        "path": "natural-v1/manifest.json.gz",
+        "rawBytes": 412264,
+        "rawSha256": "43df2e16b59ca389c438fee5b122b200dfb5565194efd339b060a982adcaf5a3",
+        "compressedBytes": 42140,
+        "compressedSha256": "c63bf96f179152dae4ad2fcb16fe8153dd7cd23b24443f95589009c0a584642b"
+      },
+      "aggregate": {
+        "path": "natural-v1/aggregate.jsonl.gz",
+        "rawBytes": 559483,
+        "rawSha256": "8021bedd8192affa4d8fffb51a8ef3e33d0484b39d2fee56abcca1a69d5843a7",
+        "compressedBytes": 39660,
+        "compressedSha256": "a996fde30d65e80c5d60622e092c5bf8a57a12ae776c8cc9b873ba45cfaf52d6"
+      },
+      "deterministicIdentity": {
+        "path": "natural-v1/deterministic-identity.json",
+        "bytes": 522,
+        "sha256": "d7960ff3fc26672f7af8cfd87408d27a01c33b7cde3476ab20e386d3c00833c3"
+      }
+    },
+    "ambiguity-v1": {
+      "corpusId": "ambiguity-conformance-v1",
+      "rows": 264,
+      "fastas": [
+        {
+          "path": "ambiguity-v1/human-igh.fa.gz",
+          "rawBytes": 166573,
+          "rawSha256": "b2b97088bb75ae7032824690713d7fab630b6e87339347153f4dc0e6850e5599",
+          "compressedBytes": 2422,
+          "compressedSha256": "4f05afafa12deaa7a4a00cbc7c53d845c7e67607fafa0e520e0b17624a383807"
+        }
+      ],
+      "manifest": {
+        "path": "ambiguity-v1/manifest.json.gz",
+        "rawBytes": 417754,
+        "rawSha256": "c786b112134bde7903864415094aaeee8223da9e1ea55ec7e09c5927815bad03",
+        "compressedBytes": 10258,
+        "compressedSha256": "f1de4722891368792fe18526a89647d5db596b4fae4b10441d75cc250eec9a46"
+      },
+      "aggregate": {
+        "path": "ambiguity-v1/aggregate.jsonl.gz",
+        "rawBytes": 505153,
+        "rawSha256": "bc3c7932bad4fee30f7739c7db47c20c1d66b2d16aafa471e4ad780cacfe0bb9",
+        "compressedBytes": 5829,
+        "compressedSha256": "d6f4c73561edb3be22c55f48053cb95cf2d48bd0984179def92f9b373fc75213"
+      },
+      "deterministicIdentity": {
+        "path": "ambiguity-v1/deterministic-identity.json",
+        "bytes": 522,
+        "sha256": "7517717226c18557969f5d01e7f301b44392cf669d3dd10fbac8bfd11d2c186a"
+      }
+    }
+  }
+}

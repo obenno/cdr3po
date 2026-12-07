@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-validate:
+    name: Core & Package Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Pixi (default environment)
+        uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          environments: default
+          cache: true
+
+      - name: Format, check, and Rust tests
+        run: |
+          pixi run fmt
+          pixi run check
+          pixi run test
+
+      - name: Architecture, contract, and harness tests
+        run: |
+          pixi run architecture-contract-test
+          pixi run runtime-architecture-test
+          pixi run browser-example-test
+          pixi run corpus-replay-test
+          pixi run oracle-replay-test
+          pixi run ambiguity-oracle-replay-test
+          pixi run reference-pack-test
+
+      - name: WASM parity, lifecycle, and npm package gates
+        run: |
+          pixi run wasm-parity
+          pixi run wasm-runtime-lifecycle
+          pixi run package-inventory
+
+  golden-oracle:
+    name: TRUST4 v1.1.10 Golden Oracle (564 rows x 20 AIRR fields)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Pixi (default environment)
+        uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          environments: default
+          cache: true
+
+      - name: Build native CLI and WASM package
+        run: |
+          pixi run build
+          pixi run package-build
+
+      - name: Fetch and verify pinned TRUST4 v1.1.10 reference FASTAs
+        run: |
+          mkdir -p "$RUNNER_TEMP/trust4-refs"
+          curl -fsSL \
+            "https://raw.githubusercontent.com/liulab-dfci/TRUST4/3ba7cac983ca110eb06d6759085e990440886a09/human_IMGT+C.fa" \
+            -o "$RUNNER_TEMP/trust4-refs/human_IMGT+C.fa"
+          curl -fsSL \
+            "https://raw.githubusercontent.com/liulab-dfci/TRUST4/cfc3f59a1969a329a075f116e422140ba8436653/mouse/mouse_IMGT+C.fa" \
+            -o "$RUNNER_TEMP/trust4-refs/mouse_IMGT+C.fa"
+          sha256sum -c <<EOF
+          f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2  $RUNNER_TEMP/trust4-refs/human_IMGT+C.fa
+          76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2  $RUNNER_TEMP/trust4-refs/mouse_IMGT+C.fa
+          EOF
+
+      - name: Verify 564-row TRUST4 oracle parity (Node Direct WASM + Native CLI)
+        run: |
+          pixi run node scripts/verify-golden-oracle.mjs \
+            --references-dir "$RUNNER_TEMP/trust4-refs" \
+            --surfaces direct,cli
+
+      - name: Verify 564-row TRUST4 oracle parity (Bun Direct WASM + Worker WASM)
+        run: |
+          pixi run bun scripts/verify-golden-oracle.mjs \
+            --references-dir "$RUNNER_TEMP/trust4-refs" \
+            --surfaces direct,worker
