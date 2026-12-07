@@ -66,6 +66,7 @@ Every page on this site is mirrored as clean plain Markdown alongside the HTML U
 - **Adding `@obenno/cdr3po` to Node.js or Bun scripts:** fetch [`/cdr3po/guides/direct-annotator.md`](/cdr3po/guides/direct-annotator.md)
 - **Building a browser UI or Bun worker pool:** fetch [`/cdr3po/guides/worker-annotator.md`](/cdr3po/guides/worker-annotator.md) and [`/cdr3po/guides/browser-integration.md`](/cdr3po/guides/browser-integration.md)
 - **Writing Rust code or calling the `cdr3po` CLI:** fetch [`/cdr3po/guides/rust-and-cli.md`](/cdr3po/guides/rust-and-cli.md)
+- **Understanding output fields & TRUST4 AIRR TSV mapping:** fetch [`/cdr3po/reference/output-format.md`](/cdr3po/reference/output-format.md)
 - **Checking JSON schemas, limits, or error handling:** fetch [`/cdr3po/reference/contracts-and-limits.md`](/cdr3po/reference/contracts-and-limits.md)
 - **Verifying reference pack SHA-256 or custom FASTA rules:** fetch [`/cdr3po/guides/reference-packs.md`](/cdr3po/guides/reference-packs.md)
 - **Checking TRUST4 parity claims or legal/attribution clauses:** fetch [`/cdr3po/reference/compatibility-profiles.md`](/cdr3po/reference/compatibility-profiles.md) and [`/cdr3po/reference/licensing-and-notices.md`](/cdr3po/reference/licensing-and-notices.md)

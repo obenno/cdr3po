@@ -48,6 +48,7 @@ export default defineConfig({
         {
           label: 'Reference',
           items: [
+            { label: 'Output Format & Fields', slug: 'reference/output-format' },
             { label: 'Contracts, Limits & Errors', slug: 'reference/contracts-and-limits' },
             { label: 'Compatibility Profiles & Parity', slug: 'reference/compatibility-profiles' },
             { label: 'Licensing & Notices', slug: 'reference/licensing-and-notices' },

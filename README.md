@@ -204,7 +204,7 @@ Unlike TRUST4's tabular TSV files (`annotator --outputFormat 1`), `cdr3po` retur
 | `v_identity`, `j_identity` | `airr.vIdentity`, `airr.jIdentity` | Two-decimal percent string `"0.00"`..`"100.00"` or `""` |
 | `complete_vdj` | `airr.completeVdj` | `"T"`, `"F"`, or `""` |
 
-- **Output format references:** [TRUST4 `v1.1.10` Output Format Docs](https://github.com/liulab-dfci/TRUST4/blob/v1.1.10/README.md#output) · [AIRR Rearrangement TSV Specification](https://docs.airr-community.org/en/stable/datarep/rearrangements.html) · [cdr3po Contracts, Limits & Errors Reference](https://obenno.github.io/cdr3po/reference/contracts-and-limits/)
+- **Output format references:** [cdr3po Output Format & Field Reference](https://obenno.github.io/cdr3po/reference/output-format/) · [TRUST4 `v1.1.10` Output Format Docs](https://github.com/liulab-dfci/TRUST4/blob/v1.1.10/README.md#output) · [AIRR Rearrangement TSV Specification](https://docs.airr-community.org/en/stable/datarep/rearrangements.html) · [cdr3po Contracts, Limits & Errors](https://obenno.github.io/cdr3po/reference/contracts-and-limits/)
 
 ### 2. Run Off the Main Thread in a Browser or Bun (`@obenno/cdr3po/worker`)
 
