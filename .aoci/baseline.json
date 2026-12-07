@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-22T15:59:47Z",
-  "updated_at": "2026-12-07T04:09:46Z",
+  "updated_at": "2026-12-07T04:28:02Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -89,9 +89,9 @@
     },
     "README.md": {
       "role": "index",
-      "sha256": "35180db15fe23a6f43ac9f3ca28bc5d3f9d4080586497858a4630fd23bec3a3e",
-      "size": 15222,
-      "normalized_sha256": "35180db15fe23a6f43ac9f3ca28bc5d3f9d4080586497858a4630fd23bec3a3e"
+      "sha256": "add138a331f46e588a1d21fb7727e53c500096c1aab559262cb01ad75ae679ed",
+      "size": 19348,
+      "normalized_sha256": "add138a331f46e588a1d21fb7727e53c500096c1aab559262cb01ad75ae679ed"
     },
     "TRUST4_PORT.md": {
       "role": "index",
@@ -101,9 +101,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "468e9a3a9de485c368705fc1d2f61ca00c7060d4bdc6c76354118fb8a7331ae5",
-      "size": 92797,
-      "normalized_sha256": "468e9a3a9de485c368705fc1d2f61ca00c7060d4bdc6c76354118fb8a7331ae5"
+      "sha256": "eb8789294247b7df2f844d534508e00e9bcb7063fff26de27d8202643c1cdb40",
+      "size": 92842,
+      "normalized_sha256": "eb8789294247b7df2f844d534508e00e9bcb7063fff26de27d8202643c1cdb40"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1157,9 +1157,9 @@
     },
     "website/src/content/docs/reference/contracts-and-limits.md": {
       "role": "index",
-      "sha256": "d02d9c35a6e6d701e77c99c9b5111826cecf54536a3d92ff9982085dac2a0604",
-      "size": 9668,
-      "normalized_sha256": "d02d9c35a6e6d701e77c99c9b5111826cecf54536a3d92ff9982085dac2a0604"
+      "sha256": "40d1023a3512b8c216f611d34be36e9134e9af95ee54c020512c555cbb0aae15",
+      "size": 11436,
+      "normalized_sha256": "40d1023a3512b8c216f611d34be36e9134e9af95ee54c020512c555cbb0aae15"
     },
     "website/src/content/docs/reference/licensing-and-notices.md": {
       "role": "index",
