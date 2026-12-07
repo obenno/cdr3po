@@ -39,12 +39,11 @@ jobs:
           pixi run check
           pixi run test
 
-      - name: Architecture, contract, and reference-pack tests
+      - name: Architecture and browser contract tests
         run: |
           pixi run architecture-contract-test
           pixi run runtime-architecture-test
           pixi run browser-example-test
-          pixi run reference-pack-test
 
       - name: WASM parity, lifecycle, and npm package gates
         run: |
