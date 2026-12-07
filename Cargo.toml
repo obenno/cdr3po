@@ -5,6 +5,8 @@ edition = "2021"
 description = "Native and WebAssembly V(D)J annotation engine aligned with the TRUST4 standalone path."
 license = "MIT"
 repository = "https://github.com/obenno/cdr3po"
+homepage = "https://obenno.github.io/cdr3po/"
+documentation = "https://obenno.github.io/cdr3po/"
 default-run = "cdr3po"
 include = [
     "/Cargo.toml",

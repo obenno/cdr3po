@@ -3,9 +3,9 @@ title: Worker Annotator (Browser/Bun)
 description: Off-main-thread FIFO V(D)J annotation, bounded pending capacity, host-side validation, and deterministic teardown via @obenno/cdr3po/worker.
 ---
 
-`@obenno/cdr3po/worker` wraps a single Direct Annotator inside an ES module `Worker` (`cdr3po-annotator`), exposing an asynchronous FIFO queue with bounded capacity and synchronous deterministic teardown.
+`@obenno/cdr3po/worker` runs the WebAssembly annotation engine inside a dedicated background module `Worker`, keeping the browser UI thread responsive. Requests execute in strict first-in, first-out (FIFO) order with bounded queue capacity and deterministic teardown.
 
-- **Supported runtimes:** Modern browsers with module workers and **Bun `>= 1.4`**.
+- **Supported runtimes:** Modern browsers with ES module workers and **Bun `>= 1.4`**.
 - **Node.js note:** Standard Node.js does not expose the browser-global `Worker` constructor; use [`@obenno/cdr3po/direct`](/cdr3po/guides/direct-annotator/) in Node.js.
 
 ## API Surface
@@ -64,6 +64,54 @@ try {
 }
 ```
 
+## Batching Safely with `Promise.allSettled` and Backpressure
+
+Because recoverable input errors (such as `QUERY_REQUIRED` or `QUERY_INVALID_CHARACTER`) reject only the failing request while keeping the worker healthy, `Promise.allSettled` lets you process batches in chunks without aborting valid sequences or overflowing `maxPending`:
+
+```ts
+import { isCdr3poError, type AnnotationRecord } from "@obenno/cdr3po";
+import type { WorkerAnnotator } from "@obenno/cdr3po/worker";
+
+async function annotateBatch(
+  annotator: WorkerAnnotator,
+  sequences: string[],
+  chunkSize = 32, // keep <= maxPending to avoid WORKER_CAPACITY_EXCEEDED
+): Promise<Array<AnnotationRecord | { error: string }>> {
+  const output: Array<AnnotationRecord | { error: string }> = [];
+
+  for (let i = 0; i < sequences.length; i += chunkSize) {
+    const slice = sequences.slice(i, i + chunkSize);
+    const settled = await Promise.allSettled(
+      slice.map((sequence) =>
+        annotator.annotate({
+          sequence,
+          scope: { kind: "known", organism: "human", locus: "IGH" },
+        }),
+      ),
+    );
+
+    for (const outcome of settled) {
+      if (outcome.status === "fulfilled") {
+        output.push(outcome.value);
+      } else if (isCdr3poError(outcome.reason)) {
+        if (
+          outcome.reason.code === "WORKER_TERMINATED" ||
+          outcome.reason.code === "WORKER_PROTOCOL_ERROR" ||
+          outcome.reason.code === "ANNOTATOR_DISPOSED"
+        ) {
+          throw outcome.reason; // Terminal worker failure: recreate annotator
+        }
+        output.push({ error: outcome.reason.code });
+      } else {
+        throw outcome.reason;
+      }
+    }
+  }
+
+  return output;
+}
+```
+
 ## Queueing, Capacity, and Deadlines
 
 | Behavior | Contract (`cdr3po.worker/1`) |
@@ -79,11 +127,11 @@ try {
 
 The host thread does not blindly trust worker responses:
 
-1. `locateAsset` runs **once per required asset** on the host before worker startup, resolving exact asset URLs/bytes.
-2. The host initializes a lightweight validation-only Rust/WASM validator (`createRuntimeValidator`) that:
-   - verifies startup runtime identity against the requested profile/reference,
-   - attests prepared-query bindings before posting work to the worker, and
-   - deeply validates and Rust-revalidates every returned `AnnotationRecord`.
+1. `locateAsset` runs **once per required asset** on the host before worker startup, resolving exact asset URLs or bytes.
+2. The host initializes a lightweight validation-only WebAssembly verifier on the main thread that:
+   - verifies startup engine identity against the requested profile or custom reference,
+   - binds each prepared query before posting work to the worker, and
+   - validates every returned `AnnotationRecord` before resolving your promise.
 
 ## Disposal & Terminal Failure Semantics
 

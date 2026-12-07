@@ -92,3 +92,36 @@
 .sl-markdown-content th code {
   font-size: 0.82rem;
 }
+
+/* Mermaid diagram container — tuned spacing, readable font, responsive SVG */
+.cdr3po-mermaid {
+  margin: 1.5rem 0;
+  padding: 1.5rem 1.25rem;
+  border-radius: 0.625rem;
+  border: 1px solid var(--sl-color-hairline-shade);
+  background: var(--sl-color-bg-nav);
+  overflow-x: auto;
+  text-align: center;
+}
+
+.cdr3po-mermaid svg {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  height: auto;
+  min-width: 320px;
+}
+
+.cdr3po-mermaid .nodeLabel,
+.cdr3po-mermaid .edgeLabel,
+.cdr3po-mermaid .cluster-label {
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.cdr3po-mermaid-source {
+  margin: 0;
+  text-align: left;
+  font-size: 0.82rem;
+  color: var(--sl-color-gray-3);
+}

@@ -177,7 +177,7 @@ Compatibility Profile policy.
 
 Issue #19 owns the evidence-backed choice for IUPAC symbols
 `RYSWKMBDHVN`. It must compare preservation and collapse against the pinned
-AbStitcher and TRUST4 evidence boundaries, then introduce a new explicit policy
+baseline and TRUST4 evidence boundaries, then introduce a new explicit policy
 identity if behavior changes. Adapters must not compensate before that decision.
 A query-preparation policy change invalidates qualification and appears in
 Annotation Provenance.

@@ -25,7 +25,7 @@ The published `@obenno/cdr3po` `v1.1.0` npm package ships two deterministic gzip
 1. **Pack identity is the raw uncompressed SHA-256.** Compression is a transport identity only.
 2. **Zero byte rewriting:** Packaging and loading never rewrite headers, reorder records, deduplicate records, or normalize sequence bytes.
 3. **Immutable packs:** Any single-byte change to a raw reference creates a new pack identity and requires fresh qualification.
-4. **Rust owns verification:** Both `gzip` SHA-256 and decompressed raw SHA-256 are checked in Rust (`AnnotationRuntime::load`); mismatches fail with `REFERENCE_INTEGRITY_MISMATCH`.
+4. **Engine-owned verification:** Both the compressed `.fa.gz` SHA-256 and the decompressed raw FASTA SHA-256 are verified during initialization; any mismatch fails immediately with `REFERENCE_INTEGRITY_MISMATCH`.
 
 ## Strict FASTA Policies
 
@@ -49,10 +49,28 @@ Every reference (verified pack or custom) is parsed under a strict policy with *
 
 Passing a custom FASTA or gzip buffer (`{ kind: "custom", bytes, encoding }`) or CLI FASTA path:
 
-- Runs through the exact same `AnnotationRuntime` limits and strict FASTA parser,
+- Runs through the exact same resource limits and strict FASTA parser as bundled profiles,
 - Records `provenance.reference = { kind: "custom", packId: null, rawSha256 }`,
 - Sets `provenance.compatibilityProfile = null` and `provenance.trust4Baseline = null`,
 - Always emits `provenance.qualification = { status: "unqualified", evidenceId: null, reason: "CUSTOM_REFERENCE" }`.
+
+### Example: Valid vs. Invalid Custom Combined FASTA
+
+```text
+>IGHV3-23*01
+GAGGTGCAGCTGTTGGAGTCTGGGGGAGGCTTGGTACAGCCTGGGGGGTCCCTGAGACTC
+>IGHD3-10*01
+GTATTACTATGGTTCGGGGAGTTATTATAAC
+>IGHJ4*02
+ACTACTTTGACTACTGGGGCCAGGGAACCCTGGTCACCGTCTCCTCAG
+```
+
+Common reasons custom FASTA input is rejected (`REFERENCE_FASTA_INVALID`):
+
+- **Windows line endings (`\r\n`) or missing trailing `\n`** — normalize to Unix `\n` with a trailing newline before passing bytes.
+- **Blank lines or extra whitespace on header lines** — headers must contain a single non-empty allele identifier with no trailing description text.
+- **Unrecognized chain prefix** — combined FASTA headers must start with a supported receptor chain prefix (`IGH`, `IGK`, `IGL`, `TRA`, `TRB`, `TRD`, or `TRG`).
+- **Duplicate allele identifiers** — every header in a custom reference must be unique.
 
 ## Controlled Assembly (Source Checkout)
 

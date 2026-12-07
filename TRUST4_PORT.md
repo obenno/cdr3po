@@ -2,7 +2,7 @@
 
 This file tracks one-to-one Rust ports of TRUST4 functions used by the standalone annotation path. Keep the Rust module names aligned with upstream source boundaries and only wire a port into the active annotator after source-bound regression evidence and oracle comparison.
 
-The current source-alignment baseline is TRUST4 `v1.1.10`, commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`. The inherited starting point was AbStitcher source commit `71105c308ebff1a711f6b348ee6fe9dee29a4ec0`, aligned to TRUST4 `v1.1.9` commit `40373e451152750c8bd4371bc6458685223f1800`. cdr3po reviewed the complete upstream delta between those exact commits and ported the one active default-invocation annotation behavior described below. Controlled oracle evidence remains separate from repository-safe tests; no broad oracle parity or qualification pass is claimed by this source reconciliation alone.
+The current source-alignment baseline is TRUST4 `v1.1.10`, commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`. The initial Rust port started from an earlier `v1.1.9`-aligned standalone implementation (TRUST4 commit `40373e451152750c8bd4371bc6458685223f1800`). cdr3po reviewed the complete upstream delta between those exact TRUST4 commits and ported the one active default-invocation annotation behavior described below. Controlled oracle evidence remains separate from repository-safe tests; no broad oracle parity or qualification pass is claimed by this source reconciliation alone.
 
 ## Ambiguity-sensitive source mapping
 

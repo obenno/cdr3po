@@ -3,22 +3,22 @@ title: Licensing & Notices
 description: Software MIT license, third-party biological reference pack notices (IMGT CC BY 4.0, GRCh38/GENCODE/INSDC), and research-only use limitation.
 ---
 
-`@obenno/cdr3po` is a mixed software and biological-reference distribution (`"license": "SEE LICENSE IN LICENSES.md"`). The Rust crate (`Cargo.toml`) covers software only (`MIT`).
+`@obenno/cdr3po` is distributed as a mixed software and biological-reference package (`"license": "SEE LICENSE IN LICENSES.md"`). The standalone Rust crate (`Cargo.toml`) covers software source code only under the MIT License and does not bundle biological reference files.
 
 :::caution[Research Use Only]
-cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
+`cdr3po` is intended for research use only. It is not validated for clinical diagnosis, prognosis, or treatment.
 :::
 
 ## Software Licenses
 
-- **cdr3po (Rust, JS, TypeScript, WASM):** MIT License — see [`LICENSE`](https://github.com/obenno/cdr3po/blob/dev/LICENSE).
-- **Adapted TRUST4 standalone annotation path (`v1.1.10`, commit `4032f90b`):** MIT License (`Copyright (c) 2018 Li Song, X. Shirley Liu`), reproduced in [`NOTICE`](https://github.com/obenno/cdr3po/blob/dev/NOTICE).
+- **`cdr3po` software (Rust, JavaScript, TypeScript, and WebAssembly):** Released under the MIT License — see [`LICENSE`](https://github.com/obenno/cdr3po/blob/dev/LICENSE).
+- **Adapted TRUST4 standalone annotation path (`v1.1.10`, commit `4032f90b`):** Released under the MIT License (`Copyright (c) 2018 Li Song, X. Shirley Liu`), reproduced in full in [`NOTICE`](https://github.com/obenno/cdr3po/blob/dev/NOTICE).
 
-**Important:** The MIT software license applies solely to code and does **not** relicense biological reference records.
+> **Important:** The MIT software license applies exclusively to source code and compiled binaries. It does **not** relicense or override the reuse terms of bundled biological reference data.
 
 ## Bundled Reference Pack Notices
 
-Both exact reference packs (`human-bcr@1` and `mouse-bcr@1`) received public npm distribution approval under `trust4-npm-rights-review-2026-12-03` (`PUBLICATION_STATUS = "APPROVED_FOR_PUBLIC_NPM"`), subject to preserving all required attribution, modification, provenance-uncertainty, and no-endorsement notices in [`LICENSES.md`](https://github.com/obenno/cdr3po/blob/dev/LICENSES.md) and [`NOTICE`](https://github.com/obenno/cdr3po/blob/dev/NOTICE):
+Both exact reference packs (`human-bcr@1` and `mouse-bcr@1`) were reviewed and approved for public npm distribution under review record `trust4-npm-rights-review-2026-12-03` (`PUBLICATION_STATUS = "APPROVED_FOR_PUBLIC_NPM"`). Redistribution requires retaining all attribution, modification, provenance-uncertainty, and no-endorsement notices recorded in [`LICENSES.md`](https://github.com/obenno/cdr3po/blob/dev/LICENSES.md) and [`NOTICE`](https://github.com/obenno/cdr3po/blob/dev/NOTICE):
 
 | Component | Pack(s) | License / Reuse Basis | Required Notices |
 |---|---|---|---|
@@ -28,6 +28,6 @@ Both exact reference packs (`human-bcr@1` and `mouse-bcr@1`) received public npm
 
 ## Excluded Artifacts
 
-Qualification corpora (`qualification-natural-v1` OAS queries), TRUST4 oracle inputs/outputs, upstream full downloads, and rights-research captures are **never** packed into `@obenno/cdr3po` or committed to Git.
+Qualification corpora (Observed Antibody Space natural BCR queries), upstream TRUST4 oracle inputs and outputs, full upstream downloads, and rights-research captures are **never** packed into `@obenno/cdr3po` or committed to Git.
 
 Downstream redistributors must preserve `LICENSE`, `LICENSES.md`, `NOTICE`, and `README.md` alongside the package.

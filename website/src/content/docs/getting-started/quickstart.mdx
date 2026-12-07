@@ -5,7 +5,9 @@ description: Annotate your first BCR sequence with @obenno/cdr3po/direct, @obenn
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Every target accepts the same query string, enforces the same `iupac-query-preparation/1` and `runtime-limits/2` policies, and emits the same `cdr3po.annotation/2` record shape.
+Every target—Direct JS/WASM, Worker JS/WASM, Native CLI, and Native Rust—runs the same Rust annotation engine, applies the same input checks and resource limits, and produces the same deterministic JSON output (`cdr3po.annotation/2`).
+
+> Not sure whether to import `@obenno/cdr3po`, `@obenno/cdr3po/direct`, or `@obenno/cdr3po/worker`? See [Choosing an Entry Point](/cdr3po/getting-started/overview/#the-three-package-entry-points).
 
 ## Annotate a Human BCR Sequence
 
@@ -113,6 +115,51 @@ println!("{}", record.to_json()?);
 ```
   </TabItem>
 </Tabs>
+
+## Annotating Multiple Sequences
+
+Initialize the annotator **once** and reuse it across all sequences in your batch. Loading a reference pack builds an in-memory germline index once; subsequent `annotate()` calls are fast and stateless:
+
+```ts
+import { isCdr3poError } from "@obenno/cdr3po";
+import { createDirectAnnotator } from "@obenno/cdr3po/direct";
+
+const queries = [
+  { id: "clone-1", locus: "IGH" as const, sequence: "CAGGTGCAGCTGGTGGAGTCTGGG..." },
+  { id: "clone-2", locus: "IGK" as const, sequence: "GACATCCAGATGACCCAGTCTCCA..." },
+];
+
+const annotator = await createDirectAnnotator({
+  reference: { kind: "profile", profile: "human-bcr" },
+});
+
+try {
+  for (const item of queries) {
+    try {
+      const record = annotator.annotate({
+        sequence: item.sequence,
+        scope: { kind: "known", organism: "human", locus: item.locus },
+      });
+
+      console.log(item.id, {
+        vCall: record.result.vCall?.id ?? "-",
+        jCall: record.result.jCall?.id ?? "-",
+        cdr3Aa: record.result.junction?.aminoAcids ?? "-",
+        productive: record.result.junction?.productive,
+      });
+    } catch (err) {
+      if (isCdr3poError(err)) {
+        // Recoverable input error (e.g., QUERY_REQUIRED, PROFILE_SCOPE_MISMATCH)
+        console.warn(`Skipped ${item.id}: ${err.code}`);
+        continue;
+      }
+      throw err;
+    }
+  }
+} finally {
+  annotator.dispose();
+}
+```
 
 ## Understanding Scope & Qualification
 

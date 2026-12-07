@@ -3,7 +3,7 @@ title: Rust Library & Native CLI
 description: Use AnnotationRuntime in native Rust and run the cdr3po and compare-trust4 CLIs.
 ---
 
-The Rust crate `cdr3po` (`v1.1.0`) is the single source of truth for reference loading, limit enforcement, query preparation, TRUST4 `v1.1.10` annotation, provenance assembly, and result validation.
+The Rust crate `cdr3po` (`v1.1.0`) provides the native library and command-line binaries for server pipelines, desktop tooling, and batch bioinformatics workflows. It implements the same TRUST4 `v1.1.10` annotation engine, reference checks, resource bounds, and deterministic JSON output used by the JavaScript/WebAssembly package.
 
 ## Native Rust API (`AnnotationRuntime`)
 
@@ -56,6 +56,42 @@ let record = runtime.annotate(AnnotationRequest {
 })?;
 ```
 
+### Handling Typed Errors in Rust
+
+All fallible operations return `Result<_, Cdr3poError>`. Match on `err.code()` rather than parsing human-readable message strings:
+
+```rust
+use cdr3po::{Cdr3poErrorCode, AnnotationRequest, QueryScopeEvidence, Organism, ReceptorLocus};
+
+match runtime.annotate(AnnotationRequest {
+    sequence: input_seq,
+    scope: QueryScopeEvidence::Known {
+        organism: Organism::Human,
+        locus: ReceptorLocus::Igh,
+    },
+}) {
+    Ok(record) => {
+        println!(
+            "V={} J={} CDR3={}",
+            record.result.v_call.as_ref().map(|c| c.id.as_str()).unwrap_or("-"),
+            record.result.j_call.as_ref().map(|c| c.id.as_str()).unwrap_or("-"),
+            record.result.junction.as_ref().map(|j| j.amino_acids.as_str()).unwrap_or("-"),
+        );
+    }
+    Err(err) => match err.code() {
+        Cdr3poErrorCode::QueryRequired
+        | Cdr3poErrorCode::QueryInvalidCharacter
+        | Cdr3poErrorCode::ResourceLimitExceeded => {
+            eprintln!("Invalid input sequence ({:?})", err.code());
+        }
+        Cdr3poErrorCode::ProfileScopeMismatch => {
+            eprintln!("Scope does not match the loaded compatibility profile");
+        }
+        other => eprintln!("Annotation failed ({:?}): {}", other, err.message()),
+    },
+}
+```
+
 ### Key Public Types & Functions
 
 | Symbol | Purpose |
@@ -68,7 +104,6 @@ let record = runtime.annotate(AnnotationRequest {
 | `runtime_limits_v2()` | Returns exact `runtime-limits/2` numeric ceilings |
 | `COMPARED_FIELDS` | Ordered 20-field AIRR comparator slice |
 | `Annotator::from_combined_fasta` / `annotate` | Legacy compatibility adapter delegating to `AnnotationRuntime` (custom, unspecified scope) |
-| `pub mod wasm` | Internal retained-handle WASM ABI (`cdr3po_runtime_*`); not intended for ordinary JS callers |
 
 ---
 
@@ -93,6 +128,26 @@ cdr3po \
 - `--profile`: `human-bcr` or `mouse-bcr`
 - `--organism` (`human` | `mouse`) and `--locus` (`IGH` | `IGK` | `IGL` | `TRA` | `TRB` | `TRD` | `TRG`) must be passed together, and only in verified-profile mode.
 - Omitting both `--organism` and `--locus` sets `QueryScopeEvidence::Unspecified` (`reason: "SCOPE_UNVERIFIED"`).
+
+**Extracting fields in a shell pipeline with `jq`:**
+
+```bash
+cdr3po \
+  --profile human-bcr \
+  --reference-pack /path/to/human-bcr@1.fa.gz \
+  --manifest references/manifest.json \
+  --organism human \
+  --locus IGH \
+  "CAGGTGCAGCTGGTGGAGTCTGGG..." \
+  | jq -r '[
+      .result.vCall.id // "",
+      .result.dCall.id // "",
+      .result.jCall.id // "",
+      .result.junction.aminoAcids // "",
+      (.result.junction.productive // ""),
+      .provenance.qualification.status
+    ] | @tsv'
+```
 
 ### 2. Combined Custom FASTA Mode
 
