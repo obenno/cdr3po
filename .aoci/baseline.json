@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-22T15:59:47Z",
-  "updated_at": "2026-12-07T04:28:02Z",
+  "updated_at": "2026-12-07T04:36:40Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -89,9 +89,9 @@
     },
     "README.md": {
       "role": "index",
-      "sha256": "add138a331f46e588a1d21fb7727e53c500096c1aab559262cb01ad75ae679ed",
-      "size": 19348,
-      "normalized_sha256": "add138a331f46e588a1d21fb7727e53c500096c1aab559262cb01ad75ae679ed"
+      "sha256": "8a135a37768bf6aa4114cf9276064c5183829b4585bdac33ddac5c8b41f51f92",
+      "size": 19440,
+      "normalized_sha256": "8a135a37768bf6aa4114cf9276064c5183829b4585bdac33ddac5c8b41f51f92"
     },
     "TRUST4_PORT.md": {
       "role": "index",
@@ -101,9 +101,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "eb8789294247b7df2f844d534508e00e9bcb7063fff26de27d8202643c1cdb40",
-      "size": 92842,
-      "normalized_sha256": "eb8789294247b7df2f844d534508e00e9bcb7063fff26de27d8202643c1cdb40"
+      "sha256": "6dab96e69d52510427257976b70aeb991593c406738a69ff37677f5f812427b1",
+      "size": 93579,
+      "normalized_sha256": "6dab96e69d52510427257976b70aeb991593c406738a69ff37677f5f812427b1"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1049,9 +1049,9 @@
     },
     "website/astro.config.mjs": {
       "role": "index",
-      "sha256": "805e8458073ec7107be83814a1288076610edaa666a5fafd44654b74d14ded1a",
-      "size": 5753,
-      "normalized_sha256": "805e8458073ec7107be83814a1288076610edaa666a5fafd44654b74d14ded1a"
+      "sha256": "ff39c45de19c5ba5c8fd9524a4b296c22362b423f42f706dbc0864d9dd26bd7b",
+      "size": 5835,
+      "normalized_sha256": "ff39c45de19c5ba5c8fd9524a4b296c22362b423f42f706dbc0864d9dd26bd7b"
     },
     "website/package-lock.json": {
       "role": "observe",
@@ -1091,9 +1091,9 @@
     },
     "website/src/content/docs/agents/index.md": {
       "role": "index",
-      "sha256": "3e80a12acdeb64001a2a0bc87ef096580a3f0163fffb53922357bef09b204eae",
-      "size": 7622,
-      "normalized_sha256": "3e80a12acdeb64001a2a0bc87ef096580a3f0163fffb53922357bef09b204eae"
+      "sha256": "29fab51f7c072fe620460158d64396745e07718dbc40086efcab33583e2d8cfb",
+      "size": 7764,
+      "normalized_sha256": "29fab51f7c072fe620460158d64396745e07718dbc40086efcab33583e2d8cfb"
     },
     "website/src/content/docs/getting-started/installation.mdx": {
       "role": "index",
@@ -1109,9 +1109,9 @@
     },
     "website/src/content/docs/getting-started/quickstart.mdx": {
       "role": "index",
-      "sha256": "9be9ec60126a82e099ba1a36badae9eac659fde5cecd2f7a2559a081d4aa95fc",
-      "size": 4932,
-      "normalized_sha256": "9be9ec60126a82e099ba1a36badae9eac659fde5cecd2f7a2559a081d4aa95fc"
+      "sha256": "f83782bf59284df891be7e03c26d0c908fc476d4538c9bd51c210b24982a74ae",
+      "size": 5063,
+      "normalized_sha256": "f83782bf59284df891be7e03c26d0c908fc476d4538c9bd51c210b24982a74ae"
     },
     "website/src/content/docs/guides/browser-integration.md": {
       "role": "index",
@@ -1145,9 +1145,9 @@
     },
     "website/src/content/docs/index.mdx": {
       "role": "index",
-      "sha256": "9508e4ba16c17a8b049a1c8f652c1a167efd2ad45a68bff2e73b86e82a41db2c",
-      "size": 2937,
-      "normalized_sha256": "9508e4ba16c17a8b049a1c8f652c1a167efd2ad45a68bff2e73b86e82a41db2c"
+      "sha256": "adea175b101c378706627a800bdfcf965ea7cc42d9b3a9e5e6ae067a5bab0392",
+      "size": 3104,
+      "normalized_sha256": "adea175b101c378706627a800bdfcf965ea7cc42d9b3a9e5e6ae067a5bab0392"
     },
     "website/src/content/docs/reference/compatibility-profiles.md": {
       "role": "index",
@@ -1166,6 +1166,12 @@
       "sha256": "d6b7a957654318d2eae5357752cd641bd9d526a49fca88e067f33b16737cd352",
       "size": 2966,
       "normalized_sha256": "d6b7a957654318d2eae5357752cd641bd9d526a49fca88e067f33b16737cd352"
+    },
+    "website/src/content/docs/reference/output-format.md": {
+      "role": "index",
+      "sha256": "670001f48a3d268b6f1631fb65c1a6a70238475adbeb64a332dce4497be25276",
+      "size": 11431,
+      "normalized_sha256": "670001f48a3d268b6f1631fb65c1a6a70238475adbeb64a332dce4497be25276"
     },
     "website/src/lib/markdown-export.ts": {
       "role": "index",
