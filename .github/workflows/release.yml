@@ -1,0 +1,241 @@
+name: Release npm Package
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build, verify, pack, and smoke-test only (skip npm publish & GitHub Release)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-verify:
+    name: Build, Verify & Pack (@obenno/cdr3po)
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tarball_name: ${{ steps.pack.outputs.tarball_name }}
+      tarball_sha256: ${{ steps.pack.outputs.tarball_sha256 }}
+      tarball_bytes: ${{ steps.pack.outputs.tarball_bytes }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Pixi
+        uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          environments: default
+          cache: true
+
+      - name: Verify version lockstep and publication status
+        id: meta
+        run: |
+          VERSION="$(pixi run node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import fs from "node:fs";
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const manifest = JSON.parse(fs.readFileSync("references/manifest.json", "utf8"));
+            const cargo = fs.readFileSync("Cargo.toml", "utf8").match(/^version = "([^"]+)"$/m)?.[1];
+            const pixi = fs.readFileSync("pixi.toml", "utf8").match(/^version = "([^"]+)"$/m)?.[1];
+            assert.equal(pkg.version, cargo, "package.json and Cargo.toml versions must match");
+            assert.equal(pkg.version, pixi, "package.json and pixi.toml versions must match");
+            assert.equal(pkg.version, manifest.package?.version, "package.json and references/manifest.json versions must match");
+            assert.equal(pkg.cdr3po?.publicationStatus, "APPROVED_FOR_PUBLIC_NPM", "publicationStatus must be APPROVED_FOR_PUBLIC_NPM");
+            const ref = process.env.GITHUB_REF ?? "";
+            if (ref.startsWith("refs/tags/v")) {
+              const tagVersion = ref.slice("refs/tags/v".length);
+              assert.equal(pkg.version, tagVersion, `tag v${tagVersion} does not match package.json ${pkg.version}`);
+            }
+            process.stdout.write(pkg.version);
+          ')"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare controlled scratch root
+        run: |
+          sudo mkdir -p /data/tmp/opencode/release-tarball
+          sudo chown -R "$USER:$USER" /data/tmp/opencode
+
+      - name: Run Rust, contract, WASM, and package tests
+        run: |
+          pixi run fmt
+          pixi run test
+          pixi run architecture-contract-test
+          pixi run runtime-architecture-test
+          pixi run browser-example-test
+          pixi run wasm-parity
+          pixi run wasm-runtime-lifecycle
+          pixi run package-inventory
+
+      - name: Stage and verify pinned TRUST4 v1.1.10 reference packs
+        run: |
+          mkdir -p "$RUNNER_TEMP/trust4-refs"
+          curl -fsSL "https://raw.githubusercontent.com/liulab-dfci/TRUST4/3ba7cac983ca110eb06d6759085e990440886a09/human_IMGT+C.fa" -o "$RUNNER_TEMP/trust4-refs/human_IMGT+C.fa"
+          curl -fsSL "https://raw.githubusercontent.com/liulab-dfci/TRUST4/cfc3f59a1969a329a075f116e422140ba8436653/mouse/mouse_IMGT+C.fa" -o "$RUNNER_TEMP/trust4-refs/mouse_IMGT+C.fa"
+          sha256sum -c <<EOF
+          f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2  $RUNNER_TEMP/trust4-refs/human_IMGT+C.fa
+          76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2  $RUNNER_TEMP/trust4-refs/mouse_IMGT+C.fa
+          EOF
+          gzip -n -9 -c "$RUNNER_TEMP/trust4-refs/human_IMGT+C.fa" > references/human-bcr@1.fa.gz
+          gzip -n -9 -c "$RUNNER_TEMP/trust4-refs/mouse_IMGT+C.fa" > references/mouse-bcr@1.fa.gz
+          sha256sum -c <<EOF
+          81ec9f11362b52a24d74e79fc57e087014fe162eb5cf69132b4e174ecbcb7327  references/human-bcr@1.fa.gz
+          f26e3ee7c4e61ace9962aa4a6803e006f6b51eda5a4b776ee7f6c5ce52c00a75  references/mouse-bcr@1.fa.gz
+          EOF
+
+      - name: Verify 564-row TRUST4 v1.1.10 golden oracle parity (Direct + CLI + Worker)
+        run: |
+          pixi run bun scripts/verify-golden-oracle.mjs \
+            --references-dir references \
+            --surfaces direct,cli,worker
+
+      - name: Pack exact release tarball and verify 41-file inventory
+        id: pack
+        run: |
+          pixi run npm run test:package-types
+          pixi run node --input-type=module -e '
+            import fs from "node:fs";
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const manifest = JSON.parse(fs.readFileSync("references/manifest.json", "utf8"));
+            const template = JSON.parse(fs.readFileSync("qualification/reference-packs/packed-inventory.json", "utf8"));
+            const contract = {
+              schema: "cdr3po.package-inventory/1",
+              package: {
+                name: pkg.name,
+                version: pkg.version,
+                license: pkg.license,
+                researchOnly: pkg.cdr3po.researchOnly,
+                useLimitation: pkg.cdr3po.useLimitation,
+                publicationStatus: pkg.cdr3po.publicationStatus,
+              },
+              paths: template.paths,
+              controlledPaths: template.controlledPaths,
+              requireAllDigests: false,
+              sha256: Object.fromEntries(
+                manifest.packs.map((p) => [p.asset, p.compressed.sha256]),
+              ),
+            };
+            fs.writeFileSync("/data/tmp/opencode/release-contract.json", JSON.stringify(contract, null, 2) + "\n");
+          '
+          pixi run npm pack --ignore-scripts --pack-destination /data/tmp/opencode/release-tarball
+          TARBALL_NAME="obenno-cdr3po-${{ steps.meta.outputs.version }}.tgz"
+          TARBALL_PATH="/data/tmp/opencode/release-tarball/$TARBALL_NAME"
+          test -f "$TARBALL_PATH"
+          pixi run node scripts/check-package-inventory.mjs \
+            --contract /data/tmp/opencode/release-contract.json \
+            --tarball "$TARBALL_PATH"
+          TARBALL_SHA256="$(sha256sum "$TARBALL_PATH" | awk '{print $1}')"
+          TARBALL_BYTES="$(wc -c < "$TARBALL_PATH" | tr -d ' ')"
+          echo "tarball_name=$TARBALL_NAME" >> "$GITHUB_OUTPUT"
+          echo "tarball_sha256=$TARBALL_SHA256" >> "$GITHUB_OUTPUT"
+          echo "tarball_bytes=$TARBALL_BYTES" >> "$GITHUB_OUTPUT"
+
+      - name: Clean-install smoke test packed tarball with npm and Bun
+        run: |
+          TARBALL_PATH="/data/tmp/opencode/release-tarball/${{ steps.pack.outputs.tarball_name }}"
+          pixi run node scripts/smoke-packed-consumer.mjs npm "$TARBALL_PATH" /data/tmp/opencode/smoke-npm
+          pixi run node scripts/smoke-packed-consumer.mjs bun "$TARBALL_PATH" /data/tmp/opencode/smoke-bun
+
+      - name: Upload verified release tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-tarball
+          path: /data/tmp/opencode/release-tarball/${{ steps.pack.outputs.tarball_name }}
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    name: Publish @obenno/cdr3po to npm & GitHub Release
+    needs: build-and-verify
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
+    runs-on: ubuntu-latest
+    environment: npm-release
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - name: Download verified release tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: release-tarball
+          path: release-artifact
+
+      - name: Verify tarball SHA-256 unchanged
+        run: |
+          echo "${{ needs.build-and-verify.outputs.tarball_sha256 }}  release-artifact/${{ needs.build-and-verify.outputs.tarball_name }}" | sha256sum -c -
+
+      - name: Set up Node.js 24 (npm 11+ for Trusted Publishing OIDC)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Publish exact tarball to npm
+        env:
+          NPM_TOKEN_INPUT: ${{ secrets.NPM_TOKEN }}
+          IS_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          TARBALL="release-artifact/${{ needs.build-and-verify.outputs.tarball_name }}"
+          if [ -n "$NPM_TOKEN_INPUT" ]; then
+            echo "Publishing with NPM_TOKEN secret..."
+            printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$RUNNER_TEMP/publish.npmrc"
+            chmod 600 "$RUNNER_TEMP/publish.npmrc"
+            NODE_AUTH_TOKEN="$NPM_TOKEN_INPUT" npm publish "$TARBALL" --access public --userconfig "$RUNNER_TEMP/publish.npmrc"
+          else
+            echo "Publishing with npm Trusted Publishing (OIDC)..."
+            unset NODE_AUTH_TOKEN
+            if [ "$IS_PRIVATE" = "false" ]; then
+              npm publish "$TARBALL" --access public --provenance
+            else
+              npm publish "$TARBALL" --access public
+            fi
+          fi
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build-and-verify.outputs.version }}
+          TARBALL_SHA256: ${{ needs.build-and-verify.outputs.tarball_sha256 }}
+          TARBALL_BYTES: ${{ needs.build-and-verify.outputs.tarball_bytes }}
+        run: |
+          TAG="v${VERSION}"
+          DIST_JSON="$(npm view "@obenno/cdr3po@${VERSION}" dist --json)"
+          SHASUM="$(node -e 'console.log(JSON.parse(process.argv[1]).shasum ?? "")' "$DIST_JSON")"
+          INTEGRITY="$(node -e 'console.log(JSON.parse(process.argv[1]).integrity ?? "")' "$DIST_JSON")"
+
+          cat > release-notes.md <<EOF
+          # cdr3po ${TAG}
+
+          > **Research use only:** cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
+
+          Published to npm as [\`@obenno/cdr3po@${VERSION}\`](https://www.npmjs.com/package/@obenno/cdr3po/v/${VERSION}).
+
+          ## Verification Summary
+
+          - **Core & Package Gates:** Rust tests, architecture/browser contract checks, WASM parity & lifecycle, and 664 Direct/Worker package tests passed.
+          - **TRUST4 \`v1.1.10\` Golden Oracle (\`4032f90b\`):** 564 rows (300 natural BCR + 264 Human IGH ambiguity) × 20 AIRR fields across Direct WASM, Native CLI, and Worker WASM (**33,840 comparisons, 0 mismatches**, 3-way cross-surface exact match).
+          - **Packed Consumer Smoke:** Verified 41-file inventory and clean offline install + execution on both npm and Bun against the exact published \`.tgz\`.
+
+          ## Published npm Artifact
+
+          - **Package:** \`@obenno/cdr3po@${VERSION}\` (ESM-only, 41 files, ${TARBALL_BYTES} B compressed)
+          - **Tarball SHA-256:** \`${TARBALL_SHA256}\`
+          - **npm shasum:** \`${SHASUM}\`
+          - **npm integrity:** \`${INTEGRITY}\`
+          - **Licensing & notices:** \`SEE LICENSE IN LICENSES.md\` (\`LICENSE\`, \`LICENSES.md\`, \`NOTICE\`; component rights record \`trust4-npm-rights-review-2026-12-03\`).
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" --title "$TAG" --notes-file release-notes.md --latest
+          fi
