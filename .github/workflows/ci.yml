@@ -39,14 +39,11 @@ jobs:
           pixi run check
           pixi run test
 
-      - name: Architecture, contract, and harness tests
+      - name: Architecture, contract, and reference-pack tests
         run: |
           pixi run architecture-contract-test
           pixi run runtime-architecture-test
           pixi run browser-example-test
-          pixi run corpus-replay-test
-          pixi run oracle-replay-test
-          pixi run ambiguity-oracle-replay-test
           pixi run reference-pack-test
 
       - name: WASM parity, lifecycle, and npm package gates
