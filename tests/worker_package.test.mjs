@@ -32,6 +32,7 @@ import {
 } from './support/annotation_record_mutants.mjs';
 
 const root = resolve(import.meta.dirname, '..');
+const rootEntry = pathToFileURL(resolve(root, 'npm/dist/index.js')).href;
 const directEntry = pathToFileURL(resolve(root, 'npm/dist/direct.js')).href;
 const workerEntry = pathToFileURL(resolve(root, 'npm/dist/worker.js')).href;
 const wasmUrl = pathToFileURL(resolve(root, 'npm/dist/cdr3po.wasm'));
@@ -104,8 +105,19 @@ test('worker export import is inert until creation', async () => {
     }
   };
   try {
+    const rootModule = await import(rootEntry);
     const module = await import(`${workerEntry}?worker-import-inert=${Date.now()}`);
     assert.equal(typeof module.createWorkerAnnotator, 'function');
+    assert.strictEqual(module.Cdr3poError, rootModule.Cdr3poError);
+    assert.strictEqual(module.isCdr3poError, rootModule.isCdr3poError);
+    const sample = new module.Cdr3poError({
+      code: 'QUERY_REQUIRED',
+      operation: 'annotation.annotate',
+      message: 'fixture',
+      details: {},
+    });
+    assert.equal(module.isCdr3poError(sample), true);
+    assert.equal(rootModule.isCdr3poError(sample), true);
     assert.equal(constructions, 0);
   } finally {
     if (original === undefined) delete globalThis.Worker;

@@ -12,8 +12,26 @@ description: Off-main-thread FIFO V(D)J annotation, bounded pending capacity, ho
 
 ```ts
 import {
+  Cdr3poError,
   createWorkerAnnotator,
+  isCdr3poError,
+  type AnnotationRecord,
+  type AnnotationRequest,
+  type AssetId,
+  type AssetLocation,
+  type Cdr3poErrorCode,
+  type Cdr3poErrorEnvelope,
+  type Cdr3poOperation,
   type CreateWorkerAnnotatorOptions,
+  type CustomReferenceSource,
+  type DirectReferenceSource,
+  type LocateAsset,
+  type Organism,
+  type ProfileId,
+  type ProfileReferenceSource,
+  type QueryScopeEvidence,
+  type ReceptorLocus,
+  type ReferenceEncoding,
   type WorkerAnnotator,
 } from "@obenno/cdr3po/worker";
 
@@ -31,8 +49,7 @@ interface WorkerAnnotator {
 ## Creating and Using a Worker Annotator
 
 ```ts
-import { isCdr3poError } from "@obenno/cdr3po";
-import { createWorkerAnnotator } from "@obenno/cdr3po/worker";
+import { createWorkerAnnotator, isCdr3poError } from "@obenno/cdr3po/worker";
 
 const annotator = await createWorkerAnnotator({
   reference: { kind: "profile", profile: "human-bcr" },
@@ -69,8 +86,11 @@ try {
 Because recoverable input errors (such as `QUERY_REQUIRED` or `QUERY_INVALID_CHARACTER`) reject only the failing request while keeping the worker healthy, `Promise.allSettled` lets you process batches in chunks without aborting valid sequences or overflowing `maxPending`:
 
 ```ts
-import { isCdr3poError, type AnnotationRecord } from "@obenno/cdr3po";
-import type { WorkerAnnotator } from "@obenno/cdr3po/worker";
+import {
+  isCdr3poError,
+  type AnnotationRecord,
+  type WorkerAnnotator,
+} from "@obenno/cdr3po/worker";
 
 async function annotateBatch(
   annotator: WorkerAnnotator,

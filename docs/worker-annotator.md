@@ -11,8 +11,11 @@ diagnosis or treatment.
 ## Create, annotate, and dispose
 
 ```js
-import { Cdr3poError } from "@obenno/cdr3po";
-import { createWorkerAnnotator } from "@obenno/cdr3po/worker";
+import {
+  Cdr3poError,
+  createWorkerAnnotator,
+  isCdr3poError,
+} from "@obenno/cdr3po/worker";
 
 const referenceBytes = await fetch("/authorized-reference.fa").then((response) => {
   if (!response.ok) throw new Error("reference fetch failed");

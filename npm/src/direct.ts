@@ -50,7 +50,24 @@ import {
 } from "./record-validation.js";
 import { annotationRequestSequence, encodeScope, normalizeAnnotationRequest } from "./request.js";
 
-export type { AssetId, AssetLocation, LocateAsset } from "./contracts.js";
+export type {
+  AnnotationRecord,
+  AnnotationRequest,
+  AssetId,
+  AssetLocation,
+  LocateAsset,
+  Organism,
+  ProfileId,
+  QueryScopeEvidence,
+  ReceptorLocus
+} from "./contracts.js";
+export {
+  Cdr3poError,
+  isCdr3poError,
+  type Cdr3poErrorCode,
+  type Cdr3poErrorEnvelope,
+  type Cdr3poOperation
+} from "./errors.js";
 export type ReferenceEncoding = "fasta" | "gzip";
 
 export interface CustomReferenceSource {

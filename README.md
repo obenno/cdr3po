@@ -48,9 +48,9 @@ pixi run annotate "ATGC..." reference.fa
 1. **`@obenno/cdr3po` — Metadata, Types, and Error Helpers (Zero Overhead)**
    Exports TypeScript types, frozen profile/reference descriptors, runtime limits, and `isCdr3poError()`. Importing it has **zero side effects**—it never loads WebAssembly, fetches files, or spawns workers. Use it in shared utilities, type definitions, and UI code.
 2. **`@obenno/cdr3po/direct` — In-Thread WebAssembly (Synchronous Annotation)**
-   Initializes WebAssembly and your reference once asynchronously, then runs each annotation **synchronously** on the calling thread. Use it as the **default for Node.js (`>= 22`)**, Bun scripts, server workers, and batch pipelines (standard Node.js does not provide the browser `Worker` global).
+   Initializes WebAssembly and your reference once asynchronously, then runs each annotation **synchronously** on the calling thread. Also re-exports `Cdr3poError`, `isCdr3poError`, and core request/result types for single-import usage. Use it as the **default for Node.js (`>= 22`)**, Bun scripts, server workers, and batch pipelines (standard Node.js does not provide the browser `Worker` global).
 3. **`@obenno/cdr3po/worker` — Module Worker WebAssembly (Asynchronous FIFO Queue)**
-   Runs the annotation engine inside a dedicated ES module `Worker` with a bounded first-in, first-out queue (`maxPending = 64` by default). Use it as the **default for browser UIs** so CPU-bound alignment never freezes rendering, and for bounded async queues in Bun (`>= 1.4`).
+   Runs the annotation engine inside a dedicated ES module `Worker` with a bounded first-in, first-out queue (`maxPending = 64` by default). Also re-exports `Cdr3poError`, `isCdr3poError`, and core request/result/reference types for single-import usage. Use it as the **default for browser UIs** so CPU-bound alignment never freezes rendering, and for bounded async queues in Bun (`>= 1.4`).
 
 | Entry Point | Runtimes | Initialization | `annotate()` | Best For |
 |---|---|---|---|---|
@@ -110,8 +110,7 @@ Follow these exact rules:
 Initialize the annotator once and reuse it across multiple sequences for best performance:
 
 ```ts
-import { isCdr3poError } from "@obenno/cdr3po";
-import { createDirectAnnotator } from "@obenno/cdr3po/direct";
+import { createDirectAnnotator, isCdr3poError } from "@obenno/cdr3po/direct";
 
 const annotator = await createDirectAnnotator({
   reference: { kind: "profile", profile: "human-bcr" },
@@ -151,8 +150,7 @@ try {
 ### 2. Off-Main-Thread Annotation in a Browser (`@obenno/cdr3po/worker`)
 
 ```ts
-import { isCdr3poError } from "@obenno/cdr3po";
-import { createWorkerAnnotator } from "@obenno/cdr3po/worker";
+import { createWorkerAnnotator, isCdr3poError } from "@obenno/cdr3po/worker";
 
 const annotator = await createWorkerAnnotator({
   reference: { kind: "profile", profile: "human-bcr" },

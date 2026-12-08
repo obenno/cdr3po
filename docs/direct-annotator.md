@@ -22,10 +22,17 @@ validation.
 import {
   COMPATIBILITY_PROFILES,
   REFERENCE_PACKS,
-  Cdr3poError,
 } from "@obenno/cdr3po";
-import { createDirectAnnotator } from "@obenno/cdr3po/direct";
+import {
+  Cdr3poError,
+  createDirectAnnotator,
+  isCdr3poError,
+} from "@obenno/cdr3po/direct";
 ```
+
+`@obenno/cdr3po/direct` re-exports `Cdr3poError`, `isCdr3poError`, and the core
+request/result/scope/asset types so callers that do not need root metadata can
+use a single import without weakening root isolation.
 
 ## Built-in exact profiles
 

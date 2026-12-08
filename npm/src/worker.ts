@@ -36,6 +36,31 @@ import {
   type WorkerReferenceSource
 } from "./worker-protocol.js";
 
+export type {
+  AnnotationRecord,
+  AnnotationRequest,
+  AssetId,
+  AssetLocation,
+  LocateAsset,
+  Organism,
+  ProfileId,
+  QueryScopeEvidence,
+  ReceptorLocus
+} from "./contracts.js";
+export type {
+  CustomReferenceSource,
+  DirectReferenceSource,
+  ProfileReferenceSource,
+  ReferenceEncoding
+} from "./direct.js";
+export {
+  Cdr3poError,
+  isCdr3poError,
+  type Cdr3poErrorCode,
+  type Cdr3poErrorEnvelope,
+  type Cdr3poOperation
+} from "./errors.js";
+
 export interface CreateWorkerAnnotatorOptions extends CreateDirectAnnotatorOptions {
   readonly maxPending?: number;
 }

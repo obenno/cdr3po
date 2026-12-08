@@ -105,12 +105,18 @@ try {
   type AnnotationRecord,
 } from '@obenno/cdr3po';
 import {
+  Cdr3poError as DirectCdr3poError,
   createDirectAnnotator,
+  isCdr3poError as directIsCdr3poError,
+  type AnnotationRecord as DirectAnnotationRecord,
   type CreateDirectAnnotatorOptions,
   type DirectAnnotator,
 } from '@obenno/cdr3po/direct';
 import {
+  Cdr3poError as WorkerCdr3poError,
   createWorkerAnnotator,
+  isCdr3poError as workerIsCdr3poError,
+  type AnnotationRecord as WorkerAnnotationRecord,
   type CreateWorkerAnnotatorOptions,
   type WorkerAnnotator,
 } from '@obenno/cdr3po/worker';
@@ -141,15 +147,26 @@ RUNTIME_LIMITS.queryBytes = 0;
 PACKAGE_METADATA.version = '9.9.9';
 promise.then((annotator) => {
   const record: AnnotationRecord = annotator.annotate('ATGC');
-  console.log(PACKAGE_NAME, record.schema, Cdr3poError.name);
+  const directRecord: DirectAnnotationRecord = record;
+  console.log(
+    PACKAGE_NAME,
+    directRecord.schema,
+    Cdr3poError.name,
+    DirectCdr3poError.name,
+    directIsCdr3poError(new DirectCdr3poError({ code: 'QUERY_REQUIRED', operation: 'annotation.annotate', message: 'fixture', details: {} })),
+  );
   annotator.dispose();
 });
 promiseFromAb.then((annotator) => {
   annotator.dispose();
 });
 workerPromise.then(async (annotator) => {
-  const record: AnnotationRecord = await annotator.annotate('ATGC');
-  console.log(record.schema);
+  const record: WorkerAnnotationRecord = await annotator.annotate('ATGC');
+  console.log(
+    record.schema,
+    WorkerCdr3poError.name,
+    workerIsCdr3poError(new WorkerCdr3poError({ code: 'QUERY_REQUIRED', operation: 'annotation.annotate', message: 'fixture', details: {} })),
+  );
   annotator.dispose();
 });
 `,

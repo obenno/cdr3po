@@ -93,6 +93,40 @@ test('root import is metadata-only and side-effect-free', async () => {
   }
 });
 
+test('direct entry re-exports Cdr3poError and isCdr3poError without import side effects', async () => {
+  const originalInstantiate = WebAssembly.instantiate;
+  const originalFetch = globalThis.fetch;
+  let instantiations = 0;
+  let fetches = 0;
+  WebAssembly.instantiate = async (...args) => {
+    instantiations += 1;
+    return originalInstantiate(...args);
+  };
+  globalThis.fetch = async (...args) => {
+    fetches += 1;
+    return originalFetch(...args);
+  };
+  try {
+    const rootModule = await import(rootEntry);
+    const directModule = await import(`${directEntry}?direct-reexport=${Date.now()}`);
+    assert.strictEqual(directModule.Cdr3poError, rootModule.Cdr3poError);
+    assert.strictEqual(directModule.isCdr3poError, rootModule.isCdr3poError);
+    const sample = new directModule.Cdr3poError({
+      code: 'QUERY_REQUIRED',
+      operation: 'annotation.annotate',
+      message: 'fixture',
+      details: {},
+    });
+    assert.equal(directModule.isCdr3poError(sample), true);
+    assert.equal(rootModule.isCdr3poError(sample), true);
+    assert.equal(instantiations, 0);
+    assert.equal(fetches, 0);
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('root metadata descriptors match the Rust-generated WASM projection', async () => {
   const rootModule = await import(rootEntry);
   const { instance } = await WebAssembly.instantiate(await readFile(wasmUrl), {});

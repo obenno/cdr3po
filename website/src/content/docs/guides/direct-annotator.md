@@ -14,15 +14,26 @@ description: Asynchronous WASM initialization, synchronous singleton annotation,
 
 ```ts
 import {
+  Cdr3poError,
   createDirectAnnotator,
+  isCdr3poError,
+  type AnnotationRecord,
+  type AnnotationRequest,
   type AssetId,
   type AssetLocation,
+  type Cdr3poErrorCode,
+  type Cdr3poErrorEnvelope,
+  type Cdr3poOperation,
   type CreateDirectAnnotatorOptions,
   type CustomReferenceSource,
   type DirectAnnotator,
   type DirectReferenceSource,
   type LocateAsset,
+  type Organism,
+  type ProfileId,
   type ProfileReferenceSource,
+  type QueryScopeEvidence,
+  type ReceptorLocus,
   type ReferenceEncoding,
 } from "@obenno/cdr3po/direct";
 ```
