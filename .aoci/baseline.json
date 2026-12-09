@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-22T15:59:47Z",
-  "updated_at": "2026-12-08T13:00:30Z",
+  "updated_at": "2026-12-09T07:04:33Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -11,9 +11,9 @@
     },
     ".github/workflows/ci.yml": {
       "role": "index",
-      "sha256": "0d9affe8f3523b682df4168bb77e5261f6d784fba3f40480f0725739b0434f0e",
-      "size": 2407,
-      "normalized_sha256": "0d9affe8f3523b682df4168bb77e5261f6d784fba3f40480f0725739b0434f0e"
+      "sha256": "76d1601b60cafa938772bfeda981a10705d4080cce7df97c616f8517996903cb",
+      "size": 4889,
+      "normalized_sha256": "76d1601b60cafa938772bfeda981a10705d4080cce7df97c616f8517996903cb"
     },
     ".github/workflows/docs.yml": {
       "role": "index",
@@ -23,9 +23,9 @@
     },
     ".github/workflows/release.yml": {
       "role": "index",
-      "sha256": "306bddf2878e0a7b2e54f9c5160f1b05967cef5af87a156b2a69bee754bfe4c5",
-      "size": 11439,
-      "normalized_sha256": "306bddf2878e0a7b2e54f9c5160f1b05967cef5af87a156b2a69bee754bfe4c5"
+      "sha256": "fdf457ab4b4a54203415542f5afdca585f4cff81e3901b4502542465c59a3225",
+      "size": 12428,
+      "normalized_sha256": "fdf457ab4b4a54203415542f5afdca585f4cff81e3901b4502542465c59a3225"
     },
     ".gitignore": {
       "role": "index",
@@ -53,9 +53,9 @@
     },
     "DEVELOPMENT.md": {
       "role": "index",
-      "sha256": "1af00fbcbcc5acc1674f0066e317a526b8a50de7eab7c321fd4766589e80d893",
-      "size": 34801,
-      "normalized_sha256": "1af00fbcbcc5acc1674f0066e317a526b8a50de7eab7c321fd4766589e80d893"
+      "sha256": "c4b232377f9068557d631af8d806e998432df0b0e4441b7b6b32f9009f990886",
+      "size": 35576,
+      "normalized_sha256": "c4b232377f9068557d631af8d806e998432df0b0e4441b7b6b32f9009f990886"
     },
     "GLOSSARY.md": {
       "role": "index",
@@ -101,9 +101,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "68e86430d70eb196c3ca349836205c2e7da9c75cfda29f7bfd824dcf0c4b6f28",
-      "size": 95514,
-      "normalized_sha256": "68e86430d70eb196c3ca349836205c2e7da9c75cfda29f7bfd824dcf0c4b6f28"
+      "sha256": "72edadc083458a6fecf318378412d3ad6a24149056ef37bb6fb65f97fff82103",
+      "size": 96126,
+      "normalized_sha256": "72edadc083458a6fecf318378412d3ad6a24149056ef37bb6fb65f97fff82103"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -716,6 +716,12 @@
       "sha256": "08eaf723cf15f22b82e1fdb0e76ce72831566d9c644989263b68d204acd87524",
       "size": 13438,
       "normalized_sha256": "08eaf723cf15f22b82e1fdb0e76ce72831566d9c644989263b68d204acd87524"
+    },
+    "scripts/smoke-cross-os.mjs": {
+      "role": "index",
+      "sha256": "b6e279b1b5e6fc01bd5cf403a7de6037de5c950cabda04dd392955cfba0253a1",
+      "size": 15286,
+      "normalized_sha256": "b6e279b1b5e6fc01bd5cf403a7de6037de5c950cabda04dd392955cfba0253a1"
     },
     "scripts/smoke-exact-profiles.mjs": {
       "role": "index",
