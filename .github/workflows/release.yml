@@ -153,9 +153,41 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  smoke-cross-os:
+    name: Smoke Packed Release (${{ matrix.os }})
+    needs: build-and-verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download verified release tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: release-tarball
+          path: release-artifact
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+
+      - name: Smoke-test exact release tarball with npm and Bun
+        run: |
+          node scripts/smoke-cross-os.mjs "release-artifact/${{ needs.build-and-verify.outputs.tarball_name }}" --expected-sha256 "${{ needs.build-and-verify.outputs.tarball_sha256 }}"
+
   publish:
     name: Publish @obenno/cdr3po to npm & GitHub Release
-    needs: build-and-verify
+    needs: [build-and-verify, smoke-cross-os]
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
     runs-on: ubuntu-latest
     environment: npm-release
@@ -223,7 +255,7 @@ jobs:
 
           - **Core & Package Gates:** Rust tests, architecture/browser contract checks, WASM parity & lifecycle, and 664 Direct/Worker package tests passed.
           - **TRUST4 \`v1.1.10\` Golden Oracle (\`4032f90b\`):** 564 rows (300 natural BCR + 264 Human IGH ambiguity) × 20 AIRR fields across Direct WASM, Native CLI, and Worker WASM (**33,840 comparisons, 0 mismatches**, 3-way cross-surface exact match).
-          - **Packed Consumer Smoke:** Verified 41-file inventory and clean offline install + execution on both npm and Bun against the exact published \`.tgz\`.
+          - **Packed Consumer Smoke:** Verified 41-file inventory and clean offline install + execution on npm and Bun across Linux, macOS, and Windows against the exact published \`.tgz\`.
 
           ## Published npm Artifact
 
