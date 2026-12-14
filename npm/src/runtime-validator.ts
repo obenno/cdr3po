@@ -109,14 +109,14 @@ export async function createRuntimeValidator(
   if (signal?.aborted) throw initializationError("annotation runtime validation was aborted");
   const wasmBytes = await loadAssetBytes(wasmLocation, "wasm", undefined, signal);
   if (signal?.aborted) throw initializationError("annotation runtime validation was aborted");
-  let exports: ValidatorExports;
+  let liveExports: ValidatorExports | null;
   try {
     const instantiated = (await WebAssembly.instantiate(
       wasmBytes,
       {}
     )) as unknown as WebAssembly.WebAssemblyInstantiatedSource | WebAssembly.Instance;
     const instance = instantiated instanceof WebAssembly.Instance ? instantiated : instantiated.instance;
-    exports = requireValidatorExports(instance.exports);
+    liveExports = requireValidatorExports(instance.exports);
   } catch (error) {
     if (isCdr3poError(error)) throw error;
     throw new Cdr3poError({
@@ -130,7 +130,7 @@ export async function createRuntimeValidator(
 
   let runtimeValidation: RuntimeValidationContract;
   try {
-    runtimeValidation = await validateReference(exports, reference, locateAsset, signal);
+    runtimeValidation = await validateReference(liveExports, reference, locateAsset, signal);
   } catch (error) {
     if (isCdr3poError(error) && isValidatorInitializationError(error)) {
       throw error;
@@ -143,7 +143,7 @@ export async function createRuntimeValidator(
   return Object.freeze({
     runtimeValidation,
     prepareQueryBinding(request: Required<AnnotationRequest>): PreparedQueryBinding {
-      requireReady(state);
+      const exports = requireReady(state, liveExports);
       try {
         const query = encoder.encode(request.sequence);
         const { organism, locus } = encodeScope(request.scope);
@@ -173,7 +173,7 @@ export async function createRuntimeValidator(
       validation: RuntimeValidationContract,
       request: Required<AnnotationRequest>
     ): AnnotationRecord {
-      requireReady(state);
+      const exports = requireReady(state, liveExports);
       let decoded: AnnotationRecord;
       try {
         decoded = decodeAnnotationRecord(record, {
@@ -225,13 +225,15 @@ export async function createRuntimeValidator(
     },
     dispose(): void {
       state = "disposed";
+      liveExports = null;
     }
   });
 }
 
-function requireReady(state: "ready" | "terminated" | "disposed"): void {
+function requireReady(state: "ready" | "terminated" | "disposed", exports: ValidatorExports | null): ValidatorExports {
   if (state === "disposed") throw disposedError();
-  if (state === "terminated") throw runtimeTerminatedError();
+  if (state === "terminated" || exports === null) throw runtimeTerminatedError();
+  return exports;
 }
 
 function isTerminalValidatorError(error: Cdr3poError): boolean {

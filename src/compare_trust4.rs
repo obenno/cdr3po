@@ -583,11 +583,13 @@ fn run_singleton_comparison(
     let mut mismatches = Vec::new();
     let runtime = load_runtime(&reference_bytes)?;
 
-    for (row, query) in rows.iter().zip(queries) {
+    for (index, (row, query)) in rows.iter().zip(queries).enumerate() {
         let record = runtime.annotate(AnnotationRequest {
             sequence: &query.sequence,
             scope: QueryScopeEvidence::Unspecified,
         })?;
+        validate_expected_sequence(row, &record.result().airr.sequence, index)
+            .map_err(|message| comparator_invalid("singleton.order", message))?;
         compare_singleton_result(row, record.result(), &mut mismatches)?;
     }
 
@@ -986,22 +988,29 @@ fn validate_expected_row_order(
                 row.sequence_id
             ));
         }
-
-        if row.sequence != query.sequence {
-            return Err(format!(
-                "singleton TRUST4 sequence mismatch at row {} for sequence_id {}",
-                index + 1,
-                row.sequence_id
-            ));
-        }
     }
 
     Ok(())
 }
 
+fn validate_expected_sequence(row: &OracleRow, prepared: &str, index: usize) -> Result<(), String> {
+    if row.sequence != prepared {
+        return Err(format!(
+            "singleton TRUST4 sequence mismatch at row {} for sequence_id {}",
+            index + 1,
+            row.sequence_id
+        ));
+    }
+    Ok(())
+}
+
 fn parse_expected_queries(input: &str) -> Result<Vec<ExpectedQuery>, Cdr3poError> {
     let mut queries = checked::try_vec_with_capacity(
-        input.lines().filter(|line| line.starts_with('>')).count(),
+        input
+            .lines()
+            .filter(|line| line.starts_with('>'))
+            .take(DIAGNOSTIC_BATCH_SIZE_LIMIT)
+            .count(),
         "comparator_query_rows",
         crate::Cdr3poOperation::Annotation,
     )?;
@@ -1017,7 +1026,7 @@ fn parse_expected_queries(input: &str) -> Result<Vec<ExpectedQuery>, Cdr3poError
 
     for (line_index, line) in input.lines().enumerate() {
         let line_number = line_index + 1;
-        if line.trim().is_empty() {
+        if line.chars().all(crate::runtime::is_ecmascript_whitespace) {
             return Err(comparator_invalid(
                 "query_fasta.blank_line",
                 format!("expected query FASTA contains a blank line {line_number}"),
@@ -1080,7 +1089,7 @@ fn parse_expected_queries(input: &str) -> Result<Vec<ExpectedQuery>, Cdr3poError
         } else if current_id.is_some() {
             checked::try_string_push_str(
                 &mut current_sequence,
-                line.trim(),
+                line,
                 "comparator_query_fields",
                 crate::Cdr3poOperation::Annotation,
             )?;
@@ -1577,15 +1586,18 @@ fn parse_airr_rows_checked(input: &str, mode: CompareMode) -> Result<Vec<OracleR
     if mode == CompareMode::Diagnostic {
         enforce_diagnostic_batch_limit(row_count)?;
     }
+    // Singleton evidence can exceed the diagnostic batch size. Grow fallibly
+    // as rows validate instead of reserving for every unvalidated line.
+    let initial_rows = row_count.min(DIAGNOSTIC_BATCH_SIZE_LIMIT);
     let mut rows = checked::try_vec_with_capacity(
-        row_count,
+        initial_rows,
         "comparator_airr_rows",
         crate::Cdr3poOperation::Annotation,
     )?;
     let mut seen_ids = HashSet::new();
     checked::try_hash_set_reserve(
         &mut seen_ids,
-        row_count,
+        initial_rows,
         "comparator_airr_ids",
         crate::Cdr3poOperation::Annotation,
     )?;
@@ -1930,12 +1942,12 @@ mod tests {
         let queries = vec![expected_query("fixture-1", "RYSWKMBDHVN")];
         let exact = parse_airr_rows(&airr_tsv(&[airr_row("fixture-1", "RYSWKMBDHVN")]))
             .expect("row should parse");
-        validate_expected_row_order(&exact, &queries)
+        validate_expected_sequence(&exact[0], &queries[0].sequence, 0)
             .expect("exact prepared ambiguity sequence should bind");
 
         let collapsed = parse_airr_rows(&airr_tsv(&[airr_row("fixture-1", "NNNNNNNNNNN")]))
             .expect("row should parse");
-        assert!(validate_expected_row_order(&collapsed, &queries).is_err());
+        assert!(validate_expected_sequence(&collapsed[0], &queries[0].sequence, 0).is_err());
     }
 
     #[test]

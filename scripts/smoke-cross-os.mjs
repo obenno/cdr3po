@@ -5,7 +5,7 @@
  * Clean-installs a packed `@obenno/cdr3po` `.tgz` with npm and/or Bun inside a
  * fresh OS temp directory and verifies:
  *   1. Optional exact SHA-256 of the `.tgz` artifact.
- *   2. Side-effect-free root import + identical Cdr3poError/isCdr3poError refs across all 3 entries.
+ *   2. Side-effect-free root import + shared error helpers (root only on the frozen 1.1.0 artifact).
  *   3. Direct Annotator: custom FASTA, bundled `human-bcr` and `mouse-bcr` packs (default `file:` URLs),
  *      typed error handling (`QUERY_REQUIRED`, `PROFILE_SCOPE_MISMATCH`, `ANNOTATOR_DISPOSED`), idempotent dispose.
  *   4. Worker Annotator (native `Worker` on Bun, minimal `node:worker_threads` bridge on Node):
@@ -31,6 +31,7 @@ const options = parseArgs(process.argv.slice(2));
 const tarballPath = resolve(options.tarball);
 const tarballBytes = await readFile(tarballPath);
 const actualSha256 = createHash('sha256').update(tarballBytes).digest('hex');
+const frozenV110 = actualSha256 === '7f9b82633c92c538e23d9f60e76884504cb7d83fc6226458dc580b873ec573fb';
 
 if (options.expectedSha256 !== null) {
   assert.equal(
@@ -178,10 +179,12 @@ assert.equal(rootFetches, 0);
 // 2. Single-import error helper re-exports match across all 3 entries
 const directMod = await import('@obenno/cdr3po/direct');
 const workerMod = await import('@obenno/cdr3po/worker');
-assert.equal(directMod.Cdr3poError, root.Cdr3poError);
-assert.equal(workerMod.Cdr3poError, root.Cdr3poError);
-assert.equal(directMod.isCdr3poError, root.isCdr3poError);
-assert.equal(workerMod.isCdr3poError, root.isCdr3poError);
+if (!${frozenV110}) {
+  assert.equal(directMod.Cdr3poError, root.Cdr3poError);
+  assert.equal(workerMod.Cdr3poError, root.Cdr3poError);
+  assert.equal(directMod.isCdr3poError, root.isCdr3poError);
+  assert.equal(workerMod.isCdr3poError, root.isCdr3poError);
+}
 
 const fixture = await readFile(new URL('./fixture.fa', import.meta.url));
 const query = 'ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG';
@@ -196,13 +199,13 @@ assert.equal(customRecord.result.airr.sequence, query);
 assert.equal(customRecord.provenance.qualification.reason, 'CUSTOM_REFERENCE');
 assert.throws(
   () => customDirect.annotate('   \\n\\t'),
-  (err) => directMod.isCdr3poError(err) && err.code === 'QUERY_REQUIRED',
+  (err) => root.isCdr3poError(err) && err.code === 'QUERY_REQUIRED',
 );
 customDirect.dispose();
 customDirect.dispose();
 assert.throws(
   () => customDirect.annotate(query),
-  (err) => directMod.isCdr3poError(err) && err.code === 'ANNOTATOR_DISPOSED',
+  (err) => root.isCdr3poError(err) && err.code === 'ANNOTATOR_DISPOSED',
 );
 
 // 4. Direct: bundled human-bcr & mouse-bcr packs via default OS file:// URLs
@@ -213,9 +216,17 @@ const humanRequest = {
   sequence: query,
   scope: { kind: 'known', organism: 'human', locus: 'IGH' },
 };
+const ambiguousRequest = { sequence: 'ATGN', scope: { ...humanRequest.scope, locus: 'IGK' } };
 let humanRecord;
+let ambiguousRecord;
 try {
   humanRecord = humanDirect.annotate(humanRequest);
+  ambiguousRecord = humanDirect.annotate(ambiguousRequest);
+  if (!${frozenV110}) {
+    assert.deepEqual(ambiguousRecord.provenance.qualification, {
+      status: 'unqualified', evidenceId: null, reason: 'OUTSIDE_QUALIFIED_SCOPE',
+    });
+  }
   assert.equal(humanRecord.schema, 'cdr3po.annotation/2');
   assert.equal(humanRecord.provenance.compatibilityProfile.id, 'human-bcr');
   assert.equal(humanRecord.provenance.reference.packId, 'human-bcr@1');
@@ -223,7 +234,7 @@ try {
   assert.equal(humanRecord.provenance.qualification.reason, null);
   assert.throws(
     () => humanDirect.annotate({ sequence: query, scope: { kind: 'known', organism: 'mouse', locus: 'IGH' } }),
-    (err) => directMod.isCdr3poError(err) && err.code === 'PROFILE_SCOPE_MISMATCH',
+    (err) => root.isCdr3poError(err) && err.code === 'PROFILE_SCOPE_MISMATCH',
   );
 } finally {
   humanDirect.dispose();
@@ -258,7 +269,7 @@ await withWorkerRuntime(async () => {
     customWorker.dispose();
     await assert.rejects(
       customWorker.annotate(query),
-      (err) => workerMod.isCdr3poError(err) && err.code === 'ANNOTATOR_DISPOSED',
+      (err) => root.isCdr3poError(err) && err.code === 'ANNOTATOR_DISPOSED',
     );
   } finally {
     customWorker.dispose();
@@ -270,6 +281,7 @@ await withWorkerRuntime(async () => {
   try {
     const workerHumanRecord = await humanWorker.annotate(humanRequest);
     assert.ok(isDeepStrictEqual(workerHumanRecord, humanRecord), 'Worker human-bcr record differed from Direct');
+    assert.deepEqual(await humanWorker.annotate(ambiguousRequest), ambiguousRecord);
   } finally {
     humanWorker.dispose();
   }

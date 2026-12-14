@@ -11,11 +11,8 @@ diagnosis or treatment.
 ## Create, annotate, and dispose
 
 ```js
-import {
-  Cdr3poError,
-  createWorkerAnnotator,
-  isCdr3poError,
-} from "@obenno/cdr3po/worker";
+import { Cdr3poError } from "@obenno/cdr3po";
+import { createWorkerAnnotator } from "@obenno/cdr3po/worker";
 
 const referenceBytes = await fetch("/authorized-reference.fa").then((response) => {
   if (!response.ok) throw new Error("reference fetch failed");
@@ -59,6 +56,8 @@ and emits identity/semantic attestations without retaining another annotation
 runtime. The worker returns the same profile provenance as Direct
 (`qualified` with evidence ID `cdr3po-1.1.0-bcr-qualification-2026-12-06` for a
 matching known BCR scope, or `SCOPE_UNVERIFIED` when scope is unspecified).
+The development build reports `OUTSIDE_QUALIFIED_SCOPE` for reverse results
+and ambiguous inputs without a forward human IGH result, with no evidence ID.
 For custom references, the host validator obtains the Rust-decoded raw-reference
 digest through a separate validation-only binding export before accepting the
 runtime identity contract.

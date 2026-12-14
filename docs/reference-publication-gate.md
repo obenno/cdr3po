@@ -89,3 +89,19 @@ Historical `1.0.0` acceptance: Recorded December 6, 2026 by project maintainer (
 - [x] Any changed reference, compression, manifest, notice, metadata, or package byte creates a new candidate and requires complete requalification.
 
 TRUST4’s distribution and an archive sequence match help identify the material; neither alone establishes permission. Only the scopes and channels in the recorded approval are cleared.
+
+## Release workflow handoff
+
+After acceptance, the release maintainer verifies the retained `.tgz` against
+the signed-off digest above. Where Actions artifact storage is authorized,
+use the approved handoff run in this repository to upload only that file as
+`approved-npm-candidate`, with `obenno-cdr3po-<version>.tgz` at the artifact
+root. Set the repository variable `CDR3PO_ACCEPTED_RUN_ID` to that run's numeric
+ID. The input comes from controlled storage; regular CI builds are not a source
+of accepted tarballs. If the authorized handoff is unavailable, release stays
+blocked. Never regenerate an expired candidate from the checkout.
+
+For each new acceptance, update the version, archive and packed-inventory pins
+in `release.yml` together. Run a dry run first. The workflow checks the sealed
+archive and all inventory entries, runs the consumer smoke tests and requires
+the matching `v<version>` tag for publication. A dry run cannot publish.

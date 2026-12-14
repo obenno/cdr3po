@@ -12,10 +12,12 @@ const RUNTIME_ROOT = path.join(PINNED_RUNTIME_ROOT, "qualification");
 const NODE = path.join(RUNTIME_ROOT, "bin/node");
 const NATIVE = path.join(RUNTIME_ROOT, "bin/native");
 const LDD_EXECUTABLE = "/usr/bin/ldd";
-const LDD_EXECUTABLE_IDENTITY = Object.freeze({
-  bytes: 5390,
-  sha256: "c1e7e48ebb430dc26245c77811202791937f2eee9283d153dff6c4d74effa6df",
-});
+// Ubuntu libc-bin 2.43-2ubuntu2.7 and 2.8 differ only in their version banner.
+const LDD_BYTES = 5390;
+const LDD_SHA256 = Object.freeze([
+  "c1e7e48ebb430dc26245c77811202791937f2eee9283d153dff6c4d74effa6df",
+  "494c5f9f57de713d0fd0f663f51e11c2734392c9b7611fe99c798fde5383258f",
+]);
 const MAX_SHARED_LIBRARY_BYTES = 256 * 1024 * 1024;
 const SHARED_LIBRARY_NAME = /^lib.*\.so(?:\.|$)/u;
 
@@ -31,8 +33,10 @@ function isWithinDirectory(root, candidate) {
 function openPinnedLdd(label) {
   const fd = openRegularFilePath(LDD_EXECUTABLE);
   try {
-    const bytes = readBoundedFileDescriptor(fd, LDD_EXECUTABLE_IDENTITY.bytes, `${label} ldd executable`);
-    assert.deepEqual(identityForBytes(bytes), LDD_EXECUTABLE_IDENTITY, `${label} ldd executable identity drift`);
+    const bytes = readBoundedFileDescriptor(fd, LDD_BYTES, `${label} ldd executable`);
+    const identity = identityForBytes(bytes);
+    assert.ok(identity.bytes === LDD_BYTES && LDD_SHA256.includes(identity.sha256),
+      `${label} ldd executable identity drift: ${identity.sha256}`);
     return fd;
   } catch (error) {
     fs.closeSync(fd);

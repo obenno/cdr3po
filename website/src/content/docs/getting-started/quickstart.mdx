@@ -23,7 +23,7 @@ const annotator = await createDirectAnnotator({
 
 try {
   const record = annotator.annotate({
-    sequence: "CAGGTGCAGCTGGTGGAGTCTGGG...",
+    sequence: "CAGGTGCAGCTGGTGGAGTCTGGG",
     scope: { kind: "known", organism: "human", locus: "IGH" },
   });
 
@@ -51,17 +51,17 @@ import { createWorkerAnnotator } from "@obenno/cdr3po/worker";
 const annotator = await createWorkerAnnotator({
   reference: { kind: "profile", profile: "human-bcr" },
   maxPending: 64,
-  locateAsset: (asset) => {
+  locateAsset: typeof document === "undefined" ? undefined : (asset) => {
     if (asset === "wasm") {
-      return new URL("./assets/cdr3po/cdr3po.wasm", import.meta.url);
+      return new URL("./assets/cdr3po/cdr3po.wasm", document.baseURI);
     }
-    return new URL(`./assets/cdr3po/references/${asset}.fa.gz`, import.meta.url);
+    return new URL(`./assets/cdr3po/references/${asset}.fa.gz`, document.baseURI);
   },
 });
 
 try {
   const record = await annotator.annotate({
-    sequence: "CAGGTGCAGCTGGTGGAGTCTGGG...",
+    sequence: "CAGGTGCAGCTGGTGGAGTCTGGG",
     scope: { kind: "known", organism: "human", locus: "IGH" },
   });
   console.log(record.result.vCall?.id, record.result.junction?.aminoAcids);
@@ -80,10 +80,10 @@ cdr3po \
   --manifest references/manifest.json \
   --organism human \
   --locus IGH \
-  "CAGGTGCAGCTGGTGGAGTCTGGG..."
+  "CAGGTGCAGCTGGTGGAGTCTGGG"
 
 # Custom combined V/D/J/C FASTA (add --record for cdr3po.annotation/2)
-cdr3po --record "CAGGTGCAGCTGGTGGAGTCTGGG..." combined-vdj.fa
+cdr3po --record "CAGGTGCAGCTGGTGGAGTCTGGG" combined-vdj.fa
 ```
   </TabItem>
   <TabItem label="Rust Library">
@@ -104,7 +104,7 @@ let runtime = AnnotationRuntime::load(RuntimeConfig {
 })?;
 
 let record = runtime.annotate(AnnotationRequest {
-    sequence: "CAGGTGCAGCTGGTGGAGTCTGGG...",
+    sequence: "CAGGTGCAGCTGGTGGAGTCTGGG",
     scope: QueryScopeEvidence::Known {
         organism: Organism::Human,
         locus: ReceptorLocus::Igh,
@@ -125,8 +125,8 @@ import { isCdr3poError } from "@obenno/cdr3po";
 import { createDirectAnnotator } from "@obenno/cdr3po/direct";
 
 const queries = [
-  { id: "clone-1", locus: "IGH" as const, sequence: "CAGGTGCAGCTGGTGGAGTCTGGG..." },
-  { id: "clone-2", locus: "IGK" as const, sequence: "GACATCCAGATGACCCAGTCTCCA..." },
+  { id: "clone-1", locus: "IGH" as const, sequence: "CAGGTGCAGCTGGTGGAGTCTGGG" },
+  { id: "clone-2", locus: "IGK" as const, sequence: "GACATCCAGATGACCCAGTCTCCA" },
 ];
 
 const annotator = await createDirectAnnotator({
@@ -164,6 +164,9 @@ try {
 ## Understanding Scope & Qualification
 
 Scope is **always caller-supplied** — cdr3po never infers qualification from a best germline hit.
+For ambiguous inputs, the evidence covers only human IGH with a forward result (`result.revComp = "F"`). An empty `revComp` does not establish a forward result.
+
+**Released v1.1.0** reports profile-level status as shown below. A `qualified` label in this release does not establish that the evidence covers an individual result.
 
 | Call Pattern | Result |
 |---|---|
@@ -171,6 +174,8 @@ Scope is **always caller-supplied** — cdr3po never infers qualification from a
 | Built-in `human-bcr` + string shorthand or `{ kind: "unspecified" }` | `qualification.status = "unqualified"`, `reason = "SCOPE_UNVERIFIED"` |
 | Built-in `human-bcr` + `{ kind: "known", organism: "mouse", ... }` or locus `TRA`/`TRB`/`TRD`/`TRG` | **Throws `PROFILE_SCOPE_MISMATCH`** (`cdr3po.error/1`) |
 | Custom FASTA/gzip reference (any scope) | `qualification.status = "unqualified"`, `reason = "CUSTOM_REFERENCE"` |
+
+**Development builds** also check each otherwise qualified result. Reverse results (`revComp = "T"`) and ambiguous inputs without a forward human IGH result are `unqualified` with reason `OUTSIDE_QUALIFIED_SCOPE` and `evidenceId = null`.
 
 ## Inspecting Output Records
 

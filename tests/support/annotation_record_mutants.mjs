@@ -39,7 +39,7 @@ export function runtimeValidationFor(mutant = {}) {
       : { kind: 'known', organism: 'human', locus: 'IGH' },
   }).record.provenance.qualification;
   return {
-    schema: 'cdr3po.runtime-validation/1',
+    schema: 'cdr3po.runtime-validation/2',
     ...structuredClone(validation),
     qualification: {
       unspecifiedScope: structuredClone(unspecifiedScope),

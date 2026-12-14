@@ -23,6 +23,8 @@ cdr3po compiles one shared Rust annotation engine to native binaries and WebAsse
 | TCR (`TRA`, `TRB`, `TRD`, `TRG`) or wrong organism under a BCR profile | **Rejected** | Throws typed `PROFILE_SCOPE_MISMATCH` error |
 | Reverse-oriented queries, mouse/IGK/IGL ambiguity, other organisms | **Unqualified** | Outside `v1.1.0` formal oracle qualification |
 
+In v1.1.0, the status describes the profile and declared scope. The development build also returns `unqualified` with `reason: "OUTSIDE_QUALIFIED_SCOPE"` and no evidence ID for reverse results (`revComp: "T"`) and for ambiguous queries unless they have a human IGH forward result (`revComp: "F"`). Supply forward-oriented input; the runtime cannot establish the original orientation.
+
 ---
 
 ## Install
@@ -48,9 +50,9 @@ pixi run annotate "ATGC..." reference.fa
 1. **`@obenno/cdr3po` — Metadata, Types, and Error Helpers (Zero Overhead)**
    Exports TypeScript types, frozen profile/reference descriptors, runtime limits, and `isCdr3poError()`. Importing it has **zero side effects**—it never loads WebAssembly, fetches files, or spawns workers. Use it in shared utilities, type definitions, and UI code.
 2. **`@obenno/cdr3po/direct` — In-Thread WebAssembly (Synchronous Annotation)**
-   Initializes WebAssembly and your reference once asynchronously, then runs each annotation **synchronously** on the calling thread. Also re-exports `Cdr3poError`, `isCdr3poError`, and core request/result types for single-import usage. Use it as the **default for Node.js (`>= 22`)**, Bun scripts, server workers, and batch pipelines (standard Node.js does not provide the browser `Worker` global).
+   Initializes WebAssembly and your reference once asynchronously, then runs each annotation **synchronously** on the calling thread. Use it as the **default for Node.js (`>= 22`)**, Bun scripts, server workers, and batch pipelines (standard Node.js does not provide the browser `Worker` global).
 3. **`@obenno/cdr3po/worker` — Module Worker WebAssembly (Asynchronous FIFO Queue)**
-   Runs the annotation engine inside a dedicated ES module `Worker` with a bounded first-in, first-out queue (`maxPending = 64` by default). Also re-exports `Cdr3poError`, `isCdr3poError`, and core request/result/reference types for single-import usage. Use it as the **default for browser UIs** so CPU-bound alignment never freezes rendering, and for bounded async queues in Bun (`>= 1.4`).
+   Runs the annotation engine inside a dedicated ES module `Worker` with a bounded first-in, first-out queue (`maxPending = 64` by default). Use it as the **default for browser UIs** so CPU-bound alignment never freezes rendering, and for bounded async queues in Bun (`>= 1.4`).
 
 | Entry Point | Runtimes | Initialization | `annotate()` | Best For |
 |---|---|---|---|---|
@@ -94,7 +96,7 @@ Before writing code, fetch and read:
 
 Follow these exact rules:
 1. Pick the entry point by runtime: `@obenno/cdr3po/direct` for Node.js (>= 22) or Bun scripts (async init, synchronous `annotate()`), `@obenno/cdr3po/worker` for browser UIs or Bun async queues (async init and `annotate()`, `maxPending=64` default), and `@obenno/cdr3po` for side-effect-free types/metadata/error helpers.
-2. Load built-in profiles via `{ reference: { kind: "profile", profile: "human-bcr" | "mouse-bcr" } }`, and pass explicit caller scope `{ sequence, scope: { kind: "known", organism: "human" | "mouse", locus: "IGH" | "IGK" | "IGL" } }` so `record.provenance.qualification.status === "qualified"`.
+2. Load built-in profiles via `{ reference: { kind: "profile", profile: "human-bcr" | "mouse-bcr" } }`, pass explicit caller scope `{ sequence, scope: { kind: "known", organism: "human" | "mouse", locus: "IGH" | "IGK" | "IGL" } }`, and check `record.provenance.qualification` against the documented coverage limits.
 3. In browsers, serve `cdr3po.wasm` as `application/wasm` and `*.fa.gz` packs as `application/gzip` WITHOUT `Content-Encoding: gzip` (Rust verifies the exact gzip SHA-256), keep `npm/dist/*.js` sibling files together for `worker-runtime.js`, and allow `'wasm-unsafe-eval'` + `worker-src 'self'` in CSP.
 4. Always call synchronous idempotent `annotator.dispose()` in `finally`, component unmount, or `pagehide`.
 5. Catch failures with `isCdr3poError(err)` and branch on `err.code` (never `err.message`); recreate the annotator on terminal errors (`RUNTIME_TERMINATED`, `WORKER_TERMINATED`, `WORKER_PROTOCOL_ERROR`, `ANNOTATOR_DISPOSED`).
@@ -110,15 +112,16 @@ Follow these exact rules:
 Initialize the annotator once and reuse it across multiple sequences for best performance:
 
 ```ts
-import { createDirectAnnotator, isCdr3poError } from "@obenno/cdr3po/direct";
+import { isCdr3poError } from "@obenno/cdr3po";
+import { createDirectAnnotator } from "@obenno/cdr3po/direct";
 
 const annotator = await createDirectAnnotator({
   reference: { kind: "profile", profile: "human-bcr" },
 });
 
 const queries = [
-  { id: "seq-1", locus: "IGH" as const, sequence: "CAGGTGCAGCTGGTGGAGTCTGGG..." },
-  { id: "seq-2", locus: "IGK" as const, sequence: "GACATCCAGATGACCCAGTCTCCA..." },
+  { id: "seq-1", locus: "IGH" as const, sequence: "CAGGTGCAGCTGGTGGAGTCTGGG" },
+  { id: "seq-2", locus: "IGK" as const, sequence: "GACATCCAGATGACCCAGTCTCCA" },
 ];
 
 try {
@@ -150,7 +153,8 @@ try {
 ### 2. Off-Main-Thread Annotation in a Browser (`@obenno/cdr3po/worker`)
 
 ```ts
-import { createWorkerAnnotator, isCdr3poError } from "@obenno/cdr3po/worker";
+import { isCdr3poError } from "@obenno/cdr3po";
+import { createWorkerAnnotator } from "@obenno/cdr3po/worker";
 
 const annotator = await createWorkerAnnotator({
   reference: { kind: "profile", profile: "human-bcr" },
@@ -163,7 +167,7 @@ const annotator = await createWorkerAnnotator({
 
 try {
   const record = await annotator.annotate({
-    sequence: "CAGGTGCAGCTGGTGGAGTCTGGG...",
+    sequence: "CAGGTGCAGCTGGTGGAGTCTGGG",
     scope: { kind: "known", organism: "human", locus: "IGH" },
   });
   console.log(record.result.vCall?.id, record.result.junction?.aminoAcids);
@@ -172,10 +176,9 @@ try {
     console.warn("Queue full; retry after pending annotations complete.");
   }
   throw err;
+} finally {
+  annotator.dispose();
 }
-
-// Always terminate the worker on teardown
-window.addEventListener("pagehide", () => annotator.dispose());
 ```
 
 **Static hosting checklist for browsers:**

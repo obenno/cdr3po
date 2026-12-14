@@ -2070,6 +2070,35 @@ test('exact-profile smoke refuses canonical package overlap through a symlinked 
   }
 });
 
+test('packed-consumer smoke checks both installed and exported versions against the supplied acceptance', async () => {
+  const fixture = await mkdtemp('/data/tmp/opencode/cdr3po-packed-version-');
+  try {
+    const tarball = resolve(fixture, 'candidate.tgz');
+    const version = '2.3.4';
+    const pkg = {
+      name: '@obenno/cdr3po', version, type: 'module',
+      exports: { '.': './index.js', './direct': './direct.js' },
+    };
+    // Stop at the first adapter import so this inventory test needs no WASM build.
+    const pack = exported => writeFile(tarball, createPackageTarball([
+      { path: 'package.json', bytes: Buffer.from(JSON.stringify(pkg)) },
+      { path: 'index.js', bytes: Buffer.from(`
+        export const PACKAGE_NAME = '@obenno/cdr3po', VERSION = '${exported}';
+        export const COMPATIBILITY_PROFILES = [1, 2], REFERENCE_PACKS = [1, 2];`) },
+      { path: 'direct.js', bytes: Buffer.from('throw new Error("reached adapter smoke")') },
+    ]));
+    const smoke = (...args) => execFileAsync(process.execPath,
+      [smokePackedConsumer, 'npm', tarball, resolve(fixture, 'consumer'), ...args], { cwd: root });
+    await pack(version);
+    await assert.rejects(smoke('--expected-version', version), /reached adapter smoke/u);
+    await assert.rejects(smoke('--expected-version', '2.3.5'), /installed package version mismatch/u);
+    await pack('2.3.5');
+    await assert.rejects(smoke('--expected-version', version), /exported package version mismatch/u);
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
 test('packed-consumer smoke refuses a workspace that contains the candidate tarball', async () => {
   const workspace = await mkdtemp('/data/tmp/opencode/cdr3po-packed-smoke-overlap-');
   try {
@@ -2681,6 +2710,54 @@ test('package inventory checker verifies a tarball inside a 0555 sealed director
     assert.equal(JSON.parse(await readFile(reportPath, 'utf8')).schema, 'cdr3po.npm-pack-report/1');
   } finally {
     await chmod(sealedDir, 0o755).catch(() => {});
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('release requires the exact accepted tag for push and non-dry dispatch', async () => {
+  const workflow = await readFile(resolve(root, '.github/workflows/release.yml'), 'utf8');
+  const version = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8')).version;
+  // Execute just the local gates, never the release commands or Actions.
+  const metadata = workflow.match(/VERSION="\$\(pixi run node --input-type=module -e '([\s\S]+?)'\)"/u)[1];
+  const verify = (ref, event = 'workflow_dispatch', dry = 'false') =>
+    execFileAsync(process.execPath, ['--input-type=module', '-e', metadata], {
+      cwd: root,
+      env: { ACCEPTED_VERSION: version, GITHUB_REF: ref, GITHUB_EVENT_NAME: event, DRY_RUN: dry },
+    });
+  const exact = `refs/tags/v${version}`;
+  const invalid = [`refs/tags/V${version}`, 'refs/tags/V9.9.9', 'refs/tags/v9.9.9', `${exact}-rc`, 'refs/heads/main'];
+  assert.equal((await verify('refs/heads/main', 'workflow_dispatch', 'true')).stdout, version);
+  for (const event of ['workflow_dispatch', 'push']) {
+    assert.equal((await verify(exact, event)).stdout, version);
+    for (const ref of invalid) await assert.rejects(verify(ref, event), /release tag/u, `${event}: ${ref}`);
+  }
+
+  const publish = workflow.split('\n  publish:\n')[1];
+  assert.match(publish, /if: .*workflow_dispatch.*inputs\.dry_run == false/u);
+  const guard = publish.match(/steps:\n      - name: .*\n        run: \|\n((?:          .*\n)+)/u)[1];
+  const check = ref => execFileAsync('/bin/bash', ['-ec', guard], {
+    env: { PATH: '/nonexistent', ACCEPTED_VERSION: version, GITHUB_REF: ref },
+  });
+  await check(exact);
+  for (const ref of invalid) await assert.rejects(check(ref), /release tag/u, ref);
+});
+
+test('sealed inventory rejects changed software even when the other files still match', async () => {
+  const fixture = await createInventoryFixture('sealed-software-mismatch');
+  try {
+    const tarball = resolve(fixture.root, 'modified.tgz');
+    const metadata = await readFile(resolve(fixture.packageRoot, 'package.json'));
+    const payload = await readFile(resolve(fixture.packageRoot, 'payload.txt'));
+    const changed = Buffer.from(payload);
+    changed[0] ^= 1;
+    await writeFile(tarball, createPackageTarball([
+      { path: 'package.json', bytes: metadata },
+      { path: 'payload.txt', bytes: changed },
+    ]));
+    await assert.rejects(execFileAsync(process.execPath, [checker,
+      '--package-root', fixture.packageRoot, '--contract', fixture.contractPath, '--tarball', tarball,
+    ], { cwd: root }), error => /payload\.txt.*SHA-256 mismatch/.test(error.stderr));
+  } finally {
     await rm(fixture.root, { recursive: true, force: true });
   }
 });

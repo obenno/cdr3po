@@ -22,17 +22,14 @@ validation.
 import {
   COMPATIBILITY_PROFILES,
   REFERENCE_PACKS,
-} from "@obenno/cdr3po";
-import {
   Cdr3poError,
-  createDirectAnnotator,
   isCdr3poError,
-} from "@obenno/cdr3po/direct";
+} from "@obenno/cdr3po";
+import { createDirectAnnotator } from "@obenno/cdr3po/direct";
 ```
 
-`@obenno/cdr3po/direct` re-exports `Cdr3poError`, `isCdr3poError`, and the core
-request/result/scope/asset types so callers that do not need root metadata can
-use a single import without weakening root isolation.
+Use the root error exports with v1.1.0. The development build also re-exports
+the error helpers and core request/result types from `@obenno/cdr3po/direct`.
 
 ## Built-in exact profiles
 
@@ -61,6 +58,8 @@ Built-in `human-bcr` and `mouse-bcr` profiles (revision 3 under
 `cdr3po-1.1.0-bcr-qualification-2026-12-06` when called with a matching known
 BCR scope (`IGH`, `IGK`, or `IGL`). Unspecified scope remains `unqualified`
 with reason `SCOPE_UNVERIFIED`.
+The development build also reports `OUTSIDE_QUALIFIED_SCOPE` without an evidence
+ID for reverse results and ambiguous inputs without a forward human IGH result.
 
 ## Custom references
 

@@ -161,10 +161,12 @@ function failTerminal(
       }
     }
   } catch {
-    // Best-effort final message delivery; worker still closes.
-  } finally {
-    scope.close();
+    // A silent close strands the host queue. Surface a worker error outside the
+    // promise chain so the host rejects pending work and terminates this worker.
+    queueMicrotask(() => { throw new Error("worker failed to deliver its final response"); });
+    return;
   }
+  scope.close();
 }
 
 function post(message: WorkerHostResponse): void {

@@ -917,6 +917,18 @@ fn generated_runtime_limit_fixture_matches_the_public_policy_and_runtime_seams()
 }
 
 #[test]
+fn public_batch_requires_one_request_even_for_an_empty_iterator() {
+    let error = verified_fixture_runtime()
+        .annotate_batch(std::iter::empty())
+        .expect_err("an empty batch is not a singleton annotation");
+    let error = serde_json::to_value(error).unwrap();
+    assert_eq!(error["code"], "RESOURCE_LIMIT_EXCEEDED");
+    assert_eq!(error["details"]["resource"], "public_batch_size");
+    assert_eq!(error["details"]["actual"], 0);
+    assert_eq!(error["details"]["limit"], 1);
+}
+
+#[test]
 fn public_batch_size_one_matches_singleton_annotation() {
     let runtime = verified_fixture_runtime();
     let singleton = runtime

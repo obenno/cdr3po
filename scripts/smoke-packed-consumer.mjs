@@ -14,7 +14,18 @@ assert.ok(workspaceInput, 'consumer workspace is required');
 
 const tarball = resolve(tarballInput);
 const workspace = resolve(workspaceInput);
-const exactQueryRoot = optionalArgument(extraArguments, '--exact-query-root');
+const options = new Map();
+for (let index = 0; index < extraArguments.length; index += 2) {
+  const option = extraArguments[index];
+  const value = extraArguments[index + 1];
+  assert.ok(option === '--exact-query-root' || option === '--expected-version', `unknown option ${option}`);
+  assert.ok(!options.has(option) && value && !value.startsWith('--'), `expected ${option} VALUE once`);
+  options.set(option, value);
+}
+const exactQueryRoot = options.get('--exact-query-root');
+const expectedVersion = options.get('--expected-version') ??
+  JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8')).version;
+assert.ok(typeof expectedVersion === 'string' && expectedVersion.length > 0, 'expected package version is required');
 await requireControlledPath(tarball, 'tarball');
 await requireControlledMutationPath(workspace, 'consumer workspace');
 if (exactQueryRoot !== undefined) await requireControlledPath(resolve(exactQueryRoot), 'exact query root');
@@ -59,13 +70,6 @@ async function run(command, args, env = process.env) {
 function consumerEnvironment() {
   if (exactQueryRoot === undefined) return process.env;
   return { ...process.env, CDR3PO_EXACT_QUERY_ROOT: resolve(exactQueryRoot) };
-}
-
-function optionalArgument(arguments_, option) {
-  if (arguments_.length === 0) return undefined;
-  assert.deepEqual(arguments_.slice(0, 1), [option], `expected ${option} PATH`);
-  assert.equal(arguments_.length, 2, `expected ${option} PATH`);
-  return arguments_[1];
 }
 
 async function requireControlledPath(path, label) {
@@ -165,6 +169,9 @@ const exactQuerySha256 = Object.freeze({
   'mouse-igh.fa': '95b5811017138235ccf64cc116bd2eed573fdb026a7fca538b1fe29c4c1e00d7',
 });
 
+const installedPkg = JSON.parse(await readFile(resolve('node_modules/@obenno/cdr3po/package.json'), 'utf8'));
+assert.equal(installedPkg.version, ${JSON.stringify(expectedVersion)}, 'installed package version mismatch');
+
 const originalInstantiate = WebAssembly.instantiate;
 const originalFetch = globalThis.fetch;
 let rootInstantiations = 0;
@@ -181,7 +188,7 @@ const root = await import('@obenno/cdr3po');
 WebAssembly.instantiate = originalInstantiate;
 globalThis.fetch = originalFetch;
 assert.equal(root.PACKAGE_NAME, '@obenno/cdr3po');
-assert.equal(root.VERSION, '1.1.0');
+assert.equal(root.VERSION, installedPkg.version, 'exported package version mismatch');
 assert.equal(root.COMPATIBILITY_PROFILES.length, 2);
 assert.equal(root.REFERENCE_PACKS.length, 2);
 assert.equal(rootInstantiations, 0);

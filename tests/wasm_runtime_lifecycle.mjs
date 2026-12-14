@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { annotationEnvelopeFor, runtimeValidationFor } from './support/annotation_record_mutants.mjs';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import {
@@ -47,6 +49,7 @@ test('compiled retained ABI stays bounded across repeated success and failure cl
     exports.cdr3po_runtime_create_custom(pointer, length, 0),
   );
   assert.equal(created.schema, 'cdr3po.runtime-handle/1');
+  assert.equal(created.validation.schema, 'cdr3po.runtime-validation/2');
   assert.match(created.validation.reference.rawSha256, /^[0-9a-f]{64}$/);
   assert.equal(exports.cdr3po_runtime_live_count(), 1);
   const { handle } = created;
@@ -464,6 +467,35 @@ test('compiled retained ABI reports actual values for every invalid enum wire', 
   assert.equal(invalidLocus.operation, 'annotation.annotate');
   assert.deepEqual(invalidLocus.details, { field: 'scope.locus', value: 99 });
   assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
+});
+
+test('compiled validator binds ambiguity coverage to the declared locus and forward result', async () => {
+  const { instance: { exports } } = await WebAssembly.instantiate(await readFile(wasmPath), {});
+  const scope = { kind: 'known', organism: 'human', locus: 'IGK' };
+  const profile = 'human-bcr';
+  const { record } = annotationEnvelopeFor({ profile, scope });
+  const sequence = 'ATGN';
+  const digest = createHash('sha256').update(sequence).digest('hex');
+  record.result.airr.sequence = sequence;
+  record.result.airr.sequenceAlignment = sequence;
+  record.result.junction = null;
+  const input = {
+    record, scope, runtimeValidation: runtimeValidationFor({ profile }),
+    preparedQueryBinding: {
+      schema: 'cdr3po.prepared-query-binding/1', queryLength: 4, querySha256: digest, rawQuerySha256: digest,
+    },
+  };
+  const validate = () => callJson(exports, Buffer.from(JSON.stringify(input)), ({ pointer, length }) =>
+    exports.cdr3po_validate_annotation_record_json(pointer, length));
+  assert.equal(validate().details.path, 'provenance.qualification.status');
+  record.provenance.qualification = { status: 'unqualified', evidenceId: null, reason: 'OUTSIDE_QUALIFIED_SCOPE' };
+  assert.equal(validate().schema, 'cdr3po.annotation/2');
+  scope.locus = 'IGH';
+  assert.equal(validate().code, 'RESULT_CONTRACT_VIOLATION');
+  record.result.revComp = '';
+  assert.equal(validate().schema, 'cdr3po.annotation/2');
+  input.runtimeValidation.schema = 'cdr3po.runtime-validation/1';
+  assert.equal(validate().details.path, 'runtime.validation.schema');
 });
 
 function callJson(exports, bytes, invoke) {

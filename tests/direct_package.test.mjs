@@ -601,6 +601,50 @@ test('Direct canonicalizes untrusted contract violation envelopes', async () => 
   }
 });
 
+test('Direct forwards a bound per-result downgrade to Rust for validation', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const { instance: { exports } } = await originalInstantiate(await readFile(wasmUrl), {});
+  const fake = fakeRuntimeExports([]);
+  const profile = 'human-bcr';
+  const scope = { kind: 'known', organism: 'human', locus: 'IGH' };
+  const { record, binding } = annotationEnvelopeFor({ profile, scope });
+  record.result.revComp = 'T';
+  record.provenance.qualification = { status: 'unqualified', evidenceId: null, reason: 'OUTSIDE_QUALIFIED_SCOPE' };
+  binding.provenance = bindingProvenance(record.provenance);
+  fake.exports.cdr3po_runtime_annotate_bound_json = () => {
+    fake.setPendingResultBinding(binding);
+    return fake.writeJson({ record, binding });
+  };
+  fake.exports.cdr3po_validate_annotation_record_json = (ptr, len) => {
+    const input = exports.cdr3po_alloc(len);
+    new Uint8Array(exports.memory.buffer, input, len).set(new Uint8Array(fake.exports.memory.buffer, ptr, len));
+    const output = exports.cdr3po_validate_annotation_record_json(input, len);
+    try {
+      const bytes = new Uint8Array(exports.memory.buffer, output);
+      return fake.writeJson(JSON.parse(new TextDecoder().decode(bytes.subarray(0, bytes.indexOf(0)))));
+    } finally {
+      exports.cdr3po_free_string(output);
+      exports.cdr3po_dealloc(input, len);
+    }
+  };
+  WebAssembly.instantiate = async () => ({ instance: { exports: fake.exports } });
+  let annotator;
+  try {
+    annotator = await createDirectAnnotator({
+      reference: { kind: 'profile', profile },
+      locateAsset: asset => asset === 'wasm' ? wasmUrl : fixtureUrl,
+    });
+    const request = { sequence: 'ATGC', scope };
+    assert.deepEqual(annotator.annotate(request).provenance.qualification, record.provenance.qualification);
+    record.result.revComp = 'F';
+    assert.throws(() => annotator.annotate(request), { code: 'RESULT_CONTRACT_VIOLATION' });
+  } finally {
+    annotator?.dispose();
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
 for (const mutant of annotationRecordMutants()) {
   test(`Direct rejects independent ${mutant.name} Annotation Record mutant and retires the runtime`, async () => {
     const { createDirectAnnotator } = await import(directEntry);
@@ -807,6 +851,15 @@ for (const scenario of [
     name: 'custom creation attesting a different limit policy',
     reference: () => ({ kind: 'custom', bytes: fixture }),
     forgery: () => coordinatedRuntimeForgery({ field: 'runtimeLimitPolicy', value: 'other' }),
+  },
+  {
+    name: 'Human profile creation with the old profile-only validation contract',
+    reference: () => ({ kind: 'profile', profile: 'human-bcr' }),
+    forgery: () => {
+      const forged = coordinatedProfileForgery();
+      forged.validation.schema = 'cdr3po.runtime-validation/1';
+      return forged;
+    },
   },
   {
     name: 'Human profile creation attesting a different TRUST4 baseline',
@@ -2191,6 +2244,31 @@ test('Direct readCString rejects negative and out-of-bounds WASM pointers as RUN
     } finally {
       WebAssembly.instantiate = originalInstantiate;
     }
+  }
+});
+
+test('Direct reports a failed fetch while a sibling stream remains open', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const originalFetch = globalThis.fetch;
+  const response = new Response(new ReadableStream(), { status: 404 });
+  const clone = response.clone();
+  let timer;
+  try {
+    globalThis.fetch = async () => response;
+    const failure = rejectionOf(createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => new URL('https://example.invalid/cdr3po.wasm'),
+    }));
+    const error = await Promise.race([
+      failure,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('waiting for clone')), 1500); }),
+    ]);
+    assert.equal(error.code, 'ASSET_LOAD_FAILED');
+    assert.equal(response.bodyUsed, true);
+  } finally {
+    clearTimeout(timer);
+    globalThis.fetch = originalFetch;
+    await clone.body.cancel();
   }
 });
 

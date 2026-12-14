@@ -13,28 +13,27 @@ description: Off-main-thread FIFO V(D)J annotation, bounded pending capacity, ho
 ```ts
 import {
   Cdr3poError,
-  createWorkerAnnotator,
   isCdr3poError,
   type AnnotationRecord,
   type AnnotationRequest,
-  type AssetId,
-  type AssetLocation,
   type Cdr3poErrorCode,
   type Cdr3poErrorEnvelope,
   type Cdr3poOperation,
-  type CreateWorkerAnnotatorOptions,
-  type CustomReferenceSource,
-  type DirectReferenceSource,
-  type LocateAsset,
   type Organism,
   type ProfileId,
-  type ProfileReferenceSource,
   type QueryScopeEvidence,
   type ReceptorLocus,
-  type ReferenceEncoding,
+} from "@obenno/cdr3po";
+import {
+  createWorkerAnnotator,
+  type CreateWorkerAnnotatorOptions,
   type WorkerAnnotator,
 } from "@obenno/cdr3po/worker";
+```
 
+The Worker types extend the Direct options with a queue limit:
+
+```ts
 interface CreateWorkerAnnotatorOptions extends CreateDirectAnnotatorOptions {
   /** Maximum queued + in-flight requests. Default: 64. Range: 1..=65,536. */
   readonly maxPending?: number;
@@ -49,14 +48,15 @@ interface WorkerAnnotator {
 ## Creating and Using a Worker Annotator
 
 ```ts
-import { createWorkerAnnotator, isCdr3poError } from "@obenno/cdr3po/worker";
+import { isCdr3poError } from "@obenno/cdr3po";
+import { createWorkerAnnotator } from "@obenno/cdr3po/worker";
 
 const annotator = await createWorkerAnnotator({
   reference: { kind: "profile", profile: "human-bcr" },
   maxPending: 64,
-  locateAsset: (asset) => {
-    if (asset === "wasm") return new URL("./assets/cdr3po/cdr3po.wasm", import.meta.url);
-    return new URL(`./assets/cdr3po/references/${asset}.fa.gz`, import.meta.url);
+  locateAsset: typeof document === "undefined" ? undefined : (asset) => {
+    if (asset === "wasm") return new URL("./assets/cdr3po/cdr3po.wasm", document.baseURI);
+    return new URL(`./assets/cdr3po/references/${asset}.fa.gz`, document.baseURI);
   },
 });
 
@@ -86,11 +86,8 @@ try {
 Because recoverable input errors (such as `QUERY_REQUIRED` or `QUERY_INVALID_CHARACTER`) reject only the failing request while keeping the worker healthy, `Promise.allSettled` lets you process batches in chunks without aborting valid sequences or overflowing `maxPending`:
 
 ```ts
-import {
-  isCdr3poError,
-  type AnnotationRecord,
-  type WorkerAnnotator,
-} from "@obenno/cdr3po/worker";
+import { isCdr3poError, type AnnotationRecord } from "@obenno/cdr3po";
+import type { WorkerAnnotator } from "@obenno/cdr3po/worker";
 
 async function annotateBatch(
   annotator: WorkerAnnotator,

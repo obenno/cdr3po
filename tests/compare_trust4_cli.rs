@@ -251,6 +251,44 @@ fn comparator_query_fasta_transport_limit_uses_the_typed_error_contract() {
 }
 
 #[test]
+fn singleton_does_not_trim_non_ecmascript_characters_from_wrapped_queries() {
+    let directory = temporary_directory("comparator-unicode");
+    let airr = directory.join("single.tsv");
+    let queries = directory.join("queries.fa");
+    fs::write(
+        &airr,
+        format!("{}\nquery\tACGT{}F\n", airr_header(), "\t".repeat(19)),
+    )
+    .unwrap();
+    fs::write(&queries, ">query\nAC\n\u{0085}GT\n").unwrap();
+    let reference = fixture_path("trust4_port_toy.fa");
+    let args = [
+        "--mode",
+        "singleton",
+        airr.to_str().unwrap(),
+        queries.to_str().unwrap(),
+        reference.to_str().unwrap(),
+    ];
+    let output = run_comparator(&args);
+    let error = typed_error(&output);
+    assert_eq!(error["code"], "ANNOTATION_FAILED");
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("sequence mismatch"));
+    fs::write(
+        &airr,
+        format!("{}\nquery\tACNGT{}F\n", airr_header(), "\t".repeat(19)),
+    )
+    .unwrap();
+    assert!(run_comparator(&args).status.success());
+    fs::write(&queries, format!(">query\n{}ACNGT\n", " ".repeat(32_768))).unwrap();
+    let oversized = typed_error(&run_comparator(&args));
+    assert_eq!(oversized["details"]["resource"], "query_transport_bytes");
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn comparator_accepts_the_exact_query_fasta_transport_boundary_before_parsing() {
     let fixture = runtime_limit_cases::runtime_limit_fixture();
     let directory = temporary_directory("comparator-query-limit-exact");

@@ -855,6 +855,35 @@ fn cli_rejects_a_query_empty_after_public_normalization() {
 }
 
 #[test]
+fn record_and_verified_modes_render_argument_failures_as_json() {
+    for args in [
+        &["--record", "--engine", "prototype"][..],
+        &["--engine=prototype", "--record"],
+        &["--profile=unknown"],
+        &[
+            "--reference-pack",
+            "pack",
+            "--manifest",
+            "manifest",
+            "--profile",
+            "human-bcr",
+            "--organism",
+            "human",
+            QUERY,
+        ],
+        &["--record", "--manifest"],
+    ] {
+        let output = run_annotator_output(args);
+        assert!(output.stdout.is_empty());
+        let error = typed_error(&output);
+        assert_eq!(error["schema"], "cdr3po.error/1");
+        assert_eq!(error["details"]["field"], "arguments");
+    }
+    let legacy = run_annotator_output(&["--", "--record"]);
+    assert!(legacy.stderr.starts_with(b"usage:"));
+}
+
+#[test]
 fn cli_rejects_unknown_engines_without_emitting_a_result() {
     let reference_path = fixture_path("trust4_port_toy.fa");
     let output = run_annotator_output(&[
@@ -1334,8 +1363,11 @@ fn default_cli_build_rejects_the_repository_test_profile() {
 
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr)
-        .ends_with("unsupported compatibility profile repository-test-bcr\n"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let start = stderr.rfind("\n{").map_or(0, |offset| offset + 1);
+    let error: Value =
+        serde_json::from_str(&stderr[start..]).expect("typed CLI error after cargo warnings");
+    assert_eq!(error["message"], "unsupported compatibility profile");
 }
 
 #[test]

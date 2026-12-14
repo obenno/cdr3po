@@ -110,7 +110,7 @@ fn custom_runtime_validation(reference: &[u8], encoding: u32) -> serde_json::Val
 fn validation_only_custom_reference_does_not_retain_a_runtime() {
     assert_eq!(cdr3po::wasm::cdr3po_runtime_live_count(), 0);
     let validation = custom_runtime_validation(REFERENCE, 0);
-    assert_eq!(validation["schema"], "cdr3po.runtime-validation/1");
+    assert_eq!(validation["schema"], "cdr3po.runtime-validation/2");
     assert_eq!(
         validation["reference"]["rawSha256"],
         "ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"
@@ -133,7 +133,7 @@ fn retained_runtime_returns_annotation_2_and_reuses_one_context() {
     );
     assert_eq!(
         created["validation"]["schema"],
-        "cdr3po.runtime-validation/1"
+        "cdr3po.runtime-validation/2"
     );
     assert_eq!(created["validation"]["cdr3poVersion"], "1.1.0");
     assert_eq!(
@@ -809,7 +809,7 @@ fn validate_annotation_record_abi_rejects_u32_overflow_unsafe_negative_and_scope
 
     let profile = cdr3po::compatibility_profile(cdr3po::ProfileId::HumanBcr);
     let human_validation = serde_json::json!({
-        "schema": "cdr3po.runtime-validation/1",
+        "schema": "cdr3po.runtime-validation/2",
         "cdr3poVersion": env!("CARGO_PKG_VERSION"),
         "algorithm": created["validation"]["algorithm"],
         "queryPreparationPolicy": "iupac-query-preparation/1",

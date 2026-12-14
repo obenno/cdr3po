@@ -84,6 +84,13 @@ found no approved `rev_comp=T` source. The report binds that result through
 reverse-oriented input behavior. Mouse ambiguity and IGK/IGL ambiguity remain
 outside the claim.
 
+The development build enforces these exclusions on each checked result. For a
+qualified profile with matching known scope, `revComp: "T"` or a prepared
+symbol outside `ACGT` without a human IGH forward result (`revComp: "F"`) yields `unqualified`,
+`evidenceId: null`, and `reason: "OUTSIDE_QUALIFIED_SCOPE"`. Original input
+orientation is still the caller's responsibility. The frozen v1.1.0 runtime
+reported profile-level status and did not enforce these per-result exclusions.
+
 ## Loading a verified pack in Rust
 
 A verified pack is supplied as compressed bytes plus the matching entry from a

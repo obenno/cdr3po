@@ -1128,7 +1128,7 @@ mod tests {
         .expect("runtime handle output should be JSON");
         assert_eq!(value["schema"], "cdr3po.runtime-handle/1");
         assert_eq!(value["handle"], 1);
-        assert_eq!(value["validation"]["schema"], "cdr3po.runtime-validation/1");
+        assert_eq!(value["validation"]["schema"], "cdr3po.runtime-validation/2");
         assert_eq!(
             value["validation"]["reference"]["rawSha256"],
             "ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"
