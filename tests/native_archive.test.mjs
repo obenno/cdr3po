@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { checkOracle, createArchive, extractArchive, smokeCommands } from '../scripts/native-archive.mjs';
+
+const root = path.resolve(import.meta.dirname, '..');
+const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json')));
+const name = `cdr3po-v${version}-linux-x86_64`;
+
+function fixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'native archive test '));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  for (const exe of ['cdr3po', 'compare-trust4']) fs.copyFileSync('/usr/bin/true', path.join(bin, exe));
+  return { dir, bin };
+}
+
+test('archive includes only the two commands, native instructions, manifest and notices', (t) => {
+  const { dir, bin } = fixture(t);
+  fs.writeFileSync(path.join(bin, 'human-bcr@1.fa.gz'), 'excluded');
+  const archive = createArchive(bin, dir);
+  assert.equal(path.basename(archive), `${name}.tar.gz`);
+  const unpack = path.join(dir, 'unpack');
+  fs.mkdirSync(unpack);
+  execFileSync('tar', ['-xpzf', archive, '-C', unpack]);
+  assert.deepEqual(fs.readdirSync(unpack), [name]);
+  const folder = path.join(unpack, name);
+  assert.deepEqual(fs.readdirSync(folder, { recursive: true }).sort(), [
+    'LICENSE', 'LICENSES.md', 'NOTICE', 'README.md', 'cdr3po', 'compare-trust4',
+    'references', 'references/manifest.json',
+  ]);
+  for (const file of ['LICENSE', 'LICENSES.md', 'NOTICE', 'references/manifest.json']) {
+    assert.deepEqual(fs.readFileSync(path.join(folder, file)), fs.readFileSync(path.join(root, file)));
+  }
+  for (const exe of ['cdr3po', 'compare-trust4']) {
+    assert.equal(fs.statSync(path.join(folder, exe)).mode & 0o777, 0o755);
+  }
+  assert.match(fs.readFileSync(path.join(folder, 'README.md'), 'utf8'), /\.\/cdr3po --record/);
+});
+
+const checksum = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+
+test('verification stops before extraction on missing or changed archive bytes', (t) => {
+  const { dir, bin } = fixture(t);
+  const archive = createArchive(bin, dir);
+  const digest = checksum(archive);
+  const destination = path.join(dir, 'clean install');
+  fs.appendFileSync(archive, 'modified');
+  assert.throws(() => extractArchive(archive, digest, destination), /SHA-256/);
+  fs.unlinkSync(archive);
+  assert.throws(() => extractArchive(archive, digest, destination), /ENOENT/);
+  assert.ok(!fs.existsSync(destination));
+});
+
+test('an unexpected reference is rejected even with a fresh checksum', (t) => {
+  const { dir, bin } = fixture(t);
+  const archive = createArchive(bin, dir);
+  fs.writeFileSync(path.join(dir, name, 'references', 'mouse-bcr@1.fa.gz'), 'excluded');
+  execFileSync('tar', ['-czf', archive, '-C', dir, name]);
+  assert.throws(() => extractArchive(archive, checksum(archive), path.join(dir, 'clean install')), /inventory/);
+});
+
+test('both extracted commands must be Linux x86-64 executables', (t) => {
+  const { dir, bin } = fixture(t);
+  const file = path.join(bin, 'compare-trust4');
+  const bytes = fs.readFileSync(file);
+  bytes.writeUInt16LE(183, 18); // ELF e_machine = AArch64
+  fs.writeFileSync(file, bytes);
+  const archive = createArchive(bin, dir);
+  assert.throws(() => extractArchive(archive, checksum(archive), path.join(dir, 'clean install')), /compare-trust4.*x86-64/);
+});
+
+test('the consumer must not search the build environment for shared libraries', (t) => {
+  const { dir, bin } = fixture(t);
+  execFileSync('/usr/bin/cc', ['-x', 'c', '-', '-Wl,-rpath,/build/.pixi/lib', '-o', path.join(bin, 'cdr3po')],
+    { input: 'int main(void) { return 0; }' });
+  const archive = createArchive(bin, dir);
+  assert.throws(() => extractArchive(archive, checksum(archive), path.join(dir, 'clean install')), /cdr3po.*search path/);
+});
+
+test('a zero exit without an annotation cannot pass the extracted CLI smoke', (t) => {
+  const { dir, bin } = fixture(t);
+  const archive = createArchive(bin, dir);
+  const folder = extractArchive(archive, checksum(archive), path.join(dir, 'clean install'));
+  assert.throws(() => smokeCommands(folder), /empty cdr3po output/);
+});
+
+test('native evidence requires the full CLI comparison count and zero mismatches', () => {
+  const summary = {
+    schema: 'cdr3po.golden-oracle-verification/1', trust4Baseline: 'v1.1.10', rows: 564,
+    fieldsPerRow: 20, surfaces: { cli: { rows: 564, comparisons: 11280, mismatches: 0 } },
+  };
+  checkOracle(summary);
+  for (const change of [{ mismatches: 1 }, { comparisons: 11279 }, { rows: 563 }]) {
+    const cli = { ...summary.surfaces.cli, ...change };
+    assert.throws(() => checkOracle({ ...summary, surfaces: { cli } }), { code: 'ERR_ASSERTION' });
+  }
+  assert.throws(() => checkOracle({ ...summary, surfaces: { direct: summary.surfaces.cli } }), { code: 'ERR_ASSERTION' });
+});

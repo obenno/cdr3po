@@ -1,0 +1,57 @@
+name: Native archive dry run
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+        with:
+          pixi-version: '0.77.1'
+          environments: default
+          locked: true
+          cache: false
+
+      - name: Run Rust and archive tests
+        run: |
+          pixi run --locked test
+          pixi run --locked node --test tests/native_archive.test.mjs
+
+      - name: Build once and test the extracted commands
+        shell: bash
+        run: |
+          # The approved npm archive supplies test inputs only. Never upload it or its packs.
+          refs=$(mktemp -d "$RUNNER_TEMP/refs.XXXXXXXX")
+          trap 'rm -rf "$refs"' EXIT
+          cd "$refs"
+          curl -fsSL --retry 3 https://registry.npmjs.org/@obenno/cdr3po/-/cdr3po-1.1.0.tgz -o approved.tgz
+          sha256sum -c <<< '7f9b82633c92c538e23d9f60e76884504cb7d83fc6226458dc580b873ec573fb  approved.tgz'
+          tar -xzf approved.tgz package/references/{human,mouse}-bcr@1.fa.gz
+          cd "$GITHUB_WORKSPACE"
+          pixi run --locked node scripts/native-archive.mjs "$refs/package/references" "$RUNNER_TEMP/native"
+          cd "$RUNNER_TEMP/native"
+          sha256sum -c SHA256SUMS
+
+      - name: Retain the verified dry run for one day
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: native-dry-run-linux-x86_64-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native/cdr3po-v*-linux-x86_64.tar.gz
+            ${{ runner.temp }}/native/SHA256SUMS
+            ${{ runner.temp }}/native/evidence.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
