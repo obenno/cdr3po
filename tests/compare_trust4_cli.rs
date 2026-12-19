@@ -344,6 +344,10 @@ fn comparator_handles_non_utf8_paths_exits_1_on_non_utf8_flags_and_supports_doub
     let double_dash_error = typed_error(&double_dash_output);
     assert_eq!(double_dash_error["details"]["field"], "io");
 
+    // APFS requires UTF-8 filenames; the invalid flag case above still runs.
+    #[cfg(target_os = "macos")]
+    let non_utf8_airr = directory.join("airr-λ.tsv");
+    #[cfg(not(target_os = "macos"))]
     let non_utf8_airr = directory.join(OsString::from_vec(b"airr-\xff.tsv".to_vec()));
     fs::write(&non_utf8_airr, "not-an-airr-header\n")
         .expect("non-UTF-8 AIRR file should be written");
