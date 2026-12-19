@@ -153,6 +153,8 @@ export function checkOracle(summary) {
   assert.equal(summary.trust4Baseline, 'v1.1.10');
   assert.equal(summary.rows, 564);
   assert.equal(summary.fieldsPerRow, 20);
+  assert.deepEqual(summary.comparedFields, fields, 'Compared fields differ from the oracle contract');
+  assert.equal(summary.comparedFields.length, summary.fieldsPerRow);
   assert.deepEqual(Object.keys(summary.surfaces), ['cli']);
   const { rows, comparisons, mismatches } = summary.surfaces.cli;
   assert.deepEqual({ rows, comparisons, mismatches }, { rows: 564, comparisons: 11280, mismatches: 0 });
@@ -181,7 +183,7 @@ function runOracle(folder, references, scratch) {
   const summary = JSON.parse(result.stdout);
   checkOracle(summary);
   return {
-    trust4Baseline, natural, ambiguity, fields, ...summary.surfaces.cli,
+    trust4Baseline, natural, ambiguity, ...summary.surfaces.cli, fields: summary.comparedFields,
     bundleSha256: sha256(fs.readFileSync(path.join(root, bundlePath))),
     references: Object.entries(bundle.references).map(([id, { rawSha256, compressedSha256 }]) =>
       ({ id, rawSha256, compressedSha256 })),
@@ -217,6 +219,12 @@ function provenance() {
   };
 }
 
+export function checkTempDirectory(checkout, tmp, paths = path) {
+  const relative = paths.relative(checkout, tmp);
+  assert.ok(relative === '..' || relative.startsWith(`..${paths.sep}`) || paths.isAbsolute(relative),
+    'Use a temporary directory outside the checkout');
+}
+
 function main(args) {
   assert.equal(args.length, 2, 'Usage: node scripts/native-archive.mjs <references-dir> <new-output-dir>');
   const [references, output] = args.map((arg) => path.resolve(arg));
@@ -224,7 +232,7 @@ function main(args) {
   assert.ok(!fs.existsSync(output), 'Refusing to replace previous output');
   const build = provenance();
   const tmp = fs.realpathSync(os.tmpdir());
-  assert.ok(tmp !== root && !tmp.startsWith(`${root}/`), 'Use a temporary directory outside the checkout');
+  checkTempDirectory(fs.realpathSync(root), tmp);
   const scratch = fs.mkdtempSync(path.join(tmp, 'cdr3po-native-'));
   try {
     const targetDir = path.join(scratch, 'target');

@@ -60,6 +60,7 @@ jobs:
           pixi run wasm-parity
           pixi run wasm-runtime-lifecycle
           pixi run package-inventory
+          pixi run --locked node --test tests/ci_npm_transport.test.mjs
 
       - name: Fetch, stage, and verify pinned TRUST4 v1.1.10 references
         run: |

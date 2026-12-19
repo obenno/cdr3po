@@ -5,11 +5,26 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { checkOracle, createArchive, extractArchive, smokeCommands, checkBinary } from '../scripts/native-archive.mjs';
+import {
+  checkBinary, checkOracle, checkTempDirectory, createArchive, extractArchive, smokeCommands,
+} from '../scripts/native-archive.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json')));
 const name = `cdr3po-v${version}-linux-x86_64`;
+
+test('temporary directories must be outside the checkout on POSIX and Windows', () => {
+  for (const [paths, checkout] of [[path.posix, '/work/repo'], [path.win32, 'C:\\work\\repo']]) {
+    for (const child of ['', 'tmp', '..name']) {
+      const tmp = paths.join(checkout, child);
+      assert.throws(() => checkTempDirectory(checkout, tmp, paths), /outside the checkout/, tmp);
+    }
+    checkTempDirectory(checkout, paths.dirname(checkout), paths);
+    checkTempDirectory(checkout, `${checkout}-other`, paths);
+  }
+  assert.throws(() => checkTempDirectory('C:\\work\\repo', 'c:\\WORK\\repo\\tmp', path.win32), /outside the checkout/);
+  checkTempDirectory('C:\\work\\repo', 'D:\\work\\repo\\tmp', path.win32);
+});
 
 test('foreign executables and mislabeled architectures fail the native target gate', () => {
   const elf = fs.readFileSync('/usr/bin/true');
@@ -20,9 +35,18 @@ test('foreign executables and mislabeled architectures fail the native target ga
   pe.write('MZ');
   pe.writeUInt32LE(128, 60);
   pe.write('PE', 128);
+  pe.writeUInt16LE(0x8664, 132);
+  pe.writeUInt16LE(0x20b, 152);
+  checkBinary(pe, 'x86_64-pc-windows-msvc', 'cdr3po.exe');
   pe.writeUInt16LE(0xaa64, 132);
   assert.throws(() => checkBinary(pe, 'x86_64-pc-windows-msvc', 'cdr3po.exe'), /architecture/);
-  const macho = Buffer.from('cffaedfe07000001' + '00'.repeat(24), 'hex');
+
+  const macho = Buffer.alloc(32);
+  macho.writeUInt32LE(0xfeedfacf, 0);
+  macho.writeUInt32LE(0x0100000c, 4);
+  macho.writeUInt32LE(2, 12);
+  checkBinary(macho, 'aarch64-apple-darwin', 'cdr3po');
+  macho.writeUInt32LE(0x01000007, 4);
   assert.throws(() => checkBinary(macho, 'aarch64-apple-darwin', 'cdr3po'), /architecture/);
 });
 
@@ -105,12 +129,17 @@ test('a zero exit without an annotation cannot pass the extracted CLI smoke', (t
   assert.throws(() => smokeCommands(folder), /empty cdr3po output/);
 });
 
-test('native evidence requires the full CLI comparison count and zero mismatches', () => {
+test('native evidence requires the ordered CLI fields, full comparison count and zero mismatches', () => {
+  const { comparator } = JSON.parse(fs.readFileSync(path.join(root, 'qualification/oracle/contract.json')));
   const summary = {
     schema: 'cdr3po.golden-oracle-verification/1', trust4Baseline: 'v1.1.10', rows: 564,
-    fieldsPerRow: 20, surfaces: { cli: { rows: 564, comparisons: 11280, mismatches: 0 } },
+    fieldsPerRow: 20, comparedFields: comparator.fields,
+    surfaces: { cli: { rows: 564, comparisons: 11280, mismatches: 0 } },
   };
   checkOracle(summary);
+  for (const comparedFields of [[...comparator.fields].reverse(), ['other', ...comparator.fields.slice(1)]]) {
+    assert.throws(() => checkOracle({ ...summary, comparedFields }), { code: 'ERR_ASSERTION' });
+  }
   for (const change of [{ mismatches: 1 }, { comparisons: 11279 }, { rows: 563 }]) {
     const cli = { ...summary.surfaces.cli, ...change };
     assert.throws(() => checkOracle({ ...summary, surfaces: { cli } }), { code: 'ERR_ASSERTION' });
