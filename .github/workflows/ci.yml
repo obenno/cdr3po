@@ -92,6 +92,7 @@ jobs:
           TARBALL_NAME="obenno-cdr3po-${VERSION}.tgz"
           TARBALL_PATH="$RUNNER_TEMP/ci-tarball/$TARBALL_NAME"
           test -f "$TARBALL_PATH"
+          pixi run --locked node scripts/smoke-cross-os.mjs "$TARBALL_PATH" --runtimes npm,bun
           TAR_SHA256="$(pixi run --locked node scripts/ci-npm-transport.mjs strip "$TARBALL_PATH" "$RUNNER_TEMP/ci-software.gz")"
           echo "tarball_name=$TARBALL_NAME" >> "$GITHUB_OUTPUT"
           echo "tar_sha256=$TAR_SHA256" >> "$GITHUB_OUTPUT"

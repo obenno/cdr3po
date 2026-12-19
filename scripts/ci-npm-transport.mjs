@@ -33,7 +33,7 @@ for (const name of packs) {
     tar.fill(0, offset, offset + pack.length);
   } else {
     assert.ok(member.every((byte) => byte === 0));
-    // The parser returns slices of the same uncompressed stream.
+    // Locate the USTAR header in the copy; verify the entire result below.
     const offset = tar.indexOf(Buffer.from(`package/${name}\0`));
     assert.ok(offset >= 0 && offset % 512 === 0);
     pack.copy(tar, offset + 512);

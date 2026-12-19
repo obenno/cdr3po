@@ -13,6 +13,13 @@ on:
       - 'references/manifest.json'
       - 'src/**'
       - 'Cargo.*'
+      - '.gitattributes'
+      - 'package.json'
+      - 'pixi.toml'
+      - 'pixi.lock'
+      - 'LICENSE'
+      - 'LICENSES.md'
+      - 'NOTICE'
   workflow_dispatch:
   workflow_call:
 
@@ -86,7 +93,11 @@ jobs:
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: native-dry-run-${{ matrix.target }}-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/native/
+          path: |
+            ${{ runner.temp }}/native/cdr3po-v*.tar.gz
+            ${{ runner.temp }}/native/cdr3po-v*.zip
+            ${{ runner.temp }}/native/SHA256SUMS
+            ${{ runner.temp }}/native/evidence.json
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
