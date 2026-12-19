@@ -5,10 +5,12 @@ on:
     branches: [dev]
     paths:
       - '.github/workflows/native-dry-run.yml'
-      - 'scripts/native-*.mjs'
+      - 'scripts/native-*'
       - 'scripts/verify-golden-oracle.mjs'
       - 'docs/native/**'
-      - 'tests/native_archive.test.mjs'
+      - 'tests/**'
+      - 'qualification/oracle/**'
+      - 'references/manifest.json'
       - 'src/**'
       - 'Cargo.*'
   workflow_dispatch:
@@ -18,8 +20,29 @@ permissions:
   contents: read
 
 jobs:
-  linux-x86_64:
-    runs-on: ubuntu-24.04
+  native:
+    name: Native (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            baseline: docker.io/library/rockylinux@sha256:3f8f354df146a8e8fab1224b03a1062a3cf35c297410afab31f88dd1e83b0821
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            baseline: docker.io/library/rockylinux@sha256:cbd7706894ee8a1cdb41f5892b40d80d30df776e8b381b766662d98e7ef87b4d
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2025
+    runs-on: ${{ matrix.runner }}
+    env:
+      NATIVE_TARGET: ${{ matrix.target }}
+      RUSTUP_TOOLCHAIN: '1.98.1'
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -27,17 +50,22 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
         with:
-          pixi-version: 'v0.77.1'
-          environments: default
-          locked: true
-          cache: false
+          node-version: '24.22.3'
+          package-manager-cache: false
+
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.13'
 
       - name: Run Rust and archive tests
         run: |
-          pixi run --locked test
-          pixi run --locked node --test tests/native_archive.test.mjs
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo test --locked --all-features --all-targets
+          if [[ "$NATIVE_TARGET" == x86_64-unknown-linux-gnu ]]; then
+            node --test tests/native_archive.test.mjs
+          fi
 
       - name: Build once and test the extracted commands
         id: build
@@ -48,24 +76,17 @@ jobs:
           trap 'rm -rf "$refs"' EXIT
           cd "$refs"
           curl -fsSL --retry 3 https://registry.npmjs.org/@obenno/cdr3po/-/cdr3po-1.1.0.tgz -o approved.tgz
-          sha256sum -c <<< '7f9b82633c92c538e23d9f60e76884504cb7d83fc6226458dc580b873ec573fb  approved.tgz'
+          node -e "require('node:assert/strict').equal(require('node:crypto').hash('sha256',require('node:fs').readFileSync('approved.tgz')),'7f9b82633c92c538e23d9f60e76884504cb7d83fc6226458dc580b873ec573fb')"
           tar -xzf approved.tgz package/references/{human,mouse}-bcr@1.fa.gz
           cd "$GITHUB_WORKSPACE"
-          pixi run --locked node scripts/native-archive.mjs "$refs/package/references" "$RUNNER_TEMP/native"
-          cd "$RUNNER_TEMP/native"
-          sha256sum -c SHA256SUMS
-          sha256sum *.tar.gz
-          echo "digest=$(sha256sum *.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          node scripts/native-archive.mjs "$refs/package/references" "$RUNNER_TEMP/native"
 
       - name: Retain the verified dry run for one day
         id: store
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
-          name: native-dry-run-linux-x86_64-${{ github.sha }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/native/cdr3po-v*-linux-x86_64.tar.gz
-            ${{ runner.temp }}/native/SHA256SUMS
-            ${{ runner.temp }}/native/evidence.json
+          name: native-dry-run-${{ matrix.target }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native/
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
@@ -76,12 +97,8 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/downloaded
 
-      - name: Check retained bytes against the original digest
+      - name: Verify retained bytes and smoke the download (glibc 2.34 on Linux)
         env:
           EXPECTED: ${{ steps.build.outputs.digest }}
-        run: |
-          cd "$RUNNER_TEMP/downloaded"
-          test "$(sha256sum *.tar.gz | cut -d' ' -f1)" = "$EXPECTED"
-          cmp evidence.json "$RUNNER_TEMP/native/evidence.json"
-          cmp SHA256SUMS "$RUNNER_TEMP/native/SHA256SUMS"
-          sha256sum -c SHA256SUMS
+          BASELINE_IMAGE: ${{ matrix.baseline }}
+        run: node scripts/native-archive.mjs --verify-download

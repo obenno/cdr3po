@@ -1,7 +1,9 @@
-# cdr3po for Linux x86-64 (dry run)
+# cdr3po native CLI (dry run)
 
-This experimental build runs on x86-64 Linux with glibc. It requires no Rust,
-Pixi, Node.js or npm installation. No minimum glibc version has been established.
+Use the archive matching your operating system and CPU. The Linux builds
+require glibc 2.34 or later. No Rust, Pixi, Node.js or npm installation is needed.
+
+These experimental builds have no production signing or notarization.
 For research use only. cdr3po is not validated for clinical diagnosis or treatment.
 
 ## Annotate one query
@@ -15,6 +17,14 @@ To check the installation, run this synthetic example in a fresh extraction:
 ```bash
 printf '>IGHV-port*01\nATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT\n' > 'toy reference.fa'
 ./cdr3po --record ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT 'toy reference.fa'
+```
+
+On Windows, run this equivalent in PowerShell:
+
+```powershell
+$query = 'ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT'
+[IO.File]::WriteAllText("$PWD/toy reference.fa", ">IGHV-port*01`n$query`n")
+.\cdr3po.exe --record $query 'toy reference.fa'
 ```
 
 The example uses the synthetic V segment from `tests/fixtures/trust4_port_toy.fa`
@@ -34,5 +44,6 @@ order, compare each query independently using the same reference:
 ./compare-trust4 --mode singleton expected.tsv queries.fa 'my reference.fa'
 ```
 
+On Windows use `.\compare-trust4.exe` with the same arguments.
 Exit status 0 means all compared fields matched. A mismatch or input error
 returns 1. See `LICENSE`, `LICENSES.md` and `NOTICE` for terms and credits.

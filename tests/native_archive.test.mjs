@@ -5,11 +5,26 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { checkOracle, createArchive, extractArchive, smokeCommands } from '../scripts/native-archive.mjs';
+import { checkOracle, createArchive, extractArchive, smokeCommands, checkBinary } from '../scripts/native-archive.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json')));
 const name = `cdr3po-v${version}-linux-x86_64`;
+
+test('foreign executables and mislabeled architectures fail the native target gate', () => {
+  const elf = fs.readFileSync('/usr/bin/true');
+  for (const target of ['aarch64-unknown-linux-gnu', 'aarch64-apple-darwin', 'x86_64-pc-windows-msvc']) {
+    assert.throws(() => checkBinary(elf, target, 'cdr3po'), /architecture/);
+  }
+  const pe = Buffer.alloc(256);
+  pe.write('MZ');
+  pe.writeUInt32LE(128, 60);
+  pe.write('PE', 128);
+  pe.writeUInt16LE(0xaa64, 132);
+  assert.throws(() => checkBinary(pe, 'x86_64-pc-windows-msvc', 'cdr3po.exe'), /architecture/);
+  const macho = Buffer.from('cffaedfe07000001' + '00'.repeat(24), 'hex');
+  assert.throws(() => checkBinary(macho, 'aarch64-apple-darwin', 'cdr3po'), /architecture/);
+});
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'native archive test '));
@@ -72,7 +87,7 @@ test('both extracted commands must be Linux x86-64 executables', (t) => {
   bytes.writeUInt16LE(183, 18); // ELF e_machine = AArch64
   fs.writeFileSync(file, bytes);
   const archive = createArchive(bin, dir);
-  assert.throws(() => extractArchive(archive, checksum(archive), path.join(dir, 'clean install')), /compare-trust4.*x86-64/);
+  assert.throws(() => extractArchive(archive, checksum(archive), path.join(dir, 'clean install')), /compare-trust4.*x86_64/);
 });
 
 test('the consumer must not search the build environment for shared libraries', (t) => {

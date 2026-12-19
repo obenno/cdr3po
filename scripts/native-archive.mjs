@@ -9,13 +9,26 @@ const root = path.resolve(import.meta.dirname, '..');
 const readJson = (file) => JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
 const { version } = readJson('package.json');
 assert.match(version, /^\d+\.\d+\.\d+$/);
-const name = `cdr3po-v${version}-linux-x86_64`;
-const target = 'x86_64-unknown-linux-gnu';
+const platforms = {
+  'linux-x64': ['linux-x86_64', 'x86_64-unknown-linux-gnu'],
+  'linux-arm64': ['linux-arm64', 'aarch64-unknown-linux-gnu'],
+  'darwin-arm64': ['macos-arm64', 'aarch64-apple-darwin'],
+  'win32-x64': ['windows-x86_64', 'x86_64-pc-windows-msvc'],
+};
+const host = `${process.platform}-${process.arch}`;
+assert.ok(platforms[host], `Unsupported host: ${host}`);
+const [platform, target] = platforms[host];
+const name = `cdr3po-v${version}-${platform}`;
+const windows = process.platform === 'win32';
+const linux = process.platform === 'linux';
+const python = windows ? 'python' : 'python3';
+const container = path.join(import.meta.dirname, 'native-container.py');
+const exe = (command) => windows ? `${command}.exe` : command;
+const cleanEnv = windows ? { SystemRoot: process.env.SystemRoot } : {};
 const linker = '/usr/bin/cc';
 const fields = readJson('qualification/oracle/contract.json').comparator.fields;
-const commands = ['cdr3po', 'compare-trust4'];
+const commands = ['cdr3po', 'compare-trust4'].map(exe);
 const documents = ['README.md', 'LICENSE', 'LICENSES.md', 'NOTICE', 'references/manifest.json'];
-const tarEnv = { PATH: '/usr/bin:/bin', LC_ALL: 'C' };
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 function documentSource(file) {
@@ -36,61 +49,70 @@ export function createArchive(bin, scratch) {
     fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
     fs.chmodSync(destination, executable ? 0o755 : 0o644);
   }
-  const archive = path.join(scratch, `${name}.tar.gz`);
-  execFileSync('tar', [
-    '--format=ustar', '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner',
-    '-czf', archive, '-C', scratch, name,
-  ], { env: tarEnv });
+  const archive = path.join(scratch, `${name}.${windows ? 'zip' : 'tar.gz'}`);
+  execFileSync(python, [container, 'pack', archive, stage]);
   return archive;
 }
 
+export function checkBinary(bytes, triple, command) {
+  // Check file headers too: emulation can mask an incorrect target.
+  let valid = false;
+  if (triple === 'aarch64-apple-darwin') {
+    valid = bytes.length >= 32 && bytes.readUInt32LE() === 0xfeedfacf &&
+      bytes.readUInt32LE(4) === 0x0100000c && bytes.readUInt32LE(12) === 2;
+  } else if (triple === 'x86_64-pc-windows-msvc') {
+    const pe = bytes.length >= 64 ? bytes.readUInt32LE(60) : 0;
+    valid = pe >= 64 && pe + 26 <= bytes.length && bytes.readUInt16LE() === 0x5a4d &&
+      bytes.readUInt32LE(pe) === 0x4550 && bytes.readUInt16LE(pe + 4) === 0x8664 &&
+      bytes.readUInt16LE(pe + 24) === 0x20b;
+  } else {
+    const machine = { 'x86_64-unknown-linux-gnu': 62, 'aarch64-unknown-linux-gnu': 183 }[triple];
+    valid = bytes.length >= 64 && bytes.subarray(0, 6).equals(Buffer.from([0x7f, 69, 76, 70, 2, 1])) &&
+      bytes.readUInt16LE(18) === machine;
+  }
+  assert.ok(valid, `${command}: wrong executable architecture for ${triple}`);
+}
+
 export function extractArchive(archive, digest, destination) {
-  // Inspect and extract the same byte snapshot. Only regular files and the two
-  // known directories are permitted, including on a recheck after transfer.
   const input = fs.readFileSync(archive);
   assert.equal(sha256(input), digest, 'Archive SHA-256 mismatch');
-  const listing = execFileSync('tar', ['--numeric-owner', '--quoting-style=escape', '-tvzf', '-'], {
-    input, env: tarEnv, encoding: 'utf8',
-  });
-  const entries = listing.trimEnd().split('\n').map((line) => {
-    const [mode, , , , , member, extra] = line.split(/\s+/);
-    assert.equal(extra, undefined, 'Unexpected archive inventory entry');
-    return `${mode} ${member}`;
-  });
-  assert.deepEqual(entries.sort(), [
-    `drwxr-xr-x ${name}/`, `drwxr-xr-x ${name}/references/`,
-    ...commands.map((file) => `-rwxr-xr-x ${name}/${file}`),
-    ...documents.map((file) => `-rw-r--r-- ${name}/${file}`),
-  ].sort(), 'Unexpected archive inventory or permissions');
-  fs.mkdirSync(destination);
-  execFileSync('tar', ['--no-same-owner', '-xpzf', '-'], { input, cwd: destination, env: tarEnv });
+  const result = spawnSync(python, [container, 'extract', destination, name, ...commands, ...documents], { input });
+  if (result.error) throw result.error;
+  assert.equal(result.status, 0, `Archive inventory or extraction failed: ${result.stderr}`);
   const folder = path.join(destination, name);
   for (const file of documents) {
     assert.equal(sha256(fs.readFileSync(path.join(folder, file))), sha256(fs.readFileSync(documentSource(file))), file);
   }
   for (const command of commands) {
-    const elf = fs.readFileSync(path.join(folder, command));
-    // ELF64, little-endian, EM_X86_64. Execution alone can pass under emulation.
-    assert.ok(elf.subarray(0, 6).equals(Buffer.from([0x7f, 69, 76, 70, 2, 1])) &&
-      elf.length >= 64 && elf.readUInt16LE(18) === 62, `${command}: expected x86-64 ELF`);
+    checkBinary(fs.readFileSync(path.join(folder, command)), target, command);
+    if (!linux) continue;
     const dynamic = execFileSync('/usr/bin/readelf', ['-dW', path.join(folder, command)], {
-      env: tarEnv, encoding: 'utf8',
+      env: { LC_ALL: 'C' }, encoding: 'utf8',
     });
     assert.doesNotMatch(dynamic, /\((?:RPATH|RUNPATH)\)/, `${command}: embedded library search path`);
   }
   return folder;
 }
 
-export function smokeCommands(folder) {
+export function smokeCommands(folder, image) {
   const cwd = path.join(path.dirname(folder), 'consumer files');
   fs.mkdirSync(cwd);
+  const mount = path.dirname(folder);
+  const docker = ['run', '--rm', '--network=none', '--read-only', '-v', `${mount}:${mount}:ro`, '-w', cwd];
+  if (image) {
+    assert.ok(linux);
+    const version = execFileSync('docker', [...docker, image, 'getconf', 'GNU_LIBC_VERSION'], { encoding: 'utf8' });
+    assert.equal(version.trim(), 'glibc 2.34');
+    console.log(`Clean Linux smoke: ${version.trim()}`);
+  }
   const reference = path.join(cwd, 'toy reference.fa');
   fs.copyFileSync(path.join(root, 'tests/fixtures/trust4_port_toy.fa'), reference);
 
   function run(command, args, failureCode) {
-    const child = spawnSync(path.join(folder, command), args, {
-      cwd, encoding: 'utf8', env: { PATH: '', LC_ALL: 'C' }, timeout: 15_000,
-    });
+    const binary = path.join(folder, exe(command));
+    const child = image
+      ? spawnSync('docker', [...docker, '-e', 'PATH=', image, binary, ...args], { encoding: 'utf8', timeout: 60_000 })
+      : spawnSync(binary, args, { cwd, encoding: 'utf8', env: { ...cleanEnv, PATH: '', LC_ALL: 'C' }, timeout: 15_000 });
     if (child.error) throw child.error;
     assert.equal(child.status, failureCode ? 1 : 0, `${command} exit status`);
     if (failureCode) {
@@ -147,11 +169,15 @@ function runOracle(folder, references, scratch) {
   assert.equal(ambiguity, 264);
   const result = spawnSync(process.execPath, [
     path.join(root, 'scripts/verify-golden-oracle.mjs'), '--surfaces', 'cli',
-    '--cli-bin', path.join(folder, 'cdr3po'), '--references-dir', references,
-  ], { cwd: folder, encoding: 'utf8', env: { ...tarEnv, TMPDIR: scratch }, timeout: 600_000 });
+    '--cli-bin', path.join(folder, exe('cdr3po')), '--references-dir', references,
+  ], { cwd: folder, encoding: 'utf8', timeout: 600_000,
+    env: { ...cleanEnv, PATH: windows ? '' : '/usr/bin:/bin', LC_ALL: 'C', TMPDIR: scratch, TEMP: scratch, TMP: scratch },
+  });
   if (result.error) throw result.error;
   // The verifier can include query data in failure diagnostics. Keep logs aggregate only.
-  assert.equal(result.status, 0, `Golden CLI verification failed for ${target}; check reference digests and comparisons`);
+  const mismatch = result.stderr.match(/Oracle mismatch on surface cli \((\d+) field mismatches\)/);
+  const reason = mismatch ? `${mismatch[1]} field mismatches` : 'check references, bundle integrity and CLI execution';
+  assert.equal(result.status, 0, `Golden CLI verification failed for ${target}: ${reason}`);
   const summary = JSON.parse(result.stdout);
   checkOracle(summary);
   return {
@@ -163,8 +189,7 @@ function runOracle(folder, references, scratch) {
 }
 
 function provenance() {
-  assert.equal(process.platform, 'linux');
-  assert.equal(process.arch, 'x64');
+  if (process.env.NATIVE_TARGET) assert.equal(process.env.NATIVE_TARGET, target);
   for (const file of ['Cargo.toml', 'pixi.toml']) {
     const text = fs.readFileSync(path.join(root, file), 'utf8');
     assert.equal(text.match(/^version = "([^"]+)"$/m)?.[1], version, `${file} version mismatch`);
@@ -174,7 +199,7 @@ function provenance() {
   assert.equal(manifest.packageVersion, version);
   const command = (exe, ...args) => execFileSync(exe, args, { cwd: root, encoding: 'utf8' }).trim();
   const rustc = command('rustc', '-vV');
-  assert.ok(rustc.includes(`host: ${target}\n`));
+  assert.ok(rustc.split(/\r?\n/).includes(`host: ${target}`));
   const source = command('git', 'rev-parse', 'HEAD');
   const dirty = command('git', 'status', '--porcelain') !== '';
   if (process.env.GITHUB_ACTIONS) {
@@ -185,15 +210,15 @@ function provenance() {
     schema: 'cdr3po.native-dry-run/1', version, source, dirty, target,
     tag: process.env.GITHUB_REF_TYPE === 'tag' ? process.env.GITHUB_REF_NAME : null,
     image: process.env.ImageOS ?? 'local', imageVersion: process.env.ImageVersion ?? null,
-    glibc: command('getconf', 'GNU_LIBC_VERSION'), rustc, cargo: command('cargo', '--version'),
-    linker: command(linker, '--version').split('\n')[0],
+    glibc: linux ? command('getconf', 'GNU_LIBC_VERSION') : null, rustc, cargo: command('cargo', '--version'),
+    linker: linux ? command(linker, '--version').split('\n')[0] : null,
     cargoLockSha256: sha256(fs.readFileSync(path.join(root, 'Cargo.lock'))),
     pixiLockSha256: sha256(fs.readFileSync(path.join(root, 'pixi.lock'))),
   };
 }
 
 function main(args) {
-  assert.equal(args.length, 2, 'Usage: pixi run --locked node scripts/native-archive.mjs <references-dir> <new-output-dir>');
+  assert.equal(args.length, 2, 'Usage: node scripts/native-archive.mjs <references-dir> <new-output-dir>');
   const [references, output] = args.map((arg) => path.resolve(arg));
   assert.ok(fs.statSync(references).isDirectory());
   assert.ok(!fs.existsSync(output), 'Refusing to replace previous output');
@@ -205,7 +230,9 @@ function main(args) {
     const targetDir = path.join(scratch, 'target');
     // Pixi's default Conda linker embeds the absolute build environment in RUNPATH.
     execFileSync('cargo', ['build', '--locked', '--release', '--bins', '--target', target, '--target-dir', targetDir], {
-      cwd: root, stdio: 'inherit', env: { ...process.env, CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: linker },
+      cwd: root, stdio: 'inherit', env: linux ? {
+        ...process.env, [`CARGO_TARGET_${target.replaceAll('-', '_').toUpperCase()}_LINKER`]: linker,
+      } : process.env,
     });
     const archive = createArchive(path.join(targetDir, target, 'release'), scratch);
     const digest = sha256(fs.readFileSync(archive));
@@ -223,10 +250,29 @@ function main(args) {
     assert.equal(sha256(fs.readFileSync(dest)), digest, 'Output archive SHA-256 mismatch');
     fs.writeFileSync(path.join(output, 'SHA256SUMS'), `${digest}  ${filename}\n`, { flag: 'wx' });
     fs.writeFileSync(path.join(output, 'evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`, { flag: 'wx' });
+    if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `digest=${digest}\n`);
+    console.log(`${digest}  ${filename}`);
     console.log(`${filename}: both commands passed, ${oracle.comparisons} CLI comparisons, ${oracle.mismatches} mismatches`);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
 }
 
-if (import.meta.main) main(process.argv.slice(2));
+function verifyDownload() {
+  const { RUNNER_TEMP, EXPECTED, BASELINE_IMAGE } = process.env;
+  const download = path.join(RUNNER_TEMP, 'downloaded');
+  const filename = `${name}.${windows ? 'zip' : 'tar.gz'}`;
+  assert.deepEqual(fs.readdirSync(download).sort(), ['SHA256SUMS', filename, 'evidence.json'].sort());
+  const evidence = fs.readFileSync(path.join(download, 'evidence.json'));
+  assert.ok(evidence.equals(fs.readFileSync(path.join(RUNNER_TEMP, 'native', 'evidence.json'))));
+  assert.equal(JSON.parse(evidence).archive.sha256, EXPECTED);
+  assert.equal(fs.readFileSync(path.join(download, 'SHA256SUMS'), 'utf8'), `${EXPECTED}  ${filename}\n`);
+  const folder = extractArchive(path.join(download, filename), EXPECTED, path.join(RUNNER_TEMP, 'verified install'));
+  if (linux) assert.ok(BASELINE_IMAGE, 'Missing glibc baseline image');
+  smokeCommands(folder, BASELINE_IMAGE);
+}
+
+if (import.meta.main) {
+  if (process.argv[2] === '--verify-download') verifyDownload();
+  else main(process.argv.slice(2));
+}
