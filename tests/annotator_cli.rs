@@ -652,9 +652,15 @@ fn cli_applies_the_shared_query_limit_matrix() {
     for case in
         query_preparation_cases::limit_cases(limits.query_bytes, limits.query_transport_bytes)
     {
+        // Preserve UTF-8 transport bytes while fitting Windows' UTF-16 command line.
+        #[cfg(windows)]
+        let raw = case.raw.replace("  ", "\u{00a0}");
+        #[cfg(not(windows))]
+        let raw = &case.raw;
+        assert_eq!(raw.len(), case.raw.len());
         let output = run_annotator_output(&[
             "--record",
-            &case.raw,
+            raw.as_str(),
             reference.to_str().expect("UTF-8 path"),
         ]);
         match case.expectation {
@@ -1414,6 +1420,10 @@ fn cli_handles_non_utf8_paths_and_exits_1_on_non_utf8_flags_and_queries() {
     use std::os::unix::ffi::OsStringExt;
 
     let directory = temporary_directory("cli-non-utf8-args");
+    // APFS requires UTF-8 filenames. Keep exercising non-UTF-8 argv on macOS.
+    #[cfg(target_os = "macos")]
+    let non_utf8_ref = directory.join("ref-λ.fa");
+    #[cfg(not(target_os = "macos"))]
     let non_utf8_ref = directory.join(OsString::from_vec(b"ref-\xff.fa".to_vec()));
     fs::copy(fixture_path("trust4_port_toy.fa"), &non_utf8_ref)
         .expect("non-UTF-8 fixture reference should be written");
