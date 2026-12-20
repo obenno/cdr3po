@@ -1,74 +1,79 @@
 ---
 title: Installation
-description: Install @obenno/cdr3po with npm or Bun, understand its three ESM entry points, or build native Rust and CLI binaries from source.
+description: Install @obenno/cdr3po 1.2.0 with npm or Bun, or build and check the native binaries with the locked Linux Pixi workspace.
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-`@obenno/cdr3po` ships as a single, zero-dependency ESM package on npm. It bundles the JavaScript adapters, TypeScript declarations, compiled WebAssembly binary (`cdr3po.wasm`), checksum-verified compressed human and mouse BCR reference packs, and the canonical reference manifest.
+Use the [npm package](https://www.npmjs.com/package/@obenno/cdr3po) for agent-assisted annotation, Node.js, Bun or browser apps. Use the [GitHub source](https://github.com/obenno/cdr3po) to build the native CLI or Rust library.
 
-## Install
+**Only the npm package includes both compressed BCR Reference Packs.** A standard local npm install puts them in `node_modules/@obenno/cdr3po/references/` alongside `manifest.json`. The Git checkout includes the manifest and a synthetic FASTA for testing.
+
+## Prerequisites
+
+Choose one path. The first install needs access to the package sources or a populated cache. The quick start uses example inputs and requires no account, token or personal sequence data.
+
+| Path | Tools and working directory |
+|---|---|
+| Node.js | Node.js ≥22 and npm in a JavaScript project |
+| Bun | Bun ≥1.4 in a JavaScript project |
+| Browser | Either package manager, a browser with WebAssembly and module Workers, and [a local HTTP server](/cdr3po/guides/browser-integration/) |
+| CLI or Rust | `linux-64`, Git and [Pixi](https://pixi.sh/). The workspace pins the Rust toolchain |
+
+## 1. Install the package or build the binaries
+
+The npm and Bun commands install the same ESM package. The native example builds the matching release source. If you already have that checkout, run the build command from its root.
 
 <Tabs>
   <TabItem label="npm">
 ```bash
-npm install @obenno/cdr3po
+npm install --save-exact @obenno/cdr3po@1.2.0
 ```
   </TabItem>
   <TabItem label="Bun">
 ```bash
-bun add @obenno/cdr3po
+bun add --exact @obenno/cdr3po@1.2.0
 ```
   </TabItem>
-  <TabItem label="Rust & CLI (Pixi)">
+  <TabItem label="Native Linux">
 ```bash
-git clone https://github.com/obenno/cdr3po.git
+git clone --branch v1.2.0 https://github.com/obenno/cdr3po.git
 cd cdr3po
-pixi run build
+pixi run --locked build
 ```
   </TabItem>
 </Tabs>
 
-## Runtime Requirements
+The native build creates `target/release/cdr3po` and `target/release/compare-trust4` in the checkout. Use their paths directly. The build does not install a system command.
 
-- **Node.js `>= 22`:** ESM-only (no CommonJS build). Use `@obenno/cdr3po/direct`; standard Node.js does not expose the browser-global `Worker` constructor.
-- **Bun `>= 1.4`:** Supports both `@obenno/cdr3po/direct` and `@obenno/cdr3po/worker` against the exact same npm package.
-- **Modern Browsers:** Chromium, Firefox, and Safari with WebAssembly and ES module workers (`new Worker(..., { type: "module" })`).
-- **Rust & Native CLI:** Built from source using the pinned `pixi.toml` / `pixi.lock` workspace (`Rust 1.98.*` + `wasm32-unknown-unknown`). Prebuilt native binaries and a crates.io release are not published in `v1.1.0`.
+## 2. Check the installation
 
-## Understanding the Three Package Entry Points
+For npm or Bun, save the following as `check.mjs` in the project where you installed the package. Run `node check.mjs` or `bun check.mjs`.
 
-`@obenno/cdr3po` is intentionally split into three entry points so your application only loads what it actually needs:
+```js
+import { VERSION, COMPATIBILITY_PROFILES, RUNTIME_LIMITS } from "@obenno/cdr3po";
 
-| Entry Point | Purpose | Side Effects on Import |
-|---|---|---|
-| `@obenno/cdr3po` | Frozen metadata, profile/pack descriptors, limits, `Cdr3poError`, `isCdr3poError`, and TypeScript types | **None** — safe to import anywhere without loading WASM, references, or workers |
-| `@obenno/cdr3po/direct` | In-thread WebAssembly annotator (async init, **synchronous** `annotate()`, sync `dispose()`) | Loads WASM and reference bytes only when `createDirectAnnotator()` is called |
-| `@obenno/cdr3po/worker` | Module-worker WebAssembly annotator (async init, **async FIFO** `annotate()`, sync `dispose()`) | Spawns a module worker only when `createWorkerAnnotator()` is called |
-
-- **Choose `@obenno/cdr3po`** in shared utility files, UI components, or type definitions that inspect metadata or handle errors.
-- **Choose `@obenno/cdr3po/direct`** in Node.js services, Bun scripts, or server-side batch jobs.
-- **Choose `@obenno/cdr3po/worker`** in interactive browser applications where keeping the main UI thread responsive matters.
-
-## Verify Your Installation
-
-Run this zero-overhead metadata check to confirm the package is installed and readable:
-
-```ts
-import {
-  PACKAGE_METADATA,
-  COMPATIBILITY_PROFILES,
-  RUNTIME_LIMITS,
-} from "@obenno/cdr3po";
-
-console.log("Package:", PACKAGE_METADATA.name, PACKAGE_METADATA.version);
-// Package: @obenno/cdr3po 1.1.0
-
-console.log("Profiles:", COMPATIBILITY_PROFILES.map((p) => p.id));
-// Profiles: [ 'human-bcr', 'mouse-bcr' ]
-
-console.log("Max prepared query bytes:", RUNTIME_LIMITS.queryBytes);
-// Max prepared query bytes: 8192
+console.log(VERSION, COMPATIBILITY_PROFILES.map(p => p.id).join(","), RUNTIME_LIMITS.queryBytes);
 ```
 
-Next: run complete end-to-end annotation examples in [Quick Start](/cdr3po/getting-started/quickstart/).
+Expected output:
+
+```text
+1.2.0 human-bcr,mouse-bcr 8192
+```
+
+The root import checks package resolution without reading WASM or references. For browsers, follow the [static hosting guide](/cdr3po/guides/browser-integration/) to exercise those files over HTTP.
+
+For the native build, run the binary against the synthetic FASTA included in the checkout:
+
+```bash
+./target/release/cdr3po --record 'ac gt?' tests/fixtures/trust4_port_toy.fa
+```
+
+Look for `"schema": "cdr3po.annotation/2"` and `"sequence": "ACGTN"`. The short input produces no gene calls. A [custom reference](/cdr3po/guides/reference-packs/) always produces an unqualified record.
+
+## 3. Run a complete query
+
+Use the [quick start](/cdr3po/getting-started/quickstart/) to check an actual gene call. If a pack is missing or initialization fails, check the [asset troubleshooting steps](/cdr3po/troubleshooting/).
+
+Deploy the JavaScript modules, WASM and packs from one installation together. Invalidate cached v1.1.0 assets when upgrading: v1.2.0 requires a newer internal validator. See [result qualification](/cdr3po/reference/compatibility-profiles/).

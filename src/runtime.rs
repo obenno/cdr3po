@@ -28,6 +28,8 @@ pub const STRICT_CUSTOM_FASTA_POLICY_ID: &str = "strict-custom-reference-fasta/1
 pub const RUNTIME_LIMIT_POLICY_ID: &str = "runtime-limits/2";
 const ANNOTATION_SCHEMA: &str = "cdr3po.annotation/2";
 const PROVENANCE_SCHEMA: &str = "cdr3po.annotation-provenance/1";
+// Private handshake: /2 issues and revalidates qualification per result, unlike frozen 1.1.0.
+const RUNTIME_VALIDATION_SCHEMA: &str = "cdr3po.runtime-validation/2";
 const PROFILE_DESCRIPTOR_SCHEMA: &str = "cdr3po.compatibility-profile/1";
 const REFERENCE_MANIFEST_SCHEMA: &str = "cdr3po.reference-manifest/1";
 const ACTUAL_ALGORITHM_ID: &str = "trust4-standalone-port";
@@ -48,6 +50,7 @@ const ORACLE_INVOCATION: &str =
 const PROFILE_NOT_QUALIFIED: &str = "PROFILE_NOT_QUALIFIED";
 const ALGORITHM_BASELINE_MISMATCH: &str = "ALGORITHM_BASELINE_MISMATCH";
 const SCOPE_UNVERIFIED: &str = "SCOPE_UNVERIFIED";
+const OUTSIDE_QUALIFIED_SCOPE: &str = "OUTSIDE_QUALIFIED_SCOPE";
 const CUSTOM_REFERENCE: &str = "CUSTOM_REFERENCE";
 pub(crate) const DIAGNOSTIC_BATCH_SIZE_LIMIT: usize = 2_048;
 pub(crate) const QUERY_TRANSPORT_BYTES_LIMIT: usize = 32 * 1_024;
@@ -768,7 +771,7 @@ pub const fn compatibility_profiles() -> &'static [CompatibilityProfileDescripto
 const HUMAN_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescriptor {
     schema: PROFILE_DESCRIPTOR_SCHEMA,
     id: ProfileId::HumanBcr,
-    revision: 3,
+    revision: 4,
     organism: Organism::Human,
     loci: &BCR_LOCI,
     reference_pack: HUMAN_PACK,
@@ -782,7 +785,7 @@ const HUMAN_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescri
     query_preparation_policy: IUPAC_QUERY_PREPARATION_POLICY_ID,
     runtime_limit_policy: RUNTIME_LIMIT_POLICY_ID,
     qualification_state: "qualified",
-    qualification_evidence_id: Some("cdr3po-1.1.0-bcr-qualification-2026-12-06"),
+    qualification_evidence_id: Some("cdr3po-1.2.0-bcr-qualification-2026-12-20"),
     research_only: true,
     use_limitation: "not-validated-for-clinical-diagnosis-or-treatment",
 };
@@ -790,7 +793,7 @@ const HUMAN_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescri
 const MOUSE_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescriptor {
     schema: PROFILE_DESCRIPTOR_SCHEMA,
     id: ProfileId::MouseBcr,
-    revision: 3,
+    revision: 4,
     organism: Organism::Mouse,
     loci: &BCR_LOCI,
     reference_pack: MOUSE_PACK,
@@ -804,7 +807,7 @@ const MOUSE_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescri
     query_preparation_policy: IUPAC_QUERY_PREPARATION_POLICY_ID,
     runtime_limit_policy: RUNTIME_LIMIT_POLICY_ID,
     qualification_state: "qualified",
-    qualification_evidence_id: Some("cdr3po-1.1.0-bcr-qualification-2026-12-06"),
+    qualification_evidence_id: Some("cdr3po-1.2.0-bcr-qualification-2026-12-20"),
     research_only: true,
     use_limitation: "not-validated-for-clinical-diagnosis-or-treatment",
 };
@@ -1196,7 +1199,7 @@ fn runtime_validation_contract<'a>(
         }
     };
     RuntimeValidationContract {
-        schema: "cdr3po.runtime-validation/1",
+        schema: RUNTIME_VALIDATION_SCHEMA,
         cdr3po_version: env!("CARGO_PKG_VERSION"),
         algorithm: RuntimeAlgorithmContract {
             id: ACTUAL_ALGORITHM_ID,
@@ -1247,6 +1250,41 @@ fn qualification_contract_for_profile(
         evidence_id,
         reason,
     }
+}
+
+fn qualification_for_result(
+    profile: ProfileSelection,
+    scope: ResultBindingScope,
+    result: &AnnotationResult,
+) -> RuntimeQualificationProvenanceContract {
+    let base = qualification_contract_for_profile(
+        profile,
+        matches!(scope, ResultBindingScope::Known { .. }),
+    );
+    if base.status != QualificationStatus::Qualified {
+        return base;
+    }
+    let human_igh = matches!(
+        scope,
+        ResultBindingScope::Known {
+            organism: Organism::Human,
+            locus: ReceptorLocus::Igh,
+        }
+    );
+    let covered_alphabet = (human_igh && result.rev_comp == "F")
+        || result
+            .airr
+            .sequence
+            .bytes()
+            .all(|base| matches!(base, b'A' | b'C' | b'G' | b'T'));
+    if result.rev_comp == "T" || !covered_alphabet {
+        return RuntimeQualificationProvenanceContract {
+            status: QualificationStatus::Unqualified,
+            evidence_id: None,
+            reason: Some(OUTSIDE_QUALIFIED_SCOPE),
+        };
+    }
+    base
 }
 
 fn qualification_contract_for_built_in(
@@ -1702,7 +1740,7 @@ impl AnnotationRuntime {
         &self,
         request: AnnotationRequest<'_>,
     ) -> Result<(AnnotationRecord, PreparedQuery), Cdr3poError> {
-        let scope_qualification = validate_request_scope(self.profile, request.scope)?;
+        validate_request_scope(self.profile, request.scope)?;
         let prepared_query = self
             .query_preparation
             .prepare(request.sequence, limit_policy(self.limits))?;
@@ -1718,6 +1756,7 @@ impl AnnotationRuntime {
                     Cdr3poErrorDetails::Empty {},
                 )
             })?;
+        let qualification = qualification_for_result(self.profile, request.scope.into(), &result);
         let record = AnnotationRecord {
             schema: checked::try_string_from_str(
                 ANNOTATION_SCHEMA,
@@ -1725,7 +1764,7 @@ impl AnnotationRuntime {
                 Cdr3poOperation::Annotation,
             )?,
             result,
-            provenance: self.provenance(scope_qualification)?,
+            provenance: self.provenance(qualification)?,
         };
         Ok((record, prepared_query))
     }
@@ -1743,6 +1782,14 @@ impl AnnotationRuntime {
         )?;
         for request in iter.by_ref().take(limit) {
             pending.push(request);
+        }
+        if pending.is_empty() {
+            return Err(limit_error(
+                "public_batch_size",
+                0,
+                limit as u64,
+                Cdr3poOperation::Annotation,
+            ));
         }
         if iter.next().is_some() {
             let actual = checked::checked_add(
@@ -1830,7 +1877,10 @@ impl AnnotationRuntime {
         })
     }
 
-    fn provenance(&self, scope_verified: bool) -> Result<AnnotationProvenance, Cdr3poError> {
+    fn provenance(
+        &self,
+        qualification: RuntimeQualificationProvenanceContract,
+    ) -> Result<AnnotationProvenance, Cdr3poError> {
         let copy = |value: &str| {
             checked::try_string_from_str(
                 value,
@@ -1858,8 +1908,6 @@ impl AnnotationRuntime {
             }
             ProfileSelection::Custom => None,
         };
-        let qualification = qualification_contract_for_profile(self.profile, scope_verified);
-
         Ok(AnnotationProvenance {
             schema: copy(PROVENANCE_SCHEMA)?,
             cdr3po_version: copy(env!("CARGO_PKG_VERSION"))?,
@@ -1959,11 +2007,11 @@ pub(crate) fn prepare_query_binding(
 fn validate_request_scope(
     selection: ProfileSelection,
     scope: QueryScopeEvidence,
-) -> Result<bool, Cdr3poError> {
+) -> Result<(), Cdr3poError> {
     let (ProfileSelection::BuiltIn(profile_id), QueryScopeEvidence::Known { organism, locus }) =
         (selection, scope)
     else {
-        return Ok(false);
+        return Ok(());
     };
     let profile = compatibility_profile(profile_id);
     if organism != profile.organism {
@@ -1991,7 +2039,7 @@ fn validate_request_scope(
             },
         ));
     }
-    Ok(true)
+    Ok(())
 }
 
 pub(crate) fn custom_reference_raw_sha256(
@@ -2704,13 +2752,15 @@ fn validate_annotation_record_contract(
         )
         .map_err(|_| Cdr3poError::result_contract_violation("binding.scope", "value"))?;
     }
-    let expected_qualification = match scope {
-        ResultBindingScope::Unspecified => &runtime.qualification.unspecified_scope,
-        ResultBindingScope::Known { .. } => &runtime.qualification.known_scope,
-    };
+    let profile = runtime
+        .compatibility_profile
+        .as_ref()
+        .map_or(ProfileSelection::Custom, |profile| {
+            ProfileSelection::BuiltIn(profile.id)
+        });
     validate_qualification_against_runtime(
         &record.provenance.qualification,
-        expected_qualification,
+        qualification_for_result(profile, scope, &record.result),
     )?;
     require_contract_value(
         record.provenance.algorithm.id == ACTUAL_ALGORITHM_ID,
@@ -2841,7 +2891,7 @@ fn validate_baseline_against_runtime(
 
 fn validate_qualification_against_runtime(
     qualification: &QualificationProvenance,
-    expected: &QualificationProvenance,
+    expected: RuntimeQualificationProvenanceContract,
 ) -> Result<(), Cdr3poError> {
     require_contract_value(
         qualification.status == expected.status,
@@ -2849,12 +2899,12 @@ fn validate_qualification_against_runtime(
         "value",
     )?;
     require_contract_value(
-        qualification.evidence_id == expected.evidence_id,
+        qualification.evidence_id.as_deref() == expected.evidence_id,
         "provenance.qualification.evidenceId",
         "mismatch",
     )?;
     require_contract_value(
-        qualification.reason == expected.reason,
+        qualification.reason.as_deref() == expected.reason,
         "provenance.qualification.reason",
         "mismatch",
     )
@@ -2864,7 +2914,7 @@ fn validate_runtime_validation_contract(
     runtime: &RuntimeValidationInput,
 ) -> Result<(), Cdr3poError> {
     require_contract_value(
-        runtime.schema == "cdr3po.runtime-validation/1",
+        runtime.schema == RUNTIME_VALIDATION_SCHEMA,
         "runtime.validation.schema",
         "value",
     )?;
@@ -3631,8 +3681,8 @@ mod checked_retained_context_tests {
     fn manifest_duplicate_id_set_allocation_failure_is_typed() {
         let manifest = br#"{
   "schema": "cdr3po.reference-manifest/1",
-  "package": { "name": "@obenno/cdr3po", "version": "1.1.0" },
-  "packageVersion": "1.1.0",
+  "package": { "name": "@obenno/cdr3po", "version": "1.2.0" },
+  "packageVersion": "1.2.0",
   "publication": { "status": "APPROVED_FOR_PUBLIC_NPM", "researchOnly": true },
   "notices": ["LICENSE", "NOTICE", "README.md"],
   "packs": [
@@ -4144,6 +4194,56 @@ mod checked_retained_context_tests {
     }
 
     #[test]
+    fn qualification_excludes_uncovered_results_even_with_a_matching_profile() {
+        let runtime = AnnotationRuntime::load(RuntimeConfig {
+            reference: ReferenceInput::custom(
+                include_bytes!("../tests/fixtures/trust4_port_toy.fa"),
+                ReferenceEncoding::Fasta,
+            ),
+            profile: ProfileSelection::Custom,
+            limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
+        })
+        .unwrap();
+        for (profile, organism) in [
+            (ProfileId::HumanBcr, Organism::Human),
+            (ProfileId::MouseBcr, Organism::Mouse),
+        ] {
+            for locus in BCR_LOCI {
+                let scope = ResultBindingScope::Known { organism, locus };
+                for sequence in ["ACGT", "ACGR", "ACGN", "ACG?"] {
+                    let mut result = runtime
+                        .annotate(AnnotationRequest {
+                            sequence,
+                            scope: QueryScopeEvidence::Unspecified,
+                        })
+                        .unwrap()
+                        .result;
+                    let check = |result: &AnnotationResult| {
+                        qualification_for_result(ProfileSelection::BuiltIn(profile), scope, result)
+                    };
+                    if sequence != "ACGT" {
+                        result.rev_comp.clear();
+                        assert_eq!(check(&result).reason, Some(OUTSIDE_QUALIFIED_SCOPE));
+                    }
+                    result.rev_comp = "F".into();
+                    let qualification = check(&result);
+                    if sequence == "ACGT"
+                        || (organism == Organism::Human && locus == ReceptorLocus::Igh)
+                    {
+                        assert_eq!(qualification.status, QualificationStatus::Qualified);
+                    } else {
+                        assert_eq!(qualification.status, QualificationStatus::Unqualified);
+                        assert_eq!(qualification.evidence_id, None);
+                        assert_eq!(qualification.reason, Some(OUTSIDE_QUALIFIED_SCOPE));
+                    }
+                    result.rev_comp = "T".into();
+                    assert_eq!(check(&result).reason, Some(OUTSIDE_QUALIFIED_SCOPE));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn validate_annotation_record_json_rejects_known_scope_outside_profile() {
         let profile = compatibility_profile(ProfileId::HumanBcr);
         let identity = LoadedReferenceIdentity {
@@ -4236,6 +4336,25 @@ mod checked_retained_context_tests {
         }));
         validate_annotation_record_json(&valid.to_string())
             .expect("in-profile human/IGH scope must pass");
+
+        let mut ambiguous = valid.clone();
+        ambiguous["record"]["result"]["airr"]["sequence"] = "ATGN".into();
+        for key in ["querySha256", "rawQuerySha256"] {
+            ambiguous["preparedQueryBinding"][key] = sha256_hex(b"ATGN").into();
+        }
+        validate_annotation_record_json(&ambiguous.to_string())
+            .expect("human IGH ambiguity is covered");
+        ambiguous["scope"]["locus"] = "IGK".into();
+        let error = validate_annotation_record_json(&ambiguous.to_string())
+            .expect_err("a qualified claim for IGK ambiguity must fail");
+        assert_eq!(error.code(), Cdr3poErrorCode::ResultContractViolation);
+        ambiguous["record"]["provenance"]["qualification"] = serde_json::json!({
+            "status": "unqualified", "evidenceId": null, "reason": "OUTSIDE_QUALIFIED_SCOPE"
+        });
+        validate_annotation_record_json(&ambiguous.to_string())
+            .expect("correctly downgraded record");
+        ambiguous["scope"]["locus"] = "IGH".into();
+        assert!(validate_annotation_record_json(&ambiguous.to_string()).is_err());
 
         for invalid_scope in [
             serde_json::json!({ "kind": "known", "organism": "mouse", "locus": "TRA" }),
@@ -4394,7 +4513,7 @@ mod checked_retained_context_tests {
                 "rawQuerySha256": query_sha,
             },
             "runtimeValidation": {
-                "schema": "cdr3po.runtime-validation/1",
+                "schema": "cdr3po.runtime-validation/2",
                 "cdr3poVersion": env!("CARGO_PKG_VERSION"),
                 "algorithm": {
                     "id": ACTUAL_ALGORITHM_ID,
@@ -4802,7 +4921,7 @@ fn normalize_iupac_query_base(base: char) -> char {
     }
 }
 
-fn is_ecmascript_whitespace(character: char) -> bool {
+pub(crate) fn is_ecmascript_whitespace(character: char) -> bool {
     matches!(
         character,
         '\u{0009}'

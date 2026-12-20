@@ -1,4 +1,5 @@
 import type { CollectionEntry } from 'astro:content';
+import pkg from '../../../package.json';
 
 export function normalizeBase(base: string): string {
   return base.endsWith('/') ? base : `${base}/`;
@@ -156,8 +157,8 @@ export function renderMarkdownDocument(
     `title: ${JSON.stringify(title)}`,
     ...(description ? [`description: ${JSON.stringify(description)}`] : []),
     `url: ${JSON.stringify(canonicalUrl)}`,
-    'package: "@obenno/cdr3po"',
-    'version: "1.1.0"',
+    `package: ${JSON.stringify(pkg.name)}`,
+    `version: ${JSON.stringify(pkg.version)}`,
     'research_only: true',
     '---',
     '',

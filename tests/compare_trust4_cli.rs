@@ -251,6 +251,44 @@ fn comparator_query_fasta_transport_limit_uses_the_typed_error_contract() {
 }
 
 #[test]
+fn singleton_does_not_trim_non_ecmascript_characters_from_wrapped_queries() {
+    let directory = temporary_directory("comparator-unicode");
+    let airr = directory.join("single.tsv");
+    let queries = directory.join("queries.fa");
+    fs::write(
+        &airr,
+        format!("{}\nquery\tACGT{}F\n", airr_header(), "\t".repeat(19)),
+    )
+    .unwrap();
+    fs::write(&queries, ">query\nAC\n\u{0085}GT\n").unwrap();
+    let reference = fixture_path("trust4_port_toy.fa");
+    let args = [
+        "--mode",
+        "singleton",
+        airr.to_str().unwrap(),
+        queries.to_str().unwrap(),
+        reference.to_str().unwrap(),
+    ];
+    let output = run_comparator(&args);
+    let error = typed_error(&output);
+    assert_eq!(error["code"], "ANNOTATION_FAILED");
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("sequence mismatch"));
+    fs::write(
+        &airr,
+        format!("{}\nquery\tACNGT{}F\n", airr_header(), "\t".repeat(19)),
+    )
+    .unwrap();
+    assert!(run_comparator(&args).status.success());
+    fs::write(&queries, format!(">query\n{}ACNGT\n", " ".repeat(32_768))).unwrap();
+    let oversized = typed_error(&run_comparator(&args));
+    assert_eq!(oversized["details"]["resource"], "query_transport_bytes");
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn comparator_accepts_the_exact_query_fasta_transport_boundary_before_parsing() {
     let fixture = runtime_limit_cases::runtime_limit_fixture();
     let directory = temporary_directory("comparator-query-limit-exact");
@@ -306,6 +344,10 @@ fn comparator_handles_non_utf8_paths_exits_1_on_non_utf8_flags_and_supports_doub
     let double_dash_error = typed_error(&double_dash_output);
     assert_eq!(double_dash_error["details"]["field"], "io");
 
+    // APFS requires UTF-8 filenames; the invalid flag case above still runs.
+    #[cfg(target_os = "macos")]
+    let non_utf8_airr = directory.join("airr-λ.tsv");
+    #[cfg(not(target_os = "macos"))]
     let non_utf8_airr = directory.join(OsString::from_vec(b"airr-\xff.tsv".to_vec()));
     fs::write(&non_utf8_airr, "not-an-airr-header\n")
         .expect("non-UTF-8 AIRR file should be written");

@@ -23,9 +23,13 @@ import {
   COMPATIBILITY_PROFILES,
   REFERENCE_PACKS,
   Cdr3poError,
+  isCdr3poError,
 } from "@obenno/cdr3po";
 import { createDirectAnnotator } from "@obenno/cdr3po/direct";
 ```
+
+Use the root error exports with v1.1.0. Version 1.2.0 also re-exports
+the error helpers and core request/result types from `@obenno/cdr3po/direct`.
 
 ## Built-in exact profiles
 
@@ -49,11 +53,12 @@ try {
 }
 ```
 
-Built-in `human-bcr` and `mouse-bcr` profiles (revision 3 under
-`runtime-limits/2`) emit `qualified` provenance with evidence ID
-`cdr3po-1.1.0-bcr-qualification-2026-12-06` when called with a matching known
-BCR scope (`IGH`, `IGK`, or `IGL`). Unspecified scope remains `unqualified`
-with reason `SCOPE_UNVERIFIED`.
+The v1.2.0 `human-bcr` and `mouse-bcr` profiles use revision 4 and
+`runtime-limits/2`. A covered result with matching known BCR scope (`IGH`,
+`IGK`, or `IGL`) reports `qualified` with evidence ID
+`cdr3po-1.2.0-bcr-qualification-2026-12-20`. Unspecified scope reports
+`SCOPE_UNVERIFIED`. Reverse results and ambiguity without a forward human IGH
+result report `OUTSIDE_QUALIFIED_SCOPE`. Both exclusions clear the evidence ID.
 
 ## Custom references
 

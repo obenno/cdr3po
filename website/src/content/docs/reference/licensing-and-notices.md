@@ -6,13 +6,15 @@ description: Software MIT license, third-party biological reference pack notices
 `@obenno/cdr3po` is distributed as a mixed software and biological-reference package (`"license": "SEE LICENSE IN LICENSES.md"`). The standalone Rust crate (`Cargo.toml`) covers software source code only under the MIT License and does not bundle biological reference files.
 
 :::caution[Research Use Only]
-`cdr3po` is intended for research use only. It is not validated for clinical diagnosis, prognosis, or treatment.
+cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
 :::
 
 ## Software Licenses
 
 - **`cdr3po` software (Rust, JavaScript, TypeScript, and WebAssembly):** Released under the MIT License — see [`LICENSE`](https://github.com/obenno/cdr3po/blob/dev/LICENSE).
-- **Adapted TRUST4 standalone annotation path (`v1.1.10`, commit `4032f90b`):** Released under the MIT License (`Copyright (c) 2018 Li Song, X. Shirley Liu`), reproduced in full in [`NOTICE`](https://github.com/obenno/cdr3po/blob/dev/NOTICE).
+- **Adapted TRUST4 standalone annotation path (`v1.1.10`, commit `4032f90b`):** Copyright (c) 2018 Li Song, X. Shirley Liu. The [v1.2.0 software notice](https://github.com/obenno/cdr3po/blob/v1.2.0/NOTICE) reproduces the MIT license in full.
+
+cdr3po is an independent project. No affiliation or endorsement is implied. For research publications, see the [TRUST4 acknowledgment and citation](/cdr3po/getting-started/overview/#trust4-acknowledgment-and-citation).
 
 > **Important:** The MIT software license applies exclusively to source code and compiled binaries. It does **not** relicense or override the reuse terms of bundled biological reference data.
 
@@ -28,6 +30,6 @@ Both exact reference packs (`human-bcr@1` and `mouse-bcr@1`) were reviewed and a
 
 ## Excluded Artifacts
 
-Qualification corpora (Observed Antibody Space natural BCR queries), upstream TRUST4 oracle inputs and outputs, full upstream downloads, and rights-research captures are **never** packed into `@obenno/cdr3po` or committed to Git.
+The npm package excludes qualification corpora, TRUST4 oracle outputs, full upstream downloads and rights-research captures. The repository separately includes a [compressed golden comparison bundle](https://github.com/obenno/cdr3po/tree/dev/qualification/oracle/golden) for regression checks. Package approval does not cover redistribution of the qualification material.
 
 Downstream redistributors must preserve `LICENSE`, `LICENSES.md`, `NOTICE`, and `README.md` alongside the package.

@@ -36,6 +36,31 @@ import {
   type WorkerReferenceSource
 } from "./worker-protocol.js";
 
+export type {
+  AnnotationRecord,
+  AnnotationRequest,
+  AssetId,
+  AssetLocation,
+  LocateAsset,
+  Organism,
+  ProfileId,
+  QueryScopeEvidence,
+  ReceptorLocus
+} from "./contracts.js";
+export type {
+  CustomReferenceSource,
+  DirectReferenceSource,
+  ProfileReferenceSource,
+  ReferenceEncoding
+} from "./direct.js";
+export {
+  Cdr3poError,
+  isCdr3poError,
+  type Cdr3poErrorCode,
+  type Cdr3poErrorEnvelope,
+  type Cdr3poOperation
+} from "./errors.js";
+
 export interface CreateWorkerAnnotatorOptions extends CreateDirectAnnotatorOptions {
   readonly maxPending?: number;
 }
@@ -92,7 +117,7 @@ async function prepareWorkerStartup(
   let located: readonly ResolvedAssetLocation[];
   try {
     located = await withinStartupDeadline(
-      (signal) => resolveAssets(reference, locateAsset, signal),
+      (signal) => resolveAssets(reference, locateAsset, signal, startupDeadline),
       startupDeadline
     );
   } catch (error) {
@@ -126,7 +151,7 @@ function createWorkerSession(
   const postedIds: number[] = [];
   if (remainingStartupTime(startupDeadline) === 0) {
     validator.dispose();
-    throw startError("worker annotator initialization timed out");
+    throw startupTimeoutError();
   }
   let worker: Worker;
   try {
@@ -136,7 +161,7 @@ function createWorkerSession(
     });
   } catch {
     validator.dispose();
-    throw startError();
+    throw remainingStartupTime(startupDeadline) === 0 ? startupTimeoutError() : startError();
   }
 
   let state: "initializing" | "ready" | "terminal" | "disposed" = "initializing";
@@ -156,6 +181,10 @@ function createWorkerSession(
 
   const onMessage = (event: MessageEvent<unknown>): void => {
     if (state === "disposed" || state === "terminal") return;
+    if (state === "initializing" && remainingStartupTime(startupDeadline) === 0) {
+      terminate(startupTimeoutError());
+      return;
+    }
     try {
       const message = snapshotHostResponse(event.data);
       if (message === null) {
@@ -173,6 +202,10 @@ function createWorkerSession(
           requireSameRuntimeIdentity(runtimeValidation, validatorValidation);
         } catch {
           terminate(protocolError("worker returned an invalid runtime validation contract"));
+          return;
+        }
+        if (remainingStartupTime(startupDeadline) === 0) {
+          terminate(startupTimeoutError());
           return;
         }
         state = "ready";
@@ -331,6 +364,7 @@ function createWorkerSession(
   function terminate(error: Cdr3poError, rejectPending = true, terminateWorker = true): void {
     if (state === "terminal" || state === "disposed") return;
     const wasInitializing = state === "initializing";
+    if (wasInitializing && remainingStartupTime(startupDeadline) === 0) error = startupTimeoutError();
     state = "terminal";
     terminalFailure = error;
     clearTimeout(startupTimeout);
@@ -359,10 +393,10 @@ function createWorkerSession(
       worker.addEventListener("messageerror", onMessageError);
       const remaining = remainingStartupTime(startupDeadline);
       if (remaining === 0) {
-        terminate(startError("worker annotator initialization timed out"));
+        terminate(startupTimeoutError());
       } else {
         startupTimeout = setTimeout(() => {
-          terminate(startError("worker annotator initialization timed out"));
+          terminate(startupTimeoutError());
         }, remaining);
         worker.postMessage(message, transfer);
       }
@@ -615,7 +649,8 @@ function validateMaxPending(value: number): number {
 async function resolveAssets(
   reference: WorkerReferenceSource,
   locateAsset: LocateAsset,
-  signal: AbortSignal
+  signal: AbortSignal,
+  deadline: number
 ): Promise<readonly ResolvedAssetLocation[]> {
   const assets: AssetId[] = ["wasm"];
   if (reference.kind === "profile") {
@@ -625,6 +660,7 @@ async function resolveAssets(
   const resolved: ResolvedAssetLocation[] = [];
   for (const asset of assets) {
     if (signal.aborted) return Object.freeze([]);
+    if (remainingStartupTime(deadline) === 0) throw startupTimeoutError();
     const url = await resolveAssetLocation(locateAsset, asset);
     if (signal.aborted) return Object.freeze([]);
     resolved.push(Object.freeze({ asset, href: url.href }));
@@ -656,31 +692,35 @@ function remainingStartupTime(deadline: number): number {
   return Math.max(0, deadline - Date.now());
 }
 
+function startupTimeoutError(): Cdr3poError {
+  return startError("worker annotator initialization timed out");
+}
+
 function withinStartupDeadline<T>(
   start: (signal: AbortSignal) => Promise<T>,
   deadline: number,
   disposeLateValue?: (value: T) => void
 ): Promise<T> {
   const remaining = remainingStartupTime(deadline);
-  if (remaining === 0) return Promise.reject(startError("worker annotator initialization timed out"));
+  if (remaining === 0) return Promise.reject(startupTimeoutError());
   const controller = new AbortController();
   return new Promise<T>((resolve, reject) => {
     let settled = false;
-    const timeout = setTimeout(
-      () => {
-        settled = true;
-        controller.abort();
-        reject(startError("worker annotator initialization timed out"));
-      },
-      remaining
-    );
+    const fail = (error: unknown): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      // A rejection can reach the microtask queue before an already-due timer runs.
+      const expired = remainingStartupTime(deadline) === 0;
+      controller.abort();
+      reject(expired ? startupTimeoutError() : error);
+    };
+    const timeout = setTimeout(() => fail(startupTimeoutError()), remaining);
     let promise: Promise<T>;
     try {
       promise = start(controller.signal);
     } catch (error) {
-      clearTimeout(timeout);
-      controller.abort();
-      reject(error);
+      fail(error);
       return;
     }
     promise.then(
@@ -697,12 +737,7 @@ function withinStartupDeadline<T>(
         clearTimeout(timeout);
         resolve(value);
       },
-      (error) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeout);
-        reject(error);
-      }
+      fail
     );
   });
 }

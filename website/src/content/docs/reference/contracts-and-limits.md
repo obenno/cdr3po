@@ -1,214 +1,114 @@
 ---
 title: Contracts, Limits & Errors
-description: Canonical v1.1.0 reference for cdr3po.annotation/2, cdr3po.error/1, iupac-query-preparation/1, runtime-limits/2, all 21 error codes, and the 20 AIRR comparator fields.
+description: Look up the cdr3po request shape, query preparation rules, runtime-limits/2 ceilings, JavaScript exports and all 21 error codes.
 ---
 
-This page is the single source of truth for `cdr3po` `v1.1.0` runtime contracts across Native Rust, CLI, Direct WASM, and Worker WASM.
+Use this reference to check inputs and handle failures in the v1.2.0 package and native checkout. Rust owns query preparation, reference checks and the Annotation Record. JavaScript adds asset, lifecycle and Worker errors.
 
-## 1. Annotation Record (`cdr3po.annotation/2`)
+## Request and response contracts
 
-Every `AnnotationRuntime::annotate()`, Direct `annotate()`, Worker `annotate()`, CLI verified-profile run, and CLI `--record` run emits a deterministic `AnnotationRecord`:
+Direct and Worker accept `AnnotationRequest | string`. A string supplies only `sequence`. Direct returns `AnnotationRecord`, Worker returns `Promise<AnnotationRecord>` and both have a synchronous `dispose(): void`.
+
+| Request field | Type or values | Required or default |
+|---|---|---|
+| `sequence` | Nucleotide string, without FASTA header | Required, nonempty after preparation |
+| `scope` | `QueryScopeEvidence` | Optional. Defaults to `{ kind: "unspecified" }` |
+| `scope.kind` | `"known"` or `"unspecified"` | Required when passing scope |
+| `scope.organism` | `"human"` or `"mouse"` | Required for `known` only |
+| `scope.locus` | `"IGH"`, `"IGK"`, `"IGL"`, `"TRA"`, `"TRB"`, `"TRD"`, `"TRG"` | Required for `known` only. BCR profiles reject T-cell loci |
+
+Example request for a human profile:
 
 ```json
 {
-  "schema": "cdr3po.annotation/2",
-  "result": {
-    "engine": "trust4-port",
-    "queryLength": 360,
-    "revComp": "F",
-    "vCall": { "id": "IGHV3-23*01", "queryStart": 1, "queryEnd": 296, "referenceStart": 1, "referenceEnd": 296 },
-    "dCall": { "id": "IGHD3-10*01", "queryStart": 302, "queryEnd": 318, "referenceStart": 7, "referenceEnd": 23 },
-    "jCall": { "id": "IGHJ4*02", "queryStart": 321, "queryEnd": 360, "referenceStart": 9, "referenceEnd": 48 },
-    "cCall": null,
-    "junction": {
-      "sequence": "TGTGCGAAAG...",
-      "aminoAcids": "CAK...",
-      "productive": true,
-      "queryStart": 286,
-      "queryEnd": 333
-    },
-    "airr": {
-      "sequence": "CAGGTGCAG...",
-      "vCigar": "296M64S",
-      "dCigar": "301S17M42S",
-      "jCigar": "320S40M",
-      "cCigar": "",
-      "sequenceAlignment": "...",
-      "germlineAlignment": "...",
-      "cdr1": "...",
-      "cdr2": "...",
-      "vIdentity": "98.31",
-      "jIdentity": "97.50",
-      "completeVdj": "T"
-    },
-    "warnings": []
-  },
-  "provenance": {
-    "schema": "cdr3po.annotation-provenance/1",
-    "cdr3poVersion": "1.1.0",
-    "algorithm": {
-      "id": "trust4-standalone-port",
-      "sourceBaselineVersion": "v1.1.10",
-      "sourceBaselineCommit": "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c"
-    },
-    "queryPreparationPolicy": "iupac-query-preparation/1",
-    "runtimeLimitPolicy": "runtime-limits/2",
-    "compatibilityProfile": { "id": "human-bcr", "revision": 3 },
-    "reference": {
-      "kind": "pack",
-      "packId": "human-bcr@1",
-      "rawSha256": "f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2"
-    },
-    "trust4Baseline": {
-      "version": "v1.1.10",
-      "commit": "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c"
-    },
-    "qualification": {
-      "status": "qualified",
-      "evidenceId": "cdr3po-1.1.0-bcr-qualification-2026-12-06",
-      "reason": null
-    }
-  }
+  "sequence": "CAGGTGCAGCTGGTGGAGTCTGGG",
+  "scope": { "kind": "known", "organism": "human", "locus": "IGH" }
 }
 ```
 
-### Checked Result Invariants (`cdr3po.annotation/1`)
+`cdr3po.annotation/2` wraps a checked `result` and `cdr3po.annotation-provenance/1` metadata. The [output reference](/cdr3po/reference/output-format/) defines every field and the TSV projection. See [profile status and result exclusions](/cdr3po/reference/compatibility-profiles/) before interpreting qualification. The [native CLI](/cdr3po/guides/rust-and-cli/) omits provenance for custom FASTA unless you pass `--record`.
 
-- **Coordinates:** All `queryStart`, `queryEnd`, `referenceStart`, `referenceEnd` values are **1-based inclusive** (`1 <= queryStart <= queryEnd <= queryLength`, `1 <= referenceStart <= referenceEnd`).
-- **`queryLength`:** Positive integer `1..=8,192`, strictly equal to `airr.sequence.length`.
-- **`revComp` & `airr.completeVdj`:** Closed set `"T" | "F" | ""`.
-- **`junction`:** When `queryStart` and `queryEnd` are non-null, `airr.sequence.slice(queryStart - 1, queryEnd) === junction.sequence`. When both are `null`, `junction.sequence === ""`.
-- **`airr.vIdentity` & `airr.jIdentity`:** `""` or canonical two-decimal percentage `"0.00"`..`"100.00"` (no leading zeros except `"0.xx"`).
-- **`warnings`:** Closed 3-string allowlist:
-  - `"no D segment assigned between V and J calls"`
-  - `"no J segment passed the seed threshold"`
-  - `"no V segment passed the seed threshold"`
+## Query preparation (`iupac-query-preparation/1`)
 
-### Provenance & Qualification Rules (`cdr3po.annotation-provenance/1`)
+The raw UTF-8 transport limit applies **before** removing whitespace. Rust then prepares the sequence:
 
-Provenance is 100% deterministic (contains no timestamps, hostnames, paths, request IDs, or rights state).
+1. Remove ECMAScript whitespace, including `U+FEFF`.
+2. Uppercase and preserve `A C G T R Y S W K M B D H V N`.
+3. Replace every other non-whitespace Unicode scalar with one `N`.
+4. Reject an empty sequence with `QUERY_REQUIRED` and a prepared sequence over 8,192 bytes with `RESOURCE_LIMIT_EXCEEDED`.
 
-| Profile Selection | Caller `scope` | `qualification.status` | `qualification.evidenceId` | `qualification.reason` |
-|---|---|---|---|---|
-| Built-in `human-bcr` | `{ kind: "known", organism: "human", locus: "IGH" \| "IGK" \| "IGL" }` | `"qualified"` | `"cdr3po-1.1.0-bcr-qualification-2026-12-06"` | `null` |
-| Built-in `mouse-bcr` | `{ kind: "known", organism: "mouse", locus: "IGH" \| "IGK" \| "IGL" }` | `"qualified"` | `"cdr3po-1.1.0-bcr-qualification-2026-12-06"` | `null` |
-| Built-in BCR profile | `{ kind: "unspecified" }` | `"unqualified"` | `null` | `"SCOPE_UNVERIFIED"` |
-| Built-in BCR profile | Wrong organism or TCR locus (`TRA`/`TRB`/`TRD`/`TRG`) | *Error thrown* | — | Throws `PROFILE_SCOPE_MISMATCH` |
-| Custom reference | Any scope | `"unqualified"` | `null` | `"CUSTOM_REFERENCE"` |
+For example, `ac gt?` becomes `ACGTN`, and `A...` becomes `ANNN`. Unsupported symbols do not cause `QUERY_INVALID`. Only literal `N` acts as a global alignment wildcard in the pinned TRUST4 implementation. Other preserved ambiguity codes do not match arbitrary sets of bases.
 
----
+## Numeric ceilings (`runtime-limits/2`)
 
-## 2. Query Preparation (`iupac-query-preparation/1`)
+The root export `RUNTIME_LIMITS` exposes these ceilings. Exceeding a ceiling produces `RESOURCE_LIMIT_EXCEEDED`. Passing one check does not guarantee the input passes others.
 
-Query preparation runs **once inside Rust** (adapters never perform independent normalization):
-
-1. Strip exact ECMAScript whitespace (including UTF-8 BOM `\uFEFF`).
-2. Uppercase and preserve the 15 IUPAC symbols: `A C G T R Y S W K M B D H V N`.
-3. Map every other non-whitespace Unicode scalar one-for-one to `N`.
-4. Reject empty prepared queries with `QUERY_REQUIRED`.
-5. Reject prepared queries exceeding `8,192` bytes with `RESOURCE_LIMIT_EXCEEDED`.
-
-> **Important:** Preserved ambiguity symbols (`R Y S W K M B D H V`) reproduce pinned TRUST4 `v1.1.10` mechanics; only literal `N` acts as a global alignment wildcard. They are not general IUPAC set wildcards.
-
----
-
-## 3. Numeric Ceilings (`runtime-limits/2`)
-
-Values **at** the ceiling are accepted; values **above** fail with `RESOURCE_LIMIT_EXCEEDED` and `details: { policy: "runtime-limits/2", resource, actual, limit }`.
-
-| `details.resource` | JS `RUNTIME_LIMITS` Key | Ceiling |
+| `details.resource` | `RUNTIME_LIMITS` key | Limit |
 |---|---|---:|
-| `compressed_reference_bytes` | `compressedReferenceBytes` | `65,536` B (64 KiB) |
-| `decompressed_reference_bytes` | `decompressedReferenceBytes` | `524,288` B (512 KiB) |
-| `reference_manifest_bytes` | `referenceManifestBytes` | `65,536` B (64 KiB) |
-| `reference_records` | `referenceRecords` | `2,048` records |
-| `header_bytes` | `headerBytes` | `256` B / record |
-| `reference_record_bases` | `referenceRecordBases` | `4,096` B / record |
-| `total_reference_bases` | `totalReferenceBases` | `380,000` bases |
-| `query_bytes` | `queryBytes` | `8,192` B (prepared) |
-| `query_transport_bytes` | `queryTransportBytes` | `32,768` B (raw UTF-8 before transport/alloc) |
-| `public_batch_size` | `publicBatchSize` | `1` |
-| `retained_context_estimated_bytes` | `retainedContextEstimatedBytes` | `67,108,864` B (64 MiB; `1024 * records + 168 * bases`) |
-| *(Worker adapter only)* | `maxPending` | default `64`, max `65,536` |
+| `query_transport_bytes` | `queryTransportBytes` | 32,768 raw UTF-8 bytes |
+| `query_bytes` | `queryBytes` | 8,192 prepared bytes |
+| `public_batch_size` | `publicBatchSize` | 1 query |
+| `compressed_reference_bytes` | `compressedReferenceBytes` | 65,536 bytes |
+| `decompressed_reference_bytes` | `decompressedReferenceBytes` | 524,288 bytes |
+| `reference_manifest_bytes` | `referenceManifestBytes` | 65,536 bytes |
+| `reference_records` | `referenceRecords` | 2,048 records |
+| `header_bytes` | `headerBytes` | 256 bytes per header |
+| `reference_record_bases` | `referenceRecordBases` | 4,096 bases per record |
+| `total_reference_bases` | `totalReferenceBases` | 380,000 bases |
+| `retained_context_estimated_bytes` | `retainedContextEstimatedBytes` | 67,108,864 estimated bytes |
 
----
+The retained context estimate is not a cap on process memory. The Worker option `maxPending` counts queued and active singleton calls separately. See [Worker queue limits](/cdr3po/guides/worker-annotator/).
 
-## 4. Typed Error Model (`cdr3po.error/1`)
+## Typed errors (`cdr3po.error/1`)
 
-All structured failures share one envelope shape. **Always branch on `code` (and `operation` / `details`), never `message` text.** `details` never exposes sequence bytes, private filesystem paths, causes, or stack traces.
+Check `code` for the failure and `operation` for where it occurred. The message is for display. `details` is a code-specific object and can be empty. For example, requesting `TRB` under `human-bcr` returns:
 
 ```json
 {
   "schema": "cdr3po.error/1",
   "code": "PROFILE_SCOPE_MISMATCH",
   "operation": "annotation.annotate",
-  "message": "...",
-  "details": {
-    "profile": "human-bcr",
-    "organism": "human",
-    "locus": "TRB"
-  }
+  "message": "query receptor locus is outside the selected compatibility profile",
+  "details": { "profile": "human-bcr", "organism": "human", "locus": "TRB" }
 }
 ```
 
-### All 21 `Cdr3poErrorCode` Values
+JavaScript exposes `Cdr3poError` and `isCdr3poError(value)` from the root. The guard tests the error instance, not parsed JSON. `err.toJSON()` returns a `Cdr3poErrorEnvelope`. Branch on the following 21 codes. See [troubleshooting](/cdr3po/troubleshooting/) for recovery checks.
 
-| Code | Layer | Typical `operation` | Safe `details` Shape |
-|---|---|---|---|
-| `QUERY_REQUIRED` | Rust + JS | `annotation.annotate` | `{}` |
-| `QUERY_INVALID` | Rust + JS | `annotation.annotate` | `{ field }` or `{ field, value }` |
-| `RESOURCE_LIMIT_EXCEEDED` | Rust + JS | `annotation.annotate` \| `reference.load` \| `runtime.lifecycle` | `{ policy: "runtime-limits/2", resource, actual, limit }` |
-| `REFERENCE_DECOMPRESSION_FAILED` | Rust + JS | `reference.load` | `{}` |
-| `REFERENCE_INTEGRITY_MISMATCH` | Rust + JS | `reference.load` | `{ resource, expected, actual }` |
-| `REFERENCE_FORMAT_INVALID` | Rust + JS | `reference.load` | `{ field, line }` or `{ field: "encoding", value }` |
-| `REFERENCE_MANIFEST_INVALID` | Rust + JS | `reference.load` | `{ field }` |
-| `REFERENCE_PROFILE_MISMATCH` | Rust + JS | `reference.load` | `{}` or `{ profile }` |
-| `PROFILE_SCOPE_MISMATCH` | Rust + JS | `annotation.annotate` | `{ profile, expectedOrganism, actualOrganism, locus }` or `{ profile, organism, locus }` |
-| `PROFILE_UNSUPPORTED` | Rust + JS | `reference.load` | `{ profile }` or `{ field: "profile", value }` |
-| `CONTEXT_BUILD_FAILED` | Rust + JS | `reference.load` | `{}` or `{ resource, expected, actual }` |
-| `ANNOTATION_FAILED` | Rust + JS | `annotation.annotate` | `{}`, `{ field }`, or `{ bytes }` |
-| `RESULT_CONTRACT_VIOLATION` | Rust + JS | `annotation.annotate` | `{ path, category }` (or `{}` in Rust) |
-| `RUNTIME_TERMINATED` | Rust + JS | `runtime.lifecycle` | `{}` |
-| `ASSET_LOAD_FAILED` | JS | `asset.load` | `{ asset }` (`"wasm" \| "human-bcr@1" \| "mouse-bcr@1"`) |
-| `INITIALIZATION_FAILED` | JS | `runtime.initialize` \| `worker.start` | `{}`, `{ asset }`, `{ field }`, `{ field, value }`, `{ bytes }` |
-| `ANNOTATOR_DISPOSED` | JS | `annotator.lifecycle` | `{}` |
-| `WORKER_CAPACITY_EXCEEDED` | JS Worker | `worker.lifecycle` | `{ pending, capacity }` |
-| `WORKER_START_FAILED` | JS Worker | `worker.start` | `{}` |
-| `WORKER_PROTOCOL_ERROR` | JS Worker | `worker.protocol` | `{}` or `{ path, category }` |
-| `WORKER_TERMINATED` | JS Worker | `worker.lifecycle` | `{}` |
+| Code | Typical operation | What to check |
+|---|---|---|
+| `QUERY_REQUIRED` | `annotation.annotate` | Input is missing or empty after preparation |
+| `QUERY_INVALID` | `annotation.annotate` | Request field, type or scope value |
+| `RESOURCE_LIMIT_EXCEEDED` | `annotation.annotate`, `reference.load`, `runtime.lifecycle` | `policy`, `resource`, `actual`, `limit` |
+| `REFERENCE_DECOMPRESSION_FAILED` | `reference.load` | Gzip data and encoding |
+| `REFERENCE_INTEGRITY_MISMATCH` | `reference.load` | Expected and actual pack identity |
+| `REFERENCE_FORMAT_INVALID` | `reference.load` | FASTA line, field or encoding |
+| `REFERENCE_MANIFEST_INVALID` | `reference.load` | Manifest file and fields |
+| `REFERENCE_PROFILE_MISMATCH` | `reference.load` | Pack and profile selection |
+| `PROFILE_SCOPE_MISMATCH` | `annotation.annotate` | Organism and locus against selected profile |
+| `PROFILE_UNSUPPORTED` | `reference.load` | Profile ID |
+| `CONTEXT_BUILD_FAILED` | `reference.load` | Reference index construction |
+| `ANNOTATION_FAILED` | `annotation.annotate` | Annotation failure or invalid CLI arguments |
+| `RESULT_CONTRACT_VIOLATION` | `annotation.annotate` | Invalid record. Discard the result and retire the Direct instance |
+| `RUNTIME_TERMINATED` | `runtime.lifecycle` | Runtime unusable. Create a new instance |
+| `ASSET_LOAD_FAILED` | `asset.load` | WASM or pack URL, path and response |
+| `INITIALIZATION_FAILED` | `runtime.initialize`, `worker.start` | Factory options and matching WASM |
+| `ANNOTATOR_DISPOSED` | `annotator.lifecycle` | Caller used an instance after teardown |
+| `WORKER_CAPACITY_EXCEEDED` | `worker.lifecycle` | `pending` and `capacity` before resubmission |
+| `WORKER_START_FAILED` | `worker.start` | Worker availability, module URL and startup deadline |
+| `WORKER_PROTOCOL_ERROR` | `worker.protocol` | Unexpected message or invalid response. Replace the Worker |
+| `WORKER_TERMINATED` | `worker.lifecycle` | Worker stopped unexpectedly. Create a new instance |
 
-### All 9 `Cdr3poOperation` Values
+## Package root exports
 
-- **Rust + JS:** `reference.load`, `annotation.annotate`, `runtime.lifecycle`
-- **JS Adapters:** `asset.load`, `runtime.initialize`, `annotator.lifecycle`, `worker.start`, `worker.protocol`, `worker.lifecycle`
+The ESM root `@obenno/cdr3po` reads no assets on import. In v1.2.0, `/direct` and `/worker` also export `Cdr3poError`, `isCdr3poError` and shared record types. Use the root exports if you support v1.1.0 as well.
 
----
+| Value exports | Purpose |
+|---|---|
+| `PACKAGE_NAME`, `VERSION`, `PACKAGE_METADATA` | Identify the installed package |
+| `RESEARCH_ONLY`, `USE_LIMITATION`, `PUBLICATION_STATUS` | Inspect use and distribution metadata |
+| `COMPATIBILITY_PROFILES`, `REFERENCE_PACKS` | Read profile and pack descriptors |
+| `COMPARED_FIELDS`, `RUNTIME_LIMITS` | Inspect the ordered comparison columns and resource ceilings |
+| `CDR3PO_ERROR_CODES`, `Cdr3poError`, `isCdr3poError` | Inspect allowed codes and narrow a caught exception |
 
-## 5. Ordered 20 `COMPARED_FIELDS` & TRUST4 AIRR TSV Mapping
-
-Unlike TRUST4's tabular TSV output (`annotator --outputFormat 1`), `cdr3po` emits structured `cdr3po.annotation/2` JSON. Qualification compares all 20 AIRR columns in this exact order:
-
-| # | TRUST4 AIRR TSV Column | `cdr3po` JSON Path (`record.result.*`) | Notes |
-|---:|---|---|---|
-| 1 | `sequence` | `airr.sequence` | Prepared uppercase query (`length === queryLength`) |
-| 2 | `rev_comp` | `revComp` | `"T"`, `"F"`, or `""` |
-| 3 | `v_call` | `vCall?.id` | Germline V allele ID or `null` |
-| 4 | `d_call` | `dCall?.id` | Germline D allele ID or `null` |
-| 5 | `j_call` | `jCall?.id` | Germline J allele ID or `null` |
-| 6 | `c_call` | `cCall?.id` | Germline C allele ID or `null` |
-| 7 | `v_cigar` | `airr.vCigar` | V alignment CIGAR (`""` if unassigned) |
-| 8 | `d_cigar` | `airr.dCigar` | D alignment CIGAR (`""` if unassigned) |
-| 9 | `j_cigar` | `airr.jCigar` | J alignment CIGAR (`""` if unassigned) |
-| 10 | `c_cigar` | `airr.cCigar` | C alignment CIGAR (`""` if unassigned) |
-| 11 | `sequence_alignment` | `airr.sequenceAlignment` | IMGT-gapped query alignment |
-| 12 | `germline_alignment` | `airr.germlineAlignment` | IMGT-gapped germline alignment |
-| 13 | `cdr1` | `airr.cdr1` | Nucleotide CDR1 substring (`""` if absent) |
-| 14 | `cdr2` | `airr.cdr2` | Nucleotide CDR2 substring (`""` if absent) |
-| 15 | `junction` | `junction?.sequence` | Conserved-anchor junction nucleotide sequence |
-| 16 | `junction_aa` | `junction?.aminoAcids` | Translated junction amino acids |
-| 17 | `productive` | `junction?.productive` | `boolean \| null` in JSON (`"T"` / `"F"` / `""` in AIRR TSV) |
-| 18 | `v_identity` | `airr.vIdentity` | Two-decimal percent `"0.00"`..`"100.00"` or `""` |
-| 19 | `j_identity` | `airr.jIdentity` | Two-decimal percent `"0.00"`..`"100.00"` or `""` |
-| 20 | `complete_vdj` | `airr.completeVdj` | `"T"`, `"F"`, or `""` |
-
-- **Upstream format specifications:** [TRUST4 `v1.1.10` Output Format Docs](https://github.com/liulab-dfci/TRUST4/blob/v1.1.10/README.md#output) · [AIRR Rearrangement TSV Specification](https://docs.airr-community.org/en/stable/datarep/rearrangements.html)
+For the factory-specific option types, see [Direct options](/cdr3po/guides/direct-annotator/) and [Worker options](/cdr3po/guides/worker-annotator/). cdr3po is for research use only and is not validated for clinical diagnosis or treatment.

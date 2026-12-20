@@ -39,7 +39,7 @@ export function runtimeValidationFor(mutant = {}) {
       : { kind: 'known', organism: 'human', locus: 'IGH' },
   }).record.provenance.qualification;
   return {
-    schema: 'cdr3po.runtime-validation/1',
+    schema: 'cdr3po.runtime-validation/2',
     ...structuredClone(validation),
     qualification: {
       unspecifiedScope: structuredClone(unspecifiedScope),
@@ -232,7 +232,7 @@ export function annotationRecordMutants() {
     mutation('algorithm source commit mismatch', 'provenance.algorithm.sourceBaselineCommit', 'value', ({ record }) => { record.provenance.algorithm.sourceBaselineCommit = '0'.repeat(40); }),
     mutation('custom profile wrong type', 'provenance.compatibilityProfile', 'type', ({ record }) => { record.provenance.compatibilityProfile = 'human-bcr'; }),
     mutation('custom profile nullability mismatch', 'provenance.compatibilityProfile', 'value', ({ record }) => {
-      record.provenance.compatibilityProfile = { id: 'human-bcr', revision: 3 };
+      record.provenance.compatibilityProfile = { id: 'human-bcr', revision: 4 };
     }),
     mutation('custom TRUST4 baseline wrong type', 'provenance.trust4Baseline', 'type', ({ record }) => { record.provenance.trust4Baseline = 'v1.1.10'; }),
     mutation('custom TRUST4 baseline nullability mismatch', 'provenance.trust4Baseline', 'value', ({ record }) => {
@@ -328,7 +328,7 @@ export function annotationRecordMutants() {
 
 function annotationEnvelope(sequence, { profile, scope }) {
   if (sequence !== 'ATGC') throw new Error('annotation mutant fixtures only support ATGC');
-  const profileProvenance = profile === null ? null : { id: profile, revision: 3 };
+  const profileProvenance = profile === null ? null : { id: profile, revision: 4 };
   const reference = profile === null
     ? { kind: 'custom', packId: null, rawSha256: CUSTOM_REFERENCE_SHA256 }
     : { kind: 'pack', packId: 'human-bcr@1', rawSha256: HUMAN_REFERENCE_SHA256 };
@@ -340,7 +340,7 @@ function annotationEnvelope(sequence, { profile, scope }) {
     : scope.kind === 'known'
       ? {
           status: 'qualified',
-          evidenceId: 'cdr3po-1.1.0-bcr-qualification-2026-12-06',
+          evidenceId: 'cdr3po-1.2.0-bcr-qualification-2026-12-20',
           reason: null,
         }
       : { status: 'unqualified', evidenceId: null, reason: 'SCOPE_UNVERIFIED' };
@@ -375,7 +375,7 @@ function annotationEnvelope(sequence, { profile, scope }) {
       },
       provenance: {
         schema: 'cdr3po.annotation-provenance/1',
-        cdr3poVersion: '1.1.0',
+        cdr3poVersion: '1.2.0',
         algorithm: {
           id: 'trust4-standalone-port',
           sourceBaselineVersion: 'v1.1.10',

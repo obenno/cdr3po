@@ -32,6 +32,7 @@ import {
 } from './support/annotation_record_mutants.mjs';
 
 const root = resolve(import.meta.dirname, '..');
+const rootEntry = pathToFileURL(resolve(root, 'npm/dist/index.js')).href;
 const directEntry = pathToFileURL(resolve(root, 'npm/dist/direct.js')).href;
 const workerEntry = pathToFileURL(resolve(root, 'npm/dist/worker.js')).href;
 const wasmUrl = pathToFileURL(resolve(root, 'npm/dist/cdr3po.wasm'));
@@ -104,8 +105,19 @@ test('worker export import is inert until creation', async () => {
     }
   };
   try {
+    const rootModule = await import(rootEntry);
     const module = await import(`${workerEntry}?worker-import-inert=${Date.now()}`);
     assert.equal(typeof module.createWorkerAnnotator, 'function');
+    assert.strictEqual(module.Cdr3poError, rootModule.Cdr3poError);
+    assert.strictEqual(module.isCdr3poError, rootModule.isCdr3poError);
+    const sample = new module.Cdr3poError({
+      code: 'QUERY_REQUIRED',
+      operation: 'annotation.annotate',
+      message: 'fixture',
+      details: {},
+    });
+    assert.equal(module.isCdr3poError(sample), true);
+    assert.equal(rootModule.isCdr3poError(sample), true);
     assert.equal(constructions, 0);
   } finally {
     if (original === undefined) delete globalThis.Worker;
@@ -153,6 +165,42 @@ test('Worker retains exactly one annotation runtime inside the worker', async ()
 
   assert.equal(hostRuntimeCreations, 0, 'the caller-thread validator must not retain a runtime');
   assert.equal(Atomics.load(workerCounter, 0), 1, 'the worker must retain exactly one Direct runtime');
+});
+
+test('Direct, Worker host and Worker runtime each reject cached profile-only WASM before readiness', async () => {
+  const { createDirectAnnotator } = await import(directEntry);
+  const { createWorkerAnnotator } = await import(workerEntry);
+  const workspace = await mkdtemp(resolve(tmpdir(), 'cdr3po-stale-wasm-'));
+  try {
+    // Model a stale cache without retaining a release artifact. Change only the private
+    // schema in a temporary copy of the compiled module, keeping the package version.
+    const staleUrl = pathToFileURL(resolve(workspace, 'stale.wasm'));
+    const wasm = await readFile(wasmUrl);
+    const prefix = 'cdr3po.runtime-validation/';
+    const offset = wasm.indexOf(prefix);
+    assert.notEqual(offset, -1);
+    wasm.write('1', offset + prefix.length);
+    await writeFile(staleUrl, wasm);
+    const options = { reference: { kind: 'custom', bytes: fixture }, locateAsset: () => staleUrl };
+    const rejection = { code: 'INITIALIZATION_FAILED', operation: 'runtime.initialize' };
+    await assert.rejects(createDirectAnnotator(options), rejection);
+
+    let workerStarts = 0;
+    class StaleCacheWorker extends NodeBrowserWorker {
+      postMessage(message, transfer) {
+        workerStarts += 1;
+        super.postMessage({ ...message, assets: [{ asset: 'wasm', href: staleUrl.href }] }, transfer);
+      }
+    }
+    await withBrowserWorker(StaleCacheWorker, async () => {
+      await assert.rejects(createWorkerAnnotator(options), rejection);
+      assert.equal(workerStarts, 0, 'the host must reject before starting the Worker');
+      await assert.rejects(createWorkerAnnotator({ ...options, locateAsset: () => wasmUrl }), rejection);
+      assert.equal(workerStarts, 1, 'current host, stale WASM in the Worker');
+    });
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
 });
 
 test('worker annotator asynchronously preserves Direct records and disposes synchronously', async () => {
@@ -1341,6 +1389,83 @@ test('unexpected Worker runtime exceptions reject triggering, pending, and futur
   });
 });
 
+test('Worker rejects late initialization even before its timeout callback runs', async () => {
+  const { createWorkerAnnotator } = await import(workerEntry);
+  class LateWorker extends ScriptedWorker {
+    onPost() {
+      mock.timers.setTime(Date.now() + 30_001);
+      this.emitMessage(initializedResponse());
+    }
+  }
+  await withBrowserWorker(LateWorker, async () => {
+    mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    try {
+      await assert.rejects(createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      }), { code: 'WORKER_START_FAILED' });
+    } finally {
+      mock.timers.reset();
+    }
+  });
+});
+
+for (const phase of ['locator', 'host validator', 'Worker startup message']) {
+  test(`Worker deadline takes precedence over a late ${phase} failure before timer dispatch`, async () => {
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const originalInstantiate = WebAssembly.instantiate;
+    mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    try {
+      for (const elapsed of [29_999, 30_001]) {
+        const failAt = () => mock.timers.setTime(Date.now() + elapsed);
+        let terminations = 0;
+        class FailingWorker extends ScriptedWorker {
+          onPost() {
+            failAt();
+            this.emitMessage({
+              schema: 'cdr3po.worker/1', type: 'error', id: null,
+              error: {
+                schema: 'cdr3po.error/1', code: 'INITIALIZATION_FAILED', operation: 'runtime.initialize',
+                message: 'startup failed', details: {},
+              },
+            });
+          }
+          terminate() {
+            terminations += 1;
+            super.terminate();
+          }
+        }
+        if (phase === 'host validator') {
+          const fake = fakeRuntimeExportsForWorker({}, { ...runtimeValidationFor({}), schema: 'cdr3po.runtime-validation/1' });
+          const validate = fake.exports.cdr3po_runtime_validation_custom_json;
+          fake.exports.cdr3po_runtime_validation_custom_json = (...args) => {
+            failAt();
+            return validate(...args);
+          };
+          WebAssembly.instantiate = async () => ({ instance: { exports: fake.exports } });
+        }
+        await withBrowserWorker(FailingWorker, async () => {
+          const creation = createWorkerAnnotator({
+            reference: { kind: 'custom', bytes: fixture },
+            locateAsset() {
+              if (phase !== 'locator') return wasmUrl;
+              failAt();
+              throw new Error('locator failed');
+            },
+          });
+          await assert.rejects(creation, elapsed < 30_000
+            ? { code: phase === 'locator' ? 'ASSET_LOAD_FAILED' : 'INITIALIZATION_FAILED' }
+            : { code: 'WORKER_START_FAILED', operation: 'worker.start', message: 'worker annotator initialization timed out' });
+          assert.equal(terminations, phase === 'Worker startup message' ? 1 : 0);
+        });
+      }
+    } finally {
+      WebAssembly.instantiate = originalInstantiate;
+      mock.timers.reset();
+    }
+  });
+}
+
 test('worker startup deadline includes asynchronous asset resolution before construction', async () => {
   await withBrowserWorker(NodeBrowserWorker, async () => {
     const { createWorkerAnnotator } = await import(workerEntry);
@@ -2302,6 +2427,15 @@ for (const scenario of [
     forgery: () => coordinatedRuntimeForgery({ field: 'runtimeLimitPolicy', value: 'other' }),
   },
   {
+    name: 'Human profile creation with the old profile-only validation contract',
+    reference: () => ({ kind: 'profile', profile: 'human-bcr' }),
+    forgery: () => {
+      const forged = coordinatedProfileForgery();
+      forged.validation.schema = 'cdr3po.runtime-validation/1';
+      return forged;
+    },
+  },
+  {
     name: 'Human profile creation attesting a different TRUST4 baseline',
     reference: () => ({ kind: 'profile', profile: 'human-bcr' }),
     forgery: () => {
@@ -2979,26 +3113,33 @@ test('Worker settles startup and pending promises when terminate() or removeEven
   );
 });
 
-test('Worker runtime still closes its scope when terminal postMessage throws', async () => {
-  let exitPromise;
+test('Worker rejects all requests when both error and terminal postMessage fail', async () => {
   await withBrowserWorker(
     class extends NodeBrowserWorker {
       constructor(moduleUrl) {
-        super(moduleUrl, { workerException: 'terminal-post' });
-        exitPromise = new Promise((resolveExit) => {
-          this.addEventListener('close', (event) => resolveExit(event.code));
-        });
+        super(moduleUrl, { workerException: 'terminal-post', allocFailMode: 'annotate' });
       }
     },
     async () => {
-      const worker = new globalThis.Worker(new URL('../npm/dist/worker-runtime.js', import.meta.url));
-      // Send a malformed message to trigger failTerminal() where postMessage throws.
-      worker.postMessage({ invalid: true });
-      const exitCode = await Promise.race([
-        exitPromise,
-        new Promise((_, reject) => setTimeout(() => reject(new Error('worker did not close')), 5_000)),
-      ]);
-      assert.equal(exitCode, 0);
+      const { createWorkerAnnotator } = await import(workerEntry);
+      const annotator = await createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture },
+        locateAsset: () => wasmUrl,
+      });
+      let timer;
+      try {
+        const calls = [query, 'ATGC', query].map(sequence => rejectionOf(annotator.annotate(sequence)));
+        const errors = await Promise.race([
+          Promise.all(calls),
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('requests stranded')), 2000); }),
+        ]);
+        assert.equal(errors[0].code, 'WORKER_TERMINATED');
+        assert.ok(errors.every(error => error === errors[0]));
+        await assert.rejects(annotator.annotate(query), error => error === errors[0]);
+      } finally {
+        clearTimeout(timer);
+        annotator.dispose();
+      }
     },
   );
 });
@@ -5458,7 +5599,7 @@ function minimalAnnotationRecord(sequence) {
     },
     provenance: {
       schema: 'cdr3po.annotation-provenance/1',
-      cdr3poVersion: '1.1.0',
+      cdr3poVersion: '1.2.0',
       algorithm: {
         id: 'trust4-standalone-port',
         sourceBaselineVersion: 'v1.1.10',

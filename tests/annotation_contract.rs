@@ -195,12 +195,12 @@ fn verified_fixture_runtime() -> AnnotationRuntime {
 fn profile_descriptors_bind_the_approved_compatibility_contract() {
     let human = compatibility_profile(ProfileId::HumanBcr);
     assert_eq!(human.id, ProfileId::HumanBcr);
-    assert_eq!(human.revision, 3);
+    assert_eq!(human.revision, 4);
     assert_eq!(human.query_preparation_policy, "iupac-query-preparation/1");
     assert_eq!(human.qualification_state, "qualified");
     assert_eq!(
         human.qualification_evidence_id,
-        Some("cdr3po-1.1.0-bcr-qualification-2026-12-06")
+        Some("cdr3po-1.2.0-bcr-qualification-2026-12-20")
     );
     assert_eq!(human.organism, Organism::Human);
     assert_eq!(
@@ -264,12 +264,12 @@ fn profile_descriptors_bind_the_approved_compatibility_contract() {
     );
 
     let mouse = compatibility_profile(ProfileId::MouseBcr);
-    assert_eq!(mouse.revision, 3);
+    assert_eq!(mouse.revision, 4);
     assert_eq!(mouse.query_preparation_policy, "iupac-query-preparation/1");
     assert_eq!(mouse.qualification_state, "qualified");
     assert_eq!(
         mouse.qualification_evidence_id,
-        Some("cdr3po-1.1.0-bcr-qualification-2026-12-06")
+        Some("cdr3po-1.2.0-bcr-qualification-2026-12-20")
     );
     assert_eq!(mouse.organism, Organism::Mouse);
     assert_eq!(mouse.reference_pack.id, "mouse-bcr@1");
@@ -914,6 +914,18 @@ fn generated_runtime_limit_fixture_matches_the_public_policy_and_runtime_seams()
         serde_json::to_value(error).expect("typed error should serialize"),
         runtime_limit_cases::expected_error(public_batch)
     );
+}
+
+#[test]
+fn public_batch_requires_one_request_even_for_an_empty_iterator() {
+    let error = verified_fixture_runtime()
+        .annotate_batch(std::iter::empty())
+        .expect_err("an empty batch is not a singleton annotation");
+    let error = serde_json::to_value(error).unwrap();
+    assert_eq!(error["code"], "RESOURCE_LIMIT_EXCEEDED");
+    assert_eq!(error["details"]["resource"], "public_batch_size");
+    assert_eq!(error["details"]["actual"], 0);
+    assert_eq!(error["details"]["limit"], 1);
 }
 
 #[test]

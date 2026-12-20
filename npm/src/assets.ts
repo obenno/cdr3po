@@ -66,7 +66,7 @@ export async function loadAssetBytes(
     }
     const response = signal === undefined ? await fetch(location) : await fetch(location, { signal });
     if (!response.ok) {
-      await cancelResponseBody(response);
+      cancelStream(response.body);
       throw new Error("not ok");
     }
     return await readResponseBytes(response, limit, signal);
@@ -172,7 +172,7 @@ async function readResponseBytes(
   signal?: AbortSignal
 ): Promise<Uint8Array> {
   if (signal?.aborted) {
-    await cancelResponseBody(response);
+    cancelStream(response.body);
     throw new Error("aborted");
   }
   if (limit === undefined) {
@@ -191,7 +191,7 @@ async function readResponseBytes(
       const normalized = trimmed.replace(/^0+/, "") || "0";
       const exceedsMaxSafe = normalized.length > 16;
       if (exceedsMaxSafe || BigInt(normalized) > BigInt(limit.bytes)) {
-        await cancelResponseBody(response);
+        cancelStream(response.body);
         const parsed = exceedsMaxSafe ? Number.MAX_SAFE_INTEGER : Number(normalized);
         const actual = Number.isSafeInteger(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
         throw resourceLimitError(limit, actual);
@@ -202,7 +202,7 @@ async function readResponseBytes(
 
   const reader = response.body.getReader();
   const onAbort = (): void => {
-    void reader.cancel(signal?.reason).catch(() => {});
+    cancelStream(reader, signal?.reason);
   };
   signal?.addEventListener("abort", onAbort, { once: true });
   const chunks: Uint8Array[] = [];
@@ -226,11 +226,7 @@ async function readResponseBytes(
     }
     return bytes;
   } catch (error) {
-    try {
-      await reader.cancel(error);
-    } catch {
-      // Best-effort cancellation; the load or resource-limit error remains authoritative.
-    }
+    cancelStream(reader, error);
     throw error;
   } finally {
     signal?.removeEventListener("abort", onAbort);
@@ -238,9 +234,10 @@ async function readResponseBytes(
   }
 }
 
-async function cancelResponseBody(response: Response): Promise<void> {
+// A cloned stream's cancellation may wait indefinitely for another reader.
+function cancelStream(stream: ReadableStream | ReadableStreamDefaultReader | null, reason?: unknown): void {
   try {
-    await response.body?.cancel?.();
+    void stream?.cancel(reason).catch(() => {});
   } catch {
     // Best-effort cancellation; the load or resource-limit error remains authoritative.
   }

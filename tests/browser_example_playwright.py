@@ -182,12 +182,12 @@ def main() -> None:
             assert expected_error_codes.issubset(actual_error_codes)
             assert report["profiles"]["human-bcr"]["qualification"] == {
                 "status": "qualified",
-                "evidenceId": "cdr3po-1.1.0-bcr-qualification-2026-12-06",
+                "evidenceId": "cdr3po-1.2.0-bcr-qualification-2026-12-20",
                 "reason": None,
             }
             assert report["profiles"]["mouse-bcr"]["qualification"] == {
                 "status": "qualified",
-                "evidenceId": "cdr3po-1.1.0-bcr-qualification-2026-12-06",
+                "evidenceId": "cdr3po-1.2.0-bcr-qualification-2026-12-20",
                 "reason": None,
             }
             assert report["errors"]["queryBytes"]["details"]["resource"] == "query_bytes"

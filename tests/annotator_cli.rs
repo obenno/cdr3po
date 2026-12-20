@@ -652,9 +652,15 @@ fn cli_applies_the_shared_query_limit_matrix() {
     for case in
         query_preparation_cases::limit_cases(limits.query_bytes, limits.query_transport_bytes)
     {
+        // Preserve UTF-8 transport bytes while fitting Windows' UTF-16 command line.
+        #[cfg(windows)]
+        let raw = case.raw.replace("  ", "\u{00a0}");
+        #[cfg(not(windows))]
+        let raw = &case.raw;
+        assert_eq!(raw.len(), case.raw.len());
         let output = run_annotator_output(&[
             "--record",
-            &case.raw,
+            raw.as_str(),
             reference.to_str().expect("UTF-8 path"),
         ]);
         match case.expectation {
@@ -852,6 +858,35 @@ fn cli_rejects_a_query_empty_after_public_normalization() {
         String::from_utf8_lossy(&output.stderr),
         "annotation sequence is required\n"
     );
+}
+
+#[test]
+fn record_and_verified_modes_render_argument_failures_as_json() {
+    for args in [
+        &["--record", "--engine", "prototype"][..],
+        &["--engine=prototype", "--record"],
+        &["--profile=unknown"],
+        &[
+            "--reference-pack",
+            "pack",
+            "--manifest",
+            "manifest",
+            "--profile",
+            "human-bcr",
+            "--organism",
+            "human",
+            QUERY,
+        ],
+        &["--record", "--manifest"],
+    ] {
+        let output = run_annotator_output(args);
+        assert!(output.stdout.is_empty());
+        let error = typed_error(&output);
+        assert_eq!(error["schema"], "cdr3po.error/1");
+        assert_eq!(error["details"]["field"], "arguments");
+    }
+    let legacy = run_annotator_output(&["--", "--record"]);
+    assert!(legacy.stderr.starts_with(b"usage:"));
 }
 
 #[test]
@@ -1334,8 +1369,11 @@ fn default_cli_build_rejects_the_repository_test_profile() {
 
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr)
-        .ends_with("unsupported compatibility profile repository-test-bcr\n"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let start = stderr.rfind("\n{").map_or(0, |offset| offset + 1);
+    let error: Value =
+        serde_json::from_str(&stderr[start..]).expect("typed CLI error after cargo warnings");
+    assert_eq!(error["message"], "unsupported compatibility profile");
 }
 
 #[test]
@@ -1382,6 +1420,10 @@ fn cli_handles_non_utf8_paths_and_exits_1_on_non_utf8_flags_and_queries() {
     use std::os::unix::ffi::OsStringExt;
 
     let directory = temporary_directory("cli-non-utf8-args");
+    // APFS requires UTF-8 filenames. Keep exercising non-UTF-8 argv on macOS.
+    #[cfg(target_os = "macos")]
+    let non_utf8_ref = directory.join("ref-λ.fa");
+    #[cfg(not(target_os = "macos"))]
     let non_utf8_ref = directory.join(OsString::from_vec(b"ref-\xff.fa".to_vec()));
     fs::copy(fixture_path("trust4_port_toy.fa"), &non_utf8_ref)
         .expect("non-UTF-8 fixture reference should be written");

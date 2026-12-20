@@ -348,11 +348,13 @@ test('controlled install rewrites only the sealed-candidate lock entry for npm c
       projectRoot,
       candidatePath,
       candidateIntegrity,
+      candidateVersion: '1.2.0',
     });
     const lock = JSON.parse(await readFile(resolve(projectRoot, 'package-lock.json'), 'utf8'));
     assert.equal(lock.packages[''].dependencies['@obenno/cdr3po'], `file:${candidatePath}`);
     assert.equal(lock.packages['node_modules/@obenno/cdr3po'].resolved, `file:${candidatePath}`);
     assert.equal(lock.packages['node_modules/@obenno/cdr3po'].integrity, candidateIntegrity);
+    assert.equal(lock.packages['node_modules/@obenno/cdr3po'].version, '1.2.0');
     assert.equal(lock.packages['node_modules/vite'].integrity, 'sha512-vite');
     assert.equal(result.candidateSpecifier, `file:${candidatePath}`);
     assert.equal(result.candidateIntegrity, candidateIntegrity);

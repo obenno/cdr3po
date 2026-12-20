@@ -7,25 +7,32 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Build, verify, pack, and smoke-test only (skip npm publish & GitHub Release)'
+        description: 'Verify the accepted package and build docs without publishing to npm, GitHub Releases or Pages'
         type: boolean
         default: true
 
 permissions:
   contents: read
+  actions: read
+
+# Update together only after recording a new acceptance in docs/reference-publication-gate.md.
+env:
+  ACCEPTED_VERSION: '1.2.0'
+  ACCEPTED_TARBALL_SHA256: 'c16314b25cb858c639f196d27a39e141bd395b2af1bebcab94c0b4d7265c5952'
+  ACCEPTED_INVENTORY_SHA256: '1a12d15687e2af609ba4b7d7da7d3910b69cf3e25e5ea10c1076e49a1a4e0ecb'
 
 concurrency:
-  group: release-${{ github.ref }}
+  # Serialize production releases across tags, including the Pages deployment.
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && format('dry-run-{0}', github.ref) || 'package-release' }}
   cancel-in-progress: false
 
 jobs:
   build-and-verify:
-    name: Build, Verify & Pack (@obenno/cdr3po)
+    name: Verify accepted tarball (@obenno/cdr3po)
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tarball_name: ${{ steps.pack.outputs.tarball_name }}
-      tarball_sha256: ${{ steps.pack.outputs.tarball_sha256 }}
       tarball_bytes: ${{ steps.pack.outputs.tarball_bytes }}
     steps:
       - name: Checkout
@@ -39,7 +46,11 @@ jobs:
 
       - name: Verify version lockstep and publication status
         id: meta
+        env:
+          ACCEPTED_RUN_ID: ${{ vars.CDR3PO_ACCEPTED_RUN_ID }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
+          [[ "$ACCEPTED_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo 'Set CDR3PO_ACCEPTED_RUN_ID to the run retaining the approved-npm-candidate artifact.' >&2; exit 1; }
           VERSION="$(pixi run node --input-type=module -e '
             import assert from "node:assert/strict";
             import fs from "node:fs";
@@ -48,13 +59,13 @@ jobs:
             const cargo = fs.readFileSync("Cargo.toml", "utf8").match(/^version = "([^"]+)"$/m)?.[1];
             const pixi = fs.readFileSync("pixi.toml", "utf8").match(/^version = "([^"]+)"$/m)?.[1];
             assert.equal(pkg.version, cargo, "package.json and Cargo.toml versions must match");
+            assert.equal(pkg.version, process.env.ACCEPTED_VERSION, "no release acceptance for this version");
             assert.equal(pkg.version, pixi, "package.json and pixi.toml versions must match");
             assert.equal(pkg.version, manifest.package?.version, "package.json and references/manifest.json versions must match");
             assert.equal(pkg.cdr3po?.publicationStatus, "APPROVED_FOR_PUBLIC_NPM", "publicationStatus must be APPROVED_FOR_PUBLIC_NPM");
-            const ref = process.env.GITHUB_REF ?? "";
-            if (ref.startsWith("refs/tags/v")) {
-              const tagVersion = ref.slice("refs/tags/v".length);
-              assert.equal(pkg.version, tagVersion, `tag v${tagVersion} does not match package.json ${pkg.version}`);
+            const dryRun = process.env.GITHUB_EVENT_NAME === "workflow_dispatch" && process.env.DRY_RUN === "true";
+            if (!dryRun) {
+              assert.equal(process.env.GITHUB_REF, `refs/tags/v${process.env.ACCEPTED_VERSION}`, "expected exact accepted release tag");
             }
             process.stdout.write(pkg.version);
           ')"
@@ -98,52 +109,36 @@ jobs:
             --references-dir references \
             --surfaces direct,cli,worker
 
-      - name: Pack exact release tarball and verify 41-file inventory
+      - name: Retrieve retained candidate from the accepted run
+        uses: actions/download-artifact@v4
+        with:
+          name: approved-npm-candidate
+          github-token: ${{ github.token }}
+          run-id: ${{ vars.CDR3PO_ACCEPTED_RUN_ID }}
+          path: /data/tmp/opencode/release-tarball
+
+      - name: Verify acceptance and complete packed inventory
         id: pack
         run: |
-          pixi run npm run test:package-types
-          pixi run node --input-type=module -e '
-            import fs from "node:fs";
-            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            const manifest = JSON.parse(fs.readFileSync("references/manifest.json", "utf8"));
-            const template = JSON.parse(fs.readFileSync("qualification/reference-packs/packed-inventory.json", "utf8"));
-            const contract = {
-              schema: "cdr3po.package-inventory/1",
-              package: {
-                name: pkg.name,
-                version: pkg.version,
-                license: pkg.license,
-                researchOnly: pkg.cdr3po.researchOnly,
-                useLimitation: pkg.cdr3po.useLimitation,
-                publicationStatus: pkg.cdr3po.publicationStatus,
-              },
-              paths: template.paths,
-              controlledPaths: template.controlledPaths,
-              requireAllDigests: false,
-              sha256: Object.fromEntries(
-                manifest.packs.map((p) => [p.asset, p.compressed.sha256]),
-              ),
-            };
-            fs.writeFileSync("/data/tmp/opencode/release-contract.json", JSON.stringify(contract, null, 2) + "\n");
-          '
-          pixi run npm pack --ignore-scripts --pack-destination /data/tmp/opencode/release-tarball
-          TARBALL_NAME="obenno-cdr3po-${{ steps.meta.outputs.version }}.tgz"
+          TARBALL_NAME="obenno-cdr3po-${ACCEPTED_VERSION}.tgz"
           TARBALL_PATH="/data/tmp/opencode/release-tarball/$TARBALL_NAME"
-          test -f "$TARBALL_PATH"
+          INVENTORY=qualification/reference-packs/packed-inventory.json
+          echo "$ACCEPTED_TARBALL_SHA256  $TARBALL_PATH" | sha256sum -c -
+          echo "$ACCEPTED_INVENTORY_SHA256  $INVENTORY" | sha256sum -c -
+          UNPACKED="$(mktemp -d /data/tmp/opencode/accepted.XXXXXXXX)"
+          tar -xzf "$TARBALL_PATH" -C "$UNPACKED"
           pixi run node scripts/check-package-inventory.mjs \
-            --contract /data/tmp/opencode/release-contract.json \
+            --package-root "$UNPACKED/package" --contract "$INVENTORY" \
             --tarball "$TARBALL_PATH"
-          TARBALL_SHA256="$(sha256sum "$TARBALL_PATH" | awk '{print $1}')"
           TARBALL_BYTES="$(wc -c < "$TARBALL_PATH" | tr -d ' ')"
           echo "tarball_name=$TARBALL_NAME" >> "$GITHUB_OUTPUT"
-          echo "tarball_sha256=$TARBALL_SHA256" >> "$GITHUB_OUTPUT"
           echo "tarball_bytes=$TARBALL_BYTES" >> "$GITHUB_OUTPUT"
 
       - name: Clean-install smoke test packed tarball with npm and Bun
         run: |
           TARBALL_PATH="/data/tmp/opencode/release-tarball/${{ steps.pack.outputs.tarball_name }}"
-          pixi run node scripts/smoke-packed-consumer.mjs npm "$TARBALL_PATH" /data/tmp/opencode/smoke-npm
-          pixi run node scripts/smoke-packed-consumer.mjs bun "$TARBALL_PATH" /data/tmp/opencode/smoke-bun
+          pixi run node scripts/smoke-packed-consumer.mjs npm "$TARBALL_PATH" /data/tmp/opencode/smoke-npm --expected-version "$ACCEPTED_VERSION"
+          pixi run node scripts/smoke-packed-consumer.mjs bun "$TARBALL_PATH" /data/tmp/opencode/smoke-bun --expected-version "$ACCEPTED_VERSION"
 
       - name: Upload verified release tarball
         uses: actions/upload-artifact@v4
@@ -153,16 +148,64 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  publish:
-    name: Publish @obenno/cdr3po to npm & GitHub Release
+  smoke-cross-os:
+    name: Smoke Packed Release (${{ matrix.os }})
     needs: build-and-verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download verified release tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: release-tarball
+          path: release-artifact
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+
+      - name: Smoke-test exact release tarball with npm and Bun
+        run: |
+          node scripts/smoke-cross-os.mjs "release-artifact/${{ needs.build-and-verify.outputs.tarball_name }}" --expected-sha256 "${{ env.ACCEPTED_TARBALL_SHA256 }}"
+
+  build-docs:
+    name: Build release documentation
+    needs: build-and-verify
+    uses: ./.github/workflows/docs.yml
+    with:
+      release_version: ${{ needs.build-and-verify.outputs.version }}
+      stage_pages: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
+
+  publish:
+    name: Publish @obenno/cdr3po to npm
+    needs: [build-and-verify, smoke-cross-os, build-docs]
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
     runs-on: ubuntu-latest
     environment: npm-release
     permissions:
-      contents: write
+      contents: read
       id-token: write
     steps:
+      - name: Require exact accepted release tag
+        run: |
+          # Actions string comparisons ignore case. Check the full ref here before either publication.
+          [ -n "$ACCEPTED_VERSION" ] && [ "$GITHUB_REF" = "refs/tags/v${ACCEPTED_VERSION}" ] || {
+            echo 'Expected exact accepted release tag.' >&2
+            exit 1
+          }
+
       - name: Download verified release tarball
         uses: actions/download-artifact@v4
         with:
@@ -171,12 +214,33 @@ jobs:
 
       - name: Verify tarball SHA-256 unchanged
         run: |
-          echo "${{ needs.build-and-verify.outputs.tarball_sha256 }}  release-artifact/${{ needs.build-and-verify.outputs.tarball_name }}" | sha256sum -c -
+          echo "$ACCEPTED_TARBALL_SHA256  release-artifact/${{ needs.build-and-verify.outputs.tarball_name }}" | sha256sum -c -
 
       - name: Set up Node.js 24 (npm 11+ for Trusted Publishing OIDC)
         uses: actions/setup-node@v4
         with:
           node-version: '24'
+
+      - name: Require a new stable npm version
+        shell: bash
+        run: |
+          # Compare with published versions, not the parent commit or a mutable dist-tag.
+          npm view @obenno/cdr3po versions --json --prefer-online --registry=https://registry.npmjs.org/ |
+            node --input-type=module -e '
+              import assert from "node:assert/strict";
+              import { readFileSync } from "node:fs";
+              const candidate = process.env.ACCEPTED_VERSION;
+              const stable = /^(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}$/;
+              assert.match(candidate, stable, "Expected a stable major.minor.patch release");
+              const versions = JSON.parse(readFileSync(0, "utf8"));
+              assert(Array.isArray(versions) && versions.every(v => typeof v === "string"), "Invalid npm version list");
+              const published = versions.filter(v => stable.test(v));
+              assert(published.length, "Missing published stable npm baseline");
+              for (const version of published) {
+                assert(candidate.localeCompare(version, "en", { numeric: true }) > 0,
+                  `Expected a version bump: ${candidate} must be newer than ${version}`);
+              }
+            '
 
       - name: Publish exact tarball to npm
         env:
@@ -199,16 +263,27 @@ jobs:
             fi
           fi
 
+  # Keep retries of GitHub Release or Pages independent of npm publication.
+  github-release:
+    name: Publish GitHub Release
+    needs: [build-and-verify, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.build-and-verify.outputs.version }}
-          TARBALL_SHA256: ${{ needs.build-and-verify.outputs.tarball_sha256 }}
+          TARBALL_SHA256: ${{ env.ACCEPTED_TARBALL_SHA256 }}
           TARBALL_BYTES: ${{ needs.build-and-verify.outputs.tarball_bytes }}
         run: |
           TAG="v${VERSION}"
-          DIST_JSON="$(npm view "@obenno/cdr3po@${VERSION}" dist --json)"
+          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$VERSION" == "$ACCEPTED_VERSION" ]] || exit 1
+          NPM_LATEST="$(npm view @obenno/cdr3po version --prefer-online --registry=https://registry.npmjs.org/)"
+          [[ "$NPM_LATEST" == "$VERSION" ]] || { echo 'Expected npm latest to match the release.' >&2; exit 1; }
+          DIST_JSON="$(npm view "@obenno/cdr3po@${VERSION}" dist --json --prefer-online --registry=https://registry.npmjs.org/)"
           SHASUM="$(node -e 'console.log(JSON.parse(process.argv[1]).shasum ?? "")' "$DIST_JSON")"
           INTEGRITY="$(node -e 'console.log(JSON.parse(process.argv[1]).integrity ?? "")' "$DIST_JSON")"
 
@@ -219,11 +294,23 @@ jobs:
 
           Published to npm as [\`@obenno/cdr3po@${VERSION}\`](https://www.npmjs.com/package/@obenno/cdr3po/v/${VERSION}).
 
+          ## Highlights
+
+          - Import \`Cdr3poError\`, \`isCdr3poError\` and shared record types directly from \`/direct\` and \`/worker\`. The root exports remain available.
+          - Check qualification on each result. Reverse results and ambiguity outside forward human IGH now return \`OUTSIDE_QUALIFIED_SCOPE\` with a null evidence ID. See the [comparison and limitations](https://obenno.github.io/cdr3po/reference/compatibility-profiles/).
+          - Worker startup includes asset resolution in its 30-second deadline. Terminal failures settle pending requests, and disposal releases the retained WebAssembly resources.
+          - Explore the [Rust library](https://obenno.github.io/cdr3po/guides/rust-library/), [browser example](https://obenno.github.io/cdr3po/guides/browser-integration/) and [troubleshooting](https://obenno.github.io/cdr3po/troubleshooting/) guides.
+
+          ## Upgrading from v1.1.0
+
+          Deploy JavaScript, WebAssembly and reference packs together. Invalidate cached v1.1.0 WASM. The record format remains \`cdr3po.annotation/2\`; the two built-in profiles advance to revision 4. Rust callers should pass exactly one request to \`annotate_batch\`; empty and multi-request batches return \`RESOURCE_LIMIT_EXCEEDED\`.
+
           ## Verification Summary
 
-          - **Core & Package Gates:** Rust tests, architecture/browser contract checks, WASM parity & lifecycle, and 664 Direct/Worker package tests passed.
-          - **TRUST4 \`v1.1.10\` Golden Oracle (\`4032f90b\`):** 564 rows (300 natural BCR + 264 Human IGH ambiguity) × 20 AIRR fields across Direct WASM, Native CLI, and Worker WASM (**33,840 comparisons, 0 mismatches**, 3-way cross-surface exact match).
-          - **Packed Consumer Smoke:** Verified 41-file inventory and clean offline install + execution on both npm and Bun against the exact published \`.tgz\`.
+          - **Checkout regression tests:** Rust, architecture/browser contracts, WASM parity & lifecycle, and Direct/Worker tests passed.
+          - **Checkout golden oracle (TRUST4 \`v1.1.10\`, \`4032f90b\`):** 564 rows (300 natural BCR + 264 Human IGH ambiguity) × 20 AIRR fields across Direct WASM, Native CLI, and Worker WASM (**33,840 comparisons, 0 mismatches**, 3-way cross-surface exact match).
+          - **Release acceptance:** The archive and packed inventory match the approved SHA-256 values in \`docs/reference-publication-gate.md\`.
+          - **Packed Consumer Smoke:** Verified 41-file inventory and clean offline install + execution on npm and Bun across Linux, macOS, and Windows against the exact published \`.tgz\`.
 
           ## Published npm Artifact
 
@@ -237,5 +324,36 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --notes-file release-notes.md
           else
-            gh release create "$TAG" --title "$TAG" --notes-file release-notes.md --latest
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file release-notes.md --latest
           fi
+
+  deploy-docs:
+    name: Deploy released documentation to GitHub Pages
+    needs: [build-docs, publish, github-release]
+    if: needs.publish.result == 'success' && needs.github-release.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Confirm both releases are still current before deploying
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF" == "refs/tags/v$ACCEPTED_VERSION" ]] || exit 1
+          NPM_LATEST="$(npm view @obenno/cdr3po version --prefer-online --registry=https://registry.npmjs.org/)"
+          GH_LATEST="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          [[ "$NPM_LATEST" == "$ACCEPTED_VERSION" && "$GH_LATEST" == "v$ACCEPTED_VERSION" ]] || {
+            echo 'npm and GitHub Releases must both point to this version.' >&2
+            exit 1
+          }
+
+      - name: Deploy the site built from the release commit
+        id: deployment
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ needs.build-docs.outputs.artifact_name }}

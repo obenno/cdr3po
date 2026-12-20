@@ -54,8 +54,10 @@ worker-owned runtime constructs the sole retained annotation context. A
 validation-only host WASM instance independently verifies the same fixed bytes
 and emits identity/semantic attestations without retaining another annotation
 runtime. The worker returns the same profile provenance as Direct
-(`qualified` with evidence ID `cdr3po-1.1.0-bcr-qualification-2026-12-06` for a
-matching known BCR scope, or `SCOPE_UNVERIFIED` when scope is unspecified).
+(`qualified` with evidence ID `cdr3po-1.2.0-bcr-qualification-2026-12-20` for a
+covered result with matching BCR scope, or `SCOPE_UNVERIFIED` for unspecified scope).
+Version 1.2.0 reports `OUTSIDE_QUALIFIED_SCOPE` for reverse results
+and ambiguous inputs without a forward human IGH result, with no evidence ID.
 For custom references, the host validator obtains the Rust-decoded raw-reference
 digest through a separate validation-only binding export before accepting the
 runtime identity contract.

@@ -1,36 +1,50 @@
-name: Deploy Documentation
+name: Build Documentation
 
 on:
+  # Warm the npm cache on the default branch. Only release.yml deploys.
   push:
-    branches: [main]
+    branches: [dev]
     paths:
       - 'website/**'
+      - 'package.json'
       - '.github/workflows/docs.yml'
   pull_request:
     branches: [dev, main]
     paths:
       - 'website/**'
+      - 'package.json'
       - '.github/workflows/docs.yml'
+      - '.github/workflows/release.yml'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_version:
+        type: string
+        required: true
+      stage_pages:
+        type: boolean
+        default: false
+    outputs:
+      artifact_name:
+        value: ${{ jobs.build.outputs.artifact_name }}
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      artifact_name: ${{ steps.site.outputs.artifact_name }}
     defaults:
       run:
         working-directory: website
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -39,35 +53,43 @@ jobs:
           cache: npm
           cache-dependency-path: website/package-lock.json
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install locked dependencies
+        run: npm ci --prefer-offline --no-audit
 
       - name: Build documentation site
         run: npm run build
 
-      - name: Verify agent-readable artifacts
+      - name: Verify site version and agent-readable artifacts
+        id: site
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          STAGE_PAGES: ${{ inputs.stage_pages }}
         run: |
+          VERSION="$(node -p "require('../package.json').version")"
+          if [[ -n "$RELEASE_VERSION" && "$VERSION" != "$RELEASE_VERSION" ]]; then
+            echo 'Docs and verified package versions differ.' >&2
+            exit 1
+          fi
           test -s dist/llms.txt
           test -s dist/llms-full.txt
           test -s dist/llms-small.txt
           test -s dist/index.md
           test -s dist/agents.md
           test -s dist/reference/contracts-and-limits.md
+          grep -Fxq "version: \"$VERSION\"" dist/index.md
+          grep -Fq "(v$VERSION)" dist/llms.txt
+          grep -Fq "agents.md?v=$VERSION\"" dist/agents/index.html
+          grep -Fq "agents.md?v=$VERSION)" dist/llms.txt
+          if [[ "$STAGE_PAGES" == true ]]; then
+            [[ "$RELEASE_VERSION" == "$VERSION" && "$GITHUB_REF" == "refs/tags/v$VERSION" ]] || exit 1
+            echo "artifact_name=pages-v$VERSION-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Upload GitHub Pages artifact
-        if: github.event_name != 'pull_request'
+      - name: Stage the verified site for this release only
+        if: inputs.stage_pages
         uses: actions/upload-pages-artifact@v3
         with:
+          name: ${{ steps.site.outputs.artifact_name }}
           path: website/dist
-
-  deploy:
-    if: github.event_name != 'pull_request'
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          retention-days: 7

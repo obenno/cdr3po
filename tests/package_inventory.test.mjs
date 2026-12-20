@@ -2070,6 +2070,35 @@ test('exact-profile smoke refuses canonical package overlap through a symlinked 
   }
 });
 
+test('packed-consumer smoke checks both installed and exported versions against the supplied acceptance', async () => {
+  const fixture = await mkdtemp('/data/tmp/opencode/cdr3po-packed-version-');
+  try {
+    const tarball = resolve(fixture, 'candidate.tgz');
+    const version = '2.3.4';
+    const pkg = {
+      name: '@obenno/cdr3po', version, type: 'module',
+      exports: { '.': './index.js', './direct': './direct.js' },
+    };
+    // Stop at the first adapter import so this inventory test needs no WASM build.
+    const pack = exported => writeFile(tarball, createPackageTarball([
+      { path: 'package.json', bytes: Buffer.from(JSON.stringify(pkg)) },
+      { path: 'index.js', bytes: Buffer.from(`
+        export const PACKAGE_NAME = '@obenno/cdr3po', VERSION = '${exported}';
+        export const COMPATIBILITY_PROFILES = [1, 2], REFERENCE_PACKS = [1, 2];`) },
+      { path: 'direct.js', bytes: Buffer.from('throw new Error("reached adapter smoke")') },
+    ]));
+    const smoke = (...args) => execFileAsync(process.execPath,
+      [smokePackedConsumer, 'npm', tarball, resolve(fixture, 'consumer'), ...args], { cwd: root });
+    await pack(version);
+    await assert.rejects(smoke('--expected-version', version), /reached adapter smoke/u);
+    await assert.rejects(smoke('--expected-version', '2.3.5'), /installed package version mismatch/u);
+    await pack('2.3.5');
+    await assert.rejects(smoke('--expected-version', version), /exported package version mismatch/u);
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
 test('packed-consumer smoke refuses a workspace that contains the candidate tarball', async () => {
   const workspace = await mkdtemp('/data/tmp/opencode/cdr3po-packed-smoke-overlap-');
   try {
@@ -2685,6 +2714,158 @@ test('package inventory checker verifies a tarball inside a 0555 sealed director
   }
 });
 
+test('release workflow pins the version and archive recorded in the latest acceptance', async () => {
+  const [workflow, gate, inventory] = await Promise.all([
+    readFile(resolve(root, '.github/workflows/release.yml'), 'utf8'),
+    readFile(resolve(root, 'docs/reference-publication-gate.md'), 'utf8'),
+    readFile(resolve(root, 'qualification/reference-packs/packed-inventory.json')),
+  ]);
+  const version = JSON.parse(inventory).package.version;
+  const acceptance = gate.split('## Release acceptance\n')[1].split('\n### ')[1];
+  assert.equal(acceptance.split('\n')[0], version);
+  const digest = workflow.match(/^  ACCEPTED_TARBALL_SHA256: '([a-f0-9]{64})'$/mu)[1];
+  assert.ok(workflow.includes(`ACCEPTED_VERSION: '${version}'`));
+  assert.ok(acceptance.split('\n').some(line => line.includes(`obenno-cdr3po-${version}.tgz`) && line.includes(digest)));
+  const inventoryDigest = createHash('sha256').update(inventory).digest('hex');
+  assert.ok(workflow.includes(`ACCEPTED_INVENTORY_SHA256: '${inventoryDigest}'`));
+  assert.ok(acceptance.includes(inventoryDigest));
+});
+
+test('release requires the exact accepted tag for push and non-dry dispatch', async () => {
+  const workflow = await readFile(resolve(root, '.github/workflows/release.yml'), 'utf8');
+  const version = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8')).version;
+  // Execute just the local gates, never the release commands or Actions.
+  const metadata = workflow.match(/VERSION="\$\(pixi run node --input-type=module -e '([\s\S]+?)'\)"/u)[1];
+  const verify = (ref, event = 'workflow_dispatch', dry = 'false') =>
+    execFileAsync(process.execPath, ['--input-type=module', '-e', metadata], {
+      cwd: root,
+      env: { ACCEPTED_VERSION: version, GITHUB_REF: ref, GITHUB_EVENT_NAME: event, DRY_RUN: dry },
+    });
+  const exact = `refs/tags/v${version}`;
+  const invalid = [`refs/tags/V${version}`, 'refs/tags/V9.9.9', 'refs/tags/v9.9.9', `${exact}-rc`, 'refs/heads/main'];
+  assert.equal((await verify('refs/heads/main', 'workflow_dispatch', 'true')).stdout, version);
+  for (const event of ['workflow_dispatch', 'push']) {
+    assert.equal((await verify(exact, event)).stdout, version);
+    for (const ref of invalid) await assert.rejects(verify(ref, event), /release tag/u, `${event}: ${ref}`);
+  }
+
+  const publish = workflow.split('\n  publish:\n')[1];
+  assert.match(publish, /if: .*workflow_dispatch.*inputs\.dry_run == false/u);
+  const guard = publish.match(/steps:\n      - name: .*\n        run: \|\n((?:          .*\n)+)/u)[1];
+  const check = ref => execFileAsync('/bin/bash', ['-ec', guard], {
+    env: { PATH: '/nonexistent', ACCEPTED_VERSION: version, GITHUB_REF: ref },
+  });
+  await check(exact);
+  for (const ref of invalid) await assert.rejects(check(ref), /release tag/u, ref);
+});
+
+test('release requires a stable bump over every published stable npm version', async () => {
+  const workflow = await readFile(resolve(root, '.github/workflows/release.yml'), 'utf8');
+  const gate = workflow.match(/- name: Require a new stable npm version\n        shell: bash\n        run: \|\n((?:          .*\n)+)/u);
+  assert.ok(gate, 'missing release version check');
+  // Run only the read-only version check, using local registry responses.
+  const check = (version, response = '["1.10.0", "0.0.0-stage", "1.9.9"]') =>
+    execFileAsync('/bin/bash', ['-eo', 'pipefail', '-c', `
+      npm() { [[ "$1" == view ]] || exit 1; printf '%s' "$REGISTRY_RESPONSE"; }
+      ${gate[1]}`], {
+      env: { PATH: process.env.PATH, ACCEPTED_VERSION: version, REGISTRY_RESPONSE: response },
+    });
+  await check('1.10.1');
+  await check('2.0.0');
+  for (const version of ['1.10.0', '1.9.10', '1.11.0-beta', 'bad']) {
+    await assert.rejects(check(version), undefined, version);
+  }
+  for (const response of ['', '[]', 'invalid', '{"error":"unavailable"}']) {
+    await assert.rejects(check('2.0.0', response));
+  }
+});
+
+test('docs validation and dry runs cannot deploy, and GitHub Release can retry independently of npm', async () => {
+  const [docs, release] = await Promise.all(['docs', 'release'].map(name =>
+    readFile(resolve(root, `.github/workflows/${name}.yml`), 'utf8')));
+  assert.doesNotMatch(docs, /deploy-pages@|pages: write|id-token: write/u);
+  assert.match(docs, /workflow_call:/u);
+  assert.match(docs, /cache: npm\s+cache-dependency-path: website\/package-lock\.json/u);
+  assert.match(docs, /if: inputs\.stage_pages\s+uses: actions\/upload-pages-artifact@/u);
+  assert.match(docs, /artifact_name:\s+value: \$\{\{ jobs\.build\.outputs\.artifact_name \}\}/u);
+  assert.match(release, /stage_pages: .*github\.event_name == 'push'.*workflow_dispatch.*inputs\.dry_run == false/u);
+  assert.match(release, /publish:\n[^\n]*\n    needs: \[build-and-verify, smoke-cross-os, build-docs\]/u);
+  assert.match(release, /github-release:\n[^\n]*\n    needs: \[build-and-verify, publish\]/u);
+  assert.doesNotMatch(release.split('\n  github-release:\n')[1], /npm publish/u);
+  const deploy = release.split('\n  deploy-docs:\n')[1];
+  assert.match(deploy, /needs: \[build-docs, publish, github-release\]/u);
+  assert.match(deploy, /if: needs.publish.result == 'success' && needs.github-release.result == 'success'/u);
+  assert.match(deploy, /artifact_name: \$\{\{ needs.build-docs.outputs.artifact_name \}\}/u);
+});
+
+test('a Pages retry requires the current npm version and latest GitHub Release to match the exact tag', async () => {
+  const release = await readFile(resolve(root, '.github/workflows/release.yml'), 'utf8');
+  const deploy = release.split('\n  deploy-docs:\n')[1];
+  // A retry of a failed Pages job must never roll back a newer release.
+  const guard = deploy.match(/run: \|\n((?:          .*\n)+)/u)[1];
+  const verify = (ref, npmVersion, tag) => execFileAsync('/bin/bash', ['-ec', `
+    npm() { [[ "$1" == view ]] || exit 1; echo "$NPM_VERSION"; }
+    gh() { [[ "$1 $2" == 'release view' ]] || exit 1; echo "$RELEASE_TAG"; }
+    ${guard}`], {
+    env: { PATH: '/nonexistent', ACCEPTED_VERSION: '1.2.0', GITHUB_REF: ref,
+      GITHUB_REPOSITORY: 'obenno/cdr3po', NPM_VERSION: npmVersion, RELEASE_TAG: tag },
+  });
+  const exact = 'refs/tags/v1.2.0';
+  await verify(exact, '1.2.0', 'v1.2.0');
+  await assert.rejects(verify('refs/heads/main', '1.2.0', 'v1.2.0'));
+  await assert.rejects(verify('refs/tags/V1.2.0', '1.2.0', 'v1.2.0'));
+  await assert.rejects(verify(exact, '1.2.1', 'v1.2.0'));
+  await assert.rejects(verify(exact, '1.2.0', 'v1.2.1'));
+});
+
+test('site build keys local downloads by release and rejects stale install instructions', async t => {
+  const workspace = await mkdtemp('/data/tmp/opencode/cdr3po-docs-');
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const site = resolve(workspace, 'website');
+  const dist = resolve(site, 'dist');
+  const script = resolve(site, 'scripts/prepare-site.mjs');
+  await mkdir(dirname(script), { recursive: true });
+  await copyFile(resolve(root, 'website/scripts/prepare-site.mjs'), script);
+  await writeFile(resolve(workspace, 'package.json'), JSON.stringify({ name: '@obenno/cdr3po', version: '1.2.3' }));
+  const prepare = () => execFileAsync(process.execPath, [script], { cwd: site });
+  const guide = '---\nversion: "1.2.3"\n---\nUse @obenno/cdr3po@1.2.3.\n';
+  for (const name of ['agents.md', 'agents/developer-integration.md', 'getting-started/installation.md']) {
+    await mkdir(dirname(resolve(dist, name)), { recursive: true });
+    await writeFile(resolve(dist, name), guide);
+  }
+  const example = '```text\n[Example](/cdr3po/agents.md)\n```';
+  await writeFile(resolve(dist, 'llms.txt'), `[Agent](https://obenno.github.io/cdr3po/agents.md)\n${example}`);
+  await writeFile(resolve(dist, 'index.html'), '<a href="/cdr3po/llms.txt">Docs</a>');
+  await prepare();
+  assert.equal(await readFile(resolve(dist, 'llms.txt'), 'utf8'),
+    `[Agent](https://obenno.github.io/cdr3po/agents.md?v=1.2.3)\n${example}`);
+  assert.equal(await readFile(resolve(dist, 'index.html'), 'utf8'), '<a href="/cdr3po/llms.txt?v=1.2.3">Docs</a>');
+  await writeFile(resolve(dist, 'agents.md'), guide + 'npm install @obenno/cdr3po@1.2.30\n');
+  await assert.rejects(prepare(), /Update the npm install pin in agents.md/u);
+  await writeFile(resolve(dist, 'agents.md'), guide + 'Use GitHub tag v1.1.0.\n');
+  await assert.rejects(prepare(), /Update the native release tag in agents.md/u);
+});
+
+test('sealed inventory rejects changed software even when the other files still match', async () => {
+  const fixture = await createInventoryFixture('sealed-software-mismatch');
+  try {
+    const tarball = resolve(fixture.root, 'modified.tgz');
+    const metadata = await readFile(resolve(fixture.packageRoot, 'package.json'));
+    const payload = await readFile(resolve(fixture.packageRoot, 'payload.txt'));
+    const changed = Buffer.from(payload);
+    changed[0] ^= 1;
+    await writeFile(tarball, createPackageTarball([
+      { path: 'package.json', bytes: metadata },
+      { path: 'payload.txt', bytes: changed },
+    ]));
+    await assert.rejects(execFileAsync(process.execPath, [checker,
+      '--package-root', fixture.packageRoot, '--contract', fixture.contractPath, '--tarball', tarball,
+    ], { cwd: root }), error => /payload\.txt.*SHA-256 mismatch/.test(error.stderr));
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
 test('package inventory checker rejects unsafe contract.sha256 paths, unknown keys, and symlinks', async () => {
   const fixture = await createInventoryFixture('unsafe-sha256');
   try {
@@ -2775,7 +2956,7 @@ test('installed-consumer smoke cleans up .cdr3po-installed-consumer-mutations on
       resolve(installed, 'package.json'),
       JSON.stringify({
         name: '@obenno/cdr3po',
-        version: '1.1.0',
+        version: '1.2.0',
         type: 'module',
         exports: {
           '.': './npm/dist/index.js',
@@ -2787,8 +2968,8 @@ test('installed-consumer smoke cleans up .cdr3po-installed-consumer-mutations on
     await writeFile(
       resolve(dist, 'index.js'),
       `export const PACKAGE_NAME = '@obenno/cdr3po';
-export const VERSION = '1.1.0';
-export const PACKAGE_METADATA = Object.freeze({ version: '1.1.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
+export const VERSION = '1.2.0';
+export const PACKAGE_METADATA = Object.freeze({ version: '1.2.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
 export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/2', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
 export const REFERENCE_PACKS = Object.freeze([Object.freeze({ asset: 'human-bcr@1.fa.gz' })]);
 export const RUNTIME_LIMITS = Object.freeze({ queryBytes: 1024, queryTransportBytes: 2048 });
@@ -3165,7 +3346,7 @@ test('installed and packed consumer smoke harnesses guard queued capacity promis
       resolve(installed, 'package.json'),
       JSON.stringify({
         name: '@obenno/cdr3po',
-        version: '1.1.0',
+        version: '1.2.0',
         type: 'module',
         exports: {
           '.': './npm/dist/index.js',
@@ -3177,8 +3358,8 @@ test('installed and packed consumer smoke harnesses guard queued capacity promis
     await writeFile(
       resolve(dist, 'index.js'),
       `export const PACKAGE_NAME = '@obenno/cdr3po';
-export const VERSION = '1.1.0';
-export const PACKAGE_METADATA = Object.freeze({ version: '1.1.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
+export const VERSION = '1.2.0';
+export const PACKAGE_METADATA = Object.freeze({ version: '1.2.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
 export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/2', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
 export const REFERENCE_PACKS = Object.freeze([Object.freeze({ asset: 'human-bcr@1.fa.gz' })]);
 export const RUNTIME_LIMITS = Object.freeze({ queryBytes: 1024, queryTransportBytes: 2048 });
@@ -3672,7 +3853,7 @@ test('M7: smoke-installed-consumer fails fast on leaked workers and smoke script
       resolve(installed, 'package.json'),
       JSON.stringify({
         name: '@obenno/cdr3po',
-        version: '1.1.0',
+        version: '1.2.0',
         type: 'module',
         exports: {
           '.': './npm/dist/index.js',
@@ -3684,8 +3865,8 @@ test('M7: smoke-installed-consumer fails fast on leaked workers and smoke script
     await writeFile(
       resolve(dist, 'index.js'),
       `export const PACKAGE_NAME = '@obenno/cdr3po';
-export const VERSION = '1.1.0';
-export const PACKAGE_METADATA = Object.freeze({ version: '1.1.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
+export const VERSION = '1.2.0';
+export const PACKAGE_METADATA = Object.freeze({ version: '1.2.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
 export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/2', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
 export const REFERENCE_PACKS = Object.freeze([Object.freeze({ asset: 'human-bcr@1.fa.gz' })]);
 export const RUNTIME_LIMITS = Object.freeze({ queryBytes: 1024, queryTransportBytes: 2048 });

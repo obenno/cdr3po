@@ -29,7 +29,8 @@ export function readCandidateTarArchive(candidateBytes, { allowedPaths } = {}) {
       if (allowedPaths !== undefined) {
         assertAllowedExplicitDirectories(explicitDirectories, allowedPaths);
       }
-      return Object.freeze({ files, explicitDirectories });
+      // Each file's bytes are a view of just its validated payload in tar.
+      return Object.freeze({ files, explicitDirectories, tar });
     }
     verifyHeaderChecksum(header);
     const magicVersion = header.subarray(257, 265);

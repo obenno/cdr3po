@@ -50,7 +50,24 @@ import {
 } from "./record-validation.js";
 import { annotationRequestSequence, encodeScope, normalizeAnnotationRequest } from "./request.js";
 
-export type { AssetId, AssetLocation, LocateAsset } from "./contracts.js";
+export type {
+  AnnotationRecord,
+  AnnotationRequest,
+  AssetId,
+  AssetLocation,
+  LocateAsset,
+  Organism,
+  ProfileId,
+  QueryScopeEvidence,
+  ReceptorLocus
+} from "./contracts.js";
+export {
+  Cdr3poError,
+  isCdr3poError,
+  type Cdr3poErrorCode,
+  type Cdr3poErrorEnvelope,
+  type Cdr3poOperation
+} from "./errors.js";
 export type ReferenceEncoding = "fasta" | "gzip";
 
 export interface CustomReferenceSource {
@@ -155,14 +172,14 @@ export async function createDirectAnnotator(
   const wasmLocation = await resolveAssetLocation(locateAsset, "wasm");
   const wasmBytes = await loadAssetBytes(wasmLocation, "wasm");
 
-  let exports: RuntimeExports;
+  let liveExports: RuntimeExports | null;
   try {
     const instantiated = (await WebAssembly.instantiate(
       wasmBytes,
       {}
     )) as unknown as WebAssembly.WebAssemblyInstantiatedSource | WebAssembly.Instance;
     const instance = instantiated instanceof WebAssembly.Instance ? instantiated : instantiated.instance;
-    exports = requireRuntimeExports(instance.exports);
+    liveExports = requireRuntimeExports(instance.exports);
   } catch (error) {
     if (isCdr3poError(error)) throw error;
     throw new Cdr3poError({
@@ -176,11 +193,11 @@ export async function createDirectAnnotator(
   let handle = 0;
   let runtimeValidation!: RuntimeValidationContract;
   try {
-    const runtime = await createRuntime(exports, reference, locateAsset);
+    const runtime = await createRuntime(liveExports, reference, locateAsset);
     handle = runtime.handle;
     runtimeValidation = runtime.validation;
   } catch (error) {
-    terminateRuntimeInstance(exports);
+    terminateRuntimeInstance(liveExports);
     if (isCdr3poError(error) && isInitializationError(error)) throw error;
     throw lifecycleError("INITIALIZATION_FAILED", "annotation runtime could not be initialized");
   }
@@ -189,13 +206,15 @@ export async function createDirectAnnotator(
   let workerBindingEnabled = false;
   let pendingBinding: import("./record-validation.js").ResultBinding | null = null;
 
-  function requireReady(): void {
+  function requireReady(): RuntimeExports {
     if (state === "disposed") throw disposedError();
-    if (state === "terminated") throw runtimeTerminatedError();
+    if (state === "terminated" || liveExports === null) throw runtimeTerminatedError();
+    return liveExports;
   }
 
   function markTerminated(): void {
     if (state !== "disposed") state = "terminated";
+    liveExports = null;
   }
 
   const annotator: DirectAnnotator = {
@@ -204,7 +223,7 @@ export async function createDirectAnnotator(
       const sequence = annotationRequestSequence(request);
       enforceRawQueryTransportLimit(sequence);
       const normalized = normalizeAnnotationRequest(request, sequence);
-      requireReady();
+      const exports = requireReady();
       const query = encoder.encode(normalized.sequence);
       const scope = encodeScope(normalized.scope);
       pendingBinding = null;
@@ -295,12 +314,13 @@ export async function createDirectAnnotator(
     dispose(): void {
       if (state === "disposed") return;
       const liveHandle = handle;
-      const wasReady = state === "ready";
+      const exports = liveExports;
+      liveExports = null;
       state = "disposed";
       handle = 0;
       pendingBinding = null;
       unregisterDirectInternalAccess(annotator);
-      if (wasReady && liveHandle !== 0) {
+      if (exports !== null && liveHandle !== 0) {
         try {
           exports.cdr3po_runtime_dispose(liveHandle);
         } catch {

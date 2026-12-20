@@ -324,10 +324,41 @@ where
 }
 
 fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CliArgs, String> {
+    // Decide the error format even when parsing fails before the record flag.
+    let typed_errors = raw_args
+        .iter()
+        .skip(1)
+        .take_while(|arg| *arg != "--")
+        .any(|arg| {
+            let name = arg.as_encoded_bytes().split(|&byte| byte == b'=').next();
+            arg == "--record"
+                || matches!(
+                    name,
+                    Some(b"--profile" | b"--reference-pack" | b"--manifest")
+                )
+        });
+    let invalid = |message: &str| {
+        if typed_errors {
+            render_typed_error(Cdr3poError::annotation_invalid("arguments", message))
+        } else {
+            message.to_owned()
+        }
+    };
     let program = raw_args
         .first()
         .map(|arg| arg.to_string_lossy())
         .unwrap_or(Cow::Borrowed("cdr3po"));
+    let usage_error = || {
+        if typed_errors {
+            invalid("missing or incompatible CLI arguments")
+        } else {
+            usage(&program)
+        }
+    };
+    let next_value_index = |index: &mut usize| {
+        *index += 1;
+        raw_args.get(*index).map(|_| *index).ok_or_else(usage_error)
+    };
     let mut positional = checked::try_vec_with_capacity(
         raw_args.len().min(4),
         "cli_positional_arguments",
@@ -339,7 +370,6 @@ fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CliArgs, String> {
     let mut manifest_path = None::<(usize, usize)>;
     let mut organism = None;
     let mut locus = None;
-    let mut emit_record = false;
     let mut end_of_options = false;
     let mut index = 1usize;
 
@@ -375,56 +405,31 @@ fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CliArgs, String> {
         }
 
         if has_ascii_prefix(current, "-") {
-            let value = require_utf8_option(current)?;
-            match value {
+            let option = require_utf8_option(current)?;
+            let (name, inline) = option
+                .split_once('=')
+                .map_or((option, None), |(name, value)| (name, Some(value)));
+            let mut value = || match inline {
+                Some(value) => Ok(value),
+                None => require_utf8_option(&raw_args[next_value_index(&mut index)?]),
+            };
+            match name {
                 "--engine" => {
-                    let value_index = next_value_index(&raw_args, &mut index, &program)?;
-                    parse_engine(require_utf8_option(&raw_args[value_index])?)?;
+                    AnnotationEngine::parse(value()?)
+                        .map_err(|error| invalid(&error.to_string()))?;
                 }
-                value if value.starts_with("--engine=") => {
-                    let value = value
-                        .split_once('=')
-                        .map(|(_, value)| value)
-                        .unwrap_or_default();
-                    parse_engine(value)?;
-                }
-                "--profile" => {
-                    let value_index = next_value_index(&raw_args, &mut index, &program)?;
-                    profile = Some(parse_profile(require_utf8_option(&raw_args[value_index])?)?);
-                }
-                value if value.starts_with("--profile=") => {
-                    profile = Some(parse_profile(
-                        value.split_once('=').map(|pair| pair.1).unwrap_or_default(),
-                    )?);
-                }
+                "--profile" => profile = Some(parse_profile(value()?).map_err(invalid)?),
                 "--reference-pack" => {
-                    pack_path = Some((next_value_index(&raw_args, &mut index, &program)?, 0));
+                    pack_path = Some((next_value_index(&mut index)?, 0));
                 }
                 "--manifest" => {
-                    manifest_path = Some((next_value_index(&raw_args, &mut index, &program)?, 0));
+                    manifest_path = Some((next_value_index(&mut index)?, 0));
                 }
-                "--organism" => {
-                    let value_index = next_value_index(&raw_args, &mut index, &program)?;
-                    organism = Some(parse_organism(require_utf8_option(
-                        &raw_args[value_index],
-                    )?)?);
-                }
-                value if value.starts_with("--organism=") => {
-                    organism = Some(parse_organism(
-                        value.split_once('=').map(|pair| pair.1).unwrap_or_default(),
-                    )?);
-                }
-                "--locus" => {
-                    let value_index = next_value_index(&raw_args, &mut index, &program)?;
-                    locus = Some(parse_locus(require_utf8_option(&raw_args[value_index])?)?);
-                }
-                value if value.starts_with("--locus=") => {
-                    locus = Some(parse_locus(
-                        value.split_once('=').map(|pair| pair.1).unwrap_or_default(),
-                    )?);
-                }
-                "--record" => emit_record = true,
-                _ => return Err(format!("unknown option {value}")),
+                "--organism" => organism = Some(parse_organism(value()?).map_err(invalid)?),
+                "--locus" => locus = Some(parse_locus(value()?).map_err(invalid)?),
+                "--record" if inline.is_none() => (),
+                _ if typed_errors => return Err(invalid("unknown CLI option")),
+                _ => return Err(format!("unknown option {option}")),
             }
         } else {
             checked::try_push(
@@ -439,20 +444,19 @@ fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CliArgs, String> {
     }
 
     let verified_values = profile.is_some() || pack_path.is_some() || manifest_path.is_some();
-    let typed_errors = emit_record || verified_values;
     let references = if verified_values {
         let (Some(profile), Some(pack_path), Some(manifest_path)) =
             (profile, pack_path, manifest_path)
         else {
-            return Err(usage(&program));
+            return Err(usage_error());
         };
         let scope = match (organism, locus) {
             (None, None) => QueryScopeEvidence::Unspecified,
             (Some(organism), Some(locus)) => QueryScopeEvidence::Known { organism, locus },
-            _ => return Err("--organism and --locus must be provided together".to_string()),
+            _ => return Err(invalid("--organism and --locus must be provided together")),
         };
         if positional.len() != 1 {
-            return Err(usage(&program));
+            return Err(usage_error());
         }
         ReferenceArgs::Verified {
             profile,
@@ -462,9 +466,9 @@ fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CliArgs, String> {
         }
     } else {
         if organism.is_some() || locus.is_some() {
-            return Err(
-                "scope evidence requires --profile, --reference-pack, and --manifest".to_string(),
-            );
+            return Err(invalid(
+                "scope evidence requires --profile, --reference-pack, and --manifest",
+            ));
         }
         match positional.as_slice() {
             [_query, combined_path] => ReferenceArgs::Combined(PathBuf::from(std::mem::take(
@@ -475,7 +479,7 @@ fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CliArgs, String> {
                 d_path: PathBuf::from(std::mem::take(&mut raw_args[*d_path])),
                 j_path: PathBuf::from(std::mem::take(&mut raw_args[*j_path])),
             },
-            _ => return Err(usage(&program)),
+            _ => return Err(usage_error()),
         }
     };
 
@@ -493,13 +497,6 @@ fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CliArgs, String> {
         references,
         emit_record: typed_errors,
     })
-}
-
-fn next_value_index(args: &[OsString], index: &mut usize, program: &str) -> Result<usize, String> {
-    *index += 1;
-    args.get(*index)
-        .map(|_| *index)
-        .ok_or_else(|| usage(program))
 }
 
 fn has_ascii_prefix(argument: &OsStr, prefix: &str) -> bool {
@@ -557,29 +554,25 @@ fn usage(program: &str) -> String {
     )
 }
 
-fn parse_engine(value: &str) -> Result<AnnotationEngine, String> {
-    AnnotationEngine::parse(value).map_err(|error| error.to_string())
-}
-
-fn parse_profile(value: &str) -> Result<ProfileId, String> {
+fn parse_profile(value: &str) -> Result<ProfileId, &'static str> {
     match value {
         "human-bcr" => Ok(ProfileId::HumanBcr),
         "mouse-bcr" => Ok(ProfileId::MouseBcr),
         #[cfg(feature = "repository-test-profile")]
         "repository-test-bcr" => Ok(ProfileId::RepositoryTestBcr),
-        _ => Err(format!("unsupported compatibility profile {value}")),
+        _ => Err("unsupported compatibility profile"),
     }
 }
 
-fn parse_organism(value: &str) -> Result<Organism, String> {
+fn parse_organism(value: &str) -> Result<Organism, &'static str> {
     match value {
         "human" => Ok(Organism::Human),
         "mouse" => Ok(Organism::Mouse),
-        _ => Err(format!("unsupported organism {value}")),
+        _ => Err("unsupported organism"),
     }
 }
 
-fn parse_locus(value: &str) -> Result<ReceptorLocus, String> {
+fn parse_locus(value: &str) -> Result<ReceptorLocus, &'static str> {
     match value {
         "IGH" => Ok(ReceptorLocus::Igh),
         "IGK" => Ok(ReceptorLocus::Igk),
@@ -588,7 +581,7 @@ fn parse_locus(value: &str) -> Result<ReceptorLocus, String> {
         "TRB" => Ok(ReceptorLocus::Trb),
         "TRD" => Ok(ReceptorLocus::Trd),
         "TRG" => Ok(ReceptorLocus::Trg),
-        _ => Err(format!("unsupported receptor locus {value}")),
+        _ => Err("unsupported receptor locus"),
     }
 }
 

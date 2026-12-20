@@ -201,6 +201,7 @@ export async function runBrowserValidation(options = {}) {
       projectRoot,
       candidatePath,
       candidateIntegrity: before.receipt.artifact.integrity,
+      candidateVersion: before.receipt.artifact.version,
     });
     const browserPackagePath = resolve(projectRoot, 'package.json');
     const browserLockPath = resolve(projectRoot, 'package-lock.json');
@@ -718,12 +719,14 @@ export async function prepareBrowserProjectLock({
   projectRoot: projectRootInput,
   candidatePath,
   candidateIntegrity,
+  candidateVersion,
 }) {
   const projectRoot = resolve(projectRootInput);
   const lockPath = resolve(projectRoot, 'package-lock.json');
   const lock = await readBrowserJson(lockPath, 'browser package lock');
   const candidateSpecifier = `file:${resolve(candidatePath)}`;
   assert.match(candidateIntegrity, /^sha512-[A-Za-z0-9+/]+={0,2}$/u, 'candidate integrity is invalid');
+  assert.match(candidateVersion, /^\d+\.\d+\.\d+$/u, 'candidate version is invalid');
   assert.equal(lock?.lockfileVersion, 3, 'browser package lock must use lockfileVersion 3');
   assert.equal(
     lock.packages?.['']?.dependencies?.['@obenno/cdr3po'],
@@ -741,6 +744,7 @@ export async function prepareBrowserProjectLock({
     'browser package lock candidate integrity placeholder mismatch',
   );
   lock.packages[''].dependencies['@obenno/cdr3po'] = candidateSpecifier;
+  lock.packages['node_modules/@obenno/cdr3po'].version = candidateVersion;
   lock.packages['node_modules/@obenno/cdr3po'].resolved = candidateSpecifier;
   lock.packages['node_modules/@obenno/cdr3po'].integrity = candidateIntegrity;
   await writeFile(lockPath, `${JSON.stringify(lock, null, 2)}\n`, { mode: 0o600 });

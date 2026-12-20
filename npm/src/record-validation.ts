@@ -35,8 +35,11 @@ export interface PreparedQueryBinding {
 
 type ResultBindingProvenance = AnnotationProvenance;
 
+// Direct, the host validator and Worker startup all require result-aware Rust validation.
+const RUNTIME_VALIDATION_SCHEMA = "cdr3po.runtime-validation/2";
+
 export interface RuntimeValidationContract {
-  readonly schema: "cdr3po.runtime-validation/1";
+  readonly schema: typeof RUNTIME_VALIDATION_SCHEMA;
   readonly cdr3poVersion: string;
   readonly algorithm: AnnotationProvenance["algorithm"];
   readonly queryPreparationPolicy: string;
@@ -241,7 +244,7 @@ export function decodeRuntimeValidationContract(
     ],
     "runtime.validation"
   );
-  literal(validation.schema, "cdr3po.runtime-validation/1", "runtime.validation.schema");
+  literal(validation.schema, RUNTIME_VALIDATION_SCHEMA, "runtime.validation.schema");
   nonemptyString(validation.cdr3poVersion, "runtime.validation.cdr3poVersion");
   const algorithm = validateAlgorithmShape(validation.algorithm, "runtime.validation.algorithm");
   nonemptyString(validation.queryPreparationPolicy, "runtime.validation.queryPreparationPolicy");
@@ -257,7 +260,7 @@ export function decodeRuntimeValidationContract(
   );
   const qualification = validateRuntimeQualification(validation.qualification);
   const decoded: RuntimeValidationContract = {
-    schema: "cdr3po.runtime-validation/1",
+    schema: RUNTIME_VALIDATION_SCHEMA,
     cdr3poVersion: validation.cdr3poVersion,
     algorithm,
     queryPreparationPolicy: validation.queryPreparationPolicy,
@@ -587,12 +590,14 @@ function validateProvenance(
   const runtimeQualification = scope.kind === "known"
     ? runtime.qualification.knownScope
     : runtime.qualification.unspecifiedScope;
-  equalQualification(
-    binding.qualification,
-    runtimeQualification,
-    "binding.provenance.qualification"
-  );
-  equalQualification(qualification, runtimeQualification, "provenance.qualification");
+  // Only Rust can determine whether a specific checked result is covered.
+  // The transport still requires the record and its private binding to agree.
+  const outsideScope = scope.kind === "known" && runtimeQualification.status === "qualified" &&
+    binding.qualification.reason === "OUTSIDE_QUALIFIED_SCOPE";
+  if (!outsideScope) {
+    equalQualification(binding.qualification, runtimeQualification, "binding.provenance.qualification");
+  }
+  equalQualification(qualification, binding.qualification, "provenance.qualification");
   const profile = validateMatchingOptionalProfile(
     provenance.compatibilityProfile,
     binding.compatibilityProfile,

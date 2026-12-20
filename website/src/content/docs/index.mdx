@@ -1,51 +1,58 @@
 ---
 title: cdr3po
-description: Standalone Rust and WebAssembly V(D)J sequence annotation aligned with TRUST4 v1.1.10 for browsers, Node.js, Bun, CLI, and native Rust.
+description: Run standalone V(D)J annotation from the command line, Rust, Node.js, Bun or a browser and interpret gene calls, junctions and provenance.
 template: splash
 head:
   - tag: title
     content: cdr3po — Rust & WebAssembly V(D)J Annotation
 hero:
-  tagline: Standalone V(D)J immune receptor annotation in Rust and WebAssembly—producing identical, provenance-tracked JSON results across browsers, Node.js, Bun, CLI, and native Rust.
+  tagline: Annotate an immune receptor sequence and inspect its gene calls, junction and reference provenance in one JSON record.
   actions:
-    - text: Get Started
-      link: /cdr3po/getting-started/overview/
+    - text: Run the quick start
+      link: /cdr3po/getting-started/quickstart/
       icon: right-arrow
-    - text: Output Format & Fields
-      link: /cdr3po/reference/output-format/
-      variant: secondary
-    - text: AI Agents (llms.txt)
+    - text: Use with an AI agent
       link: /cdr3po/agents/
+      variant: secondary
+    - text: Compare with TRUST4
+      link: /cdr3po/reference/compatibility-profiles/
       variant: minimal
 ---
 
 import { Card, CardGrid } from '@astrojs/starlight/components';
 
 <div class="cdr3po-notice-strip">
-  <strong>Research Use Only:</strong> cdr3po is for research use only and is not validated for clinical diagnosis or treatment. Built-in qualification in <code>v1.1.0</code> covers natural forward-oriented human and mouse BCR sequences (<code>IGH</code>, <code>IGK</code>, <code>IGL</code>).
+  <strong>Research use only:</strong> cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
 </div>
 
-## What cdr3po Provides
+## Agreement with TRUST4’s standalone annotator
+
+cdr3po is an independent Rust implementation of the standalone V(D)J annotation method from [TRUST4 (Song et al., 2021)](https://doi.org/10.1038/s41592-021-01142-2). In release testing, **cdr3po v1.2.0 matched TRUST4 v1.1.10 on all 20 compared AIRR fields across 564 test rows**.
+
+The tests covered 300 natural, forward-oriented human and mouse BCR sequences. Another 264 rows tested ambiguity and controls in human IGH with forward results. See the [comparison results and scope](/cdr3po/reference/compatibility-profiles/) and [how to cite TRUST4](/cdr3po/getting-started/overview/#trust4-acknowledgment-and-citation).
+
+## Choose a starting point
+
+[Choose an interface](/cdr3po/getting-started/overview/) for your work, or use one of the guides below.
 
 <CardGrid>
-  <Card title="Validated BCR Parity with TRUST4" icon="approve-check">
-    Built-in human and mouse BCR profiles match pinned TRUST4 <code>v1.1.10</code> across all 20 AIRR Rearrangement fields on 564 benchmark sequences with zero mismatches.
+  <Card title="Run the native CLI" icon="terminal">
+    [Build the binaries](/cdr3po/getting-started/installation/) and [pipe a record to jq](/cdr3po/guides/rust-and-cli/) with the included toy FASTA.
   </Card>
-  <Card title="One Engine Across Every Environment" icon="rocket">
-    A single Rust annotation engine compiles natively and to WebAssembly, so browsers, Node.js, Bun, and CLI pipelines produce byte-identical annotations and error codes.
+  <Card title="Integrate a library" icon="puzzle">
+    Use [Direct in Node.js or Bun](/cdr3po/guides/direct-annotator/), a [Worker in the browser](/cdr3po/guides/browser-integration/) or the [Rust library](/cdr3po/guides/rust-library/).
   </Card>
-  <Card title="Three Purpose-Built JS Entry Points" icon="puzzle">
-    Import lightweight types and helpers with zero overhead, run synchronous in-thread annotation in Node.js or Bun, or keep browser UIs responsive via a dedicated Web Worker—with zero runtime dependencies.
+  <Card title="Interpret an annotation" icon="open-book">
+    [Read two complete records and export TSV](/cdr3po/reference/output-format/). Check [which inputs the TRUST4 comparison covers](/cdr3po/reference/compatibility-profiles/).
   </Card>
-  <Card title="Ready for Humans & AI Coding Agents" icon="open-book">
-    Explore human-friendly guides, copy-paste agent prompts, and full Pagefind search, or fetch <code>/llms.txt</code>, <code>/llms-full.txt</code>, and per-page raw <code>.md</code> mirrors directly.
+  <Card title="Diagnose a failure" icon="approve-check">
+    [Troubleshoot missing assets and queue failures](/cdr3po/troubleshooting/) or [look up a limit or error code](/cdr3po/reference/contracts-and-limits/).
   </Card>
 </CardGrid>
 
-## Quick Links
+## Work with an AI agent
 
-- **Start Here:** [Overview & Entry Points](/cdr3po/getting-started/overview/) · [Installation](/cdr3po/getting-started/installation/) · [Quick Start](/cdr3po/getting-started/quickstart/)
-- **JavaScript & Browser Guides:** [Direct Annotator](/cdr3po/guides/direct-annotator/) · [Worker Annotator](/cdr3po/guides/worker-annotator/) · [Browser & Static Hosting](/cdr3po/guides/browser-integration/)
-- **Native & Reference Guides:** [Rust Library & Native CLI](/cdr3po/guides/rust-and-cli/) · [Reference Packs & Custom FASTA](/cdr3po/guides/reference-packs/)
-- **Output & Contracts:** [Output Format & Field Reference](/cdr3po/reference/output-format/) · [Contracts, Limits & Errors](/cdr3po/reference/contracts-and-limits/)
-- **Machine-Readable Docs:** [Agent Guide](/cdr3po/agents/) · [`/llms.txt`](/cdr3po/llms.txt) · [`/llms-full.txt`](/cdr3po/llms-full.txt) · [`/index.md`](/cdr3po/index.md)
+- [Annotate a sequence](/cdr3po/agents/) to get gene calls and a junction summary in chat.
+- [Integrate cdr3po into an application](/cdr3po/agents/developer-integration/) to get code changes and tests.
+
+Browse the [Markdown index](/cdr3po/llms.txt), [compact bundle](/cdr3po/llms-small.txt), [single-file documentation](/cdr3po/llms-full.txt) or [Markdown homepage](/cdr3po/index.md).
