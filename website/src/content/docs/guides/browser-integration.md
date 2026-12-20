@@ -1,53 +1,40 @@
 ---
 title: Browser & Static Hosting
-description: Serve cdr3po.wasm, module workers, and .fa.gz reference packs with correct MIME types, Content-Encoding, CSP, and Vite config.
+description: Run a cdr3po Worker from a local web page and check module paths, WASM, reference bytes, CSP and cleanup before deployment.
 ---
 
-Browser integration requires explicit static asset hosting for three artifact classes: ES modules (including `worker-runtime.js`), `cdr3po.wasm`, and exact `.fa.gz` reference packs.
+Run one annotation in a browser module Worker and display the V gene call and reference identity. Start with package-relative URLs so you can check the static files independently of your bundler.
 
-## Critical HTTP Header Rules
+## Prerequisites
 
-| Asset | Required `Content-Type` | `Content-Encoding` | Why |
-|---|---|---|---|
-| `*.js` | `text/javascript; charset=utf-8` | Optional | Required for ES modules and `new Worker(..., { type: "module" })` |
-| `cdr3po.wasm` | `application/wasm` | Optional | Required for WebAssembly instantiation |
-| `*.fa.gz` | `application/gzip` | **MUST NOT be `gzip`** | Rust verifies the exact gzip byte SHA-256 and decompresses inside WASM. If a web server or CDN sends `Content-Encoding: gzip`, the browser transparently decompresses the response and verification fails with `REFERENCE_DECOMPRESSION_FAILED` or `REFERENCE_INTEGRITY_MISMATCH`! |
-| `*.fa` | `text/plain; charset=utf-8` | Optional | Custom raw FASTA references |
+Use an empty project directory with [the npm or Bun package installed](/cdr3po/getting-started/installation/), a POSIX shell with `cp`, Python 3 for the local server, and a browser with WebAssembly, import maps and module Workers. The example uses `@obenno/cdr3po@1.1.0` and its bundled human pack. No framework or build step is required.
 
-:::danger[Never auto-decompress `.fa.gz` reference packs]
-Disable `Content-Encoding: gzip` on `human-bcr@1.fa.gz` and `mouse-bcr@1.fa.gz` in Nginx, Cloudflare, S3/CloudFront, or Vite dev servers. Serve them as raw `application/gzip` bytes.
-:::
+## 1. Copy the installed assets
 
-### Example Nginx Configuration
+Run these commands from your project directory. Keep the entire `npm/dist/` tree together so the Worker can resolve its sibling modules. The `references/` directory belongs two levels above `dist/`.
 
-```nginx
-location /assets/cdr3po/ {
-  # Required for WebAssembly compilation and same-origin module workers
-  add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self';" always;
-
-  location ~* \.wasm$ {
-    types { application/wasm wasm; }
-    default_type application/wasm;
-  }
-
-  location ~* \.fa\.gz$ {
-    # Serve exact compressed bytes without transparent browser decompression
-    gzip off;
-    types { application/gzip gz; }
-    default_type application/gzip;
-    add_header Cache-Control "private, no-cache" always;
-  }
-}
+```bash
+pkg=node_modules/@obenno/cdr3po
+mkdir -p public/vendor/cdr3po/npm
+cp -R "$pkg/npm/dist" public/vendor/cdr3po/npm/
+cp -R "$pkg/references" public/vendor/cdr3po/
+cp "$pkg/LICENSE" "$pkg/LICENSES.md" "$pkg/NOTICE" "$pkg/README.md" public/vendor/cdr3po/
 ```
 
-## Asset Hosting Strategies
+Copy all files from the same installation. During updates, replace the deployed tree together and invalidate stale cached files. The checkout and v1.1.0 WASM use different internal validation contracts.
 
-### Option A: Package-Relative Static Copy + Import Map (Recommended for Vite)
+## 2. Map the package imports
 
-Copy the installed package's `npm/dist/` and `references/` trees into your static output (for example `vendor/cdr3po/npm/dist/` and `vendor/cdr3po/references/`), keep them sibling directories, externalize `@obenno/cdr3po*` in your bundler, and map them with an HTML import map:
+Save this file as `public/index.html`. Place the import map before the module that uses it.
 
 ```html
-<script type="importmap">
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="icon" href="data:,">
+  <title>cdr3po Worker check</title>
+  <script type="importmap">
   {
     "imports": {
       "@obenno/cdr3po": "./vendor/cdr3po/npm/dist/index.js",
@@ -55,139 +42,135 @@ Copy the installed package's `npm/dist/` and `references/` trees into your stati
       "@obenno/cdr3po/worker": "./vendor/cdr3po/npm/dist/worker.js"
     }
   }
-</script>
+  </script>
+</head>
+<body>
+  <p>cdr3po is for research use only and is not validated for clinical diagnosis or treatment.</p>
+  <output id="result">Loading reference…</output>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
 ```
+
+## 3. Run a Worker and release it
+
+Save this module as `public/app.js`. The `pagehide` handler covers a user leaving while work is pending. If initialization finishes after `pagehide`, `finally` still disposes the late instance.
 
 ```js
-// vite.config.js
-import { defineConfig } from "vite";
-
-export default defineConfig({
-  base: "./",
-  build: {
-    rollupOptions: {
-      external: [
-        "@obenno/cdr3po",
-        "@obenno/cdr3po/direct",
-        "@obenno/cdr3po/worker",
-      ],
-    },
-  },
-});
-```
-
-With sibling `vendor/cdr3po/npm/dist/` and `vendor/cdr3po/references/`, default package-relative URLs work automatically without a custom `locateAsset`.
-
-### Option B: Relocated Assets via `locateAsset`
-
-If you host `cdr3po.wasm` and `.fa.gz` packs under a custom asset prefix (such as `./assets/cdr3po/`), pass `locateAsset`:
-
-```ts
+import { isCdr3poError } from "@obenno/cdr3po";
 import { createWorkerAnnotator } from "@obenno/cdr3po/worker";
 
-const annotator = await createWorkerAnnotator({
-  reference: { kind: "profile", profile: "human-bcr" },
-  locateAsset: (asset) => {
-    if (asset === "wasm") {
-      return new URL("./assets/cdr3po/cdr3po.wasm", document.baseURI);
-    }
-    return new URL(`./assets/cdr3po/references/${asset}.fa.gz`, document.baseURI);
-  },
-});
-```
-
-Remember: `worker-runtime.js` is still resolved relative to `worker.js` (`new URL("./worker-runtime.js", import.meta.url)`), so keep the ESM files in `npm/dist/` together.
-
-## Content Security Policy (CSP)
-
-A strict CSP works with `cdr3po` without `unsafe-inline` or general `unsafe-eval`:
-
-```http
-Content-Security-Policy:
-  default-src 'self';
-  script-src 'self' 'wasm-unsafe-eval' 'sha256-<import-map-sha256>';
-  worker-src 'self';
-  connect-src 'self';
-```
-
-- `'wasm-unsafe-eval'` permits WebAssembly compilation without enabling JavaScript `eval()`.
-- `worker-src 'self'` permits the same-origin module worker.
-- `connect-src 'self'` permits fetching `.wasm` and `.fa.gz` assets (widen to your CDN origin if assets are cross-origin, with CORS enabled).
-
-## Teardown & Cleanup
-
-Always dispose annotators when leaving the page or unmounting a component so background workers and WebAssembly memory are released immediately:
-
-```ts
-// Vanilla browser teardown
-window.addEventListener("pagehide", () => {
-  annotator.dispose();
-});
-```
-
-### Example Framework Component Lifecycle (React)
-
-```tsx
-import { useEffect, useRef, useState } from "react";
-import { isCdr3poError, type AnnotationRecord } from "@obenno/cdr3po";
-import { createWorkerAnnotator, type WorkerAnnotator } from "@obenno/cdr3po/worker";
-
-export function useHumanBcrAnnotator() {
-  const annotatorRef = useRef<WorkerAnnotator | null>(null);
-  const [ready, setReady] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    createWorkerAnnotator({
-      reference: { kind: "profile", profile: "human-bcr" },
-      locateAsset: (asset) =>
-        asset === "wasm"
-          ? new URL("/assets/cdr3po/cdr3po.wasm", window.location.origin)
-          : new URL(`/assets/cdr3po/references/${asset}.fa.gz`, window.location.origin),
-    }).then((instance) => {
-      if (cancelled) {
-        instance.dispose();
-        return;
-      }
-      annotatorRef.current = instance;
-      setReady(true);
+const output = document.querySelector("#result");
+let worker;
+let closed = false;
+function close() {
+  closed = true;
+  worker?.dispose();
+}
+window.addEventListener("pagehide", close, { once: true });
+try {
+  worker = await createWorkerAnnotator({
+    reference: { kind: "profile", profile: "human-bcr" },
+  });
+  if (!closed) {
+    const { result, provenance } = await worker.annotate({
+      sequence: "CAGGTGCAGCTGGTGGAGTCTGGG",
+      scope: { kind: "known", organism: "human", locus: "IGH" },
     });
-
-    const onPageHide = () => annotatorRef.current?.dispose();
-    window.addEventListener("pagehide", onPageHide);
-
-    return () => {
-      cancelled = true;
-      window.removeEventListener("pagehide", onPageHide);
-      annotatorRef.current?.dispose();
-      annotatorRef.current = null;
-    };
-  }, []);
-
-  async function annotateIgh(sequence: string): Promise<AnnotationRecord> {
-    if (!annotatorRef.current) throw new Error("Annotator is still initializing");
-    try {
-      return await annotatorRef.current.annotate({
-        sequence,
-        scope: { kind: "known", organism: "human", locus: "IGH" },
-      });
-    } catch (err) {
-      if (isCdr3poError(err)) {
-        console.error(`Annotation failed (${err.code})`, err.details);
-      }
-      throw err;
-    }
+    output.textContent = [result.vCall?.id, provenance.reference.packId,
+      provenance.qualification.status].join(" / ");
   }
-
-  return { ready, annotateIgh };
+} catch (err) {
+  if (!isCdr3poError(err)) throw err;
+  if (!closed) output.textContent = `${err.operation}: ${err.code}`;
+} finally {
+  window.removeEventListener("pagehide", close);
+  close();
 }
 ```
 
-## Runnable Browser Example in the Repository
+## 4. Verify the page over HTTP
 
-The source repository includes a complete runnable Vite + Playwright localhost browser example in [`examples/browser/`](https://github.com/obenno/cdr3po/tree/dev/examples/browser) (documented in [`docs/browser-example.md`](https://github.com/obenno/cdr3po/blob/dev/docs/browser-example.md)) that exercises:
+Serve only `public/` from the project root:
 
-- Both package-relative and `locateAsset`-relocated Direct and Worker annotators,
-- Built-in `human-bcr` and `mouse-bcr` profiles,
-- Strict MIME, `Content-Encoding`, CSP, cache (`private, no-cache` for canonical packs, `no-store` elsewhere), and disposal checks in real Chromium.
+```bash
+python3 -m http.server 8000 --bind 127.0.0.1 --directory public
+```
+
+Open `http://127.0.0.1:8000/`. Expect `IGHV3-11*01 / human-bcr@1 / qualified`. The status refers to the [profile and supplied scope](/cdr3po/reference/compatibility-profiles/). Stop the local server with Ctrl+C.
+
+If the page stays on “Loading reference…” or displays an error, first inspect the Network panel for module requests returning an HTML fallback. Then check [startup and integrity failures](/cdr3po/troubleshooting/).
+
+## Production response headers
+
+Check the responses at the browser, including any CDN or proxy. Use the following content types for this layout:
+
+| Asset | `Content-Type` | Delivery check |
+|---|---|---|
+| `*.js` | `text/javascript; charset=utf-8` | Serve `worker-runtime.js` alongside `worker.js` from the same origin |
+| `cdr3po.wasm` | `application/wasm` | Serve the binary from the same build as the modules |
+| `*.fa.gz` | `application/gzip` | Omit `Content-Encoding: gzip`. Rust must receive the exact compressed bytes |
+
+For Nginx, place this location in the server that serves `public/` to disable additional compression for the reference files. Also check that no upstream layer adds a content encoding.
+
+```nginx
+location ~ ^/vendor/cdr3po/references/.*\.fa\.gz$ {
+  gzip off;
+  types { application/gzip gz; }
+  default_type application/gzip;
+  add_header Cache-Control "private, no-cache" always;
+}
+```
+
+### Content Security Policy
+
+For same-origin hosting, the repository example allows `script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self'` and `connect-src 'self'`. Include the SHA-256 allowance for the exact inline import map in the document's `script-src` when enforcing CSP. Recompute the hash if whitespace changes. Allow WASM compilation and asset fetches in the Worker response policy as well. The [example server](https://github.com/obenno/cdr3po/blob/dev/scripts/serve-browser-example.mjs) computes the hash from the built HTML.
+
+### Vite and relocated assets
+
+For a Vite production build, keep the `public/vendor/` layout and externalize the three mapped imports. The [repository Vite configuration](https://github.com/obenno/cdr3po/blob/dev/examples/browser/vite.config.js) uses a relative base, disables module preloading and injects the map during the build. Use either the generated map or the static one, not both.
+
+If WASM and the packs are under `assets/` instead, add this option to `createWorkerAnnotator` or `createDirectAnnotator`:
+
+```js
+const locateAsset = asset => new URL(
+  asset === "wasm" ? "./assets/cdr3po.wasm" : `./assets/references/${asset}.fa.gz`,
+  document.baseURI,
+);
+```
+
+Pass `{ reference, locateAsset }` with your chosen reference. The callback cannot relocate `worker-runtime.js`. During server-side rendering, wait for client mount before reading `document` or starting a browser Worker.
+
+### Component teardown
+
+For a long-lived UI, keep the annotator until unmount. In a React component with the package-relative layout, use an effect like this instead of creating an annotator during render:
+
+```tsx
+import { useEffect, useState } from "react";
+import { isCdr3poError } from "@obenno/cdr3po";
+import { createWorkerAnnotator, type WorkerAnnotator } from "@obenno/cdr3po/worker";
+
+export function useHumanWorker() {
+  const [worker, setWorker] = useState<WorkerAnnotator | null>(null);
+  useEffect(() => {
+    let closed = false;
+    let instance: WorkerAnnotator | undefined;
+    createWorkerAnnotator({ reference: { kind: "profile", profile: "human-bcr" } })
+      .then(value => {
+        if (closed) return value.dispose();
+        instance = value;
+        setWorker(value);
+      })
+      .catch(err => {
+        if (!closed) console.error(isCdr3poError(err) ? err.code : err);
+      });
+    return () => {
+      closed = true;
+      instance?.dispose();
+    };
+  }, []);
+  return worker;
+}
+```
+
+Handle the returned value as unavailable while it is `null`. Handle rejected calls on teardown as described in [Worker lifecycle and queue limits](/cdr3po/guides/worker-annotator/). The repository's [browser validation harness](https://github.com/obenno/cdr3po/blob/dev/docs/browser-example.md) is a separate release check with additional inputs.

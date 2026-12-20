@@ -1,79 +1,57 @@
 ---
-title: Agent Integration Guide
-description: Ready-to-paste prompts for humans using AI coding agents, machine-readable endpoints, context pointers, and non-negotiable invariants for cdr3po v1.1.0.
+title: Use cdr3po with an AI agent
+description: Have an AI agent set up cdr3po locally, verify it with a sample and return an annotation table for your own sequence.
 ---
 
-This page serves two audiences: **humans using AI coding agents** to integrate `@obenno/cdr3po`, and **AI agents themselves** consuming `cdr3po` documentation directly.
+Your agent can set up cdr3po and verify it before you supply a sequence. To add cdr3po to an application, use the [developer integration prompt](/cdr3po/agents/developer-integration/).
 
-## Copy-Paste Prompt for Humans Using AI Agents
+## Before you start
 
-Paste this prompt directly into **Claude Code, Cursor, Codex, Antigravity, OpenCode, or Copilot** to integrate `@obenno/cdr3po` cleanly in either Node.js/Bun or a browser app:
+Use an agent that can run local commands with Node.js ≥22 and npm. The [npm package](https://www.npmjs.com/package/@obenno/cdr3po) includes WebAssembly and both reference packs. No GitHub checkout is needed.
+
+The prompt authorizes an [installation](/cdr3po/getting-started/installation/) in a temporary directory if the package is missing. The first install needs registry access or a populated npm cache. You can start in an empty directory without sharing research data.
+
+## Copy the annotation prompt
+
+Paste the block into your agent. The setup report should include the package location and the observed V call.
 
 ```text
-Integrate `@obenno/cdr3po` into this project for BCR V(D)J annotation.
-Before writing code, fetch and read:
-- https://obenno.github.io/cdr3po/agents.md
-- https://obenno.github.io/cdr3po/reference/output-format.md
-- https://obenno.github.io/cdr3po/reference/contracts-and-limits.md
-- For Node.js / Bun scripts: https://obenno.github.io/cdr3po/guides/direct-annotator.md
-- For Browser apps / Vite: https://obenno.github.io/cdr3po/guides/worker-annotator.md and https://obenno.github.io/cdr3po/guides/browser-integration.md
-(Offline fallback: read `node_modules/@obenno/cdr3po/README.md` and `node_modules/@obenno/cdr3po/docs/*.md`.)
+Use @obenno/cdr3po@1.1.0 from the npm registry. If missing or unverified,
+install it now in a fresh temporary directory. Leave my project unchanged.
+Report the installed version and path. Before asking for input, use
+@obenno/cdr3po/direct to annotate CAGGTGCAGCTGGTGGAGTCTGGG
+with human-bcr and human IGH scope.
+Report the V call. Say “Ready” only for IGHV3-11*01; otherwise explain and stop.
 
-Enforce these invariants:
-1. Pick the entry point by runtime: `@obenno/cdr3po/direct` for Node.js (>= 22) or Bun scripts (async init, synchronous `annotate()`), `@obenno/cdr3po/worker` for browser UIs or Bun async queues (async init and `annotate()`, `maxPending=64` default), and `@obenno/cdr3po` for side-effect-free types/metadata/error helpers.
-2. Load built-in profiles via `{ reference: { kind: "profile", profile: "human-bcr" | "mouse-bcr" } }`, and pass explicit caller scope `{ sequence, scope: { kind: "known", organism: "human" | "mouse", locus: "IGH" | "IGK" | "IGL" } }` so `record.provenance.qualification.status === "qualified"`.
-3. In browsers, serve `cdr3po.wasm` as `application/wasm` and `*.fa.gz` packs as `application/gzip` WITHOUT `Content-Encoding: gzip` (Rust verifies the exact gzip SHA-256), keep `npm/dist/*.js` sibling files together for `worker-runtime.js`, and allow `'wasm-unsafe-eval'` + `worker-src 'self'` in CSP.
-4. Always call synchronous idempotent `annotator.dispose()` in `finally`, component unmount, or `pagehide`.
-5. Catch failures with `isCdr3poError(err)` and branch on `err.code` (never `err.message`); recreate the annotator on terminal errors (`RUNTIME_TERMINATED`, `WORKER_TERMINATED`, `WORKER_PROTOCOL_ERROR`, `ANNOTATOR_DISPOSED`).
-6. Respect `runtime-limits/2` (<= 32,768 raw UTF-8 query bytes, <= 8,192 prepared bytes) and state that cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
+Then annotate my sequence. Ask only for missing input or reference.
+Never reuse demo metadata or guess scope. Show calls, junction,
+productivity, warnings and qualification limits in a chat table.
+
+cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
 ```
 
----
+## Verify setup
 
-## Machine-Readable Endpoints
+The check exercises WebAssembly and the `human-bcr@1` pack. For the 24-base [quick start fragment](/cdr3po/getting-started/quickstart/), expect these values:
 
-Every page on this site is mirrored as clean plain Markdown alongside the HTML UI:
+| Field | Example result |
+|---|---|
+| V call | `IGHV3-11*01` |
+| D and J calls | Unassigned |
+| C call | `IGHM` |
+| Junction and productivity | No junction called. Productivity unavailable |
+| Profile status | `qualified` |
 
-| Endpoint | Purpose | When to Fetch |
-|---|---|---|
-| [`/cdr3po/llms.txt`](/cdr3po/llms.txt) | Curated index with section links and context pointers | First step when discovering docs |
-| [`/cdr3po/llms-small.txt`](/cdr3po/llms-small.txt) | Compact minified full-docs bundle | When context budget is tight |
-| [`/cdr3po/llms-full.txt`](/cdr3po/llms-full.txt) | Complete single-file Markdown documentation bundle | When you need complete offline context in one fetch |
-| `<page-route>.md` (e.g. [`/cdr3po/reference/contracts-and-limits.md`](/cdr3po/reference/contracts-and-limits.md)) | Clean raw Markdown for any single page | Targeted lookup without HTML chrome |
+The short fragment has a V call but no junction. A missing junction leaves productivity unknown. If setup fails, check the [asset and runtime troubleshooting guide](/cdr3po/troubleshooting/).
 
-### Context Pointers (Fetch Only What Your Task Needs)
+## Annotate your own sequence
 
-- **Adding `@obenno/cdr3po` to Node.js or Bun scripts:** fetch [`/cdr3po/guides/direct-annotator.md`](/cdr3po/guides/direct-annotator.md)
-- **Building a browser UI or Bun worker pool:** fetch [`/cdr3po/guides/worker-annotator.md`](/cdr3po/guides/worker-annotator.md) and [`/cdr3po/guides/browser-integration.md`](/cdr3po/guides/browser-integration.md)
-- **Writing Rust code or calling the `cdr3po` CLI:** fetch [`/cdr3po/guides/rust-and-cli.md`](/cdr3po/guides/rust-and-cli.md)
-- **Understanding output fields & TRUST4 AIRR TSV mapping:** fetch [`/cdr3po/reference/output-format.md`](/cdr3po/reference/output-format.md)
-- **Checking JSON schemas, limits, or error handling:** fetch [`/cdr3po/reference/contracts-and-limits.md`](/cdr3po/reference/contracts-and-limits.md)
-- **Verifying reference pack SHA-256 or custom FASTA rules:** fetch [`/cdr3po/guides/reference-packs.md`](/cdr3po/guides/reference-packs.md)
-- **Checking TRUST4 parity claims or legal/attribution clauses:** fetch [`/cdr3po/reference/compatibility-profiles.md`](/cdr3po/reference/compatibility-profiles.md) and [`/cdr3po/reference/licensing-and-notices.md`](/cdr3po/reference/licensing-and-notices.md)
+After **Ready**, supply a sequence or local file path and the reference to use. Only share data your research policy allows the agent to access. Include the organism, locus and original orientation if known. Unknown metadata can stay unspecified. See the [complete record and field definitions](/cdr3po/reference/output-format/).
 
----
+In v1.1.0, `qualified` describes the profile and declared scope. Check the [evidence limits](/cdr3po/reference/compatibility-profiles/) separately: reverse inputs and results fall outside the comparison, and ambiguity requires a forward human IGH result. With a built-in profile, unspecified scope gives `SCOPE_UNVERIFIED`. A custom reference gives `CUSTOM_REFERENCE`.
 
-## Non-Negotiable Integration Invariants
+## Share a guide with your agent
 
-Follow these six rules whenever generating code that uses `cdr3po`:
+For a preview, use **View .md** on the relevant page and paste its contents into the session. Include which installation you are using. The release and development checkout can both report `1.1.0`.
 
-1. **Choose the right entry point:**
-   - Metadata/types/errors only → `@obenno/cdr3po` (zero side effects).
-   - Node.js `>= 22`, Bun `>= 1.4`, or synchronous calls → `@obenno/cdr3po/direct` (`annotate()` is **synchronous**).
-   - Browser UI or async FIFO queue → `@obenno/cdr3po/worker` (`annotate()` returns a `Promise`; do **not** use in standard Node.js).
-2. **Pass explicit `scope` for qualified BCR output:**
-   - Pass `{ sequence, scope: { kind: "known", organism: "human" | "mouse", locus: "IGH" | "IGK" | "IGL" } }`.
-   - Omitting `scope` (or passing a bare string) returns `qualification.status = "unqualified"` with `reason = "SCOPE_UNVERIFIED"`.
-   - Passing a TCR locus (`TRA`/`TRB`/`TRD`/`TRG`) or wrong organism under a BCR profile throws `PROFILE_SCOPE_MISMATCH`.
-3. **Always call `dispose()` on teardown:**
-   - `annotator.dispose()` is synchronous and idempotent on both Direct and Worker annotators.
-   - Always call it in `finally`, `pagehide`, or component unmount hooks so WASM runtimes and module workers do not leak.
-4. **Branch on `isCdr3poError(err)` and `err.code`:**
-   - Never match on `err.message`. Use exact `Cdr3poErrorCode` constants (21 codes documented in [`/cdr3po/reference/contracts-and-limits.md`](/cdr3po/reference/contracts-and-limits.md)).
-   - Treat `RUNTIME_TERMINATED`, `WORKER_TERMINATED`, `WORKER_PROTOCOL_ERROR`, and `ANNOTATOR_DISPOSED` as terminal (recreate the annotator).
-5. **Serve `.fa.gz` reference packs without `Content-Encoding: gzip`:**
-   - Browser static hosting must send `Content-Type: application/gzip` and **omit** `Content-Encoding: gzip` so the browser does not auto-decompress bytes before Rust verifies the gzip SHA-256.
-   - Serve `cdr3po.wasm` as `application/wasm` and include `'wasm-unsafe-eval'` + `worker-src 'self'` in CSP.
-6. **Preserve exact scientific and legal claim boundaries:**
-   - Always describe `cdr3po` as **research use only** and **not validated for clinical diagnosis or treatment**.
-   - Never claim TCR qualification, reverse-oriented (`rev_comp=T`) qualification, custom-reference qualification, or full TRUST4 suite parity.
+Choose the [CLI guide](/cdr3po/guides/rust-and-cli.md), [Direct guide](/cdr3po/guides/direct-annotator.md), [output reference](/cdr3po/reference/output-format.md), [compatibility evidence](/cdr3po/reference/compatibility-profiles.md) or [troubleshooting guide](/cdr3po/troubleshooting.md). The [Markdown index](/cdr3po/llms.txt) lists the available collections.

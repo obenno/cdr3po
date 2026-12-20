@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Verify and smoke-test the accepted artifact only (skip npm publish & GitHub Release)'
+        description: 'Verify the accepted package and build docs without publishing to npm, GitHub Releases or Pages'
         type: boolean
         default: true
 
@@ -22,7 +22,8 @@ env:
   ACCEPTED_INVENTORY_SHA256: 'ce8b78f776a37ad07b59947131754fb38dcc44cf25bce39189eeb821810b6550'
 
 concurrency:
-  group: release-${{ github.ref }}
+  # Serialize production releases across tags, including the Pages deployment.
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && format('dry-run-{0}', github.ref) || 'package-release' }}
   cancel-in-progress: false
 
 jobs:
@@ -179,14 +180,22 @@ jobs:
         run: |
           node scripts/smoke-cross-os.mjs "release-artifact/${{ needs.build-and-verify.outputs.tarball_name }}" --expected-sha256 "${{ env.ACCEPTED_TARBALL_SHA256 }}"
 
+  build-docs:
+    name: Build release documentation
+    needs: build-and-verify
+    uses: ./.github/workflows/docs.yml
+    with:
+      release_version: ${{ needs.build-and-verify.outputs.version }}
+      stage_pages: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
+
   publish:
-    name: Publish @obenno/cdr3po to npm & GitHub Release
-    needs: [build-and-verify, smoke-cross-os]
+    name: Publish @obenno/cdr3po to npm
+    needs: [build-and-verify, smoke-cross-os, build-docs]
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
     runs-on: ubuntu-latest
     environment: npm-release
     permissions:
-      contents: write
+      contents: read
       id-token: write
     steps:
       - name: Require exact accepted release tag
@@ -212,6 +221,27 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Require a new stable npm version
+        shell: bash
+        run: |
+          # Compare with published versions, not the parent commit or a mutable dist-tag.
+          npm view @obenno/cdr3po versions --json --prefer-online --registry=https://registry.npmjs.org/ |
+            node --input-type=module -e '
+              import assert from "node:assert/strict";
+              import { readFileSync } from "node:fs";
+              const candidate = process.env.ACCEPTED_VERSION;
+              const stable = /^(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}$/;
+              assert.match(candidate, stable, "Expected a stable major.minor.patch release");
+              const versions = JSON.parse(readFileSync(0, "utf8"));
+              assert(Array.isArray(versions) && versions.every(v => typeof v === "string"), "Invalid npm version list");
+              const published = versions.filter(v => stable.test(v));
+              assert(published.length, "Missing published stable npm baseline");
+              for (const version of published) {
+                assert(candidate.localeCompare(version, "en", { numeric: true }) > 0,
+                  `Expected a version bump: ${candidate} must be newer than ${version}`);
+              }
+            '
+
       - name: Publish exact tarball to npm
         env:
           NPM_TOKEN_INPUT: ${{ secrets.NPM_TOKEN }}
@@ -233,15 +263,27 @@ jobs:
             fi
           fi
 
+  # Keep retries of GitHub Release or Pages independent of npm publication.
+  github-release:
+    name: Publish GitHub Release
+    needs: [build-and-verify, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.build-and-verify.outputs.version }}
           TARBALL_SHA256: ${{ env.ACCEPTED_TARBALL_SHA256 }}
           TARBALL_BYTES: ${{ needs.build-and-verify.outputs.tarball_bytes }}
         run: |
           TAG="v${VERSION}"
-          DIST_JSON="$(npm view "@obenno/cdr3po@${VERSION}" dist --json)"
+          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$VERSION" == "$ACCEPTED_VERSION" ]] || exit 1
+          NPM_LATEST="$(npm view @obenno/cdr3po version --prefer-online --registry=https://registry.npmjs.org/)"
+          [[ "$NPM_LATEST" == "$VERSION" ]] || { echo 'Expected npm latest to match the release.' >&2; exit 1; }
+          DIST_JSON="$(npm view "@obenno/cdr3po@${VERSION}" dist --json --prefer-online --registry=https://registry.npmjs.org/)"
           SHASUM="$(node -e 'console.log(JSON.parse(process.argv[1]).shasum ?? "")' "$DIST_JSON")"
           INTEGRITY="$(node -e 'console.log(JSON.parse(process.argv[1]).integrity ?? "")' "$DIST_JSON")"
 
@@ -271,5 +313,36 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --notes-file release-notes.md
           else
-            gh release create "$TAG" --title "$TAG" --notes-file release-notes.md --latest
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file release-notes.md --latest
           fi
+
+  deploy-docs:
+    name: Deploy released documentation to GitHub Pages
+    needs: [build-docs, publish, github-release]
+    if: needs.publish.result == 'success' && needs.github-release.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Confirm both releases are still current before deploying
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF" == "refs/tags/v$ACCEPTED_VERSION" ]] || exit 1
+          NPM_LATEST="$(npm view @obenno/cdr3po version --prefer-online --registry=https://registry.npmjs.org/)"
+          GH_LATEST="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          [[ "$NPM_LATEST" == "$ACCEPTED_VERSION" && "$GH_LATEST" == "v$ACCEPTED_VERSION" ]] || {
+            echo 'npm and GitHub Releases must both point to this version.' >&2
+            exit 1
+          }
+
+      - name: Deploy the site built from the release commit
+        id: deployment
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ needs.build-docs.outputs.artifact_name }}

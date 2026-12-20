@@ -1,6 +1,5 @@
 {
   "name": "cdr3po-docs",
-  "version": "1.1.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -8,7 +7,7 @@
   },
   "scripts": {
     "dev": "astro dev",
-    "build": "astro check && astro build",
+    "build": "astro check && astro build && node scripts/prepare-site.mjs",
     "preview": "astro preview",
     "astro": "astro"
   },
