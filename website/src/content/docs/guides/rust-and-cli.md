@@ -84,7 +84,7 @@ Success exits `0` with a single JSON value on stdout. Failure exits `1` with a d
 | Verified or `--record` | `cdr3po.annotation/2` with `result` and `provenance` | `cdr3po.error/1` for runtime and file errors |
 | Custom without `--record` | Inner `result` only, no envelope | Plain text for ordinary input failures |
 
-In the development checkout, the parser looks for `--record`, `--profile`, `--reference-pack` or `--manifest` before `--` to choose JSON even for earlier option errors. Older builds can print plain text for malformed arguments.
+In v1.2.0, the parser looks for `--record`, `--profile`, `--reference-pack` or `--manifest` before `--` to choose JSON even for earlier option errors. Older builds can print plain text for malformed arguments.
 
 Try an empty prepared query:
 
@@ -106,4 +106,4 @@ compare-trust4 --mode singleton AIRR.tsv QUERIES.fa COMBINED.fa
 - **Diagnostic** is the default. The engine defaults to `trust4-port`. `prototype` and optional per-ID diagnostics are for investigation. Batch results are not singleton qualification evidence.
 - **Singleton** (`--mode strict` or `--strict`) requires `trust4-port`. The comparator checks row count, IDs, order and prepared sequences, then compares each query independently.
 
-The comparator prints a summary to stdout. A mismatch or invalid input exits `1` with an error on stderr. A matching comparison exits `0`. A local comparison does not extend the [release qualification](/cdr3po/reference/compatibility-profiles/).
+With a `sequence_id`, exit `0` means the diagnostic report completed. It does not establish agreement for that row. To check agreement in a script, use `--mode singleton` without an ID. A match exits `0`; a mismatch or invalid input exits `1` with an error on stderr. A local comparison does not extend the [release qualification](/cdr3po/reference/compatibility-profiles/).

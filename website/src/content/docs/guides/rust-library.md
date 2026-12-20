@@ -7,7 +7,7 @@ Use `AnnotationRuntime` to load one reference and annotate multiple independent 
 
 ## Prerequisites
 
-Use the [Linux source checkout and Pixi toolchain](/cdr3po/getting-started/installation/). The example assumes sibling directories `cdr3po/` and `reader/` and uses the checkout's synthetic FASTA. The optional verified example also needs `@obenno/cdr3po@1.1.0` installed under `reader/node_modules/`.
+Use the [Linux source checkout and Pixi toolchain](/cdr3po/getting-started/installation/). The example assumes sibling directories `cdr3po/` and `reader/` and uses the checkout's synthetic FASTA. The optional verified example also needs `@obenno/cdr3po@1.2.0` installed under `reader/node_modules/`.
 
 ## 1. Add a local crate dependency
 
@@ -112,7 +112,7 @@ The runtime owns the loaded context. Drop it when you no longer need the referen
 | `AnnotationRuntime::load(RuntimeConfig)` | Returns `Result<AnnotationRuntime, Cdr3poError>` after checking the reference and building the index |
 | `runtime.annotate(AnnotationRequest)` | Borrows the runtime and returns `Result<AnnotationRecord, Cdr3poError>` |
 | `record.result()`, `record.provenance()`, `record.to_json()` | Access checked data or serialize the full record. Record fields are private |
-| `runtime.annotate_batch(requests)` | Pass exactly one request. Development rejects empty and multi-request batches with `RESOURCE_LIMIT_EXCEEDED`. Use a loop for multiple queries |
+| `runtime.annotate_batch(requests)` | Pass exactly one request. Version 1.2.0 rejects empty and multi-request batches with `RESOURCE_LIMIT_EXCEEDED`. Use a loop for multiple queries |
 | `err.code()`, `err.message()` | Match `Cdr3poErrorCode` variants such as `QueryInvalid` or `ProfileScopeMismatch`. Use messages for display |
 | `runtime_limits_v2()`, `compatibility_profiles()`, `compatibility_profile(ProfileId)` | Inspect the [limits](/cdr3po/reference/contracts-and-limits/) and [profile definitions](/cdr3po/reference/compatibility-profiles/) |
 | `Annotator::from_combined_fasta` | Legacy custom-reference adapter. Use `AnnotationRuntime` for provenance |

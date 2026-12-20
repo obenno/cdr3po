@@ -7,7 +7,7 @@ Use `@obenno/cdr3po/worker` to run alignment off the UI thread. One module Worke
 
 ## Prerequisites
 
-[Install `@obenno/cdr3po@1.1.0`](/cdr3po/getting-started/installation/) with Bun ≥1.4 or set up [browser hosting with the package import map](/cdr3po/guides/browser-integration/). The example needs the bundled human pack. In standard Node.js use the [Direct Annotator](/cdr3po/guides/direct-annotator/) instead of assuming a browser `Worker` global.
+[Install `@obenno/cdr3po@1.2.0`](/cdr3po/getting-started/installation/) with Bun ≥1.4 or set up [browser hosting with the package import map](/cdr3po/guides/browser-integration/). The example needs the bundled human pack. In standard Node.js use the [Direct Annotator](/cdr3po/guides/direct-annotator/) instead of assuming a browser `Worker` global.
 
 ## Process a bounded queue
 

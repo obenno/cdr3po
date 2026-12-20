@@ -14,9 +14,9 @@ Inspect my existing app. Clarify any missing requirements before editing.
 Implement only the requested cdr3po feature. Ask before installs or hosting changes.
 
 Choose one interface using the matching docs:
-- JS/TS: npm @obenno/cdr3po@1.1.0. Use /direct for Node.js or Bun scripts,
+- JS/TS: npm @obenno/cdr3po@1.2.0. Use /direct for Node.js or Bun scripts,
   /worker for browser UIs.
-- Rust or CLI: build GitHub obenno/cdr3po tag v1.1.0. Verified profiles
+- Rust or CLI: build GitHub obenno/cdr3po tag v1.2.0. Verified profiles
   need the matching npm reference pack and manifest.
 
 Never infer scope. Check evidence limits, handle errors by code and
@@ -28,7 +28,7 @@ State that cdr3po is for research use only and is not validated for clinical dia
 
 ## Choose the matching Markdown guide
 
-For JavaScript or TypeScript, the [npm package](https://www.npmjs.com/package/@obenno/cdr3po) includes WASM, declarations and both reference packs. For native Rust or CLI work, the [GitHub source at v1.1.0](https://github.com/obenno/cdr3po/tree/v1.1.0) includes the manifest. Verified native runs also need the matching pack from the npm installation.
+For JavaScript or TypeScript, the [npm package](https://www.npmjs.com/package/@obenno/cdr3po) includes WASM, declarations and both reference packs. For native Rust or CLI work, the [GitHub source at v1.2.0](https://github.com/obenno/cdr3po/tree/v1.2.0) includes the manifest. Verified native runs also need the matching pack from the npm installation.
 
 | Task | Markdown guides |
 |---|---|
@@ -45,5 +45,5 @@ Review these cases against the target installation:
 
 - A new query starts with unspecified scope unless the caller supplies it. A built-in profile with unspecified scope reports `SCOPE_UNVERIFIED`.
 - A blank query fails with `QUERY_REQUIRED`. A valid short query can succeed with `junction: null`. Preserve `false` when productivity is explicitly negative.
-- A `qualified` status in v1.1.0 describes the profile and supplied scope. The evidence excludes reverse input and results. Ambiguity requires human `IGH` with `revComp: "F"`.
+- Check the supplied scope and the result. Reverse results and ambiguity outside forward human `IGH` return `OUTSIDE_QUALIFIED_SCOPE` with a null evidence ID. Check the original orientation separately.
 - JavaScript callers handle errors with `isCdr3poError` and `err.code`. They call `dispose()` on teardown and handle pending Worker rejections.

@@ -2714,6 +2714,23 @@ test('package inventory checker verifies a tarball inside a 0555 sealed director
   }
 });
 
+test('release workflow pins the version and archive recorded in the latest acceptance', async () => {
+  const [workflow, gate, inventory] = await Promise.all([
+    readFile(resolve(root, '.github/workflows/release.yml'), 'utf8'),
+    readFile(resolve(root, 'docs/reference-publication-gate.md'), 'utf8'),
+    readFile(resolve(root, 'qualification/reference-packs/packed-inventory.json')),
+  ]);
+  const version = JSON.parse(inventory).package.version;
+  const acceptance = gate.split('## Release acceptance\n')[1].split('\n### ')[1];
+  assert.equal(acceptance.split('\n')[0], version);
+  const digest = workflow.match(/^  ACCEPTED_TARBALL_SHA256: '([a-f0-9]{64})'$/mu)[1];
+  assert.ok(workflow.includes(`ACCEPTED_VERSION: '${version}'`));
+  assert.ok(acceptance.split('\n').some(line => line.includes(`obenno-cdr3po-${version}.tgz`) && line.includes(digest)));
+  const inventoryDigest = createHash('sha256').update(inventory).digest('hex');
+  assert.ok(workflow.includes(`ACCEPTED_INVENTORY_SHA256: '${inventoryDigest}'`));
+  assert.ok(acceptance.includes(inventoryDigest));
+});
+
 test('release requires the exact accepted tag for push and non-dry dispatch', async () => {
   const workflow = await readFile(resolve(root, '.github/workflows/release.yml'), 'utf8');
   const version = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8')).version;
@@ -2939,7 +2956,7 @@ test('installed-consumer smoke cleans up .cdr3po-installed-consumer-mutations on
       resolve(installed, 'package.json'),
       JSON.stringify({
         name: '@obenno/cdr3po',
-        version: '1.1.0',
+        version: '1.2.0',
         type: 'module',
         exports: {
           '.': './npm/dist/index.js',
@@ -2951,8 +2968,8 @@ test('installed-consumer smoke cleans up .cdr3po-installed-consumer-mutations on
     await writeFile(
       resolve(dist, 'index.js'),
       `export const PACKAGE_NAME = '@obenno/cdr3po';
-export const VERSION = '1.1.0';
-export const PACKAGE_METADATA = Object.freeze({ version: '1.1.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
+export const VERSION = '1.2.0';
+export const PACKAGE_METADATA = Object.freeze({ version: '1.2.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
 export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/2', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
 export const REFERENCE_PACKS = Object.freeze([Object.freeze({ asset: 'human-bcr@1.fa.gz' })]);
 export const RUNTIME_LIMITS = Object.freeze({ queryBytes: 1024, queryTransportBytes: 2048 });
@@ -3329,7 +3346,7 @@ test('installed and packed consumer smoke harnesses guard queued capacity promis
       resolve(installed, 'package.json'),
       JSON.stringify({
         name: '@obenno/cdr3po',
-        version: '1.1.0',
+        version: '1.2.0',
         type: 'module',
         exports: {
           '.': './npm/dist/index.js',
@@ -3341,8 +3358,8 @@ test('installed and packed consumer smoke harnesses guard queued capacity promis
     await writeFile(
       resolve(dist, 'index.js'),
       `export const PACKAGE_NAME = '@obenno/cdr3po';
-export const VERSION = '1.1.0';
-export const PACKAGE_METADATA = Object.freeze({ version: '1.1.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
+export const VERSION = '1.2.0';
+export const PACKAGE_METADATA = Object.freeze({ version: '1.2.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
 export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/2', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
 export const REFERENCE_PACKS = Object.freeze([Object.freeze({ asset: 'human-bcr@1.fa.gz' })]);
 export const RUNTIME_LIMITS = Object.freeze({ queryBytes: 1024, queryTransportBytes: 2048 });
@@ -3836,7 +3853,7 @@ test('M7: smoke-installed-consumer fails fast on leaked workers and smoke script
       resolve(installed, 'package.json'),
       JSON.stringify({
         name: '@obenno/cdr3po',
-        version: '1.1.0',
+        version: '1.2.0',
         type: 'module',
         exports: {
           '.': './npm/dist/index.js',
@@ -3848,8 +3865,8 @@ test('M7: smoke-installed-consumer fails fast on leaked workers and smoke script
     await writeFile(
       resolve(dist, 'index.js'),
       `export const PACKAGE_NAME = '@obenno/cdr3po';
-export const VERSION = '1.1.0';
-export const PACKAGE_METADATA = Object.freeze({ version: '1.1.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
+export const VERSION = '1.2.0';
+export const PACKAGE_METADATA = Object.freeze({ version: '1.2.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
 export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/2', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
 export const REFERENCE_PACKS = Object.freeze([Object.freeze({ asset: 'human-bcr@1.fa.gz' })]);
 export const RUNTIME_LIMITS = Object.freeze({ queryBytes: 1024, queryTransportBytes: 2048 });

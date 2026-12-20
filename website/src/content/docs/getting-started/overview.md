@@ -19,7 +19,7 @@ When reporting your results, include the cdr3po version and build, reference pac
 cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
 :::
 
-cdr3po v1.1.0 matched the standalone TRUST4 `v1.1.10` annotator on all 20 compared fields in the [release comparison](/cdr3po/reference/compatibility-profiles/). A Compatibility Profile binds an organism and loci to an exact Reference Pack and comparison method. The caller supplies the organism and locus. A gene call cannot establish either one.
+cdr3po v1.2.0 matched the standalone TRUST4 `v1.1.10` annotator on all 20 compared fields in the [release comparison](/cdr3po/reference/compatibility-profiles/). A Compatibility Profile binds an organism and loci to an exact Reference Pack and comparison method. The caller supplies the organism and locus. A gene call cannot establish either one.
 
 | Input or task | What to expect |
 |---|---|
@@ -31,7 +31,7 @@ cdr3po v1.1.0 matched the standalone TRUST4 `v1.1.10` annotator on all 20 compar
 | Mismatched human/mouse scope or T-cell receptor locus under a BCR profile | `PROFILE_SCOPE_MISMATCH` |
 | Read extraction, assembly or partial CDR3 imputation | Outside the standalone annotation path |
 
-**The v1.1.0 package reports profile status.** A record can say `qualified` even when a particular input falls outside the evidence. The development checkout adds [result-level checks](/cdr3po/reference/compatibility-profiles/#released-package-and-development-checkout). Neither build verifies the original orientation of the sample.
+**v1.2.0 checks each result.** The [qualification rules](/cdr3po/reference/compatibility-profiles/#result-level-checks) exclude reverse results and ambiguity outside forward human IGH. You still need to verify the original orientation of the sample.
 
 ## The three JavaScript entry points
 
@@ -51,7 +51,7 @@ flowchart TD
     B -->|In a Worker| W["/worker<br/>Asynchronous queue"]
 ```
 
-Both factories return promises. Reuse the annotator while the reference stays the same and call `dispose()` on teardown. For v1.1.0, import `isCdr3poError` and shared record types from the root.
+Both factories return promises. Reuse the annotator while the reference stays the same and call `dispose()` on teardown. In v1.2.0, you can import the error helpers and shared record types from the same entry point as the factory. The root exports remain available.
 
 ## Supported targets
 

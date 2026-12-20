@@ -17,9 +17,9 @@ permissions:
 
 # Update together only after recording a new acceptance in docs/reference-publication-gate.md.
 env:
-  ACCEPTED_VERSION: '1.1.0'
-  ACCEPTED_TARBALL_SHA256: '7f9b82633c92c538e23d9f60e76884504cb7d83fc6226458dc580b873ec573fb'
-  ACCEPTED_INVENTORY_SHA256: 'ce8b78f776a37ad07b59947131754fb38dcc44cf25bce39189eeb821810b6550'
+  ACCEPTED_VERSION: '1.2.0'
+  ACCEPTED_TARBALL_SHA256: 'c16314b25cb858c639f196d27a39e141bd395b2af1bebcab94c0b4d7265c5952'
+  ACCEPTED_INVENTORY_SHA256: '1a12d15687e2af609ba4b7d7da7d3910b69cf3e25e5ea10c1076e49a1a4e0ecb'
 
 concurrency:
   # Serialize production releases across tags, including the Pages deployment.
@@ -293,6 +293,17 @@ jobs:
           > **Research use only:** cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
 
           Published to npm as [\`@obenno/cdr3po@${VERSION}\`](https://www.npmjs.com/package/@obenno/cdr3po/v/${VERSION}).
+
+          ## Highlights
+
+          - Import \`Cdr3poError\`, \`isCdr3poError\` and shared record types directly from \`/direct\` and \`/worker\`. The root exports remain available.
+          - Check qualification on each result. Reverse results and ambiguity outside forward human IGH now return \`OUTSIDE_QUALIFIED_SCOPE\` with a null evidence ID. See the [comparison and limitations](https://obenno.github.io/cdr3po/reference/compatibility-profiles/).
+          - Worker startup includes asset resolution in its 30-second deadline. Terminal failures settle pending requests, and disposal releases the retained WebAssembly resources.
+          - Explore the [Rust library](https://obenno.github.io/cdr3po/guides/rust-library/), [browser example](https://obenno.github.io/cdr3po/guides/browser-integration/) and [troubleshooting](https://obenno.github.io/cdr3po/troubleshooting/) guides.
+
+          ## Upgrading from v1.1.0
+
+          Deploy JavaScript, WebAssembly and reference packs together. Invalidate cached v1.1.0 WASM. The record format remains \`cdr3po.annotation/2\`; the two built-in profiles advance to revision 4. Rust callers should pass exactly one request to \`annotate_batch\`; empty and multi-request batches return \`RESOURCE_LIMIT_EXCEEDED\`.
 
           ## Verification Summary
 

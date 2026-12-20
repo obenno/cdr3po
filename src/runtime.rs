@@ -771,7 +771,7 @@ pub const fn compatibility_profiles() -> &'static [CompatibilityProfileDescripto
 const HUMAN_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescriptor {
     schema: PROFILE_DESCRIPTOR_SCHEMA,
     id: ProfileId::HumanBcr,
-    revision: 3,
+    revision: 4,
     organism: Organism::Human,
     loci: &BCR_LOCI,
     reference_pack: HUMAN_PACK,
@@ -785,7 +785,7 @@ const HUMAN_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescri
     query_preparation_policy: IUPAC_QUERY_PREPARATION_POLICY_ID,
     runtime_limit_policy: RUNTIME_LIMIT_POLICY_ID,
     qualification_state: "qualified",
-    qualification_evidence_id: Some("cdr3po-1.1.0-bcr-qualification-2026-12-06"),
+    qualification_evidence_id: Some("cdr3po-1.2.0-bcr-qualification-2026-12-20"),
     research_only: true,
     use_limitation: "not-validated-for-clinical-diagnosis-or-treatment",
 };
@@ -793,7 +793,7 @@ const HUMAN_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescri
 const MOUSE_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescriptor {
     schema: PROFILE_DESCRIPTOR_SCHEMA,
     id: ProfileId::MouseBcr,
-    revision: 3,
+    revision: 4,
     organism: Organism::Mouse,
     loci: &BCR_LOCI,
     reference_pack: MOUSE_PACK,
@@ -807,7 +807,7 @@ const MOUSE_PROFILE: CompatibilityProfileDescriptor = CompatibilityProfileDescri
     query_preparation_policy: IUPAC_QUERY_PREPARATION_POLICY_ID,
     runtime_limit_policy: RUNTIME_LIMIT_POLICY_ID,
     qualification_state: "qualified",
-    qualification_evidence_id: Some("cdr3po-1.1.0-bcr-qualification-2026-12-06"),
+    qualification_evidence_id: Some("cdr3po-1.2.0-bcr-qualification-2026-12-20"),
     research_only: true,
     use_limitation: "not-validated-for-clinical-diagnosis-or-treatment",
 };
@@ -3681,8 +3681,8 @@ mod checked_retained_context_tests {
     fn manifest_duplicate_id_set_allocation_failure_is_typed() {
         let manifest = br#"{
   "schema": "cdr3po.reference-manifest/1",
-  "package": { "name": "@obenno/cdr3po", "version": "1.1.0" },
-  "packageVersion": "1.1.0",
+  "package": { "name": "@obenno/cdr3po", "version": "1.2.0" },
+  "packageVersion": "1.2.0",
   "publication": { "status": "APPROVED_FOR_PUBLIC_NPM", "researchOnly": true },
   "notices": ["LICENSE", "NOTICE", "README.md"],
   "packs": [

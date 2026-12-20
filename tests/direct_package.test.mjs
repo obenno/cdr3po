@@ -67,9 +67,9 @@ test('root import is metadata-only and side-effect-free', async () => {
   try {
     const rootModule = await import(`${rootEntry}?root-side-effects=${Date.now()}`);
     assert.equal(rootModule.PACKAGE_NAME, '@obenno/cdr3po');
-    assert.equal(rootModule.VERSION, '1.1.0');
+    assert.equal(rootModule.VERSION, '1.2.0');
     assert.equal(rootModule.COMPATIBILITY_PROFILES.length, 2);
-    assert.equal(rootModule.COMPATIBILITY_PROFILES[0].revision, 3);
+    assert.equal(rootModule.COMPATIBILITY_PROFILES[0].revision, 4);
     assert.equal(
       rootModule.COMPATIBILITY_PROFILES[0].queryPreparationPolicy,
       'iupac-query-preparation/1',
@@ -3983,7 +3983,7 @@ function minimalAnnotationRecord(sequence) {
     },
     provenance: {
       schema: 'cdr3po.annotation-provenance/1',
-      cdr3poVersion: '1.1.0',
+      cdr3poVersion: '1.2.0',
       algorithm: {
         id: 'trust4-standalone-port',
         sourceBaselineVersion: 'v1.1.10',

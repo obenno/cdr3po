@@ -614,13 +614,13 @@ process.stdout.write(JSON.stringify(output) + "\\n");
         id: "human-bcr",
         pack_id: "human-bcr@1",
         raw_sha256: "1".repeat(64),
-        revision: 3,
+        revision: 4,
       },
       mouse: {
         id: "mouse-bcr",
         pack_id: "mouse-bcr@1",
         raw_sha256: "2".repeat(64),
-        revision: 3,
+        revision: 4,
       },
     },
     policy: {
@@ -762,9 +762,9 @@ function annotationRecord(row) {
         sourceBaselineVersion: "v1.1.10",
       },
       cdr3poVersion: "0.1.0",
-      compatibilityProfile: { id: row.organism === "human" ? "human-bcr" : "mouse-bcr", revision: 3 },
+      compatibilityProfile: { id: row.organism === "human" ? "human-bcr" : "mouse-bcr", revision: 4 },
       qualification: {
-        evidenceId: "cdr3po-1.1.0-bcr-qualification-2026-12-06",
+        evidenceId: "cdr3po-1.2.0-bcr-qualification-2026-12-20",
         reason: null,
         status: "qualified",
       },
@@ -2101,22 +2101,26 @@ test("rejects an unknown Annotation Result warning even when every surface agree
   assert.equal(fs.existsSync(output), false);
 });
 
-test("rejects globally consistent Annotation Provenance drift", () => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-provenance-drift-"));
-  const fixture = buildFixture(workspace);
-  const output = path.join(workspace, "evidence");
-  const source = fs
-    .readFileSync(fixture.surfaceRunner, "utf8")
-    .replaceAll('"cdr3poVersion":"0.1.0"', '"cdr3poVersion":"0.1.1"');
-  fs.writeFileSync(fixture.surfaceRunner, source);
-  updateFixtureContract(fixture);
+for (const [field, current, wrong, diagnostic] of [
+  ["version", '"cdr3poVersion":"0.1.0"', '"cdr3poVersion":"0.1.1"', /cdr3po version provenance drift/],
+  ["profile revision", '"revision":4', '"revision":3', /compatibility-profile provenance drift/],
+  ["evidence ID", "cdr3po-1.2.0-bcr-qualification-2026-12-20", "cdr3po-1.1.0-bcr-qualification-2026-12-06", /candidate qualification provenance drift/],
+]) {
+  test(`rejects globally consistent Annotation Provenance drift: ${field}`, () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-provenance-drift-"));
+    const fixture = buildFixture(workspace);
+    const output = path.join(workspace, "evidence");
+    const source = fs.readFileSync(fixture.surfaceRunner, "utf8");
+    assert.ok(source.includes(current), `missing ${field} fixture`);
+    fs.writeFileSync(fixture.surfaceRunner, source.replaceAll(current, wrong));
+    updateFixtureContract(fixture);
 
-  const result = runQualification(fixture.contract, output);
-
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /cdr3po version provenance drift/);
-  assert.equal(fs.existsSync(output), false);
-});
+    const result = runQualification(fixture.contract, output);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, diagnostic);
+    assert.equal(fs.existsSync(output), false);
+  });
+}
 
 test("rejects qualification corpus FASTA identity drift before surface execution", () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-corpus-drift-"));

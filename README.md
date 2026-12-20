@@ -14,13 +14,13 @@ cdr3po annotates one immune receptor nucleotide sequence at a time. The Rust lib
 
 | Input | Evidence or behavior |
 |---|---|
-| Natural, forward-oriented A/C/G/T queries with the matching `human-bcr` or `mouse-bcr` profile and reference | v1.1.0 covers human and mouse B-cell receptors (BCR), loci `IGH`, `IGK`, `IGL` |
+| Natural, forward-oriented A/C/G/T queries with the matching `human-bcr` or `mouse-bcr` profile and reference | Human and mouse B-cell receptors (BCR), loci `IGH`, `IGK`, `IGL` |
 | Ambiguous bases | Evidence only for human `IGH` with a forward result (`revComp: "F"`) |
-| Reverse-oriented input, reverse results, other organisms or other ambiguity | Outside the evidence, even if the release reports `qualified` |
+| Reverse-oriented input, reverse results, other organisms or other ambiguity | Outside the evidence |
 | Built-in profile with unknown scope, or a custom reference | `unqualified`: `SCOPE_UNVERIFIED` or `CUSTOM_REFERENCE`, respectively |
 | Wrong supported organism or a T-cell receptor locus under a BCR profile | `PROFILE_SCOPE_MISMATCH` instead of a record |
 
-The **v1.1.0 package** reports profile and declared scope. The **development checkout** also removes the evidence ID and reports `OUTSIDE_QUALIFIED_SCOPE` for reverse results and for ambiguity without a forward human IGH result. Neither can verify the original orientation of your input. See [profiles, exact packs, invocation and comparison evidence](https://obenno.github.io/cdr3po/reference/compatibility-profiles/).
+**Upgrading from v1.1.0:** v1.2.0 clears the evidence ID and reports `OUTSIDE_QUALIFIED_SCOPE` for reverse results and for ambiguity without a forward human IGH result. Check the original orientation of your input separately. See [profiles, exact packs, invocation and comparison evidence](https://obenno.github.io/cdr3po/reference/compatibility-profiles/).
 
 ## Choose an interface
 
@@ -62,11 +62,11 @@ Check `result.queryLength` (`81`), `result.vCall.id` (`IGHV-port*01`) and `resul
 In a JavaScript project with npm registry access or a populated cache, use Node.js ≥22 with npm or Bun ≥1.4. Choose one install command:
 
 ```bash
-npm install --save-exact @obenno/cdr3po@1.1.0
+npm install --save-exact @obenno/cdr3po@1.2.0
 ```
 
 ```bash
-bun add --exact @obenno/cdr3po@1.1.0
+bun add --exact @obenno/cdr3po@1.2.0
 ```
 
 Save the example as `annotate.mjs` and run `node annotate.mjs` or `bun annotate.mjs`. The package includes both reference packs. Load a pack once and reuse the annotator for subsequent queries.
@@ -128,7 +128,7 @@ flowchart TB
 Use an agent with Node.js ≥22 and npm. The [npm package](https://www.npmjs.com/package/@obenno/cdr3po) includes WASM and both reference packs. This prompt authorizes a temporary install if needed. For application changes, use the [developer integration prompt](https://obenno.github.io/cdr3po/agents/developer-integration/).
 
 ```text
-Use @obenno/cdr3po@1.1.0 from the npm registry. If missing or unverified,
+Use @obenno/cdr3po@1.2.0 from the npm registry. If missing or unverified,
 install it now in a fresh temporary directory. Leave my project unchanged.
 Report the installed version and path. Before asking for input, use
 @obenno/cdr3po/direct to annotate CAGGTGCAGCTGGTGGAGTCTGGG
