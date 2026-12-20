@@ -3,11 +3,11 @@ title: TRUST4 comparison and compatibility profiles
 description: Interpret v1.2.0 qualification status, compare it with v1.1.0 and review the 564-row TRUST4 v1.1.10 comparison method and attribution.
 ---
 
-cdr3po v1.1.0 and the standalone `annotator` from [TRUST4 v1.1.10](https://github.com/liulab-dfci/TRUST4/tree/v1.1.10) agreed on all [20 AIRR fields](/cdr3po/reference/output-format/#mapping-to-trust4---outputformat-1-airr-tsv-columns) across 564 test rows. The [release record](https://github.com/obenno/cdr3po/blob/v1.1.0/DEVELOPMENT.md#state) reports **0 mismatches in 90,240 field comparisons**.
+cdr3po v1.2.0 and the standalone `annotator` from [TRUST4 v1.1.10](https://github.com/liulab-dfci/TRUST4/tree/v1.1.10) agreed on all [20 AIRR fields](/cdr3po/reference/output-format/#mapping-to-trust4---outputformat-1-airr-tsv-columns) across 564 test rows. The [release record](https://github.com/obenno/cdr3po/blob/v1.2.0/docs/reference-publication-gate.md#release-acceptance) reports **0 mismatches in 90,240 field comparisons**.
 
 The comparison measures agreement under the conditions tested. It can’t tell you how accurate a gene call will be on a new sample.
 
-## `v1.1.0` qualification evidence
+## `v1.2.0` qualification evidence
 
 The release tests ran the same inputs twice through each of four cdr3po interfaces: the Rust library, native CLI, Direct WebAssembly and Worker WebAssembly. Each run checked 11,280 values against saved TRUST4 output (564 rows × 20 fields).
 
@@ -25,7 +25,7 @@ The ambiguity tests (`ambiguity-conformance-v1`) used two human `IGH` sequences 
 
 Choose the profile for your sample’s organism. If you know both the organism and locus, supply them together. Each profile requires an [exact copy of its reference pack](/cdr3po/guides/reference-packs/) and uses the `iupac-query-preparation/1` and `runtime-limits/2` policies.
 
-| Profile ID | Organism | Taxon | Qualified loci | Reference pack | FASTA policy | Status (`v1.1.0`) |
+| Profile ID | Organism | Taxon | Qualified loci | Reference pack | FASTA policy | Status (`v1.2.0`) |
 |---|---|---|---|---|---|---|
 | `human-bcr` | `human` (*Homo sapiens*) | `9606` | `IGH`, `IGK`, `IGL` | `human-bcr@1` | `trust4-human-imgt-c-fasta/1` | `qualified` |
 | `mouse-bcr` | `mouse` (*Mus musculus*) | `10090` | `IGH`, `IGK`, `IGL` | `mouse-bcr@1` | `trust4-mouse-imgt-c-fasta/1` | `qualified` |
@@ -70,7 +70,7 @@ The release tests used TRUST4 `v1.1.10` at commit [`4032f90b82b3cca6d56aaa7645cc
 LC_ALL=C TZ=UTC annotator -f {reference} -a {query} --fasta --noImpute --outputFormat 1 -t 1 -o {output_prefix}
 ```
 
-Both tools used the [same FASTA bytes](/cdr3po/guides/reference-packs/): `human_IMGT+C.fa` for `human-bcr@1` and `mouse/mouse_IMGT+C.fa` for `mouse-bcr@1`. The [TRUST4 port map](https://github.com/obenno/cdr3po/blob/v1.1.0/TRUST4_PORT.md) explains how cdr3po aligns sequences, assigns genes and locates junctions.
+Both tools used the [same FASTA bytes](/cdr3po/guides/reference-packs/): `human_IMGT+C.fa` for `human-bcr@1` and `mouse/mouse_IMGT+C.fa` for `mouse-bcr@1`. The [TRUST4 port map](https://github.com/obenno/cdr3po/blob/v1.2.0/TRUST4_PORT.md) explains how cdr3po aligns sequences, assigns genes and locates junctions.
 
 The comparator uses `sequence_id` to identify rows. It checks the sequence and orientation, gene calls, CIGAR strings, alignments, CDR1 and CDR2, the junction and its translation, productivity, V/J identity and VDJ completeness.
 
@@ -80,9 +80,7 @@ Empty fields count as `null` in the comparison. Identity percentages must match 
 
 Each release requires its own evidence. Revision 4 uses `cdr3po-1.2.0-bcr-qualification-2026-12-20`. Check the [v1.2.0 publication record](https://github.com/obenno/cdr3po/blob/v1.2.0/docs/reference-publication-gate.md#release-acceptance) for the approved version and archive checksum.
 
-#### v1.1.0 archive
-
-Release qualification applies only to the accepted archive built from `6ed4c23`. The [release acceptance record](https://github.com/obenno/cdr3po/blob/v1.1.0/docs/reference-publication-gate.md#release-acceptance) links that archive to evidence ID `cdr3po-1.1.0-bcr-qualification-2026-12-06`. The [natural corpus identity](https://github.com/obenno/cdr3po/blob/v1.1.0/qualification/corpus/identity.json) and [ambiguity test specification](https://github.com/obenno/cdr3po/blob/v1.1.0/qualification/oracle/ambiguity-contract.json) identify the inputs.
+The accepted v1.2.0 archive was built from `ebde0b7`. The [natural corpus identity](https://github.com/obenno/cdr3po/blob/v1.2.0/qualification/corpus/identity.json) and [ambiguity test specification](https://github.com/obenno/cdr3po/blob/v1.2.0/qualification/oracle/ambiguity-contract.json) identify the inputs. The [v1.1.0 acceptance record](https://github.com/obenno/cdr3po/blob/v1.1.0/docs/reference-publication-gate.md#release-acceptance) applies only to the earlier archive built from `6ed4c23`.
 
 In separate tests, Direct and Worker each rejected all 155 deliberately altered responses, for 310 rejections in total. The package also passed checks with npm `11.19.1`, Bun `1.4.2` and Chrome `156.0.8078.47`. These checks don’t count toward the 90,240 field comparisons.
 

@@ -19,7 +19,7 @@ When reporting your results, include the cdr3po version and build, reference pac
 cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
 :::
 
-cdr3po v1.1.0 matched the standalone TRUST4 `v1.1.10` annotator on all 20 compared fields in the [release comparison](/cdr3po/reference/compatibility-profiles/). A Compatibility Profile binds an organism and loci to an exact Reference Pack and comparison method. The caller supplies the organism and locus. A gene call cannot establish either one.
+cdr3po v1.2.0 matched the standalone TRUST4 `v1.1.10` annotator on all 20 compared fields in the [release comparison](/cdr3po/reference/compatibility-profiles/). A Compatibility Profile binds an organism and loci to an exact Reference Pack and comparison method. The caller supplies the organism and locus. A gene call cannot establish either one.
 
 | Input or task | What to expect |
 |---|---|

@@ -2714,6 +2714,23 @@ test('package inventory checker verifies a tarball inside a 0555 sealed director
   }
 });
 
+test('release workflow pins the version and archive recorded in the latest acceptance', async () => {
+  const [workflow, gate, inventory] = await Promise.all([
+    readFile(resolve(root, '.github/workflows/release.yml'), 'utf8'),
+    readFile(resolve(root, 'docs/reference-publication-gate.md'), 'utf8'),
+    readFile(resolve(root, 'qualification/reference-packs/packed-inventory.json')),
+  ]);
+  const version = JSON.parse(inventory).package.version;
+  const acceptance = gate.split('## Release acceptance\n')[1].split('\n### ')[1];
+  assert.equal(acceptance.split('\n')[0], version);
+  const digest = workflow.match(/^  ACCEPTED_TARBALL_SHA256: '([a-f0-9]{64})'$/mu)[1];
+  assert.ok(workflow.includes(`ACCEPTED_VERSION: '${version}'`));
+  assert.ok(acceptance.split('\n').some(line => line.includes(`obenno-cdr3po-${version}.tgz`) && line.includes(digest)));
+  const inventoryDigest = createHash('sha256').update(inventory).digest('hex');
+  assert.ok(workflow.includes(`ACCEPTED_INVENTORY_SHA256: '${inventoryDigest}'`));
+  assert.ok(acceptance.includes(inventoryDigest));
+});
+
 test('release requires the exact accepted tag for push and non-dry dispatch', async () => {
   const workflow = await readFile(resolve(root, '.github/workflows/release.yml'), 'utf8');
   const version = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8')).version;

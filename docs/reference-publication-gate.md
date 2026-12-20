@@ -2,14 +2,15 @@
 
 The release approver may approve redistribution of the exact `human-bcr@1` and `mouse-bcr@1` sidecars using published terms and provenance, without obtaining a permission letter. Start with the [file-by-file evidence and source links](research/trust4-reference-redistribution.md). Record the decision independently of technical qualification. See [ADR-0007](adr/0007-accept-published-reference-rights-evidence.md).
 
-## Scope while the gate is open
+## Current decision
 
-**v1.2.0 candidate: on hold.** The reference bytes are unchanged. The revised
-`NOTICE` and `LICENSES.md` need explicit review. Before publishing, record the
-decision for those files, the new qualification evidence and the exact archive.
-The earlier approval below applies only to the named releases.
+**Approved for public npm publication:** the [exact 1.2.0 archive](#release-acceptance)
+with both unchanged reference packs and the revised notices. The approval also
+covers retention of that archive in this repository's GitHub Actions release
+workflow. Keep the qualification evidence and individual reference assets out
+of the handoff. Prior approvals remain specific to their recorded archives.
 
-**Current decision:** **Approved for public npm publication** (`@obenno/cdr3po@1.1.0`, tarball SHA-256 `7f9b82633c92c538e23d9f60e76884504cb7d83fc6226458dc580b873ec573fb`). Prior `@obenno/cdr3po@1.0.0` (`52f69aa37beeb88b4a1918d43e8d12e96de1698b7ea622e4ca8f5c36bc4784b3`) remains approved. The project maintainer approved both pinned packs under `trust4-npm-rights-review-2026-12-03` ([accepted review](research/trust4-reference-redistribution.md#component-review-for-public-npm--december-3-2026)), kept `NOTICE` and `LICENSES.md` byte-identical, and completed formal #13 and #14 qualification on the unchanged `1.1.0` release tarball.
+## Scope before acceptance
 
 Allowed:
 
@@ -72,6 +73,35 @@ Recorded in `trust4-npm-rights-review-2026-12-03` ([accepted review](research/tr
 
 ## Release acceptance
 
+### 1.2.0
+
+On December 20, 2026, the project maintainer explicitly approved the revised
+`NOTICE` and `LICENSES.md`, accepted the following frozen archive for public
+npm distribution, and authorized the Actions handoff and publication after
+the release checks. The decision covers `@obenno/cdr3po@1.2.0` from
+`ebde0b763ed51af6c31477c1cf8e5555ad9c021e`.
+
+The [four component decisions](research/trust4-reference-redistribution.md#component-review-for-public-npm--december-3-2026)
+under `trust4-npm-rights-review-2026-12-03` apply to the same raw and compressed
+bytes. The revised notices preserve the TRUST4 MIT text and attribution,
+document modifications and component-specific terms, and link the source
+history. The corpus and oracle outputs remain excluded.
+
+| Accepted item | SHA-256 |
+|---|---|
+| `obenno-cdr3po-1.2.0.tgz` (418,439 bytes, 41 files) | `c16314b25cb858c639f196d27a39e141bd395b2af1bebcab94c0b4d7265c5952` |
+| `qualification/reference-packs/packed-inventory.json` | `1a12d15687e2af609ba4b7d7da7d3910b69cf3e25e5ea10c1076e49a1a4e0ecb` |
+| `references/manifest.json` | `7d190d0db320554853fe05dccf4cc803d8412041266b8b30fa5a02bad56d556a` |
+| `NOTICE` | `5bf78621dd4c58e71a6643966f51db22f62725b4472b6729edf79353995b32b9` |
+| `LICENSES.md` | `3883c8a319b057217a598a21883d6a35d128638c0ac4da59f30b197afa5439b0` |
+| Candidate qualification report (#13) | `734ee31a95afab397c508e5b3617585d84f91e5102bef82147a593d9078b6b1b` |
+| Verified distribution terminal envelope (#14) | `fa83369b1d2fe762c8421cfc272de43989a7242e4e3872ba35dec28dad3be685` |
+
+- npm integrity: `sha512-d8BqMD9O7ng4GR2+LRnAbCGc5h9fd+fzdV4sf7TyodDy5LRXebGamHuRfNhW+PbGwHcBKZ00TxyAFKN/qtD0Hg==`.
+- Revision 4 evidence: `cdr3po-1.2.0-bcr-qualification-2026-12-20`. With TRUST4 `v1.1.10` (`4032f90b`), `human-bcr@1` and `mouse-bcr@1`, all 90,240 comparisons matched (564 rows × 20 fields × four interfaces × two runs). See [invocation and fields](../qualification/oracle/contract.json) and [ambiguity coverage](../qualification/oracle/ambiguity-contract.json). All 310 altered adapter responses were rejected. All 17 distribution checks passed on the same archive.
+
+### 1.1.0
+
 Recorded December 6, 2026 by project maintainer (`oben`) — **approve** for public npm publication of `@obenno/cdr3po@1.1.0` (`6ed4c23ce621b95c84ec065ca491fcfddb8ecf39`), bound to:
 
 - Candidate tarball (`obenno-cdr3po-1.1.0.tgz`, 416,388 B, 41 entries): SHA-256 `7f9b82633c92c538e23d9f60e76884504cb7d83fc6226458dc580b873ec573fb`, npm integrity `sha512-UbEVKl8FwMqkEV87YJt4Ko41Nqz1nkDOgzYp+QARI1aTch/ysuIlQYnbj0BpmZSIoaPqILmfE2cM1YqpAv4gxQ==`
@@ -79,7 +109,9 @@ Recorded December 6, 2026 by project maintainer (`oben`) — **approve** for pub
 - Qualification evidence ID: `cdr3po-1.1.0-bcr-qualification-2026-12-06` (#13 report SHA-256 `8a276f5148a6abdb3747a85e1b1201cdf1d1dfbe80b9385dacb65d42ef09f2db`; #14 verified terminal envelope SHA-256 `18acf59fb5447ccf8cc4e50bd6201a0d49448e5680dc66f9246f9c7a4fc7f960`)
 - Notices & manifest: `NOTICE` SHA-256 `f3cddeece4fb34448845cb4d33d7b074eff1fe7b5a2c325b73d1432a37d28389`; `LICENSES.md` SHA-256 `18757033e005d893ff2b671d7648f16af205fd2b7ee2251598e3f92508659b0c`; `references/manifest.json` SHA-256 `813bc97dba21b1b5f94153195b5d38154475519bef9365348b43e9b067b18a77`; `qualification/reference-packs/packed-inventory.json` SHA-256 `ce8b78f776a37ad07b59947131754fb38dcc44cf25bce39189eeb821810b6550`
 
-Historical `1.0.0` acceptance: Recorded December 6, 2026 by project maintainer (`oben`) — **approve** for public npm publication of `@obenno/cdr3po@1.0.0` (`74da687a5176e794e26c4512e660b7f6afc28fe0`), bound to:
+### 1.0.0
+
+Recorded December 6, 2026 by project maintainer (`oben`) — **approve** for public npm publication of `@obenno/cdr3po@1.0.0` (`74da687a5176e794e26c4512e660b7f6afc28fe0`), bound to:
 
 - Candidate tarball (`obenno-cdr3po-1.0.0.tgz`, 416,522 B, 41 entries): SHA-256 `52f69aa37beeb88b4a1918d43e8d12e96de1698b7ea622e4ca8f5c36bc4784b3`, npm integrity `sha512-IlFTFluQiubTu6zgKpoP7++pVDq+PLj10Dn8IkD/htTn8HE9dB645/5y1j5Q5vL7ZW4IEN38Z4NmfGp3B7Ak6w==`
 - Rights evidence: `trust4-npm-rights-review-2026-12-03` (all four components `APPROVED_FOR_PUBLIC_NPM`)

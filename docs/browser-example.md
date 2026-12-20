@@ -8,7 +8,10 @@ Gate still prohibits external distribution, including hosted previews.
 
 ## Distribution Qualification
 
-**Version 1.2.0 requires fresh qualification.** Check the [publication record](reference-publication-gate.md#release-acceptance) before distributing any archive.
+**Version 1.2.0 passed all 17 distribution checks.** The [accepted archive](reference-publication-gate.md#release-acceptance) from `ebde0b7` passed clean npm and Bun installs, the Chrome 156 browser test, leak checks and the immutable freeze. The standalone [browser walkthrough](../website/src/content/docs/guides/browser-integration.md) also ran in Chrome against that same archive, with all 41 installed files verified and no page or console errors.
+
+- Candidate tarball SHA-256: `c16314b25cb858c639f196d27a39e141bd395b2af1bebcab94c0b4d7265c5952`
+- Verified terminal envelope SHA-256: `fa83369b1d2fe762c8421cfc272de43989a7242e4e3872ba35dec28dad3be685`
 
 **Historical result:** The `1.1.0` candidate from `6ed4c23`
 passed formal #13 (564 rows, 90,240 TRUST4 v1.1.10 field comparisons, zero
