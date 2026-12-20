@@ -74,6 +74,12 @@ jobs:
             node --test tests/native_archive.test.mjs
           fi
 
+      - name: Prepare pinned Ubuntu 18.04 link libraries (glibc 2.27)
+        if: runner.os == 'Linux'
+        run: |
+          bash scripts/native-sysroot.sh "$RUNNER_TEMP/bionic"
+          echo "NATIVE_SYSROOT=$RUNNER_TEMP/bionic" >> "$GITHUB_ENV"
+
       - name: Build once and test the extracted commands
         id: build
         shell: bash
@@ -108,7 +114,7 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/downloaded
 
-      - name: Verify retained bytes and smoke the download (glibc 2.34 on Linux)
+      - name: Verify retained bytes and smoke the download (Ubuntu 18.04–24.04 and Rocky 9 on Linux)
         env:
           EXPECTED: ${{ steps.build.outputs.digest }}
           BASELINE_IMAGE: ${{ matrix.baseline }}

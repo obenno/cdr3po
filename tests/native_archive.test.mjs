@@ -50,12 +50,26 @@ test('foreign executables and mislabeled architectures fail the native target ga
   assert.throws(() => checkBinary(macho, 'aarch64-apple-darwin', 'cdr3po'), /architecture/);
 });
 
+function compileCommand(file, symbol, ...flags) {
+  // Skip the host's __libc_start_main and link the chosen symbol without calling it.
+  execFileSync('/usr/bin/cc', ['-x', 'c', '-', '-nostartfiles', '-Wl,-e,entry', ...flags, '-o', file], {
+    input: `#define _GNU_SOURCE
+      #include <unistd.h>
+      #include <sys/stat.h>
+      extern void __libc_fatal(const char *);
+      void *required = ${symbol};
+      void entry(void) { _exit(0); }`,
+  });
+}
+
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'native archive test '));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(bin);
-  for (const exe of ['cdr3po', 'compare-trust4']) fs.copyFileSync('/usr/bin/true', path.join(bin, exe));
+  // x86-64: copy_file_range needs GLIBC_2.27 and _exit needs GLIBC_2.2.5.
+  compileCommand(path.join(bin, 'cdr3po'), 'copy_file_range');
+  fs.copyFileSync(path.join(bin, 'cdr3po'), path.join(bin, 'compare-trust4'));
   return { dir, bin };
 }
 
@@ -114,10 +128,34 @@ test('both extracted commands must be Linux x86-64 executables', (t) => {
   assert.throws(() => extractArchive(archive, checksum(archive), path.join(dir, 'clean install')), /compare-trust4.*x86_64/);
 });
 
+test('extraction rejects a comparator requiring newer symbols than glibc 2.27', (t) => {
+  const { dir, bin } = fixture(t);
+  compileCommand(path.join(bin, 'compare-trust4'), 'statx');
+  const archive = createArchive(bin, dir);
+  assert.throws(() => extractArchive(archive, checksum(archive), path.join(dir, 'clean install')),
+    /compare-trust4.*GLIBC_2\.28.*2\.27/);
+});
+
+test('extraction rejects private glibc symbols even alongside compatible ones', (t) => {
+  const { dir, bin } = fixture(t);
+  compileCommand(path.join(bin, 'cdr3po'), '__libc_fatal');
+  const archive = createArchive(bin, dir);
+  assert.throws(() => extractArchive(archive, checksum(archive), path.join(dir, 'clean install')),
+    /cdr3po.*unrecognized.*GLIBC_PRIVATE/);
+});
+
+test('extraction requires explicit glibc version needs', (t) => {
+  const { dir, bin } = fixture(t);
+  execFileSync('/usr/bin/cc', ['-x', 'c', '-', '-nostdlib', '-Wl,-e,entry', '-o', path.join(bin, 'cdr3po')],
+    { input: 'void entry(void) {}' });
+  const archive = createArchive(bin, dir);
+  assert.throws(() => extractArchive(archive, checksum(archive), path.join(dir, 'clean install')),
+    /cdr3po.*missing glibc/);
+});
+
 test('the consumer must not search the build environment for shared libraries', (t) => {
   const { dir, bin } = fixture(t);
-  execFileSync('/usr/bin/cc', ['-x', 'c', '-', '-Wl,-rpath,/build/.pixi/lib', '-o', path.join(bin, 'cdr3po')],
-    { input: 'int main(void) { return 0; }' });
+  compileCommand(path.join(bin, 'cdr3po'), 'copy_file_range', '-Wl,-rpath,/build/.pixi/lib');
   const archive = createArchive(bin, dir);
   assert.throws(() => extractArchive(archive, checksum(archive), path.join(dir, 'clean install')), /cdr3po.*search path/);
 });

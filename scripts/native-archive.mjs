@@ -73,6 +73,42 @@ export function checkBinary(bytes, triple, command) {
   assert.ok(valid, `${command}: wrong executable architecture for ${triple}`);
 }
 
+const glibcFloor = '2.27';
+const linuxCpu = process.arch === 'arm64' ? 'generic' : 'x86-64';
+
+// --sysroot alone can leave the host GCC's startup objects ahead of Bionic's.
+// Select the CRT (-B) and libraries (-L) explicitly for the target binaries.
+function linuxBuildEnv() {
+  assert.ok(process.env.NATIVE_SYSROOT, 'Set NATIVE_SYSROOT to the output of scripts/native-sysroot.sh');
+  const sysroot = fs.realpathSync(process.env.NATIVE_SYSROOT);
+  const lib = path.join(sysroot, 'usr/lib', target.replace('-unknown', ''));
+  for (const file of ['Scrt1.o', 'libc.so', 'libgcc_s.so']) {
+    assert.ok(fs.statSync(path.join(lib, file)).isFile(), `Missing sysroot file: ${file}`);
+  }
+  return {
+    ...process.env,
+    [`CARGO_TARGET_${target.replaceAll('-', '_').toUpperCase()}_LINKER`]: linker,
+    CARGO_ENCODED_RUSTFLAGS: [
+      `-Ctarget-cpu=${linuxCpu}`, `-Clink-arg=--sysroot=${sysroot}`, `-Clink-arg=-B${lib}/`, `-Lnative=${lib}`,
+    ].join('\x1f'),
+  };
+}
+
+function checkGlibc(elf, command) {
+  const needs = elf.split(/\n\n+/).filter((section) => section.startsWith('Version needs section ')).join('\n');
+  const requirements = [...needs.matchAll(/\bName:\s+GLIBC_(.*?)\s+Flags:/g)];
+  assert.ok(requirements.length, `${command}: missing glibc version requirements`);
+  const floor = glibcFloor.split('.').map(Number);
+  for (const [, version] of requirements) {
+    assert.match(version, /^\d+\.\d+(?:\.\d+)?$/, `${command}: unrecognized glibc requirement GLIBC_${version}`);
+    for (const [index, part] of version.split('.').map(Number).entries()) {
+      const limit = floor[index] ?? 0;
+      assert.ok(part <= limit, `${command}: requires GLIBC_${version}, exceeds glibc ${glibcFloor}`);
+      if (part < limit) break;
+    }
+  }
+}
+
 export function extractArchive(archive, digest, destination) {
   const input = fs.readFileSync(archive);
   assert.equal(sha256(input), digest, 'Archive SHA-256 mismatch');
@@ -86,24 +122,38 @@ export function extractArchive(archive, digest, destination) {
   for (const command of commands) {
     checkBinary(fs.readFileSync(path.join(folder, command)), target, command);
     if (!linux) continue;
-    const dynamic = execFileSync('/usr/bin/readelf', ['-dW', path.join(folder, command)], {
+    const elf = execFileSync('/usr/bin/readelf', ['--version-info', '--wide', '--dynamic', path.join(folder, command)], {
       env: { LC_ALL: 'C' }, encoding: 'utf8',
     });
-    assert.doesNotMatch(dynamic, /\((?:RPATH|RUNPATH)\)/, `${command}: embedded library search path`);
+    assert.doesNotMatch(elf, /\((?:RPATH|RUNPATH)\)/, `${command}: embedded library search path`);
+    checkGlibc(elf, command);
   }
   return folder;
 }
 
-export function smokeCommands(folder, image) {
-  const cwd = path.join(path.dirname(folder), 'consumer files');
-  fs.mkdirSync(cwd);
+// Each Ubuntu index pins both amd64 and arm64. The native runner selects its own image.
+const ubuntuImages = [
+  ['18.04', glibcFloor, '152dc042452c496007f07ca9127571cb9c29697f42acbfad72324b2bb2e43c98'],
+  ['20.04', '2.31', '8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214'],
+  ['22.04', '2.35', 'f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f'],
+  ['24.04', '2.39', 'b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18'],
+];
+
+export function smokeCommands(folder, { image, glibc, osId, release } = {}) {
   const mount = path.dirname(folder);
+  const cwd = fs.mkdtempSync(path.join(mount, 'consumer files '));
   const docker = ['run', '--rm', '--network=none', '--read-only', '-v', `${mount}:${mount}:ro`, '-w', cwd];
   if (image) {
     assert.ok(linux);
-    const version = execFileSync('docker', [...docker, image, 'getconf', 'GNU_LIBC_VERSION'], { encoding: 'utf8' });
-    assert.equal(version.trim(), 'glibc 2.34');
-    console.log(`Clean Linux smoke: ${version.trim()}`);
+    const inspect = (...args) => execFileSync('docker', [...docker, image, ...args], {
+      encoding: 'utf8', timeout: 120_000,
+    }).trim();
+    assert.equal(inspect('getconf', 'GNU_LIBC_VERSION'), `glibc ${glibc}`);
+    const info = inspect('cat', '/etc/os-release');
+    assert.equal(info.match(/^ID="?([\w-]+)"?$/m)?.[1], osId);
+    const version = info.match(/^VERSION_ID="?([\d.]+)"?$/m)?.[1];
+    assert.equal(osId === 'rocky' ? version?.split('.')[0] : version, release);
+    console.log(`Testing ${osId} ${version}, glibc ${glibc}`);
   }
   const reference = path.join(cwd, 'toy reference.fa');
   fs.copyFileSync(path.join(root, 'tests/fixtures/trust4_port_toy.fa'), reference);
@@ -214,6 +264,7 @@ function provenance() {
     image: process.env.ImageOS ?? 'local', imageVersion: process.env.ImageVersion ?? null,
     glibc: linux ? command('getconf', 'GNU_LIBC_VERSION') : null, rustc, cargo: command('cargo', '--version'),
     linker: linux ? command(linker, '--version').split('\n')[0] : null,
+    ...(linux && { minimumGlibc: glibcFloor, targetCpu: linuxCpu }),
     cargoLockSha256: sha256(fs.readFileSync(path.join(root, 'Cargo.lock'))),
     pixiLockSha256: sha256(fs.readFileSync(path.join(root, 'pixi.lock'))),
   };
@@ -236,11 +287,8 @@ function main(args) {
   const scratch = fs.mkdtempSync(path.join(tmp, 'cdr3po-native-'));
   try {
     const targetDir = path.join(scratch, 'target');
-    // Pixi's default Conda linker embeds the absolute build environment in RUNPATH.
     execFileSync('cargo', ['build', '--locked', '--release', '--bins', '--target', target, '--target-dir', targetDir], {
-      cwd: root, stdio: 'inherit', env: linux ? {
-        ...process.env, [`CARGO_TARGET_${target.replaceAll('-', '_').toUpperCase()}_LINKER`]: linker,
-      } : process.env,
+      cwd: root, stdio: 'inherit', env: linux ? linuxBuildEnv() : process.env,
     });
     const archive = createArchive(path.join(targetDir, target, 'release'), scratch);
     const digest = sha256(fs.readFileSync(archive));
@@ -276,8 +324,16 @@ function verifyDownload() {
   assert.equal(JSON.parse(evidence).archive.sha256, EXPECTED);
   assert.equal(fs.readFileSync(path.join(download, 'SHA256SUMS'), 'utf8'), `${EXPECTED}  ${filename}\n`);
   const folder = extractArchive(path.join(download, filename), EXPECTED, path.join(RUNNER_TEMP, 'verified install'));
-  if (linux) assert.ok(BASELINE_IMAGE, 'Missing glibc baseline image');
-  smokeCommands(folder, BASELINE_IMAGE);
+  if (!linux) return smokeCommands(folder);
+  smokeLinuxDownload(folder, BASELINE_IMAGE);
+}
+
+export function smokeLinuxDownload(folder, rockyImage) {
+  assert.ok(rockyImage, 'Missing Rocky Linux image');
+  for (const [release, glibc, digest] of ubuntuImages) {
+    smokeCommands(folder, { image: `docker.io/library/ubuntu@sha256:${digest}`, osId: 'ubuntu', release, glibc });
+  }
+  smokeCommands(folder, { image: rockyImage, osId: 'rocky', release: '9', glibc: '2.34' });
 }
 
 if (import.meta.main) {

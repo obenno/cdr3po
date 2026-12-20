@@ -1,7 +1,13 @@
 # cdr3po native CLI (dry run)
 
-Use the archive matching your operating system and CPU. The Linux builds
-require glibc 2.34 or later. No Rust, Pixi, Node.js or npm installation is needed.
+Use the archive matching your operating system and CPU. No Rust, Pixi, Node.js
+or npm installation is needed.
+
+On Linux, run `uname -m` to choose `x86_64` or `arm64` (reported as `aarch64`).
+Run `getconf GNU_LIBC_VERSION` to check for **glibc 2.27 or later**. The dry run
+tests both commands in Ubuntu 18.04, 20.04, 22.04 and 24.04 and Rocky Linux 9
+containers. These checks cover the system libraries; containers share the host
+kernel. Use the example below to check your machine.
 
 These experimental builds have no production signing or notarization.
 For research use only. cdr3po is not validated for clinical diagnosis or treatment.
