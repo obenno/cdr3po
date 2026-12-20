@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-22T15:59:47Z",
-  "updated_at": "2026-12-19T11:14:18Z",
+  "updated_at": "2026-12-20T02:40:23Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -23,9 +23,9 @@
     },
     ".github/workflows/native-dry-run.yml": {
       "role": "index",
-      "sha256": "4b3b2c6d06b1c28d776ad66468e7f6164f9248c2a9f23bab3b58b101dcdfab43",
-      "size": 4167,
-      "normalized_sha256": "4b3b2c6d06b1c28d776ad66468e7f6164f9248c2a9f23bab3b58b101dcdfab43"
+      "sha256": "bb4d91a2d289e0f1b87764f59bfcc76e968ac6404581bd528bc7ee2721238feb",
+      "size": 4440,
+      "normalized_sha256": "bb4d91a2d289e0f1b87764f59bfcc76e968ac6404581bd528bc7ee2721238feb"
     },
     ".github/workflows/release.yml": {
       "role": "index",
@@ -59,9 +59,9 @@
     },
     "DEVELOPMENT.md": {
       "role": "index",
-      "sha256": "4346bedb6f7afd4b563e2334a72a42a0033fe2882c2c2c63e08263855aabbaec",
-      "size": 41716,
-      "normalized_sha256": "4346bedb6f7afd4b563e2334a72a42a0033fe2882c2c2c63e08263855aabbaec"
+      "sha256": "b86b4304073e3edc89383f33eb6c26bb697a34a4e277495fec89b0d7ce131333",
+      "size": 42158,
+      "normalized_sha256": "b86b4304073e3edc89383f33eb6c26bb697a34a4e277495fec89b0d7ce131333"
     },
     "GLOSSARY.md": {
       "role": "index",
@@ -107,9 +107,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "78bc71ab9eb35b48ed902eeeaa03ef9c0dd148930efd5bdc4dab58c2fb66771f",
-      "size": 100107,
-      "normalized_sha256": "78bc71ab9eb35b48ed902eeeaa03ef9c0dd148930efd5bdc4dab58c2fb66771f"
+      "sha256": "f12d72132b810a27bc8f88a407a1ecc4ffa411dcfb4ea712f51c7281afb2549a",
+      "size": 100998,
+      "normalized_sha256": "f12d72132b810a27bc8f88a407a1ecc4ffa411dcfb4ea712f51c7281afb2549a"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -221,9 +221,9 @@
     },
     "docs/native/README.md": {
       "role": "index",
-      "sha256": "d5746dd1ee4b847682e28b3a158887be7f3fbb9eaa8c9ae00ab3542c9f00823a",
-      "size": 2057,
-      "normalized_sha256": "d5746dd1ee4b847682e28b3a158887be7f3fbb9eaa8c9ae00ab3542c9f00823a"
+      "sha256": "2c3b9ba24e64c4a3273f1eb7ec989c3b9eb5a30d26b5a40d7eeb0c4ac19b4508",
+      "size": 2383,
+      "normalized_sha256": "2c3b9ba24e64c4a3273f1eb7ec989c3b9eb5a30d26b5a40d7eeb0c4ac19b4508"
     },
     "docs/reference-packs.md": {
       "role": "index",
@@ -719,15 +719,21 @@
     },
     "scripts/native-archive.mjs": {
       "role": "index",
-      "sha256": "47f4c50c84b29fcb8ec63430077f5a03c3c152ceefbc54beb71cfe37e6b0a743",
-      "size": 14757,
-      "normalized_sha256": "47f4c50c84b29fcb8ec63430077f5a03c3c152ceefbc54beb71cfe37e6b0a743"
+      "sha256": "e5162b2bce2e1413c644294aff760de653bcd2b99e67981fa993b6923da68f9c",
+      "size": 17619,
+      "normalized_sha256": "e5162b2bce2e1413c644294aff760de653bcd2b99e67981fa993b6923da68f9c"
     },
     "scripts/native-container.py": {
       "role": "index",
       "sha256": "bc17d2aaeb2552c01b6e0b4599e9d6204c93e248781d3fd73a1423a5ed343bda",
       "size": 2845,
       "normalized_sha256": "bc17d2aaeb2552c01b6e0b4599e9d6204c93e248781d3fd73a1423a5ed343bda"
+    },
+    "scripts/native-sysroot.sh": {
+      "role": "index",
+      "sha256": "3f801b8bf01feb9e7f504259bd80c3b7892cf268e0c6b12368751a0af8b45da1",
+      "size": 1731,
+      "normalized_sha256": "3f801b8bf01feb9e7f504259bd80c3b7892cf268e0c6b12368751a0af8b45da1"
     },
     "scripts/run-browser-example-validation.mjs": {
       "role": "index",
@@ -959,9 +965,9 @@
     },
     "tests/native_archive.test.mjs": {
       "role": "observe",
-      "sha256": "d7f54973212fb4c929031797a19692af5ddf8a5ff60140f8984c3df4518a2366",
-      "size": 7191,
-      "normalized_sha256": "d7f54973212fb4c929031797a19692af5ddf8a5ff60140f8984c3df4518a2366"
+      "sha256": "d72e9d5427da08e0db9188c32a9ad030e52aef4661e641cef673810a0e127aec",
+      "size": 8869,
+      "normalized_sha256": "d72e9d5427da08e0db9188c32a9ad030e52aef4661e641cef673810a0e127aec"
     },
     "tests/package_inventory.test.mjs": {
       "role": "observe",
