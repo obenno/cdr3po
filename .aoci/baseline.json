@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-22T15:59:47Z",
-  "updated_at": "2026-12-20T06:02:13Z",
+  "updated_at": "2026-12-20T06:48:11Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -29,9 +29,9 @@
     },
     ".github/workflows/release.yml": {
       "role": "index",
-      "sha256": "d884473ddc032f2835632c051589e01f63cb5795233134e38c0f55ccc62992cd",
-      "size": 17620,
-      "normalized_sha256": "d884473ddc032f2835632c051589e01f63cb5795233134e38c0f55ccc62992cd"
+      "sha256": "bf7b62094fbd2ee0c0c82335bcab607570c3ac100349a7e0a2470c1a71066c05",
+      "size": 17991,
+      "normalized_sha256": "bf7b62094fbd2ee0c0c82335bcab607570c3ac100349a7e0a2470c1a71066c05"
     },
     ".gitignore": {
       "role": "index",
@@ -59,9 +59,9 @@
     },
     "DEVELOPMENT.md": {
       "role": "index",
-      "sha256": "80a05de28eaabaaabce1720e0d3c91a269442e48131961f99da8e939f9f9a114",
-      "size": 41091,
-      "normalized_sha256": "80a05de28eaabaaabce1720e0d3c91a269442e48131961f99da8e939f9f9a114"
+      "sha256": "e4c115046c23a8aee8d2eb106c1cc7763f7e633c6b72c4090c4888565111111e",
+      "size": 41187,
+      "normalized_sha256": "e4c115046c23a8aee8d2eb106c1cc7763f7e633c6b72c4090c4888565111111e"
     },
     "GLOSSARY.md": {
       "role": "index",
@@ -107,9 +107,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "9b65a7d781cd1680b7c4e374092fb85315ff05518e296fa69053b47413f16fbc",
-      "size": 109580,
-      "normalized_sha256": "9b65a7d781cd1680b7c4e374092fb85315ff05518e296fa69053b47413f16fbc"
+      "sha256": "142f071cdbc7b9e4c76322991ba563e2c8c9e4b190a2cbbec490cf177f9c7099",
+      "size": 109629,
+      "normalized_sha256": "142f071cdbc7b9e4c76322991ba563e2c8c9e4b190a2cbbec490cf177f9c7099"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -989,9 +989,9 @@
     },
     "tests/package_inventory.test.mjs": {
       "role": "observe",
-      "sha256": "4f8bd2bbe2848d5280b0b7ce890b18e326d5956eb3db93e1b0d6a09019013bd5",
-      "size": 194260,
-      "normalized_sha256": "4f8bd2bbe2848d5280b0b7ce890b18e326d5956eb3db93e1b0d6a09019013bd5"
+      "sha256": "608286c613c1fd1794a834d952ceae903baf7ba4db43a517b06d43148f931fae",
+      "size": 195502,
+      "normalized_sha256": "608286c613c1fd1794a834d952ceae903baf7ba4db43a517b06d43148f931fae"
     },
     "tests/qualification_ambiguity_oracle.test.mjs": {
       "role": "observe",
