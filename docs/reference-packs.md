@@ -174,10 +174,11 @@ contract. The host resolves WASM and the selected pack once, then the module
 worker owns one Direct Annotator and returns asynchronous records equivalent to
 Direct.
 
-Both `human-bcr` and `mouse-bcr` profiles are qualified for forward-oriented
-natural BCR IGH/IGK/IGL queries under evidence ID
-`cdr3po-1.1.0-bcr-qualification-2026-12-06`; unspecified scope and custom
-references remain explicitly unqualified.
+In v1.2.0 both profiles use revision 4 and evidence ID
+`cdr3po-1.2.0-bcr-qualification-2026-12-20`. Coverage is limited to natural,
+forward-oriented BCR IGH/IGK/IGL queries. Ambiguous inputs require a forward
+human IGH result. Reverse results, unspecified scope and custom references
+remain unqualified. The release record binds evidence to an exact archive.
 
 ## Cleanup and continuing gate
 

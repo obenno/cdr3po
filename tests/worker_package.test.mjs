@@ -5599,7 +5599,7 @@ function minimalAnnotationRecord(sequence) {
     },
     provenance: {
       schema: 'cdr3po.annotation-provenance/1',
-      cdr3poVersion: '1.1.0',
+      cdr3poVersion: '1.2.0',
       algorithm: {
         id: 'trust4-standalone-port',
         sourceBaselineVersion: 'v1.1.10',

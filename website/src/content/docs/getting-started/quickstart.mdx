@@ -10,7 +10,7 @@ Run one example and check its V gene call, junction and qualification. The CLI e
 Follow [Installation](/cdr3po/getting-started/installation/) for **one** of these paths. Both examples include the entire query. Do not append dots to indicate missing bases: each dot becomes `N`.
 
 - **CLI:** Use a `linux-64` checkout after `pixi run --locked build`. Run commands from the repository root. No npm install or external data needed.
-- **JavaScript:** Use a project with `@obenno/cdr3po@1.1.0` installed and Node.js ≥22 or Bun ≥1.4. Use the [browser walkthrough](/cdr3po/guides/browser-integration/) if you need a Worker in a web page.
+- **JavaScript:** Use a project with `@obenno/cdr3po@1.2.0` installed and Node.js ≥22 or Bun ≥1.4. Use the [browser walkthrough](/cdr3po/guides/browser-integration/) if you need a Worker in a web page.
 
 ## 1. Run an annotation
 
@@ -74,4 +74,4 @@ Repeat your example with a sequence of three spaces (`"   "`). The prepared quer
 
 - [Run the CLI with a verified pack or extract TSV fields](/cdr3po/guides/rust-and-cli/).
 - [Reuse a Direct Annotator](/cdr3po/guides/direct-annotator/), [queue Worker requests](/cdr3po/guides/worker-annotator/) or [embed the Rust library](/cdr3po/guides/rust-library/).
-- [Check the limits of the v1.1.0 evidence](/cdr3po/reference/compatibility-profiles/) before interpreting research results. cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
+- [Check the evidence and scope limits](/cdr3po/reference/compatibility-profiles/) before interpreting research results. cdr3po is for research use only and is not validated for clinical diagnosis or treatment.

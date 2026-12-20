@@ -50,7 +50,7 @@ type PackageMetadata = DeepReadonly<{
 }>;
 
 export const PACKAGE_NAME = "@obenno/cdr3po" as const;
-export const VERSION = "1.1.0" as const;
+export const VERSION = "1.2.0" as const;
 export const RESEARCH_ONLY = true as const;
 export const PUBLICATION_STATUS = "APPROVED_FOR_PUBLIC_NPM" as const;
 export const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment" as const;
@@ -206,7 +206,7 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
   {
     schema: "cdr3po.compatibility-profile/1",
     id: "human-bcr",
-    revision: 3,
+    revision: 4,
     organism: "human",
     loci: ["IGH", "IGK", "IGL"] as const,
     referencePack: HUMAN_PACK,
@@ -220,14 +220,14 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
     queryPreparationPolicy: INTERNAL_QUERY_PREPARATION_POLICY_ID,
     runtimeLimitPolicy: INTERNAL_RUNTIME_LIMIT_POLICY_ID,
     qualificationState: "qualified",
-    qualificationEvidenceId: "cdr3po-1.1.0-bcr-qualification-2026-12-06",
+    qualificationEvidenceId: "cdr3po-1.2.0-bcr-qualification-2026-12-20",
     researchOnly: true,
     useLimitation: USE_LIMITATION
   },
   {
     schema: "cdr3po.compatibility-profile/1",
     id: "mouse-bcr",
-    revision: 3,
+    revision: 4,
     organism: "mouse",
     loci: ["IGH", "IGK", "IGL"] as const,
     referencePack: MOUSE_PACK,
@@ -241,7 +241,7 @@ export const COMPATIBILITY_PROFILES: DeepReadonly<CompatibilityProfileDescriptor
     queryPreparationPolicy: INTERNAL_QUERY_PREPARATION_POLICY_ID,
     runtimeLimitPolicy: INTERNAL_RUNTIME_LIMIT_POLICY_ID,
     qualificationState: "qualified",
-    qualificationEvidenceId: "cdr3po-1.1.0-bcr-qualification-2026-12-06",
+    qualificationEvidenceId: "cdr3po-1.2.0-bcr-qualification-2026-12-20",
     researchOnly: true,
     useLimitation: USE_LIMITATION
   }

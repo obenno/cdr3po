@@ -373,7 +373,7 @@ function serveHtml(response) {
   }
   if (
     profileRecord.provenance.qualification.status !== 'qualified' ||
-    profileRecord.provenance.qualification.evidenceId !== 'cdr3po-1.1.0-bcr-qualification-2026-12-06' ||
+    profileRecord.provenance.qualification.evidenceId !== 'cdr3po-1.2.0-bcr-qualification-2026-12-20' ||
     profileRecord.provenance.qualification.reason !== null
   ) {
     throw new Error('wrong profile qualification');

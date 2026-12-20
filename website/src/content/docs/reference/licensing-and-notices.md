@@ -12,7 +12,7 @@ cdr3po is for research use only and is not validated for clinical diagnosis or t
 ## Software Licenses
 
 - **`cdr3po` software (Rust, JavaScript, TypeScript, and WebAssembly):** Released under the MIT License — see [`LICENSE`](https://github.com/obenno/cdr3po/blob/dev/LICENSE).
-- **Adapted TRUST4 standalone annotation path (`v1.1.10`, commit `4032f90b`):** Copyright (c) 2018 Li Song, X. Shirley Liu. The [v1.1.0 software notice](https://github.com/obenno/cdr3po/blob/v1.1.0/NOTICE) reproduces the MIT license in full.
+- **Adapted TRUST4 standalone annotation path (`v1.1.10`, commit `4032f90b`):** Copyright (c) 2018 Li Song, X. Shirley Liu. The [v1.2.0 software notice](https://github.com/obenno/cdr3po/blob/v1.2.0/NOTICE) reproduces the MIT license in full.
 
 cdr3po is an independent project. No affiliation or endorsement is implied. For research publications, see the [TRUST4 acknowledgment and citation](/cdr3po/getting-started/overview/#trust4-acknowledgment-and-citation).
 

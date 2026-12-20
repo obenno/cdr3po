@@ -13,7 +13,7 @@ Both examples come from the [quick start](/cdr3po/getting-started/quickstart/). 
 
 ### Human profile with a short query
 
-The 24-base human IGH example uses `human-bcr@1`. The `qualified` status describes the [profile and supplied scope](/cdr3po/reference/compatibility-profiles/), not the accuracy of a specific call.
+The 24-base human IGH example uses `human-bcr@1`. The `qualified` status describes [compatibility within the tested scope](/cdr3po/reference/compatibility-profiles/). It cannot establish the accuracy of a specific call.
 
 ```json
 {
@@ -57,7 +57,7 @@ The 24-base human IGH example uses `human-bcr@1`. The `qualified` status describ
   },
   "provenance": {
     "schema": "cdr3po.annotation-provenance/1",
-    "cdr3poVersion": "1.1.0",
+    "cdr3poVersion": "1.2.0",
     "algorithm": {
       "id": "trust4-standalone-port",
       "sourceBaselineVersion": "v1.1.10",
@@ -67,7 +67,7 @@ The 24-base human IGH example uses `human-bcr@1`. The `qualified` status describ
     "runtimeLimitPolicy": "runtime-limits/2",
     "compatibilityProfile": {
       "id": "human-bcr",
-      "revision": 3
+      "revision": 4
     },
     "reference": {
       "kind": "pack",
@@ -80,7 +80,7 @@ The 24-base human IGH example uses `human-bcr@1`. The `qualified` status describ
     },
     "qualification": {
       "status": "qualified",
-      "evidenceId": "cdr3po-1.1.0-bcr-qualification-2026-12-06",
+      "evidenceId": "cdr3po-1.2.0-bcr-qualification-2026-12-20",
       "reason": null
     }
   }
@@ -127,7 +127,7 @@ The synthetic CLI example uses the three records in `tests/fixtures/trust4_port_
   },
   "provenance": {
     "schema": "cdr3po.annotation-provenance/1",
-    "cdr3poVersion": "1.1.0",
+    "cdr3poVersion": "1.2.0",
     "algorithm": {
       "id": "trust4-standalone-port",
       "sourceBaselineVersion": "v1.1.10",
@@ -283,14 +283,14 @@ export function toTrust4AirrTsv(rows: { id: string; record: AnnotationRecord }[]
 | Field | Value / Meaning |
 |---|---|
 | `schema` | `"cdr3po.annotation-provenance/1"` |
-| `cdr3poVersion` | Lockstep package/crate version (`"1.1.0"`) |
+| `cdr3poVersion` | Lockstep package/crate version (`"1.2.0"`) |
 | `algorithm` | `{ id: "trust4-standalone-port", sourceBaselineVersion: "v1.1.10", sourceBaselineCommit: "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c" }` |
 | `queryPreparationPolicy` | `"iupac-query-preparation/1"` |
 | `runtimeLimitPolicy` | `"runtime-limits/2"` |
-| `compatibilityProfile` | `{ id: "human-bcr" \| "mouse-bcr", revision: 3 }` or `null` (custom reference) |
+| `compatibilityProfile` | `{ id: "human-bcr" \| "mouse-bcr", revision: 4 }` or `null` (custom reference) |
 | `reference` | `{ kind: "pack" \| "custom", packId: "human-bcr@1" \| "mouse-bcr@1" \| null, rawSha256 }` |
 | `trust4Baseline` | Profile baseline version and full commit, or `null` for a custom reference |
-| `qualification` | `qualified` with an evidence ID and `reason: null`, or `unqualified` with `evidenceId: null` and a reason. See [qualification rules and development exclusions](/cdr3po/reference/compatibility-profiles/) |
+| `qualification` | `qualified` with an evidence ID and `reason: null`, or `unqualified` with `evidenceId: null` and a reason. See [qualification rules and exclusions](/cdr3po/reference/compatibility-profiles/) |
 
 For numeric ceilings, query preparation rules, and all 21 `cdr3po.error/1` error codes, see [Contracts, Limits & Errors](/cdr3po/reference/contracts-and-limits/).
 

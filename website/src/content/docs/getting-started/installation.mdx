@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Install @obenno/cdr3po 1.1.0 with npm or Bun, or build and check the native binaries with the locked Linux Pixi workspace.
+description: Install @obenno/cdr3po 1.2.0 with npm or Bun, or build and check the native binaries with the locked Linux Pixi workspace.
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
@@ -22,22 +22,22 @@ Choose one path. The first install needs access to the package sources or a popu
 
 ## 1. Install the package or build the binaries
 
-The npm and Bun commands install the same ESM package. The native example builds the `dev` branch. To build the matching release source, replace `--branch dev` with `--branch v1.1.0`. If you already have the desired checkout, run the build command from its root.
+The npm and Bun commands install the same ESM package. The native example builds the matching release source. If you already have that checkout, run the build command from its root.
 
 <Tabs>
   <TabItem label="npm">
 ```bash
-npm install --save-exact @obenno/cdr3po@1.1.0
+npm install --save-exact @obenno/cdr3po@1.2.0
 ```
   </TabItem>
   <TabItem label="Bun">
 ```bash
-bun add --exact @obenno/cdr3po@1.1.0
+bun add --exact @obenno/cdr3po@1.2.0
 ```
   </TabItem>
   <TabItem label="Native Linux">
 ```bash
-git clone --branch dev https://github.com/obenno/cdr3po.git
+git clone --branch v1.2.0 https://github.com/obenno/cdr3po.git
 cd cdr3po
 pixi run --locked build
 ```
@@ -59,7 +59,7 @@ console.log(VERSION, COMPATIBILITY_PROFILES.map(p => p.id).join(","), RUNTIME_LI
 Expected output:
 
 ```text
-1.1.0 human-bcr,mouse-bcr 8192
+1.2.0 human-bcr,mouse-bcr 8192
 ```
 
 The root import checks package resolution without reading WASM or references. For browsers, follow the [static hosting guide](/cdr3po/guides/browser-integration/) to exercise those files over HTTP.
@@ -76,4 +76,4 @@ Look for `"schema": "cdr3po.annotation/2"` and `"sequence": "ACGTN"`. The short 
 
 Use the [quick start](/cdr3po/getting-started/quickstart/) to check an actual gene call. If a pack is missing or initialization fails, check the [asset troubleshooting steps](/cdr3po/troubleshooting/).
 
-Keep the JavaScript modules, WASM and packs from one installation together when updating. The development build requires a newer internal validator than v1.1.0 even though both report version `1.1.0`. See [release and checkout differences](/cdr3po/reference/compatibility-profiles/).
+Deploy the JavaScript modules, WASM and packs from one installation together. Invalidate cached v1.1.0 assets when upgrading: v1.2.0 requires a newer internal validator. See [result qualification](/cdr3po/reference/compatibility-profiles/).

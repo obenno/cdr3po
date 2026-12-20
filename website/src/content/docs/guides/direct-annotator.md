@@ -7,7 +7,7 @@ Use `@obenno/cdr3po/direct` when the calling thread can wait for alignment. Dire
 
 ## Prerequisites
 
-Use Node.js ≥22 or Bun ≥1.4 and [install `@obenno/cdr3po@1.1.0`](/cdr3po/getting-started/installation/) in a JavaScript project. The first example uses the bundled human pack and needs no other files. In a browser UI, prefer the [Worker Annotator](/cdr3po/guides/worker-annotator/).
+Use Node.js ≥22 or Bun ≥1.4 and [install `@obenno/cdr3po@1.2.0`](/cdr3po/getting-started/installation/) in a JavaScript project. The first example uses the bundled human pack and needs no other files. In a browser UI, prefer the [Worker Annotator](/cdr3po/guides/worker-annotator/).
 
 ## Reuse one annotator across queries
 

@@ -140,7 +140,7 @@ async function exerciseProfile(createDirectAnnotator, profile, query, locateAsse
     assert.equal(record.provenance.qualification.status, 'qualified');
     assert.equal(
       record.provenance.qualification.evidenceId,
-      'cdr3po-1.1.0-bcr-qualification-2026-12-06',
+      'cdr3po-1.2.0-bcr-qualification-2026-12-20',
     );
     assert.equal(record.provenance.qualification.reason, null);
   } finally {

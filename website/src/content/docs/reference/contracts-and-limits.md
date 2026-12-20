@@ -3,7 +3,7 @@ title: Contracts, Limits & Errors
 description: Look up the cdr3po request shape, query preparation rules, runtime-limits/2 ceilings, JavaScript exports and all 21 error codes.
 ---
 
-Use this reference to check inputs and handle failures in the v1.1.0 package and native checkout. Rust owns query preparation, reference checks and the Annotation Record. JavaScript adds asset, lifecycle and Worker errors.
+Use this reference to check inputs and handle failures in the v1.2.0 package and native checkout. Rust owns query preparation, reference checks and the Annotation Record. JavaScript adds asset, lifecycle and Worker errors.
 
 ## Request and response contracts
 
@@ -101,7 +101,7 @@ JavaScript exposes `Cdr3poError` and `isCdr3poError(value)` from the root. The g
 
 ## Package root exports
 
-The ESM root `@obenno/cdr3po` reads no assets on import. Use it for shared symbols even when the checkout also exports helpers on `/direct` and `/worker`. The v1.1.0 subpaths do not export the error helpers.
+The ESM root `@obenno/cdr3po` reads no assets on import. In v1.2.0, `/direct` and `/worker` also export `Cdr3poError`, `isCdr3poError` and shared record types. Use the root exports if you support v1.1.0 as well.
 
 | Value exports | Purpose |
 |---|---|

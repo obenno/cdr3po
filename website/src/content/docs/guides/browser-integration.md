@@ -7,7 +7,7 @@ Run one annotation in a browser module Worker and display the V gene call and re
 
 ## Prerequisites
 
-Use an empty project directory with [the npm or Bun package installed](/cdr3po/getting-started/installation/), a POSIX shell with `cp`, Python 3 for the local server, and a browser with WebAssembly, import maps and module Workers. The example uses `@obenno/cdr3po@1.1.0` and its bundled human pack. No framework or build step is required.
+Use an empty project directory with [the npm or Bun package installed](/cdr3po/getting-started/installation/), a POSIX shell with `cp`, Python 3 for the local server, and a browser with WebAssembly, import maps and module Workers. The example uses `@obenno/cdr3po@1.2.0` and its bundled human pack. No framework or build step is required.
 
 ## 1. Copy the installed assets
 
@@ -21,7 +21,7 @@ cp -R "$pkg/references" public/vendor/cdr3po/
 cp "$pkg/LICENSE" "$pkg/LICENSES.md" "$pkg/NOTICE" "$pkg/README.md" public/vendor/cdr3po/
 ```
 
-Copy all files from the same installation. During updates, replace the deployed tree together and invalidate stale cached files. The checkout and v1.1.0 WASM use different internal validation contracts.
+Copy all files from the same installation. During updates, replace the deployed tree together and invalidate stale cached files. Version 1.2.0 JavaScript cannot initialize the v1.1.0 WASM module.
 
 ## 2. Map the package imports
 

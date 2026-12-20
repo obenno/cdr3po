@@ -14,7 +14,7 @@ Each descriptor binds the exact raw Reference Pack SHA-256, deterministic gzip
 transport identity, TRUST4 `v1.1.10` commit, `qualification-natural-v1` corpus
 source/selection/manifest identities plus all six FASTA byte/digest identities,
 isolated oracle invocation, ordered 20-field comparator contract,
-query-preparation policy, and `runtime-limits/2` (profile revision 3). The historical revision-1
+query-preparation policy, and `runtime-limits/2` (profile revision 4). The historical revision-1
 local candidate identified by SHA-256
 `60669f7a37f864942af915b0dced1a18fe1f64c7dda7274923b1b94522994d0a`
 passed the complete 300-row × 20-field Rust-library, native-CLI, Direct, and
@@ -46,7 +46,7 @@ open Publication Gate in `docs/reference-publication-gate.md`.
 
 ## Query Preparation Policy
 
-Human and Mouse Compatibility Profile revision 3 (and historical revision 2) bind
+Human and Mouse Compatibility Profile revisions 2 through 4 bind
 `iupac-query-preparation/1`. The policy is owned and applied once by the Rust
 Annotation Runtime:
 
@@ -67,7 +67,9 @@ The typed Rust policy value serializes and deserializes only as
 `iupac-query-preparation/1`. The incidental spelling
 `iupac-query-preparation-v1` is not a compatibility alias and is rejected.
 
-The revision-3 descriptors (`1.1.0`, `runtime-limits/2`) bind
+The revision-4 descriptors (`1.2.0`, `runtime-limits/2`) use the identifier
+`cdr3po-1.2.0-bcr-qualification-2026-12-20`. The release gate requires fresh
+qualification of the exact archive. The revision-3 descriptors bind
 `cdr3po-1.1.0-bcr-qualification-2026-12-06` for the `1.1.0` release line; prior
 `1.0.0` revision-2 evidence (`cdr3po-1.0.0-bcr-qualification-2026-12-06`) binds
 only the frozen `1.0.0` tarball (`runtime-limits/1`). Any controlled qualification report is
@@ -84,7 +86,7 @@ found no approved `rev_comp=T` source. The report binds that result through
 reverse-oriented input behavior. Mouse ambiguity and IGK/IGL ambiguity remain
 outside the claim.
 
-The development build enforces these exclusions on each checked result. For a
+Version 1.2.0 enforces these exclusions on each checked result. For a
 qualified profile with matching known scope, `revComp: "T"` or a prepared
 symbol outside `ACGT` without a human IGH forward result (`revComp: "F"`) yields `unqualified`,
 `evidenceId: null`, and `reason: "OUTSIDE_QUALIFIED_SCOPE"`. Original input

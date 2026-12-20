@@ -8,25 +8,27 @@ Gate still prohibits external distribution, including hosted previews.
 
 ## Distribution Qualification
 
-**Current result: release candidate frozen and qualified.** The `1.1.0` candidate from `6ed4c23`
+**Version 1.2.0 requires fresh qualification.** Check the [publication record](reference-publication-gate.md#release-acceptance) before distributing any archive.
+
+**Historical result:** The `1.1.0` candidate from `6ed4c23`
 passed formal #13 (564 rows, 90,240 TRUST4 v1.1.10 field comparisons, zero
 mismatches; 310 adapter mutation executions, zero survivors) and formal #14
 (clean npm and Bun installs, localhost Chrome 156 browser check, leak audits,
-and immutable freeze). Nothing was uploaded yet.
+and immutable freeze).
 
 - Candidate tarball SHA-256: `7f9b82633c92c538e23d9f60e76884504cb7d83fc6226458dc580b873ec573fb`
 - Verified terminal envelope SHA-256: `18acf59fb5447ccf8cc4e50bd6201a0d49448e5680dc66f9246f9c7a4fc7f960`
 
-Publication remains blocked. Any change to release inputs or tarball bytes invalidates this result.
+This evidence covers only the unchanged `1.1.0` archive.
 
-Candidate qualification (#13) supplies the accepted `1.0.0` tarball and its
+Candidate qualification (#13) supplies the sealed tarball and its
 bound evidence. Distribution Qualification (#14) installs those unchanged bytes
 in clean npm and Bun consumers and runs the localhost browser template. #14
 derives the browser candidate contract and installed-package inventory from the
 verified #13 handoff; it does not rebuild or repack the candidate. The tracked
 `qualification/browser/candidate.json` and
 `qualification/browser/installed-inventory.json` are immutable historical
-`0.2.0` (#19) evidence and cannot be used for `1.0.0`.
+`0.2.0` (#19) evidence and cannot be used for new releases.
 
 After #13 is accepted, run from the reviewed checkout with the pinned Pixi
 environments and offline dependency caches already provisioned. Supply the
@@ -53,7 +55,7 @@ pixi run --offline --locked --no-install distribution-qualification \
 
 Only the verified `terminal-evidence-envelope.json` attests completed
 Distribution Qualification. A source test, standalone browser pass, or
-historical result does not establish a final `1.0.0` result or clear the
+historical result does not establish a final `1.2.0` result or clear the
 Publication Gate.
 
 ## Standalone browser check
@@ -73,7 +75,7 @@ that directory to the runner after Pixi's seven declared arguments:
 
 ```bash
 pixi run --offline --locked --no-install browser-example-validate \
-  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.0.0.tgz \
+  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.2.0.tgz \
   /data/tmp/opencode/CONTROLLED/candidate-receipt.json \
   /data/tmp/opencode/CONTROLLED/browser-candidate-contract.json \
   /data/tmp/opencode/CONTROLLED/browser-installed-inventory.json \
@@ -98,14 +100,15 @@ workspace and rewrites only that copy's dependency to the absolute local `.tgz`:
 ```json
 {
   "dependencies": {
-    "@obenno/cdr3po": "file:/data/tmp/opencode/.../obenno-cdr3po-1.0.0.tgz"
+    "@obenno/cdr3po": "file:/data/tmp/opencode/.../obenno-cdr3po-1.2.0.tgz"
   }
 }
 ```
 
 The tracked `package-lock.json` freezes Vite `8.3.5` and its complete transitive
 graph. Setup rewrites the two `file:__CDR3PO_CANDIDATE__` lock entries to the
-absolute controlled tarball path and replaces the reviewed
+absolute controlled tarball path, sets the package version from the verified
+receipt and replaces the reviewed
 `__CDR3PO_CANDIDATE_INTEGRITY__` placeholder with the npm integrity from the
 verified candidate receipt. It then runs `npm ci --offline --ignore-scripts
 --no-audit --no-fund` from a cache seeded with the lock-pinned registry
@@ -115,7 +118,7 @@ Bun consumers can use the same local artifact without rebuilding:
 
 ```bash
 bun add --ignore-scripts --no-save \
-  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.0.0.tgz
+  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.2.0.tgz
 ```
 
 No application module imports `npm/src`, `npm/dist` from the repository, or any
@@ -223,9 +226,10 @@ The example initializes both immutable descriptors:
 - Mouse BCR Profile → `mouse-bcr@1`.
 
 It renders complete Annotation Provenance but does not render or log query or
-reference sequence content. It expects both pending profiles to report
-`unqualified` with reason `PROFILE_NOT_QUALIFIED`. Successful initialization
-and annotation do not make a profile qualified or clear the Publication Gate.
+reference sequence content. For the two covered test queries the 1.2.0 harness
+requires `qualified`, evidence ID `cdr3po-1.2.0-bcr-qualification-2026-12-20`
+and a null reason. A pending preview reports `PROFILE_NOT_QUALIFIED` and cannot
+pass this check. Publication requires separate acceptance of the tested archive.
 
 ## Typed failures and lifecycle behavior
 

@@ -7,7 +7,7 @@ controlled queries, `node_modules`, or built output.
 Distribution Qualification (#14) runs this template against the unchanged,
 accepted #13 candidate and derives the browser contract and installed inventory
 from that binding. The tracked browser contract and inventory are historical
-`0.2.0` (#19) evidence and do not apply to `1.0.0`.
+`0.2.0` (#19) evidence and do not apply to the current candidate.
 
 For an authorized standalone check, run from the reviewed checkout with the
 pinned browser environment and lock-pinned npm dependencies already provisioned.
@@ -18,7 +18,7 @@ inputs and checkout:
 
 ```bash
 pixi run --offline --locked --no-install browser-example-validate \
-  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.0.0.tgz \
+  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.2.0.tgz \
   /data/tmp/opencode/CONTROLLED/candidate-receipt.json \
   /data/tmp/opencode/CONTROLLED/browser-candidate-contract.json \
   /data/tmp/opencode/CONTROLLED/browser-installed-inventory.json \
