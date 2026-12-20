@@ -1,0 +1,121 @@
+name: Native archive dry run
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/native-dry-run.yml'
+      - 'scripts/native-*'
+      - 'scripts/verify-golden-oracle.mjs'
+      - 'docs/native/**'
+      - 'tests/**'
+      - 'qualification/oracle/**'
+      - 'references/manifest.json'
+      - 'src/**'
+      - 'Cargo.*'
+      - '.gitattributes'
+      - 'package.json'
+      - 'pixi.toml'
+      - 'pixi.lock'
+      - 'LICENSE'
+      - 'LICENSES.md'
+      - 'NOTICE'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Native (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            baseline: docker.io/library/rockylinux@sha256:3f8f354df146a8e8fab1224b03a1062a3cf35c297410afab31f88dd1e83b0821
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            baseline: docker.io/library/rockylinux@sha256:cbd7706894ee8a1cdb41f5892b40d80d30df776e8b381b766662d98e7ef87b4d
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2025
+    runs-on: ${{ matrix.runner }}
+    env:
+      NATIVE_TARGET: ${{ matrix.target }}
+      RUSTUP_TOOLCHAIN: '1.98.1'
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.13'
+
+      - name: Run Rust and archive tests
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo test --locked --all-features --all-targets
+          if [[ "$NATIVE_TARGET" == x86_64-unknown-linux-gnu ]]; then
+            node --test tests/native_archive.test.mjs
+          fi
+
+      - name: Prepare pinned Ubuntu 18.04 link libraries (glibc 2.27)
+        if: runner.os == 'Linux'
+        run: |
+          bash scripts/native-sysroot.sh "$RUNNER_TEMP/bionic"
+          echo "NATIVE_SYSROOT=$RUNNER_TEMP/bionic" >> "$GITHUB_ENV"
+
+      - name: Build once and test the extracted commands
+        id: build
+        shell: bash
+        run: |
+          # The approved npm archive supplies test inputs only. Never upload it or its packs.
+          refs=$(mktemp -d "$RUNNER_TEMP/refs.XXXXXXXX")
+          trap 'rm -rf "$refs"' EXIT
+          cd "$refs"
+          curl -fsSL --retry 3 https://registry.npmjs.org/@obenno/cdr3po/-/cdr3po-1.1.0.tgz -o approved.tgz
+          node -e "require('node:assert/strict').equal(require('node:crypto').hash('sha256',require('node:fs').readFileSync('approved.tgz')),'7f9b82633c92c538e23d9f60e76884504cb7d83fc6226458dc580b873ec573fb')"
+          tar -xzf approved.tgz package/references/{human,mouse}-bcr@1.fa.gz
+          cd "$GITHUB_WORKSPACE"
+          node scripts/native-archive.mjs "$refs/package/references" "$RUNNER_TEMP/native"
+
+      - name: Retain the verified dry run for one day
+        id: store
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: native-dry-run-${{ matrix.target }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native/cdr3po-v*.tar.gz
+            ${{ runner.temp }}/native/cdr3po-v*.zip
+            ${{ runner.temp }}/native/SHA256SUMS
+            ${{ runner.temp }}/native/evidence.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ steps.store.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/downloaded
+
+      - name: Verify retained bytes and smoke the download (Ubuntu 18.04–24.04 and Rocky 9 on Linux)
+        env:
+          EXPECTED: ${{ steps.build.outputs.digest }}
+          BASELINE_IMAGE: ${{ matrix.baseline }}
+        run: node scripts/native-archive.mjs --verify-download

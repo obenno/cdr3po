@@ -445,6 +445,7 @@ async function main() {
       trust4Baseline: bundleManifest.trust4Baseline.version,
       rows: allRows.length,
       fieldsPerRow: COMPARED_FIELDS.length,
+      comparedFields: COMPARED_FIELDS,
       surfaces: {},
       crossSurfaceExactMatch: true,
     };

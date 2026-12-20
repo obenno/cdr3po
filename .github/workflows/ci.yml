@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tarball_name: ${{ steps.pack.outputs.tarball_name }}
-      tarball_sha256: ${{ steps.pack.outputs.tarball_sha256 }}
+      tar_sha256: ${{ steps.pack.outputs.tar_sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -60,6 +60,7 @@ jobs:
           pixi run wasm-parity
           pixi run wasm-runtime-lifecycle
           pixi run package-inventory
+          pixi run --locked node --test tests/ci_npm_transport.test.mjs
 
       - name: Fetch, stage, and verify pinned TRUST4 v1.1.10 references
         run: |
@@ -92,15 +93,16 @@ jobs:
           TARBALL_NAME="obenno-cdr3po-${VERSION}.tgz"
           TARBALL_PATH="$RUNNER_TEMP/ci-tarball/$TARBALL_NAME"
           test -f "$TARBALL_PATH"
-          TARBALL_SHA256="$(sha256sum "$TARBALL_PATH" | awk '{print $1}')"
+          pixi run --locked node scripts/smoke-cross-os.mjs "$TARBALL_PATH" --runtimes npm,bun
+          TAR_SHA256="$(pixi run --locked node scripts/ci-npm-transport.mjs strip "$TARBALL_PATH" "$RUNNER_TEMP/ci-software.gz")"
           echo "tarball_name=$TARBALL_NAME" >> "$GITHUB_OUTPUT"
-          echo "tarball_sha256=$TARBALL_SHA256" >> "$GITHUB_OUTPUT"
+          echo "tar_sha256=$TAR_SHA256" >> "$GITHUB_OUTPUT"
 
-      - name: Upload CI tarball for cross-OS smoke
+      - name: Transfer only software for cross-OS smoke
         uses: actions/upload-artifact@v4
         with:
           name: ci-tarball
-          path: ${{ runner.temp }}/ci-tarball/${{ steps.pack.outputs.tarball_name }}
+          path: ${{ runner.temp }}/ci-software.gz
           retention-days: 1
           if-no-files-found: error
 
@@ -133,5 +135,10 @@ jobs:
           bun-version: '1.4.2'
 
       - name: Smoke-test packed tarball with npm and Bun
+        shell: bash
+        env:
+          TAR_SHA256: ${{ needs.validate.outputs.tar_sha256 }}
+          TARBALL: ci-tarball/${{ needs.validate.outputs.tarball_name }}
         run: |
-          node scripts/smoke-cross-os.mjs "ci-tarball/${{ needs.validate.outputs.tarball_name }}" --expected-sha256 "${{ needs.validate.outputs.tarball_sha256 }}"
+          digest=$(node scripts/ci-npm-transport.mjs restore ci-tarball/ci-software.gz "$TARBALL" "$TAR_SHA256")
+          node scripts/smoke-cross-os.mjs "$TARBALL" --expected-sha256 "$digest"
