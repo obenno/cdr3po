@@ -2731,6 +2731,25 @@ test('release workflow pins the version and archive recorded in the latest accep
   assert.ok(acceptance.includes(inventoryDigest));
 });
 
+test('release smoke and publication pass npm the same explicit local tarball path', async () => {
+  const workflow = await readFile(resolve(root, '.github/workflows/release.yml'), 'utf8');
+  const output = workflow.match(/^      tarball_path: (.+)$/mu)?.[1];
+  assert.equal(output, './release-artifact/${{ steps.pack.outputs.tarball_name }}',
+    'npm treats a bare directory/filename as a GitHub repository');
+
+  const smoke = workflow.split('\n  smoke-cross-os:\n')[1].split('\n  build-docs:\n')[0];
+  const publish = workflow.split('\n  publish:\n')[1].split('\n  github-release:\n')[0];
+  for (const job of [smoke, publish]) {
+    assert.ok(job.includes('TARBALL: ${{ needs.build-and-verify.outputs.tarball_path }}'));
+    assert.doesNotMatch(job, /^\s*TARBALL=/mu, 'do not override the verified job path');
+  }
+  assert.ok(smoke.includes('npm publish "$TARBALL" --dry-run --offline --ignore-scripts --access public'));
+  assert.ok(publish.includes('"$ACCEPTED_TARBALL_SHA256  $TARBALL" | sha256sum -c -'));
+  const commands = publish.split('\n').filter(line => line.includes('npm publish '));
+  assert.ok(commands.length > 0);
+  for (const command of commands) assert.ok(command.includes('npm publish "$TARBALL" --access public'));
+});
+
 test('release requires the exact accepted tag for push and non-dry dispatch', async () => {
   const workflow = await readFile(resolve(root, '.github/workflows/release.yml'), 'utf8');
   const version = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8')).version;

@@ -32,7 +32,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
-      tarball_name: ${{ steps.pack.outputs.tarball_name }}
+      # npm parses a bare directory/filename as GitHub shorthand. Keep the ./ prefix.
+      tarball_path: ./release-artifact/${{ steps.pack.outputs.tarball_name }}
       tarball_bytes: ${{ steps.pack.outputs.tarball_bytes }}
     steps:
       - name: Checkout
@@ -65,7 +66,7 @@ jobs:
             assert.equal(pkg.cdr3po?.publicationStatus, "APPROVED_FOR_PUBLIC_NPM", "publicationStatus must be APPROVED_FOR_PUBLIC_NPM");
             const dryRun = process.env.GITHUB_EVENT_NAME === "workflow_dispatch" && process.env.DRY_RUN === "true";
             if (!dryRun) {
-              assert.equal(process.env.GITHUB_REF, `refs/tags/v${process.env.ACCEPTED_VERSION}`, "expected exact accepted release tag");
+              assert.equal(process.env.GITHUB_REF, "refs/tags/v" + process.env.ACCEPTED_VERSION, "expected exact accepted release tag");
             }
             process.stdout.write(pkg.version);
           ')"
@@ -152,6 +153,8 @@ jobs:
     name: Smoke Packed Release (${{ matrix.os }})
     needs: build-and-verify
     runs-on: ${{ matrix.os }}
+    env:
+      TARBALL: ${{ needs.build-and-verify.outputs.tarball_path }}
     strategy:
       fail-fast: false
       matrix:
@@ -177,8 +180,13 @@ jobs:
           bun-version: '1.4.2'
 
       - name: Smoke-test exact release tarball with npm and Bun
+        shell: bash
         run: |
-          node scripts/smoke-cross-os.mjs "release-artifact/${{ needs.build-and-verify.outputs.tarball_name }}" --expected-sha256 "${{ env.ACCEPTED_TARBALL_SHA256 }}"
+          node scripts/smoke-cross-os.mjs "$TARBALL" --expected-sha256 "$ACCEPTED_TARBALL_SHA256"
+
+      - name: Rehearse npm publication from the verified local archive
+        shell: bash
+        run: npm publish "$TARBALL" --dry-run --offline --ignore-scripts --access public
 
   build-docs:
     name: Build release documentation
@@ -194,6 +202,8 @@ jobs:
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
     runs-on: ubuntu-latest
     environment: npm-release
+    env:
+      TARBALL: ${{ needs.build-and-verify.outputs.tarball_path }}
     permissions:
       contents: read
       id-token: write
@@ -214,7 +224,7 @@ jobs:
 
       - name: Verify tarball SHA-256 unchanged
         run: |
-          echo "$ACCEPTED_TARBALL_SHA256  release-artifact/${{ needs.build-and-verify.outputs.tarball_name }}" | sha256sum -c -
+          echo "$ACCEPTED_TARBALL_SHA256  $TARBALL" | sha256sum -c -
 
       - name: Set up Node.js 24 (npm 11+ for Trusted Publishing OIDC)
         uses: actions/setup-node@v4
@@ -238,7 +248,7 @@ jobs:
               assert(published.length, "Missing published stable npm baseline");
               for (const version of published) {
                 assert(candidate.localeCompare(version, "en", { numeric: true }) > 0,
-                  `Expected a version bump: ${candidate} must be newer than ${version}`);
+                  "Expected a version bump: " + candidate + " must be newer than " + version);
               }
             '
 
@@ -247,9 +257,10 @@ jobs:
           NPM_TOKEN_INPUT: ${{ secrets.NPM_TOKEN }}
           IS_PRIVATE: ${{ github.event.repository.private }}
         run: |
-          TARBALL="release-artifact/${{ needs.build-and-verify.outputs.tarball_name }}"
           if [ -n "$NPM_TOKEN_INPUT" ]; then
             echo "Publishing with NPM_TOKEN secret..."
+            # npm expands the placeholder at runtime; keep the value out of the file.
+            # shellcheck disable=SC2016
             printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$RUNNER_TEMP/publish.npmrc"
             chmod 600 "$RUNNER_TEMP/publish.npmrc"
             NODE_AUTH_TOKEN="$NPM_TOKEN_INPUT" npm publish "$TARBALL" --access public --userconfig "$RUNNER_TEMP/publish.npmrc"
