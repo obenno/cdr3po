@@ -1,110 +1,84 @@
 ---
-title: Overview
-description: What cdr3po does, its validated BCR scope, the three JavaScript entry points, supported targets, and system architecture.
+title: cdr3po interfaces and scope
+description: Learn how cdr3po builds on TRUST4, cite the original paper, check the scope of the v1.1.10 comparison and choose an interface.
 ---
 
-**cdr3po** is a standalone V(D)J sequence annotation engine written in Rust and compiled to both native binaries and WebAssembly. It reproduces the standalone annotation behavior of [TRUST4](https://github.com/liulab-dfci/TRUST4) `v1.1.10` (`4032f90b`) and returns structured, provenance-tracked JSON across every supported runtime.
+cdr3po assigns V, D, J and C gene segments to a single immune receptor nucleotide sequence and reports a junction when it can locate one. Analysts can [run the CLI](/cdr3po/guides/rust-and-cli/), and developers can embed the same Rust engine [natively](/cdr3po/guides/rust-library/) or through [JavaScript and WebAssembly](/cdr3po/getting-started/installation/).
 
-:::caution[Research Use Only]
+## TRUST4 acknowledgment and citation
+
+cdr3po is an independent Rust reimplementation of the standalone V(D)J annotator in [TRUST4](https://github.com/liulab-dfci/TRUST4). If you use cdr3po in your research, please cite the original work by Li Song and colleagues:
+
+> Li Song, David Cohen, Zhangyi Ouyang, Yang Cao, Xihao Hu and X. Shirley Liu. TRUST4: immune repertoire reconstruction from bulk and single-cell RNA-seq data. *Nature Methods* **18**, 627–630 (2021). DOI: [10.1038/s41592-021-01142-2](https://doi.org/10.1038/s41592-021-01142-2).
+
+When reporting your results, include the cdr3po version and build, reference pack or digest, organism and locus. See [comparison data credits](/cdr3po/reference/compatibility-profiles/#attribution-and-citation) and [software licenses](/cdr3po/reference/licensing-and-notices/#software-licenses) for attribution details.
+
+## Qualification scope summary
+
+:::caution[Research use only]
 cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
 :::
 
----
+cdr3po v1.1.0 matched the standalone TRUST4 `v1.1.10` annotator on all 20 compared fields in the [release comparison](/cdr3po/reference/compatibility-profiles/). A Compatibility Profile binds an organism and loci to an exact Reference Pack and comparison method. The caller supplies the organism and locus. A gene call cannot establish either one.
 
-## Qualification Scope Summary
+| Input or task | What to expect |
+|---|---|
+| Natural forward A/C/G/T input, human or mouse `IGH`, `IGK`, `IGL` | Covered with the matching `human-bcr` or `mouse-bcr` profile, pack and known scope |
+| Ambiguous input | Evidence only for forward human `IGH` with `revComp: "F"` |
+| Reverse input or result, other organisms, other ambiguity | Outside the comparison evidence |
+| Built-in profile without known scope | An unqualified record with `SCOPE_UNVERIFIED` |
+| Custom FASTA | An unqualified record with `CUSTOM_REFERENCE` |
+| Mismatched human/mouse scope or T-cell receptor locus under a BCR profile | `PROFILE_SCOPE_MISMATCH` |
+| Read extraction, assembly or partial CDR3 imputation | Outside the standalone annotation path |
 
-Before using cdr3po on biological sequences, review what is formally validated in `v1.1.0` and what remains unqualified:
+**The v1.1.0 package reports profile status.** A record can say `qualified` even when a particular input falls outside the evidence. The development checkout adds [result-level checks](/cdr3po/reference/compatibility-profiles/#released-package-and-development-checkout). Neither build verifies the original orientation of the sample.
 
-| Input Scope | Status in `v1.1.0` | Behavior |
+## The three JavaScript entry points
+
+The package separates metadata from execution so you can read limits or classify an error without loading a reference or starting WebAssembly. Only the two factories initialize an annotator.
+
+| Import | When to use it | After initialization |
 |---|---|---|
-| **Human BCR** (`human-bcr` profile + known `human` `IGH`, `IGK`, or `IGL`) | **Qualified** | Verified against TRUST4 `v1.1.10` across 20 AIRR fields; output carries `qualification.status = "qualified"` |
-| **Mouse BCR** (`mouse-bcr` profile + known `mouse` `IGH`, `IGK`, or `IGL`) | **Qualified** | Verified against TRUST4 `v1.1.10` across 20 AIRR fields; output carries `qualification.status = "qualified"` |
-| **Unspecified organism/locus** (bare sequence string or omitted scope) | **Unqualified** | Annotates normally; output explicitly marks `reason = "SCOPE_UNVERIFIED"` |
-| **Custom FASTA or gzip reference** | **Unqualified** | Strictly validated and hash-identified; output explicitly marks `reason = "CUSTOM_REFERENCE"` |
-| **TCR loci** (`TRA`, `TRB`, `TRD`, `TRG`) or mismatched organism under a BCR profile | **Rejected** | Fails fast with typed `PROFILE_SCOPE_MISMATCH` error instead of returning an invalid claim |
-| **Reverse-oriented queries, mouse/IGK/IGL ambiguity, other organisms** | **Unqualified** | Outside `v1.1.0` formal oracle qualification |
-| **TRUST4 read extraction, assembly, CDR3 imputation, and Perl scripts** | **Not ported** | cdr3po covers the standalone single-sequence annotation path only |
-
----
-
-## The Three JavaScript Entry Points: What, Why, and How to Choose
-
-The `@obenno/cdr3po` npm package deliberately exposes **three separate entry points** instead of one monolithic import:
-
-1. **`@obenno/cdr3po` (Metadata, Types & Error Helpers — Zero Runtime Overhead)**
-   - **What it is:** A side-effect-free entry point exporting TypeScript types, frozen profile and reference descriptors, numeric limits, and error-checking utilities.
-   - **Why it exists:** Shared libraries, UI components, and validation helpers frequently need types, limit constants, or error classification without triggering WebAssembly downloads, network requests, or worker bundling.
-2. **`@obenno/cdr3po/direct` (In-Thread WebAssembly — Synchronous Annotation)**
-   - **What it is:** Loads WebAssembly and your chosen germline reference asynchronously once, then executes each annotation **synchronously** on the current thread.
-   - **Why it exists:** Server-side scripts, CLI utilities, and backend pipelines in Node.js (`>= 22`) and Bun (`>= 1.4`) benefit from simple synchronous calls without message-passing overhead—and standard Node.js does not implement the browser `Worker` global.
-3. **`@obenno/cdr3po/worker` (Off-Main-Thread WebAssembly — Asynchronous FIFO Queue)**
-   - **What it is:** Spawns a dedicated ES module Web Worker that owns the annotation engine and processes requests asynchronously in strict first-in, first-out (FIFO) order with bounded queue capacity.
-   - **Why it exists:** Sequence alignment is CPU-bound. Running it on a browser's main thread freezes scrolling, clicks, and rendering; isolating it in a worker keeps interactive web applications responsive and makes cancellation/teardown immediate.
-
-### How to Choose
+| `@obenno/cdr3po` | Types, profiles, limits, error helpers | No initialization or annotation |
+| `@obenno/cdr3po/direct` | Node.js or Bun scripts, or an existing background thread | `annotate()` returns a record synchronously, blocking the caller during alignment |
+| `@obenno/cdr3po/worker` | Interactive browser applications or a bounded Bun queue | `annotate()` returns a promise. One Worker handles requests in submission order |
 
 ```mermaid
 flowchart TD
-    Q1{"What do you need?"}
-    Q1 -->|"Types, constants, or error helpers"| ROOT["@obenno/cdr3po<br/>Zero side effects<br/>No WASM loaded"]
-    Q1 -->|"Run V(D)J annotation"| Q2{"Where does your code run?"}
-    Q2 -->|"Browser UI / interactive web app"| WORKER["@obenno/cdr3po/worker<br/>Async FIFO worker<br/>Keeps UI responsive"]
-    Q2 -->|"Node.js >= 22 or Bun script"| DIRECT["@obenno/cdr3po/direct<br/>Async init<br/>Sync annotate()"]
-    Q2 -->|"Shell pipeline or Rust app"| NATIVE["cdr3po CLI / Rust crate<br/>Native compiled binary"]
+    A{"Run annotation?"} -->|No| ROOT["Package root<br/>Types and metadata"]
+    A -->|Yes| B{"Where should alignment run?"}
+    B -->|On this thread| D["/direct<br/>Synchronous call"]
+    B -->|In a Worker| W["/worker<br/>Asynchronous queue"]
 ```
 
-| Entry Point | Supported Runtimes | Initialization | Annotation Call | Best For |
-|---|---|---|---|---|
-| `@obenno/cdr3po` | Node `>= 22`, Bun `>= 1.4`, Browsers | None (instant) | N/A | Shared types, error guards, profile/limit inspection |
-| `@obenno/cdr3po/direct` | Node `>= 22`, Bun `>= 1.4`, Browsers | Asynchronous | **Synchronous** | Node.js services, Bun scripts, batch jobs, non-UI workers |
-| `@obenno/cdr3po/worker` | Browsers, Bun `>= 1.4` *(not standard Node.js)* | Asynchronous | **Asynchronous (FIFO)** | Interactive browser apps and bounded background queues |
+Both factories return promises. Reuse the annotator while the reference stays the same and call `dispose()` on teardown. For v1.1.0, import `isCdr3poError` and shared record types from the root.
 
----
+## Supported targets
 
-## Supported Targets
+Use the npm package for JavaScript, or build the native targets from source. The [installation guide](/cdr3po/getting-started/installation/) lists the files and tools for each path.
 
-| Target | Distribution | Typical Use Case |
+| Target | Distribution | Guide |
 |---|---|---|
-| **JavaScript / TypeScript (WebAssembly)** | `@obenno/cdr3po` on npm (ESM-only, zero runtime dependencies) | Web applications, Node.js services, Bun scripts |
-| **Native Rust Library** | `cdr3po` crate (built from source via pinned Pixi workspace) | High-throughput native Rust pipelines |
-| **Native Command-Line Interface** | `cdr3po` and `compare-trust4` binaries | Shell pipelines, batch scripting, TRUST4 parity audits |
+| Node.js ≥22, Bun ≥1.4 | ESM package with WASM and two packs | [Direct Annotator](/cdr3po/guides/direct-annotator/) |
+| Browser with module Workers, Bun ≥1.4 | Same package, with HTTP hosting for browsers | [Worker Annotator](/cdr3po/guides/worker-annotator/) |
+| Native shell | `cdr3po` and `compare-trust4` binaries built with Pixi on `linux-64` | [Native CLI](/cdr3po/guides/rust-and-cli/) |
+| Rust application | Local crate dependency | [Rust library](/cdr3po/guides/rust-library/) |
 
----
+## How the shared engine works
 
-## How It Works (Architecture)
-
-Every target shares **one Rust annotation engine**. Native Rust, CLI, Direct WebAssembly, and Worker WebAssembly adapters are thin transport layers around that single engine, guaranteeing identical results, limits, and error codes everywhere.
+Rust loads and verifies one reference, prepares one query at a time and checks the resulting annotation. Reusing a reference saves initialization work. Earlier calls do not influence later gene assignments.
 
 ```mermaid
 flowchart TB
-    subgraph CORE["Shared Rust Core"]
-        direction LR
-        IN["1. Input & Checks<br/>Query · SHA-256<br/>Resource limits"]
-        ENG["2. TRUST4 Engine<br/>v1.1.10 alignment<br/>V/D/J/C & CDR3"]
-        OUT["3. Output<br/>Deterministic JSON<br/>Qualification"]
-        IN --> ENG --> OUT
-    end
-
-    CORE --> RUST["Native Rust<br/>Library"]
-    CORE --> CLI["Native CLI<br/>JSON & stderr"]
-    CORE --> WASM["WebAssembly<br/>Single runtime"]
-
-    WASM --> DIRECT["@obenno/cdr3po/direct<br/>Sync · Node / Bun"]
-    WASM --> WORKER["@obenno/cdr3po/worker<br/>Async FIFO · Browser"]
+    N["CLI or Rust library"] --> R["Rust annotation runtime"]
+    D["Direct"] --> W["WebAssembly"]
+    Q["Worker queue"] --> W
+    W --> R
+    R --> C["Check reference and query"]
+    C --> A["Align and assign genes"]
+    A --> O["Checked result<br/>and provenance"]
 ```
 
-### Core Design Principles
+The JavaScript adapters manage assets and lifetimes. The Worker host also validates returned records, so moving alignment off the main thread still requires some work on the caller. Transport errors such as a full queue apply only to that adapter.
 
-1. **One biological implementation across every runtime:** Native binaries, Node.js, Bun, and browsers never diverge because none of the adapters reimplement sequence preparation, FASTA parsing, or alignment logic.
-2. **Explicit provenance and transparent boundaries:** Every result records the exact reference digest, algorithm baseline, and whether the annotation falls inside the formally qualified scope—never silently overstating biological validity.
-3. **Predictable safety and resource bounds:** Strict input ceilings, deterministic checksum verification, and structured error codes protect host applications from malformed files, truncated transfers, or runaway memory usage.
-4. **Clean resource lifecycle with no manual memory management:** JavaScript callers never allocate or free WebAssembly pointers; a single synchronous, idempotent `dispose()` call cleanly releases runtime memory and terminates background workers.
-
----
-
-## Next Steps
-
-- **Install `@obenno/cdr3po` or build from source:** [Installation](/cdr3po/getting-started/installation/)
-- **Run end-to-end examples:** [Quick Start](/cdr3po/getting-started/quickstart/)
-- **Inspect output JSON & TRUST4 AIRR columns:** [Output Format & Field Reference](/cdr3po/reference/output-format/)
-- **Integrating with an AI coding agent?** [Agent Integration Guide](/cdr3po/agents/)
+Run the [quick start](/cdr3po/getting-started/quickstart/) to compare a missing junction with a called one, or use the [output reference](/cdr3po/reference/output-format/) to interpret your own record.

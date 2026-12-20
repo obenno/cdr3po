@@ -1,187 +1,77 @@
 ---
 title: Quick Start
-description: Annotate your first BCR sequence with @obenno/cdr3po/direct, @obenno/cdr3po/worker, the native CLI, or native Rust.
+description: Run one cdr3po annotation with the CLI or JavaScript, check the expected gene call and distinguish a missing junction from an error.
 ---
 
-import { Tabs, TabItem } from '@astrojs/starlight/components';
+Run one example and check its V gene call, junction and qualification. The CLI example uses a synthetic reference from Git, while the JavaScript example uses a pack from npm.
 
-Every target—Direct JS/WASM, Worker JS/WASM, Native CLI, and Native Rust—runs the same Rust annotation engine, applies the same input checks and resource limits, and produces the same deterministic JSON output (`cdr3po.annotation/2`).
+## Prerequisites
 
-> Not sure whether to import `@obenno/cdr3po`, `@obenno/cdr3po/direct`, or `@obenno/cdr3po/worker`? See [Choosing an Entry Point](/cdr3po/getting-started/overview/#the-three-package-entry-points).
+Follow [Installation](/cdr3po/getting-started/installation/) for **one** of these paths. Both examples include the entire query. Do not append dots to indicate missing bases: each dot becomes `N`.
 
-## Annotate a Human BCR Sequence
+- **CLI:** Use a `linux-64` checkout after `pixi run --locked build`. Run commands from the repository root. No npm install or external data needed.
+- **JavaScript:** Use a project with `@obenno/cdr3po@1.1.0` installed and Node.js ≥22 or Bun ≥1.4. Use the [browser walkthrough](/cdr3po/guides/browser-integration/) if you need a Worker in a web page.
 
-<Tabs>
-  <TabItem label="Direct (Node / Bun / JS)">
-```ts
+## 1. Run an annotation
+
+Choose a path and keep the JSON output for the checks below. The two examples intentionally use different inputs.
+
+### CLI with a toy reference
+
+Pass the query as the first argument and a combined FASTA file as the second. `--record` includes provenance.
+
+```bash
+./target/release/cdr3po --record \
+  ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTGGGACGTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG \
+  tests/fixtures/trust4_port_toy.fa
+```
+
+### JavaScript with the human pack
+
+Save as `first.mjs` and run `node first.mjs` or `bun first.mjs`. The Direct Annotator loads the pack asynchronously. Once the factory resolves, `annotate()` returns a record synchronously.
+
+```js
 import { isCdr3poError } from "@obenno/cdr3po";
 import { createDirectAnnotator } from "@obenno/cdr3po/direct";
 
-const annotator = await createDirectAnnotator({
-  reference: { kind: "profile", profile: "human-bcr" },
-});
-
+let annotator;
 try {
+  annotator = await createDirectAnnotator({
+    reference: { kind: "profile", profile: "human-bcr" },
+  });
   const record = annotator.annotate({
     sequence: "CAGGTGCAGCTGGTGGAGTCTGGG",
     scope: { kind: "known", organism: "human", locus: "IGH" },
   });
-
-  console.log({
-    vCall: record.result.vCall?.id,
-    jCall: record.result.jCall?.id,
-    junctionAa: record.result.junction?.aminoAcids,
-    productive: record.result.junction?.productive,
-    qualification: record.provenance.qualification,
-  });
+  console.log(JSON.stringify(record, null, 2));
 } catch (err) {
-  if (isCdr3poError(err)) {
-    console.error(err.code, err.operation, err.details);
-  }
+  if (isCdr3poError(err)) console.error(err.code, err.operation);
   throw err;
 } finally {
-  annotator.dispose();
-}
-```
-  </TabItem>
-  <TabItem label="Worker (Browser / Bun)">
-```ts
-import { createWorkerAnnotator } from "@obenno/cdr3po/worker";
-
-const annotator = await createWorkerAnnotator({
-  reference: { kind: "profile", profile: "human-bcr" },
-  maxPending: 64,
-  locateAsset: typeof document === "undefined" ? undefined : (asset) => {
-    if (asset === "wasm") {
-      return new URL("./assets/cdr3po/cdr3po.wasm", document.baseURI);
-    }
-    return new URL(`./assets/cdr3po/references/${asset}.fa.gz`, document.baseURI);
-  },
-});
-
-try {
-  const record = await annotator.annotate({
-    sequence: "CAGGTGCAGCTGGTGGAGTCTGGG",
-    scope: { kind: "known", organism: "human", locus: "IGH" },
-  });
-  console.log(record.result.vCall?.id, record.result.junction?.aminoAcids);
-} finally {
-  // Always terminate the worker during teardown (e.g., pagehide / unmount)
-  annotator.dispose();
-}
-```
-  </TabItem>
-  <TabItem label="Native CLI">
-```bash
-# Verified profile mode (always emits cdr3po.annotation/2 JSON)
-cdr3po \
-  --profile human-bcr \
-  --reference-pack /path/to/human-bcr@1.fa.gz \
-  --manifest references/manifest.json \
-  --organism human \
-  --locus IGH \
-  "CAGGTGCAGCTGGTGGAGTCTGGG"
-
-# Custom combined V/D/J/C FASTA (add --record for cdr3po.annotation/2)
-cdr3po --record "CAGGTGCAGCTGGTGGAGTCTGGG" combined-vdj.fa
-```
-  </TabItem>
-  <TabItem label="Rust Library">
-```rust
-use cdr3po::{
-    AnnotationRequest, AnnotationRuntime, Organism, ProfileId, ProfileSelection,
-    QueryScopeEvidence, ReceptorLocus, ReferenceInput, ReferencePackManifest,
-    RuntimeConfig, RuntimeLimitPolicyId,
-};
-
-let manifest = ReferencePackManifest::from_bytes(manifest_bytes)?;
-let entry = manifest.entry_for_profile(ProfileId::HumanBcr)?;
-
-let runtime = AnnotationRuntime::load(RuntimeConfig {
-    reference: ReferenceInput::verified_pack(pack_gzip_bytes, entry),
-    profile: ProfileSelection::BuiltIn(ProfileId::HumanBcr),
-    limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
-})?;
-
-let record = runtime.annotate(AnnotationRequest {
-    sequence: "CAGGTGCAGCTGGTGGAGTCTGGG",
-    scope: QueryScopeEvidence::Known {
-        organism: Organism::Human,
-        locus: ReceptorLocus::Igh,
-    },
-})?;
-
-println!("{}", record.to_json()?);
-```
-  </TabItem>
-</Tabs>
-
-## Annotating Multiple Sequences
-
-Initialize the annotator **once** and reuse it across all sequences in your batch. Loading a reference pack builds an in-memory germline index once; subsequent `annotate()` calls are fast and stateless:
-
-```ts
-import { isCdr3poError } from "@obenno/cdr3po";
-import { createDirectAnnotator } from "@obenno/cdr3po/direct";
-
-const queries = [
-  { id: "clone-1", locus: "IGH" as const, sequence: "CAGGTGCAGCTGGTGGAGTCTGGG" },
-  { id: "clone-2", locus: "IGK" as const, sequence: "GACATCCAGATGACCCAGTCTCCA" },
-];
-
-const annotator = await createDirectAnnotator({
-  reference: { kind: "profile", profile: "human-bcr" },
-});
-
-try {
-  for (const item of queries) {
-    try {
-      const record = annotator.annotate({
-        sequence: item.sequence,
-        scope: { kind: "known", organism: "human", locus: item.locus },
-      });
-
-      console.log(item.id, {
-        vCall: record.result.vCall?.id ?? "-",
-        jCall: record.result.jCall?.id ?? "-",
-        cdr3Aa: record.result.junction?.aminoAcids ?? "-",
-        productive: record.result.junction?.productive,
-      });
-    } catch (err) {
-      if (isCdr3poError(err)) {
-        // Recoverable input error (e.g., QUERY_REQUIRED, PROFILE_SCOPE_MISMATCH)
-        console.warn(`Skipped ${item.id}: ${err.code}`);
-        continue;
-      }
-      throw err;
-    }
-  }
-} finally {
-  annotator.dispose();
+  annotator?.dispose();
 }
 ```
 
-## Understanding Scope & Qualification
+## 2. Check the record
 
-Scope is **always caller-supplied** — cdr3po never infers qualification from a best germline hit.
-For ambiguous inputs, the evidence covers only human IGH with a forward result (`result.revComp = "F"`). An empty `revComp` does not establish a forward result.
+Both examples return `schema: "cdr3po.annotation/2"`. Compare your output with the column for your input:
 
-**Released v1.1.0** reports profile-level status as shown below. A `qualified` label in this release does not establish that the evidence covers an individual result.
+| Field | CLI toy query | JavaScript fragment |
+|---|---|---|
+| `result.queryLength` | `81` | `24` |
+| `result.vCall.id` | `IGHV-port*01` | `IGHV3-11*01` |
+| `result.junction` | Object with `aminoAcids: "WIWLQWWYHLWDVW"` | `null` |
+| `provenance.qualification.status` | `unqualified` | `qualified` |
+| `provenance.qualification.reason` | `CUSTOM_REFERENCE` | `null` |
 
-| Call Pattern | Result |
-|---|---|
-| Built-in `human-bcr` + `{ kind: "known", organism: "human", locus: "IGH" \| "IGK" \| "IGL" }` | `qualification.status = "qualified"`, `evidenceId = "cdr3po-1.1.0-bcr-qualification-2026-12-06"` |
-| Built-in `human-bcr` + string shorthand or `{ kind: "unspecified" }` | `qualification.status = "unqualified"`, `reason = "SCOPE_UNVERIFIED"` |
-| Built-in `human-bcr` + `{ kind: "known", organism: "mouse", ... }` or locus `TRA`/`TRB`/`TRD`/`TRG` | **Throws `PROFILE_SCOPE_MISMATCH`** (`cdr3po.error/1`) |
-| Custom FASTA/gzip reference (any scope) | `qualification.status = "unqualified"`, `reason = "CUSTOM_REFERENCE"` |
+The toy query has a junction but uses a custom reference. The short fragment has no junction, even though the selected profile and scope match. **Qualification does not measure confidence in a gene call.** The [complete example records](/cdr3po/reference/output-format/) show both outcomes.
 
-**Development builds** also check each otherwise qualified result. Reverse results (`revComp = "T"`) and ambiguous inputs without a forward human IGH result are `unqualified` with reason `OUTSIDE_QUALIFIED_SCOPE` and `evidenceId = null`.
+## 3. Distinguish an error from a missing call
 
-## Inspecting Output Records
+Repeat your example with a sequence of three spaces (`"   "`). The prepared query is empty, so the CLI exits with status `1` and writes `QUERY_REQUIRED` on stderr, or Direct throws an error with that code. A `null` junction in a returned record is a successful annotation.
 
-Every `cdr3po.annotation/2` record contains two top-level objects:
+## Next steps
 
-- `result`: checked `cdr3po.annotation/1` fields (`engine`, `queryLength`, `revComp`, `vCall`, `dCall`, `jCall`, `cCall`, `junction`, `airr`, `warnings`) using **1-based inclusive coordinates**.
-- `provenance`: deterministic `cdr3po.annotation-provenance/1` metadata (`cdr3poVersion`, `algorithm`, `queryPreparationPolicy`, `runtimeLimitPolicy`, `compatibilityProfile`, `reference`, `trust4Baseline`, `qualification`).
-
-See [Output Format & Field Reference](/cdr3po/reference/output-format/) for complete JSON output examples, TRUST4 AIRR TSV column mapping, and citations, or [Contracts, Limits & Errors](/cdr3po/reference/contracts-and-limits/) for all 21 error codes and numeric ceilings.
+- [Run the CLI with a verified pack or extract TSV fields](/cdr3po/guides/rust-and-cli/).
+- [Reuse a Direct Annotator](/cdr3po/guides/direct-annotator/), [queue Worker requests](/cdr3po/guides/worker-annotator/) or [embed the Rust library](/cdr3po/guides/rust-library/).
+- [Check the limits of the v1.1.0 evidence](/cdr3po/reference/compatibility-profiles/) before interpreting research results. cdr3po is for research use only and is not validated for clinical diagnosis or treatment.

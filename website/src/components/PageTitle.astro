@@ -47,7 +47,7 @@ const isSplash = entry.data.template === 'splash';
       if (!mdUrl) return;
       const originalLabel = 'Copy Markdown';
       try {
-        const response = await fetch(mdUrl);
+        const response = await fetch(mdUrl, { cache: 'no-cache' });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const text = await response.text();
         await navigator.clipboard.writeText(text);

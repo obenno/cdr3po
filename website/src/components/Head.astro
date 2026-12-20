@@ -2,14 +2,21 @@
 import Default from '@astrojs/starlight/components/Head.astro';
 import { docIdToMarkdownHref, normalizeBase } from '../lib/markdown-export';
 
-const { id } = Astro.locals.starlightRoute;
+const route = Astro.locals.starlightRoute;
+// Starlight generates 404.html outside the docs collection, with no page or mirror.
+const isErrorPage = route.id === '404';
+if (isErrorPage) {
+  route.head = route.head.filter(({ attrs }) =>
+    attrs?.rel !== 'canonical' && attrs?.property !== 'og:url'
+  );
+}
 const base = normalizeBase(import.meta.env.BASE_URL);
-const mdHref = docIdToMarkdownHref(id, base);
+const mdHref = docIdToMarkdownHref(route.id, base);
 const llmsHref = `${base}llms.txt`;
 ---
 
 <Default><slot /></Default>
-<link rel="alternate" type="text/markdown" href={mdHref} />
+{!isErrorPage && <link rel="alternate" type="text/markdown" href={mdHref} />}
 <link rel="alternate" type="text/plain" title="llms.txt" href={llmsHref} />
 
 <script>

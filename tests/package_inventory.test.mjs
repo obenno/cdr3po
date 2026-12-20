@@ -2742,6 +2742,93 @@ test('release requires the exact accepted tag for push and non-dry dispatch', as
   for (const ref of invalid) await assert.rejects(check(ref), /release tag/u, ref);
 });
 
+test('release requires a stable bump over every published stable npm version', async () => {
+  const workflow = await readFile(resolve(root, '.github/workflows/release.yml'), 'utf8');
+  const gate = workflow.match(/- name: Require a new stable npm version\n        shell: bash\n        run: \|\n((?:          .*\n)+)/u);
+  assert.ok(gate, 'missing release version check');
+  // Run only the read-only version check, using local registry responses.
+  const check = (version, response = '["1.10.0", "0.0.0-stage", "1.9.9"]') =>
+    execFileAsync('/bin/bash', ['-eo', 'pipefail', '-c', `
+      npm() { [[ "$1" == view ]] || exit 1; printf '%s' "$REGISTRY_RESPONSE"; }
+      ${gate[1]}`], {
+      env: { PATH: process.env.PATH, ACCEPTED_VERSION: version, REGISTRY_RESPONSE: response },
+    });
+  await check('1.10.1');
+  await check('2.0.0');
+  for (const version of ['1.10.0', '1.9.10', '1.11.0-beta', 'bad']) {
+    await assert.rejects(check(version), undefined, version);
+  }
+  for (const response of ['', '[]', 'invalid', '{"error":"unavailable"}']) {
+    await assert.rejects(check('2.0.0', response));
+  }
+});
+
+test('docs validation and dry runs cannot deploy, and GitHub Release can retry independently of npm', async () => {
+  const [docs, release] = await Promise.all(['docs', 'release'].map(name =>
+    readFile(resolve(root, `.github/workflows/${name}.yml`), 'utf8')));
+  assert.doesNotMatch(docs, /deploy-pages@|pages: write|id-token: write/u);
+  assert.match(docs, /workflow_call:/u);
+  assert.match(docs, /cache: npm\s+cache-dependency-path: website\/package-lock\.json/u);
+  assert.match(docs, /if: inputs\.stage_pages\s+uses: actions\/upload-pages-artifact@/u);
+  assert.match(docs, /artifact_name:\s+value: \$\{\{ jobs\.build\.outputs\.artifact_name \}\}/u);
+  assert.match(release, /stage_pages: .*github\.event_name == 'push'.*workflow_dispatch.*inputs\.dry_run == false/u);
+  assert.match(release, /publish:\n[^\n]*\n    needs: \[build-and-verify, smoke-cross-os, build-docs\]/u);
+  assert.match(release, /github-release:\n[^\n]*\n    needs: \[build-and-verify, publish\]/u);
+  assert.doesNotMatch(release.split('\n  github-release:\n')[1], /npm publish/u);
+  const deploy = release.split('\n  deploy-docs:\n')[1];
+  assert.match(deploy, /needs: \[build-docs, publish, github-release\]/u);
+  assert.match(deploy, /if: needs.publish.result == 'success' && needs.github-release.result == 'success'/u);
+  assert.match(deploy, /artifact_name: \$\{\{ needs.build-docs.outputs.artifact_name \}\}/u);
+});
+
+test('a Pages retry requires the current npm version and latest GitHub Release to match the exact tag', async () => {
+  const release = await readFile(resolve(root, '.github/workflows/release.yml'), 'utf8');
+  const deploy = release.split('\n  deploy-docs:\n')[1];
+  // A retry of a failed Pages job must never roll back a newer release.
+  const guard = deploy.match(/run: \|\n((?:          .*\n)+)/u)[1];
+  const verify = (ref, npmVersion, tag) => execFileAsync('/bin/bash', ['-ec', `
+    npm() { [[ "$1" == view ]] || exit 1; echo "$NPM_VERSION"; }
+    gh() { [[ "$1 $2" == 'release view' ]] || exit 1; echo "$RELEASE_TAG"; }
+    ${guard}`], {
+    env: { PATH: '/nonexistent', ACCEPTED_VERSION: '1.2.0', GITHUB_REF: ref,
+      GITHUB_REPOSITORY: 'obenno/cdr3po', NPM_VERSION: npmVersion, RELEASE_TAG: tag },
+  });
+  const exact = 'refs/tags/v1.2.0';
+  await verify(exact, '1.2.0', 'v1.2.0');
+  await assert.rejects(verify('refs/heads/main', '1.2.0', 'v1.2.0'));
+  await assert.rejects(verify('refs/tags/V1.2.0', '1.2.0', 'v1.2.0'));
+  await assert.rejects(verify(exact, '1.2.1', 'v1.2.0'));
+  await assert.rejects(verify(exact, '1.2.0', 'v1.2.1'));
+});
+
+test('site build keys local downloads by release and rejects stale install instructions', async t => {
+  const workspace = await mkdtemp('/data/tmp/opencode/cdr3po-docs-');
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const site = resolve(workspace, 'website');
+  const dist = resolve(site, 'dist');
+  const script = resolve(site, 'scripts/prepare-site.mjs');
+  await mkdir(dirname(script), { recursive: true });
+  await copyFile(resolve(root, 'website/scripts/prepare-site.mjs'), script);
+  await writeFile(resolve(workspace, 'package.json'), JSON.stringify({ name: '@obenno/cdr3po', version: '1.2.3' }));
+  const prepare = () => execFileAsync(process.execPath, [script], { cwd: site });
+  const guide = '---\nversion: "1.2.3"\n---\nUse @obenno/cdr3po@1.2.3.\n';
+  for (const name of ['agents.md', 'agents/developer-integration.md', 'getting-started/installation.md']) {
+    await mkdir(dirname(resolve(dist, name)), { recursive: true });
+    await writeFile(resolve(dist, name), guide);
+  }
+  const example = '```text\n[Example](/cdr3po/agents.md)\n```';
+  await writeFile(resolve(dist, 'llms.txt'), `[Agent](https://obenno.github.io/cdr3po/agents.md)\n${example}`);
+  await writeFile(resolve(dist, 'index.html'), '<a href="/cdr3po/llms.txt">Docs</a>');
+  await prepare();
+  assert.equal(await readFile(resolve(dist, 'llms.txt'), 'utf8'),
+    `[Agent](https://obenno.github.io/cdr3po/agents.md?v=1.2.3)\n${example}`);
+  assert.equal(await readFile(resolve(dist, 'index.html'), 'utf8'), '<a href="/cdr3po/llms.txt?v=1.2.3">Docs</a>');
+  await writeFile(resolve(dist, 'agents.md'), guide + 'npm install @obenno/cdr3po@1.2.30\n');
+  await assert.rejects(prepare(), /Update the npm install pin in agents.md/u);
+  await writeFile(resolve(dist, 'agents.md'), guide + 'Use GitHub tag v1.1.0.\n');
+  await assert.rejects(prepare(), /Update the native release tag in agents.md/u);
+});
+
 test('sealed inventory rejects changed software even when the other files still match', async () => {
   const fixture = await createInventoryFixture('sealed-software-mismatch');
   try {

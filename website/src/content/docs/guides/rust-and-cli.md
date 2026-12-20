@@ -1,191 +1,109 @@
 ---
-title: Rust Library & Native CLI
-description: Use AnnotationRuntime in native Rust and run the cdr3po and compare-trust4 CLIs.
+title: Native CLI
+description: Run cdr3po with a combined FASTA, split references or a verified pack. Check streams, exit codes and compare-trust4 syntax.
 ---
 
-The Rust crate `cdr3po` (`v1.1.0`) provides the native library and command-line binaries for server pipelines, desktop tooling, and batch bioinformatics workflows. It implements the same TRUST4 `v1.1.10` annotation engine, reference checks, resource bounds, and deterministic JSON output used by the JavaScript/WebAssembly package.
+Use `cdr3po` to annotate one nucleotide sequence in a shell and `compare-trust4` to check existing TRUST4 output. To reuse an index across requests, see the [Rust library guide](/cdr3po/guides/rust-library/).
 
-## Native Rust API (`AnnotationRuntime`)
+## Prerequisites
 
-### Loading a Verified Reference Pack
-
-```rust
-use cdr3po::{
-    AnnotationRequest, AnnotationRuntime, Organism, ProfileId, ProfileSelection,
-    QueryScopeEvidence, ReceptorLocus, ReferenceInput, ReferencePackManifest,
-    RuntimeConfig, RuntimeLimitPolicyId,
-};
-
-let manifest = ReferencePackManifest::from_bytes(manifest_bytes)?;
-let entry = manifest.entry_for_profile(ProfileId::HumanBcr)?;
-
-let runtime = AnnotationRuntime::load(RuntimeConfig {
-    reference: ReferenceInput::verified_pack(pack_gzip_bytes, entry),
-    profile: ProfileSelection::BuiltIn(ProfileId::HumanBcr),
-    limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
-})?;
-
-let record = runtime.annotate(AnnotationRequest {
-    sequence: "CAGGTGCAGCTGGTGGAGTCTGGG...",
-    scope: QueryScopeEvidence::Known {
-        organism: Organism::Human,
-        locus: ReceptorLocus::Igh,
-    },
-})?;
-
-println!("{}", record.to_json()?);
-```
-
-### Loading a Custom Reference
-
-```rust
-use cdr3po::{
-    AnnotationRequest, AnnotationRuntime, ProfileSelection, QueryScopeEvidence,
-    ReferenceEncoding, ReferenceInput, RuntimeConfig, RuntimeLimitPolicyId,
-};
-
-let runtime = AnnotationRuntime::load(RuntimeConfig {
-    reference: ReferenceInput::custom(fasta_bytes, ReferenceEncoding::Fasta), // or ReferenceEncoding::Gzip
-    profile: ProfileSelection::Custom,
-    limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
-})?;
-
-let record = runtime.annotate(AnnotationRequest {
-    sequence: "CAGGTGCAGCTGGTGGAGTCTGGG...",
-    scope: QueryScopeEvidence::Unspecified,
-})?;
-```
-
-### Handling Typed Errors in Rust
-
-All fallible operations return `Result<_, Cdr3poError>`. Match on `err.code()` rather than parsing human-readable message strings:
-
-```rust
-use cdr3po::{Cdr3poErrorCode, AnnotationRequest, QueryScopeEvidence, Organism, ReceptorLocus};
-
-match runtime.annotate(AnnotationRequest {
-    sequence: input_seq,
-    scope: QueryScopeEvidence::Known {
-        organism: Organism::Human,
-        locus: ReceptorLocus::Igh,
-    },
-}) {
-    Ok(record) => {
-        println!(
-            "V={} J={} CDR3={}",
-            record.result.v_call.as_ref().map(|c| c.id.as_str()).unwrap_or("-"),
-            record.result.j_call.as_ref().map(|c| c.id.as_str()).unwrap_or("-"),
-            record.result.junction.as_ref().map(|j| j.amino_acids.as_str()).unwrap_or("-"),
-        );
-    }
-    Err(err) => match err.code() {
-        Cdr3poErrorCode::QueryRequired
-        | Cdr3poErrorCode::QueryInvalidCharacter
-        | Cdr3poErrorCode::ResourceLimitExceeded => {
-            eprintln!("Invalid input sequence ({:?})", err.code());
-        }
-        Cdr3poErrorCode::ProfileScopeMismatch => {
-            eprintln!("Scope does not match the loaded compatibility profile");
-        }
-        other => eprintln!("Annotation failed ({:?}): {}", other, err.message()),
-    },
-}
-```
-
-### Key Public Types & Functions
-
-| Symbol | Purpose |
-|---|---|
-| `AnnotationRuntime::load(RuntimeConfig)` | Atomic reference verification, decompression, strict FASTA parsing, and TRUST4 context build |
-| `AnnotationRuntime::annotate(&self, AnnotationRequest)` | Singleton annotation returning `Result<AnnotationRecord, Cdr3poError>` |
-| `AnnotationRuntime::annotate_batch(&self, requests)` | Enforces `public_batch_size == 1` (`RESOURCE_LIMIT_EXCEEDED` if `!= 1`) |
-| `ReferencePackManifest::from_bytes` / `from_json` | Bounded manifest parser (≤ 65,536 B before UTF-8/JSON decoding) |
-| `compatibility_profiles()` / `compatibility_profile(ProfileId)` | Immutable rev-3 `human-bcr` and `mouse-bcr` descriptors |
-| `runtime_limits_v2()` | Returns exact `runtime-limits/2` numeric ceilings |
-| `COMPARED_FIELDS` | Ordered 20-field AIRR comparator slice |
-| `Annotator::from_combined_fasta` / `annotate` | Legacy compatibility adapter delegating to `AnnotationRuntime` (custom, unspecified scope) |
-
----
+Run `pixi run --locked build` from a [Linux source checkout](/cdr3po/getting-started/installation/). The examples use Bash from the checkout root. Only the projection example needs `jq`. The toy FASTA is in Git. Verified mode requires a matching pack and manifest from the installed npm package.
 
 ## Native CLI (`cdr3po`)
 
-`cdr3po` supports exactly three invocation forms. All accept `--` as an end-of-options separator and `--flag=value` or `--flag value` syntax, and exit with code `1` on failure.
+Pass a UTF-8 query as one argument, not a filename or a FASTA record. Quote whitespace. The CLI reads reference files from the paths you provide. It does not read queries from stdin, discover configuration files or use environment variables for defaults.
 
-### 1. Verified Reference Pack Mode
-
-Always outputs `cdr3po.annotation/2` JSON on `stdout` and `cdr3po.error/1` JSON on `stderr`:
-
-```bash
-cdr3po \
-  --profile human-bcr \
-  --reference-pack /path/to/human-bcr@1.fa.gz \
-  --manifest references/manifest.json \
-  --organism human \
-  --locus IGH \
-  "CAGGTGCAGCTGGTGGAGTCTGGG..."
+```text
+cdr3po [--record] [--] QUERY COMBINED.fa
+cdr3po [--record] [--] QUERY V.fa D.fa J.fa
+cdr3po --profile PROFILE --reference-pack PACK.fa.gz --manifest MANIFEST.json
+       [--organism ORGANISM --locus LOCUS] [--] QUERY
 ```
 
-- `--profile`: `human-bcr` or `mouse-bcr`
-- `--organism` (`human` | `mouse`) and `--locus` (`IGH` | `IGK` | `IGL` | `TRA` | `TRB` | `TRD` | `TRG`) must be passed together, and only in verified-profile mode.
-- Omitting both `--organism` and `--locus` sets `QueryScopeEvidence::Unspecified` (`reason: "SCOPE_UNVERIFIED"`).
+Options that take values accept `--name value` or `--name=value`. Use `--` before positional arguments that start with `-`. There are no short aliases, built-in `--help` or shell completion commands. Run without arguments to print usage on stderr.
 
-**Extracting fields in a shell pipeline with `jq`:**
+| Option | Accepted values | Requirement and default |
+|---|---|---|
+| `--record` | Switch, no value | Optional for custom FASTA. Verified mode always emits a record |
+| `--engine` | `trust4-port` | Optional in all modes. The only annotation engine |
+| `--profile` | `human-bcr`, `mouse-bcr` | Required with both verified file paths |
+| `--reference-pack` | Path to the matching `.fa.gz` | Required in verified mode, no default |
+| `--manifest` | Path to `manifest.json` | Required in verified mode, no default |
+| `--organism` | `human`, `mouse` | Verified only. Supply with `--locus` or omit both for unspecified scope |
+| `--locus` | `IGH`, `IGK`, `IGL`, `TRA`, `TRB`, `TRD`, `TRG` | Verified only. BCR profiles reject T-cell loci with `PROFILE_SCOPE_MISMATCH` |
 
-```bash
-cdr3po \
-  --profile human-bcr \
-  --reference-pack /path/to/human-bcr@1.fa.gz \
-  --manifest references/manifest.json \
-  --organism human \
-  --locus IGH \
-  "CAGGTGCAGCTGGTGGAGTCTGGG..." \
-  | jq -r '[
-      .result.vCall.id // "",
-      .result.dCall.id // "",
-      .result.jCall.id // "",
-      .result.junction.aminoAcids // "",
-      (.result.junction.productive // ""),
-      .provenance.qualification.status
-    ] | @tsv'
-```
+### Combined custom FASTA
 
-### 2. Combined Custom FASTA Mode
+Use `--record` to retain provenance. For a quick projection, run the following with `jq`. The explicit null check preserves a `false` productivity value.
 
 ```bash
-# Legacy checked AnnotationResult JSON on stdout (plain error text on stderr)
-cdr3po "CAGGTGCAGCTGGTGGAGTCTGGG..." combined-vdj.fa
-
-# Full cdr3po.annotation/2 record on stdout (cdr3po.error/1 JSON on stderr)
-cdr3po --record "CAGGTGCAGCTGGTGGAGTCTGGG..." combined-vdj.fa
+set -o pipefail
+./target/release/cdr3po --record \
+  ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTGGGACGTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG \
+  tests/fixtures/trust4_port_toy.fa |
+  jq -r '[.result.vCall.id, .result.junction.aminoAcids,
+          (.result.junction.productive | if . == null then "" else . end),
+          .provenance.qualification.reason] | @tsv'
 ```
 
-### 3. Split V/D/J Custom FASTA Mode (Migration Adapter)
+Expected row, with each tab shown as `\t`:
+
+```text
+IGHV-port*01\tWIWLQWWYHLWDVW\ttrue\tCUSTOM_REFERENCE
+```
+
+### Split custom FASTA
+
+If you already have three plain FASTA files named `v.fa`, `d.fa` and `j.fa`, supply them in that order. The positions set the segment types. The files share the 524,288-byte raw limit.
 
 ```bash
-cdr3po --record "CAGGTGCAGCTGGTGGAGTCTGGG..." v.fa d.fa j.fa
+./target/release/cdr3po --record CAGGTGCAGCTGGTGGAGTCTGGG v.fa d.fa j.fa
 ```
 
-- File positions supply segment kinds (`V`, `D`, `J`), using the same strict FASTA syntax, alphabet, and limit checks as combined custom FASTA.
-- `provenance.reference.rawSha256` is the SHA-256 of the raw byte concatenation `V || D || J`.
+The split reference digest distinguishes file boundaries. SHA-256 covers the ASCII prefix `cdr3po.split-fasta/1` followed by a zero byte, then each file's unsigned 64-bit little-endian byte length and raw bytes in V, D, J order. Concatenating the three files produces a different digest.
 
-### Bounded File Reads
+### Verified reference pack
 
-The CLI reads at most `limit + 1` sentinel bytes before parsing and never trusts filesystem `stat` metadata:
+Set `refs` to the installed package's `references/` directory. The compressed pack and manifest each have a 65,536-byte limit. The example assumes `node_modules` is in the current directory. A checkout alone contains the manifest but no packs.
 
-- Combined or aggregate split FASTA: **`524,288` bytes**
-- Verified `.fa.gz` reference pack: **`65,536` bytes**
-- Canonical `manifest.json`: **`65,536` bytes**
+```bash
+refs=node_modules/@obenno/cdr3po/references
+./target/release/cdr3po --profile human-bcr \
+  --reference-pack "$refs/human-bcr@1.fa.gz" --manifest "$refs/manifest.json" \
+  --organism human --locus IGH CAGGTGCAGCTGGTGGAGTCTGGG
+```
 
----
+Check `provenance.reference.packId` for `human-bcr@1`. Omitting both scope flags gives `SCOPE_UNVERIFIED`. Supply only [known scope evidence](/cdr3po/reference/compatibility-profiles/).
+
+## Output, errors and exit codes
+
+Success exits `0` with a single JSON value on stdout. Failure exits `1` with a diagnostic on stderr. Check the exit status before parsing the output.
+
+| Mode | Success | Failure |
+|---|---|---|
+| Verified or `--record` | `cdr3po.annotation/2` with `result` and `provenance` | `cdr3po.error/1` for runtime and file errors |
+| Custom without `--record` | Inner `result` only, no envelope | Plain text for ordinary input failures |
+
+In the development checkout, the parser looks for `--record`, `--profile`, `--reference-pack` or `--manifest` before `--` to choose JSON even for earlier option errors. Older builds can print plain text for malformed arguments.
+
+Try an empty prepared query:
+
+```bash
+./target/release/cdr3po --record '   ' tests/fixtures/trust4_port_toy.fa
+```
+
+The error code is `QUERY_REQUIRED`. See [error codes and recovery](/cdr3po/reference/contracts-and-limits/) for other failures.
 
 ## Comparator CLI (`compare-trust4`)
 
-Diagnostic and strict singleton comparator against TRUST4 AIRR TSV output:
+The comparator expects a header with `sequence_id` followed by the [20 ordered AIRR fields](/cdr3po/reference/output-format/) and a combined reference FASTA. For singleton mode, also supply the matching query FASTA in TSV order. Each evidence file is limited to 16 MiB.
 
-```bash
-# Compare against a TRUST4 AIRR TSV
-compare-trust4 [--engine trust4-port|prototype] <trust4-airr.tsv> <combined-vdj-c.fasta> [sequence_id]
-
-# Strict singleton mode (alias: --strict)
-compare-trust4 --mode singleton <trust4-airr.tsv> <queries.fasta> <combined-vdj-c.fasta>
+```text
+compare-trust4 [--mode diagnostic] [--engine trust4-port|prototype] AIRR.tsv COMBINED.fa [sequence_id]
+compare-trust4 --mode singleton AIRR.tsv QUERIES.fa COMBINED.fa
 ```
+
+- **Diagnostic** is the default. The engine defaults to `trust4-port`. `prototype` and optional per-ID diagnostics are for investigation. Batch results are not singleton qualification evidence.
+- **Singleton** (`--mode strict` or `--strict`) requires `trust4-port`. The comparator checks row count, IDs, order and prepared sequences, then compares each query independently.
+
+The comparator prints a summary to stdout. A mismatch or invalid input exits `1` with an error on stderr. A matching comparison exits `0`. A local comparison does not extend the [release qualification](/cdr3po/reference/compatibility-profiles/).

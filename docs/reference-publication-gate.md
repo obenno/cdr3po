@@ -102,6 +102,31 @@ of accepted tarballs. If the authorized handoff is unavailable, release stays
 blocked. Never regenerate an expired candidate from the checkout.
 
 For each new acceptance, update the version, archive and packed-inventory pins
-in `release.yml` together. Run a dry run first. The workflow checks the sealed
-archive and all inventory entries, runs the consumer smoke tests and requires
-the matching `v<version>` tag for publication. A dry run cannot publish.
+in [the release workflow](../.github/workflows/release.yml) together. Use a
+stable `major.minor.patch` version greater than every stable version already
+published to npm. Keep the package, Cargo, Pixi and reference manifest versions
+in sync. Review the installation and agent examples for the new version while
+preserving historical qualification evidence.
+
+Before the first release with this workflow, configure the `github-pages`
+environment to allow release **tags** matching `v*.*.*`. A `main` or `dev`
+branch rule alone cannot authorize a tag deployment. Keep Pages configured
+to publish through GitHub Actions. Check the `npm-release` environment's
+tag policy and the approved handoff before publishing.
+
+1. Run **Release npm Package** with `dry_run` enabled. The workflow checks
+   the sealed archive and inventory, runs consumer smoke tests and builds
+   the docs. A dry run cannot publish.
+2. After promotion to `main`, push the exact `v<version>` tag or run the
+   workflow on that tag with `dry_run` disabled. The workflow builds the
+   site at the tagged commit and stages it for seven days. A failed site
+   build blocks publication. The npm version check runs immediately before
+   publishing the approved archive.
+3. After npm publication, the GitHub Release job checks that npm `latest`
+   points to the accepted version. Pages then checks both npm and the latest
+   GitHub Release before deploying the staged site.
+
+If GitHub Release or Pages fails after npm succeeds, correct the cause and
+rerun **only failed jobs** in the same run while the artifact is available.
+This preserves the successful npm job. If a newer release supersedes this one
+or the artifact expires, stop. The next package release will build a fresh site.

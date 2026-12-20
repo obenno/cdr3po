@@ -1,175 +1,90 @@
 ---
 title: Worker Annotator (Browser/Bun)
-description: Off-main-thread FIFO V(D)J annotation, bounded pending capacity, host-side validation, and deterministic teardown via @obenno/cdr3po/worker.
+description: Queue asynchronous annotations in a browser or Bun, bound pending work with maxPending and release the Worker on teardown.
 ---
 
-`@obenno/cdr3po/worker` runs the WebAssembly annotation engine inside a dedicated background module `Worker`, keeping the browser UI thread responsive. Requests execute in strict first-in, first-out (FIFO) order with bounded queue capacity and deterministic teardown.
+Use `@obenno/cdr3po/worker` to run alignment off the UI thread. One module Worker executes requests in first-in, first-out order, so multiple pending promises do not run alignments in parallel.
 
-- **Supported runtimes:** Modern browsers with ES module workers and **Bun `>= 1.4`**.
-- **Node.js note:** Standard Node.js does not expose the browser-global `Worker` constructor; use [`@obenno/cdr3po/direct`](/cdr3po/guides/direct-annotator/) in Node.js.
+## Prerequisites
 
-## API Surface
+[Install `@obenno/cdr3po@1.1.0`](/cdr3po/getting-started/installation/) with Bun ≥1.4 or set up [browser hosting with the package import map](/cdr3po/guides/browser-integration/). The example needs the bundled human pack. In standard Node.js use the [Direct Annotator](/cdr3po/guides/direct-annotator/) instead of assuming a browser `Worker` global.
 
-```ts
-import {
-  Cdr3poError,
-  isCdr3poError,
-  type AnnotationRecord,
-  type AnnotationRequest,
-  type Cdr3poErrorCode,
-  type Cdr3poErrorEnvelope,
-  type Cdr3poOperation,
-  type Organism,
-  type ProfileId,
-  type QueryScopeEvidence,
-  type ReceptorLocus,
-} from "@obenno/cdr3po";
-import {
-  createWorkerAnnotator,
-  type CreateWorkerAnnotatorOptions,
-  type WorkerAnnotator,
-} from "@obenno/cdr3po/worker";
-```
+## Process a bounded queue
 
-The Worker types extend the Direct options with a queue limit:
+Save as `queue.mjs` and run `bun queue.mjs`, or use this code as the browser example's module. The loop assumes a single producer. The same constant limits both the Worker queue and the number of requests the loop submits before awaiting completion.
 
-```ts
-interface CreateWorkerAnnotatorOptions extends CreateDirectAnnotatorOptions {
-  /** Maximum queued + in-flight requests. Default: 64. Range: 1..=65,536. */
-  readonly maxPending?: number;
-}
-
-interface WorkerAnnotator {
-  annotate(request: AnnotationRequest | string): Promise<AnnotationRecord>;
-  dispose(): void;
-}
-```
-
-## Creating and Using a Worker Annotator
-
-```ts
+```js
 import { isCdr3poError } from "@obenno/cdr3po";
 import { createWorkerAnnotator } from "@obenno/cdr3po/worker";
 
-const annotator = await createWorkerAnnotator({
-  reference: { kind: "profile", profile: "human-bcr" },
-  maxPending: 64,
-  locateAsset: typeof document === "undefined" ? undefined : (asset) => {
-    if (asset === "wasm") return new URL("./assets/cdr3po/cdr3po.wasm", document.baseURI);
-    return new URL(`./assets/cdr3po/references/${asset}.fa.gz`, document.baseURI);
-  },
-});
-
+const sequences = ["CAGGTGCAGCTGGTGGAGTCTGGG", "  ", "ACGT"];
+const maxPending = 2;
+let annotator;
 try {
-  const [r1, r2] = await Promise.all([
-    annotator.annotate({
-      sequence: seq1,
-      scope: { kind: "known", organism: "human", locus: "IGH" },
-    }),
-    annotator.annotate({
-      sequence: seq2,
-      scope: { kind: "known", organism: "human", locus: "IGK" },
-    }),
-  ]);
-  console.log(r1.result.vCall?.id, r2.result.vCall?.id);
-} catch (err) {
-  if (isCdr3poError(err)) {
-    console.error(err.code, err.operation, err.details);
-  }
-} finally {
-  annotator.dispose();
-}
-```
-
-## Batching Safely with `Promise.allSettled` and Backpressure
-
-Because recoverable input errors (such as `QUERY_REQUIRED` or `QUERY_INVALID_CHARACTER`) reject only the failing request while keeping the worker healthy, `Promise.allSettled` lets you process batches in chunks without aborting valid sequences or overflowing `maxPending`:
-
-```ts
-import { isCdr3poError, type AnnotationRecord } from "@obenno/cdr3po";
-import type { WorkerAnnotator } from "@obenno/cdr3po/worker";
-
-async function annotateBatch(
-  annotator: WorkerAnnotator,
-  sequences: string[],
-  chunkSize = 32, // keep <= maxPending to avoid WORKER_CAPACITY_EXCEEDED
-): Promise<Array<AnnotationRecord | { error: string }>> {
-  const output: Array<AnnotationRecord | { error: string }> = [];
-
-  for (let i = 0; i < sequences.length; i += chunkSize) {
-    const slice = sequences.slice(i, i + chunkSize);
-    const settled = await Promise.allSettled(
-      slice.map((sequence) =>
-        annotator.annotate({
-          sequence,
-          scope: { kind: "known", organism: "human", locus: "IGH" },
-        }),
-      ),
+  annotator = await createWorkerAnnotator({
+    reference: { kind: "profile", profile: "human-bcr" },
+    maxPending,
+  });
+  for (let i = 0; i < sequences.length; i += maxPending) {
+    const pending = sequences.slice(i, i + maxPending).map(sequence =>
+      annotator.annotate({
+        sequence,
+        scope: { kind: "known", organism: "human", locus: "IGH" },
+      })
     );
-
-    for (const outcome of settled) {
+    const outcomes = await Promise.allSettled(pending);
+    for (const [offset, outcome] of outcomes.entries()) {
       if (outcome.status === "fulfilled") {
-        output.push(outcome.value);
-      } else if (isCdr3poError(outcome.reason)) {
-        if (
-          outcome.reason.code === "WORKER_TERMINATED" ||
-          outcome.reason.code === "WORKER_PROTOCOL_ERROR" ||
-          outcome.reason.code === "ANNOTATOR_DISPOSED"
-        ) {
-          throw outcome.reason; // Terminal worker failure: recreate annotator
-        }
-        output.push({ error: outcome.reason.code });
+        console.log(i + offset, outcome.value.result.queryLength);
+      } else if (isCdr3poError(outcome.reason) && outcome.reason.code === "QUERY_REQUIRED") {
+        console.log(i + offset, outcome.reason.code);
       } else {
         throw outcome.reason;
       }
     }
   }
-
-  return output;
+} catch (err) {
+  if (isCdr3poError(err)) console.error(err.operation, err.code);
+  throw err;
+} finally {
+  annotator?.dispose();
 }
 ```
 
-## Queueing, Capacity, and Deadlines
+The middle request fails without cancelling either valid call. Expect these three lines in the console:
 
-| Behavior | Contract (`cdr3po.worker/1`) |
-|---|---|
-| **Execution order** | Strict FIFO; one annotation runs at a time inside the worker |
-| **Default `maxPending`** | `64` (includes the currently executing request) |
-| **Allowed `maxPending`** | Positive safe integer `1..=65,536`; invalid values fail with `INITIALIZATION_FAILED` (`operation: "worker.start"`) |
-| **Overflow behavior** | Rejects immediately **before `postMessage`** with `WORKER_CAPACITY_EXCEEDED` (`details: { pending, capacity }`) |
-| **Startup deadline** | **30,000 ms** starting before `locateAsset`; timeout rejects with `WORKER_START_FAILED` and terminates both worker and host validator |
-| **Per-annotation timeout** | None — calling `dispose()` is the explicit cancellation seam |
-
-## Host-Side Verification & Asset Resolution
-
-The host thread does not blindly trust worker responses:
-
-1. `locateAsset` runs **once per required asset** on the host before worker startup, resolving exact asset URLs or bytes.
-2. The host initializes a lightweight validation-only WebAssembly verifier on the main thread that:
-   - verifies startup engine identity against the requested profile or custom reference,
-   - binds each prepared query before posting work to the worker, and
-   - validates every returned `AnnotationRecord` before resolving your promise.
-
-## Disposal & Terminal Failure Semantics
-
-### Synchronous Idempotent Disposal
-
-```ts
-annotator.dispose();
+```text
+0 24
+1 QUERY_REQUIRED
+2 4
 ```
 
-- Immediately terminates the module worker and disposes the host validator.
-- Every queued or in-flight `annotate()` promise rejects with the **same** `ANNOTATOR_DISPOSED` error instance.
-- All subsequent `annotate()` calls reject with `ANNOTATOR_DISPOSED`.
-- Calling `dispose()` multiple times is a safe no-op.
+If several components share an annotator, coordinate submissions against the same pending limit. On `WORKER_CAPACITY_EXCEEDED`, wait for capacity before resubmitting the rejected request.
 
-### Terminal Worker Failures
+## Worker API and queue limits
 
-| Condition | Error Code | Effect on Pending & Future Calls |
-|---|---|---|
-| Malformed, uncorrelated, or contract-violating worker message | `WORKER_PROTOCOL_ERROR` | Terminates worker; rejects all pending and future calls with the same terminal error |
-| Uncaught worker `error` event after startup | `WORKER_TERMINATED` | Terminates worker; rejects all pending and future calls |
-| Uncaught worker `error` or timeout during startup | `WORKER_START_FAILED` | Terminates worker; `createWorkerAnnotator()` rejects |
-| Recoverable domain error (e.g. `QUERY_REQUIRED`, `PROFILE_SCOPE_MISMATCH`, `RESOURCE_LIMIT_EXCEEDED`) | Domain `Cdr3poErrorCode` | Rejects **only that request**; worker stays healthy for remaining FIFO work |
+`createWorkerAnnotator(options: CreateWorkerAnnotatorOptions): Promise<WorkerAnnotator>` accepts the same required `reference` and optional `locateAsset` as [Direct](/cdr3po/guides/direct-annotator/), plus optional `maxPending`. Import the factory and Worker types from `/worker` and shared record types and error helpers from the root.
 
-Next: configure Vite, MIME types, and CSP in [Browser & Static Hosting](/cdr3po/guides/browser-integration/).
+| Setting or method | Contract |
+|---|---|
+| `maxPending` | Integer from 1 through 65,536. Default 64, including the active request. Invalid values reject startup with `INITIALIZATION_FAILED` |
+| `annotate(request: AnnotationRequest \| string)` | Returns `Promise<AnnotationRecord>`. Takes one query per call |
+| Queue overflow | Rejects before posting with `WORKER_CAPACITY_EXCEEDED` and `details.pending`, `details.capacity` |
+| Startup | 30,000 ms including `locateAsset`. Timeout rejects with `WORKER_START_FAILED` |
+| Annotation timeout | None. Disposal stops all outstanding work, not just one request |
+| `dispose(): void` | Synchronous and idempotent. Disposes the host validator and terminates the Worker |
+
+The host resolves locations once per required asset and loads a validation-only WASM instance. The host checks reference identity, prepares a binding for each query and validates each returned record. The Worker owns the Direct Annotator that performs alignment.
+
+## Handle failures and teardown
+
+Inspect `err.code` after `isCdr3poError(err)` succeeds. Recovery depends on whether the instance is still usable:
+
+| Symptom | Action |
+|---|---|
+| `QUERY_REQUIRED`, `PROFILE_SCOPE_MISMATCH` or a query length limit | Correct that request. Other pending work continues |
+| `WORKER_START_FAILED` | [Check module hosting and startup time](/cdr3po/troubleshooting/) before calling the factory again |
+| `WORKER_PROTOCOL_ERROR`, `WORKER_TERMINATED` or `RUNTIME_TERMINATED` | Stop submitting work. Check the deployment and create a new instance |
+| `ANNOTATOR_DISPOSED` | Pending and future calls on a disposed instance reject. Handle those rejections and create a new instance only if the application resumes |
+
+For UI lifetimes, release the Worker on unmount or `pagehide`, including when initialization finishes after the component has gone away. See [browser teardown](/cdr3po/guides/browser-integration/).
