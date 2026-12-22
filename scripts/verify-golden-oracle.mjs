@@ -20,6 +20,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
+import { COMPATIBILITY_PROFILES } from '../npm/src/metadata.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -390,27 +391,13 @@ function verifySurfaceAgainstOracle(surface, rows, records, expectedProfileQuali
     const key = `${row.suite}:${row.id}`;
     const record = records.get(key);
     assert.ok(record, `${surface}: missing record for ${key}`);
-    const expected = expectedProfileQualification.get(row.profile) ?? {
-      status: 'unqualified',
-      reason: 'PROFILE_NOT_QUALIFIED',
-    };
-    assert.equal(
-      record.provenance?.qualification?.status,
-      expected.status,
+    const expected = expectedProfileQualification.get(row.profile);
+    assert.ok(expected, `Missing qualification descriptor for ${row.profile}`);
+    assert.deepEqual(
+      record.provenance?.qualification,
+      expected,
       `${surface}: expected ${expected.status} provenance for ${key}`,
     );
-    assert.equal(
-      record.provenance?.qualification?.reason,
-      expected.reason,
-      `${surface}: expected qualification reason ${expected.reason} for ${key}`,
-    );
-    if (expected.status === 'unqualified') {
-      assert.equal(
-        record.provenance?.qualification?.evidenceId,
-        null,
-        `${surface}: expected null evidenceId for unqualified ${key}`,
-      );
-    }
     assert.equal(
       record.result?.airr?.sequence,
       row.sequence,
@@ -439,32 +426,18 @@ function verifySurfaceAgainstOracle(surface, rows, records, expectedProfileQuali
   return comparisons;
 }
 
-async function loadExpectedProfileQualification() {
-  const distIndex = path.join(REPO_ROOT, 'npm/dist/index.js');
-  if (fs.existsSync(distIndex)) {
-    const { COMPATIBILITY_PROFILES } = await import(pathToFileURL(distIndex).href);
-    return new Map(
-      COMPATIBILITY_PROFILES.map((profile) => [
-        profile.id,
-        profile.qualificationState === 'qualified'
-          ? { status: 'qualified', reason: null }
-          : { status: 'unqualified', reason: 'PROFILE_NOT_QUALIFIED' },
-      ]),
-    );
-  }
-  const metadataSource = fs.readFileSync(path.join(REPO_ROOT, 'npm/src/metadata.ts'), 'utf8');
+function loadExpectedProfileQualification() {
   const map = new Map();
   for (const id of ['human-bcr', 'mouse-bcr']) {
-    const match = metadataSource.match(
-      new RegExp(`id:\\s*"${id}"[\\s\\S]*?qualificationState:\\s*"([^"]+)"`),
-    );
-    assert.ok(match, `Could not read qualificationState for ${id} from npm/src/metadata.ts`);
-    map.set(
-      id,
-      match[1] === 'qualified'
-        ? { status: 'qualified', reason: null }
-        : { status: 'unqualified', reason: 'PROFILE_NOT_QUALIFIED' },
-    );
+    const profiles = COMPATIBILITY_PROFILES.filter((profile) => profile.id === id);
+    assert.equal(profiles.length, 1, `Invalid profile count for ${id}`);
+    const { qualificationState: state, qualificationEvidenceId: evidenceId } = profiles[0];
+    const pending = state === 'pending' && evidenceId === null;
+    const qualified = state === 'qualified' && typeof evidenceId === 'string' && evidenceId.trim().length > 0;
+    assert.ok(pending || qualified, `Invalid qualification descriptor for ${id}`);
+    map.set(id, qualified
+      ? { status: 'qualified', evidenceId, reason: null }
+      : { status: 'unqualified', evidenceId: null, reason: 'PROFILE_NOT_QUALIFIED' });
   }
   return map;
 }
@@ -482,7 +455,7 @@ async function main() {
   ];
   assert.equal(allRows.length, 564);
 
-  const expectedProfileQualification = await loadExpectedProfileQualification();
+  const expectedProfileQualification = loadExpectedProfileQualification();
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cdr3po-golden-oracle-'));
   try {

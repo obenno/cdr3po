@@ -4251,38 +4251,22 @@ mod checked_retained_context_tests {
             evidence_id: Some("synthetic-qualified-evidence"),
             reason: None,
         };
-        for (profile, organism) in [
-            (ProfileId::HumanBcr, Organism::Human),
-            (ProfileId::MouseBcr, Organism::Mouse),
+        for (profile, organism, igh_ambiguity_covered) in [
+            (ProfileId::HumanBcr, Organism::Human, true),
+            (ProfileId::MouseBcr, Organism::Mouse, false),
         ] {
-            let scopes = [
-                ResultBindingScope::Unspecified,
-                ResultBindingScope::Known {
-                    organism: Some(organism),
-                    locus: None,
-                },
-                ResultBindingScope::Known {
-                    organism: None,
-                    locus: Some(ReceptorLocus::Igh),
-                },
-                ResultBindingScope::Known {
-                    organism: None,
-                    locus: Some(ReceptorLocus::Igk),
-                },
-                ResultBindingScope::Known {
-                    organism: Some(organism),
-                    locus: Some(ReceptorLocus::Igh),
-                },
-                ResultBindingScope::Known {
-                    organism: Some(organism),
-                    locus: Some(ReceptorLocus::Igk),
-                },
-                ResultBindingScope::Known {
-                    organism: Some(organism),
-                    locus: Some(ReceptorLocus::Igl),
-                },
-            ];
-            for scope in scopes {
+            use QueryScopeEvidence::{Known, Locus, Organism, Unspecified};
+            use ReceptorLocus::{Igh, Igk, Igl};
+            let paired = |locus| Known { organism, locus };
+            for (scope, ambiguity_covered) in [
+                (Unspecified, false),
+                (Organism(organism), false),
+                (Locus(Igh), igh_ambiguity_covered),
+                (Locus(Igk), false),
+                (paired(Igh), igh_ambiguity_covered),
+                (paired(Igk), false),
+                (paired(Igl), false),
+            ] {
                 for sequence in ["ACGT", "ACGR", "ACGN", "ACG?"] {
                     let mut result = runtime
                         .annotate(AnnotationRequest {
@@ -4295,7 +4279,7 @@ mod checked_retained_context_tests {
                         qualification_for_result_with_base(
                             ProfileSelection::BuiltIn(profile),
                             qualified_base,
-                            scope,
+                            scope.into(),
                             result,
                         )
                     };
@@ -4307,9 +4291,7 @@ mod checked_retained_context_tests {
                     }
                     result.rev_comp = "F".into();
                     let qualification = check(&result);
-                    let human_igh =
-                        profile == ProfileId::HumanBcr && scope.locus() == Some(ReceptorLocus::Igh);
-                    if sequence == "ACGT" || human_igh {
+                    if sequence == "ACGT" || ambiguity_covered {
                         assert_eq!(qualification.status, QualificationStatus::Qualified);
                     } else {
                         assert_eq!(qualification.status, QualificationStatus::Unqualified);

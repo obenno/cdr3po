@@ -354,7 +354,11 @@ function validateScope(value: unknown, path: string): QueryScopeEvidence {
 function sameScope(left: QueryScopeEvidence, right: QueryScopeEvidence): boolean {
   if (left.kind !== right.kind) return false;
   if (left.kind === "unspecified" || right.kind === "unspecified") return true;
-  return left.organism === right.organism && left.locus === right.locus;
+  for (const key of ["organism", "locus"] as const) {
+    const present = Object.hasOwn(left, key);
+    if (present !== Object.hasOwn(right, key) || (present && left[key] !== right[key])) return false;
+  }
+  return true;
 }
 
 function sameProvenance(left: AnnotationProvenance, right: AnnotationProvenance): boolean {

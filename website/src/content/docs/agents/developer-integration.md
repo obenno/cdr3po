@@ -45,5 +45,5 @@ Review these cases against the target installation:
 
 - A new query starts with unspecified scope unless the caller supplies `organism`, `locus`, or both. Do not prompt for locus or chain type when unknown; any supplied field is still checked against the selected profile (`PROFILE_SCOPE_MISMATCH`).
 - A blank query fails with `QUERY_REQUIRED`. A valid short query can succeed with `junction: null`. Preserve `false` when productivity is explicitly negative.
-- Check the supplied scope and the result. Reverse results and ambiguity outside forward human `IGH` return `OUTSIDE_QUALIFIED_SCOPE` with a null evidence ID. Check the original orientation separately.
+- Check `provenance.qualification`. Pending profiles (v1.3.0 revision 5) return `unqualified` with `PROFILE_NOT_QUALIFIED`. On qualified profiles, reverse results and ambiguity outside forward human `IGH` return `OUTSIDE_QUALIFIED_SCOPE`. Both reasons have a null evidence ID. Verify the original orientation and organism separately.
 - JavaScript callers handle errors with `isCdr3poError` and `err.code`. They call `dispose()` on teardown and handle pending Worker rejections.

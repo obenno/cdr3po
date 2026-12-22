@@ -25,9 +25,10 @@ cdr3po matched the standalone TRUST4 `v1.1.10` annotator on all 20 compared fiel
 |---|---|
 | Natural forward A/C/G/T input, human or mouse `IGH`, `IGK`, `IGL` | Covered with the matching `human-bcr` or `mouse-bcr` profile and pack; `organism` and `locus` scope fields are optional |
 | Ambiguous input | Evidence only for forward human `IGH` (`human-bcr`, locus `IGH`, `revComp: "F"`) |
-| Reverse input or result, other organisms, other ambiguity | Outside the comparison evidence (`OUTSIDE_QUALIFIED_SCOPE` on qualified builds) |
+| Reverse-oriented input or a sample from another organism | Outside the evidence. You must verify the original orientation and organism; cdr3po cannot infer them. |
+| Reverse result (`revComp: "T"`) or ambiguity outside forward human `IGH` | `unqualified`: `OUTSIDE_QUALIFIED_SCOPE` on qualified profiles |
 | Custom FASTA | An unqualified record with `CUSTOM_REFERENCE` |
-| Mismatched human/mouse organism or T-cell receptor locus under a BCR profile | `PROFILE_SCOPE_MISMATCH` |
+| Supplied organism or locus conflicts with the selected BCR profile | `PROFILE_SCOPE_MISMATCH` |
 | Read extraction, assembly or partial CDR3 imputation | Outside the standalone annotation path |
 
 **v1.3.0 aligns scope ergonomics with TRUST4.** Required `organism`+`locus` pairing and `SCOPE_UNVERIFIED` are removed while keeping [result-level checks](/cdr3po/reference/compatibility-profiles/#result-level-checks) for reverse results and ambiguity outside forward human `IGH`. You still need to verify the original orientation and sample identity separately.

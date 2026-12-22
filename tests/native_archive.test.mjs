@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -165,6 +165,52 @@ test('a zero exit without an annotation cannot pass the extracted CLI smoke', (t
   const archive = createArchive(bin, dir);
   const folder = extractArchive(archive, checksum(archive), path.join(dir, 'clean install'));
   assert.throws(() => smokeCommands(folder), /empty cdr3po output/);
+});
+
+function cliOracleFixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli oracle '));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const script = 'scripts/verify-golden-oracle.mjs';
+  const metadata = 'npm/src/metadata.ts';
+  for (const file of [script, metadata, 'package.json']) {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.copyFileSync(path.join(root, file), path.join(dir, file));
+  }
+  fs.symlinkSync(path.join(root, 'qualification'), path.join(dir, 'qualification'), 'dir');
+  return {
+    dir,
+    run() {
+      const result = spawnSync(process.execPath, [script, '--surfaces', 'cli', '--references-dir', dir], {
+        cwd: dir, encoding: 'utf8',
+      });
+      assert.equal(result.status, 1);
+      return result.stderr;
+    },
+  };
+}
+
+test('CLI golden oracle reaches reference checks with absent or stale npm/dist', (t) => {
+  const { dir, run } = cliOracleFixture(t);
+  assert.match(run(), /Missing reference for human-bcr@1/);
+  fs.mkdirSync(path.join(dir, 'npm/dist'));
+  fs.writeFileSync(path.join(dir, 'npm/dist/index.js'), 'throw new Error("stale dist loaded");');
+  assert.match(run(), /Missing reference for human-bcr@1/);
+});
+
+test('CLI golden oracle rejects missing or invalid profile descriptors before checking references', (t) => {
+  const { dir, run } = cliOracleFixture(t);
+  const metadata = path.join(dir, 'npm/src/metadata.ts');
+  const mouse = { id: 'mouse-bcr', qualificationState: 'pending', qualificationEvidenceId: null };
+  const human = { id: 'human-bcr', qualificationEvidenceId: null };
+  for (const profiles of [
+    [mouse],
+    [human, mouse],
+    [{ ...human, qualificationState: 'unknown' }, mouse],
+    [{ ...human, qualificationState: 'qualified' }, mouse],
+  ]) {
+    fs.writeFileSync(metadata, `export const COMPATIBILITY_PROFILES = ${JSON.stringify(profiles)};`);
+    assert.match(run(), /Invalid .*human-bcr/);
+  }
 });
 
 test('native evidence requires the ordered CLI fields, full comparison count and zero mismatches', () => {

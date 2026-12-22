@@ -16,9 +16,10 @@ cdr3po annotates one immune receptor nucleotide sequence at a time. The Rust lib
 |---|---|
 | Natural, forward-oriented A/C/G/T queries with the matching `human-bcr` or `mouse-bcr` profile and reference | Human and mouse B-cell receptors (BCR), loci `IGH`, `IGK`, `IGL`; `organism` and `locus` scope flags are optional |
 | Ambiguous bases | Evidence only for human `IGH` (`human-bcr` with locus `IGH`) and a forward result (`revComp: "F"`) |
-| Reverse-oriented input, reverse results, other organisms or other ambiguity | Outside the evidence (`OUTSIDE_QUALIFIED_SCOPE` on qualified profiles) |
+| Reverse-oriented input or a sample from another organism | Outside the evidence. You must verify the original orientation and organism; cdr3po cannot infer them. |
+| Reverse result (`revComp: "T"`) or ambiguity outside forward human `IGH` | `unqualified`: `OUTSIDE_QUALIFIED_SCOPE` on qualified profiles |
 | Custom reference | `unqualified`: `CUSTOM_REFERENCE` |
-| Wrong supported organism or a T-cell receptor locus under a BCR profile | `PROFILE_SCOPE_MISMATCH` instead of a record |
+| Supplied organism or locus conflicts with the selected BCR profile | `PROFILE_SCOPE_MISMATCH` instead of a record |
 
 **Upgrading to v1.3.0 (profile revision 5, pending qualification):** v1.3.0 drops required `organism`+`locus` pairing across Rust, WASM, JavaScript, and CLI to match standalone TRUST4 ergonomics and retires `SCOPE_UNVERIFIED`. Optional `organism` and `locus` values are still validated against the selected profile (`PROFILE_SCOPE_MISMATCH` on conflict). Reverse results and ambiguity without a forward human `IGH` result continue to report `OUTSIDE_QUALIFIED_SCOPE` on qualified builds. Check the original orientation of your input separately. See [profiles, exact packs, invocation and comparison evidence](https://obenno.github.io/cdr3po/reference/compatibility-profiles/).
 

@@ -5832,6 +5832,30 @@ test('Worker end-to-end preserves Direct parity across partial scopes and reject
         assert.deepEqual(workerRecord, directRecord);
       }
 
+      class Scope {
+        reads = { kind: 0, organism: 0, locus: 0 };
+        get kind() { this.reads.kind += 1; return 'known'; }
+        get organism() { this.reads.organism += 1; return 'human'; }
+        get locus() { this.reads.locus += 1; return 'IGH'; }
+      }
+      for (const annotator of [direct, worker]) {
+        const scope = new Scope();
+        assert.deepEqual(await annotator.annotate({ sequence: query, scope }), baseline);
+        assert.deepEqual(scope.reads, { kind: 1, organism: 1, locus: 1 });
+      }
+
+      Object.defineProperty(Object.prototype, 'organism', {
+        configurable: true,
+        get() { throw new Error('an omitted field must stay omitted'); },
+      });
+      try {
+        const request = { sequence: query, scope: { kind: 'known', locus: 'IGH' } };
+        assert.deepEqual(direct.annotate(request), baseline);
+        assert.deepEqual(await worker.annotate(request), baseline);
+      } finally {
+        delete Object.prototype.organism;
+      }
+
       for (const invalidScope of [
         { kind: 'known' },
         { kind: 'unspecified', organism: 'mouse' },
@@ -5843,7 +5867,17 @@ test('Worker end-to-end preserves Direct parity across partial scopes and reject
         );
       }
 
-      // Worker remains healthy after recoverable QUERY_INVALID rejections.
+      const revoked = Proxy.revocable({}, {});
+      revoked.revoke();
+      const invalidRequest = { sequence: query, scope: revoked.proxy };
+      const { Cdr3poError } = await import(rootEntry);
+      const invalidScope = (error) => error instanceof Cdr3poError && error.code === 'QUERY_INVALID' &&
+        error.operation === 'annotation.annotate' && error.details.field === 'scope';
+      assert.throws(() => direct.annotate(invalidRequest), invalidScope);
+      await assert.rejects(worker.annotate(invalidRequest), invalidScope);
+
+      // Both annotators remain healthy after recoverable QUERY_INVALID rejections.
+      assert.deepEqual(direct.annotate(query), baseline);
       assert.deepEqual(
         await worker.annotate({ sequence: query, scope: { kind: 'known', organism: 'human' } }),
         baseline,
@@ -5910,6 +5944,15 @@ test('Worker host validator rejects partial-scope PROFILE_SCOPE_MISMATCH before 
         locateAsset: (asset) => (asset === 'wasm' ? wasmUrl : fixtureUrl),
       });
       try {
+        class MouseScope {
+          kind = 'known';
+          locus = 'IGH';
+          get organism() { return 'mouse'; }
+        }
+        await assert.rejects(worker.annotate({ sequence: 'ATGC', scope: new MouseScope() }), {
+          code: 'PROFILE_SCOPE_MISMATCH',
+          details: { profile: 'human-bcr', expectedOrganism: 'human', actualOrganism: 'mouse', locus: 'IGH' },
+        });
         await assert.rejects(
           worker.annotate({ sequence: 'ATGC', scope: { kind: 'known', organism: 'mouse' } }),
           (error) => error?.code === 'PROFILE_SCOPE_MISMATCH' &&

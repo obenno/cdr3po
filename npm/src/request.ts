@@ -10,9 +10,11 @@ export function encodeScope(scope: QueryScopeEvidence): { readonly organism: num
   if (scope.kind === "unspecified") {
     return { organism: 0, locus: 0 };
   }
+  const organism = Object.hasOwn(scope, "organism") ? scope.organism : undefined;
+  const locus = Object.hasOwn(scope, "locus") ? scope.locus : undefined;
   return {
-    organism: scope.organism === undefined ? 0 : ORGANISM_CODES[scope.organism],
-    locus: scope.locus === undefined ? 0 : LOCUS_CODES[scope.locus]
+    organism: organism === undefined ? 0 : ORGANISM_CODES[organism],
+    locus: locus === undefined ? 0 : LOCUS_CODES[locus]
   };
 }
 
@@ -78,9 +80,33 @@ export function knownScopeFromParts(
   return null;
 }
 
+function readScopeField(scope: object, key: "kind" | "organism" | "locus"): unknown {
+  if (!(key in scope)) return undefined;
+  // A class may supply evidence through its prototype, but Object.prototype never does.
+  if (Object.hasOwn(Object.prototype, key)) {
+    const seen = new Set<object>();
+    let owner: object | null = scope;
+    while (owner !== null && owner !== Object.prototype && !Object.hasOwn(owner, key)) {
+      if (seen.has(owner)) throw new TypeError();
+      seen.add(owner);
+      owner = Object.getPrototypeOf(owner);
+    }
+    if (owner === null || owner === Object.prototype) return undefined;
+  }
+  return Reflect.get(scope, key);
+}
+
+function isScopeObject(value: unknown): value is object {
+  try {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+  } catch {
+    return false; // Array.isArray throws on a revoked proxy.
+  }
+}
+
 function normalizeScope(scope: unknown): Required<AnnotationRequest>["scope"] {
   if (scope === undefined) return { kind: "unspecified" };
-  if (typeof scope !== "object" || scope === null || Array.isArray(scope)) {
+  if (!isScopeObject(scope)) {
     throw invalidRequest("scope", "annotation request scope is invalid");
   }
 
@@ -88,12 +114,10 @@ function normalizeScope(scope: unknown): Required<AnnotationRequest>["scope"] {
   let organism: unknown;
   let locus: unknown;
   try {
-    const hasOwn = (key: string): boolean => Object.prototype.hasOwnProperty.call(scope, key);
-    const record = scope as Record<string, unknown>;
-    kind = hasOwn("kind") ? record.kind : undefined;
+    kind = readScopeField(scope, "kind");
     if (kind === "known" || kind === "unspecified") {
-      organism = hasOwn("organism") ? record.organism : undefined;
-      locus = hasOwn("locus") ? record.locus : undefined;
+      organism = readScopeField(scope, "organism");
+      locus = readScopeField(scope, "locus");
     }
   } catch {
     throw invalidRequest("scope", "annotation request scope could not be read");
