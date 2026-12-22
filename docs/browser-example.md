@@ -74,7 +74,10 @@ Set `$BROWSER_TOOLING_ROOT` to an approved directory below `/data/tmp/opencode`
 containing byte-identical copies of `tests/browser_example_smoke.mjs`,
 `scripts/serve-browser-example.mjs`, and `tests/browser_example_playwright.py`
 from the reviewed checkout, with their original basenames. The `--` forwards
-that directory to the runner after Pixi's seven declared arguments:
+that directory to the runner after Pixi's seven declared arguments.
+
+For the `1.2.0` archive, run this command from the repository root at commit
+`ebde0b7`. Use the runner files from that same checkout for `$BROWSER_TOOLING_ROOT`.
 
 ```bash
 pixi run --offline --locked --no-install browser-example-validate \

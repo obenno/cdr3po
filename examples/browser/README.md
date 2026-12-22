@@ -14,7 +14,10 @@ pinned browser environment and lock-pinned npm dependencies already provisioned.
 Set `$BROWSER_TOOLING_ROOT` to the approved directory of byte-identical runner
 scripts described in the [integration guide](../../docs/browser-example.md#standalone-browser-check).
 Substitute approved paths below and use a fresh workspace disjoint from the
-inputs and checkout:
+inputs and checkout.
+
+For the `1.2.0` archive, run this command from the repository root at commit
+`ebde0b7`. Use the runner files from that same checkout for `$BROWSER_TOOLING_ROOT`.
 
 ```bash
 pixi run --offline --locked --no-install browser-example-validate \
