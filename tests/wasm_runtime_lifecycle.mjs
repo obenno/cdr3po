@@ -49,7 +49,7 @@ test('compiled retained ABI stays bounded across repeated success and failure cl
     exports.cdr3po_runtime_create_custom(pointer, length, 0),
   );
   assert.equal(created.schema, 'cdr3po.runtime-handle/1');
-  assert.equal(created.validation.schema, 'cdr3po.runtime-validation/2');
+  assert.equal(created.validation.schema, 'cdr3po.runtime-validation/3');
   assert.match(created.validation.reference.rawSha256, /^[0-9a-f]{64}$/);
   assert.equal(exports.cdr3po_runtime_live_count(), 1);
   const { handle } = created;
@@ -469,10 +469,10 @@ test('compiled retained ABI reports actual values for every invalid enum wire', 
   assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
 });
 
-test('compiled validator binds ambiguity coverage to the declared locus and forward result', async () => {
+test('compiled validator enforces runtime-validation/3, pending qualification, and partial scopes', async () => {
   const { instance: { exports } } = await WebAssembly.instantiate(await readFile(wasmPath), {});
-  const scope = { kind: 'known', organism: 'human', locus: 'IGK' };
   const profile = 'human-bcr';
+  const scope = { kind: 'known', organism: 'human', locus: 'IGK' };
   const { record } = annotationEnvelopeFor({ profile, scope });
   const sequence = 'ATGN';
   const digest = createHash('sha256').update(sequence).digest('hex');
@@ -487,14 +487,28 @@ test('compiled validator binds ambiguity coverage to the declared locus and forw
   };
   const validate = () => callJson(exports, Buffer.from(JSON.stringify(input)), ({ pointer, length }) =>
     exports.cdr3po_validate_annotation_record_json(pointer, length));
-  assert.equal(validate().details.path, 'provenance.qualification.status');
+  for (const validScope of [
+    { kind: 'unspecified' },
+    { kind: 'known', organism: 'human' },
+    { kind: 'known', locus: 'IGH' },
+    { kind: 'known', organism: 'human', locus: 'IGK' },
+  ]) {
+    input.scope = validScope;
+    assert.equal(validate().schema, 'cdr3po.annotation/2');
+  }
+  input.scope = { kind: 'known' };
+  assert.equal(validate().details.path, 'binding.scope');
+  input.scope = { kind: 'known', organism: 'mouse' };
+  assert.equal(validate().details.path, 'binding.scope');
+  input.scope = { kind: 'known', locus: 'TRA' };
+  assert.equal(validate().details.path, 'binding.scope');
+  input.scope = { kind: 'known', organism: 'human', locus: 'IGH' };
   record.provenance.qualification = { status: 'unqualified', evidenceId: null, reason: 'OUTSIDE_QUALIFIED_SCOPE' };
-  assert.equal(validate().schema, 'cdr3po.annotation/2');
-  scope.locus = 'IGH';
-  assert.equal(validate().code, 'RESULT_CONTRACT_VIOLATION');
-  record.result.revComp = '';
-  assert.equal(validate().schema, 'cdr3po.annotation/2');
+  assert.equal(validate().details.path, 'provenance.qualification.reason');
+  record.provenance.qualification = { status: 'unqualified', evidenceId: null, reason: 'PROFILE_NOT_QUALIFIED' };
   input.runtimeValidation.schema = 'cdr3po.runtime-validation/1';
+  assert.equal(validate().details.path, 'runtime.validation.schema');
+  input.runtimeValidation.schema = 'cdr3po.runtime-validation/2';
   assert.equal(validate().details.path, 'runtime.validation.schema');
 });
 

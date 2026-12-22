@@ -7,7 +7,7 @@ Use `AnnotationRuntime` to load one reference and annotate multiple independent 
 
 ## Prerequisites
 
-Use the [Linux source checkout and Pixi toolchain](/cdr3po/getting-started/installation/). The example assumes sibling directories `cdr3po/` and `reader/` and uses the checkout's synthetic FASTA. The optional verified example also needs `@obenno/cdr3po@1.2.0` installed under `reader/node_modules/`.
+Use the [Linux source checkout and Pixi toolchain](/cdr3po/getting-started/installation/). The example assumes sibling directories `cdr3po/` and `reader/` and uses the checkout's synthetic FASTA. The optional verified example also needs `@obenno/cdr3po@1.3.0` installed under `reader/node_modules/`.
 
 ## 1. Add a local crate dependency
 
@@ -66,9 +66,9 @@ pixi run cargo run --manifest-path ../reader/Cargo.toml
 
 Look for `Skipping empty query` on stderr and `"sequence": "ACGTN"` in the stdout record. The reference is custom, so `qualification.reason` is `CUSTOM_REFERENCE`. For gzip bytes, choose `ReferenceEncoding::Gzip` instead of `Fasta`.
 
-## 3. Use a verified pack when scope is known
+## 3. Use a verified pack
 
-If you installed the npm package in `reader/`, replace `main.rs` with this program. Run the same Cargo command from `cdr3po/`. The example reads a local installation at runtime rather than embedding a pack in your binary.
+If you installed the npm package in `reader/`, replace `main.rs` with this program. Run the same Cargo command from `cdr3po/`. The example reads a local installation at runtime rather than embedding a pack in your binary. `QueryScopeEvidence` accepts `Unspecified`, `Organism(Organism)`, `Locus(ReceptorLocus)`, or `Known { organism, locus }`.
 
 ```rust
 use cdr3po::{

@@ -102,6 +102,11 @@ export type QueryScopeEvidence =
   | {
       readonly kind: "known";
       readonly organism: Organism;
+      readonly locus?: ReceptorLocus;
+    }
+  | {
+      readonly kind: "known";
+      readonly organism?: Organism;
       readonly locus: ReceptorLocus;
     };
 

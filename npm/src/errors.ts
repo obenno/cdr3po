@@ -436,13 +436,15 @@ function profileDetails(value: Readonly<Record<string, unknown>>): boolean {
 
 function profileScopeDetails(value: Readonly<Record<string, unknown>>): boolean {
   if (exactDetails(value, ["locus", "organism", "profile"])) {
-    return isProfile(value.profile) && isOrganism(value.organism) && isLocus(value.locus);
+    return isProfile(value.profile) &&
+      (value.organism === null || isOrganism(value.organism)) &&
+      isLocus(value.locus);
   }
   return exactDetails(value, ["actualOrganism", "expectedOrganism", "locus", "profile"]) &&
     isProfile(value.profile) &&
     isOrganism(value.actualOrganism) &&
     isOrganism(value.expectedOrganism) &&
-    isLocus(value.locus);
+    (value.locus === null || isLocus(value.locus));
 }
 
 function profileScopeMessage(details: Readonly<Record<string, unknown>>): string {

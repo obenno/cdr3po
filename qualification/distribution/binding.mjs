@@ -16,7 +16,7 @@ import {
 } from "../../scripts/browser-validation-lib.mjs";
 
 export const FINAL_PACKAGE = "@obenno/cdr3po";
-export const FINAL_VERSION = "1.2.0";
+export const FINAL_VERSION = "1.3.0";
 export const PUBLICATION_STATUS = "APPROVED_FOR_PUBLIC_NPM";
 export const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment";
 export const QUERY_PREPARATION_POLICY = "iupac-query-preparation/1";

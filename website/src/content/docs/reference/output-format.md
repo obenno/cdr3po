@@ -283,11 +283,11 @@ export function toTrust4AirrTsv(rows: { id: string; record: AnnotationRecord }[]
 | Field | Value / Meaning |
 |---|---|
 | `schema` | `"cdr3po.annotation-provenance/1"` |
-| `cdr3poVersion` | Lockstep package/crate version (`"1.2.0"`) |
+| `cdr3poVersion` | Lockstep package/crate version (`"1.3.0"`; historical examples above show `"1.2.0"`) |
 | `algorithm` | `{ id: "trust4-standalone-port", sourceBaselineVersion: "v1.1.10", sourceBaselineCommit: "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c" }` |
 | `queryPreparationPolicy` | `"iupac-query-preparation/1"` |
 | `runtimeLimitPolicy` | `"runtime-limits/2"` |
-| `compatibilityProfile` | `{ id: "human-bcr" \| "mouse-bcr", revision: 4 }` or `null` (custom reference) |
+| `compatibilityProfile` | `{ id: "human-bcr" \| "mouse-bcr", revision: 5 }` (rev 4 in `1.2.0`) or `null` (custom reference) |
 | `reference` | `{ kind: "pack" \| "custom", packId: "human-bcr@1" \| "mouse-bcr@1" \| null, rawSha256 }` |
 | `trust4Baseline` | Profile baseline version and full commit, or `null` for a custom reference |
 | `qualification` | `qualified` with an evidence ID and `reason: null`, or `unqualified` with `evidenceId: null` and a reason. See [qualification rules and exclusions](/cdr3po/reference/compatibility-profiles/) |

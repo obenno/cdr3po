@@ -555,9 +555,9 @@ pub unsafe extern "C" fn cdr3po_validate_annotation_record_json(
 #[no_mangle]
 /// Annotates one query through a retained runtime and returns annotation/2 or error/1 JSON.
 ///
-/// `organism` and `locus` are both zero for unspecified scope. Known scope uses
-/// organism `1` (human) or `2` (mouse) and locus `1` through `7` for
-/// IGH/IGK/IGL/TRA/TRB/TRD/TRG.
+/// `organism` and `locus` are decoded independently (`0` means unspecified).
+/// Non-zero values use organism `1` (human) or `2` (mouse) and locus `1`
+/// through `7` for IGH/IGK/IGL/TRA/TRB/TRD/TRG.
 ///
 /// # Safety
 ///
@@ -903,12 +903,10 @@ fn parse_profile(value: u32) -> Result<ProfileId, Cdr3poError> {
 }
 
 fn parse_scope(organism: u32, locus: u32) -> Result<QueryScopeEvidence, Cdr3poError> {
-    if organism == 0 && locus == 0 {
-        return Ok(QueryScopeEvidence::Unspecified);
-    }
     let organism = match organism {
-        1 => Organism::Human,
-        2 => Organism::Mouse,
+        0 => None,
+        1 => Some(Organism::Human),
+        2 => Some(Organism::Mouse),
         _ => {
             return Err(Cdr3poError::query_wire_invalid(
                 "scope.organism",
@@ -918,13 +916,14 @@ fn parse_scope(organism: u32, locus: u32) -> Result<QueryScopeEvidence, Cdr3poEr
         }
     };
     let locus = match locus {
-        1 => ReceptorLocus::Igh,
-        2 => ReceptorLocus::Igk,
-        3 => ReceptorLocus::Igl,
-        4 => ReceptorLocus::Tra,
-        5 => ReceptorLocus::Trb,
-        6 => ReceptorLocus::Trd,
-        7 => ReceptorLocus::Trg,
+        0 => None,
+        1 => Some(ReceptorLocus::Igh),
+        2 => Some(ReceptorLocus::Igk),
+        3 => Some(ReceptorLocus::Igl),
+        4 => Some(ReceptorLocus::Tra),
+        5 => Some(ReceptorLocus::Trb),
+        6 => Some(ReceptorLocus::Trd),
+        7 => Some(ReceptorLocus::Trg),
         _ => {
             return Err(Cdr3poError::query_wire_invalid(
                 "scope.locus",
@@ -933,7 +932,7 @@ fn parse_scope(organism: u32, locus: u32) -> Result<QueryScopeEvidence, Cdr3poEr
             ))
         }
     };
-    Ok(QueryScopeEvidence::Known { organism, locus })
+    Ok(QueryScopeEvidence::from_parts(organism, locus))
 }
 
 fn create_runtime_json(runtime: Result<AnnotationRuntime, Cdr3poError>) -> *mut c_char {
@@ -1128,7 +1127,7 @@ mod tests {
         .expect("runtime handle output should be JSON");
         assert_eq!(value["schema"], "cdr3po.runtime-handle/1");
         assert_eq!(value["handle"], 1);
-        assert_eq!(value["validation"]["schema"], "cdr3po.runtime-validation/2");
+        assert_eq!(value["validation"]["schema"], "cdr3po.runtime-validation/3");
         assert_eq!(
             value["validation"]["reference"]["rawSha256"],
             "ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"

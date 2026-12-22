@@ -212,6 +212,10 @@ assert.throws(
 const humanDirect = await directMod.createDirectAnnotator({
   reference: { kind: 'profile', profile: 'human-bcr' },
 });
+const humanProfile = root.COMPATIBILITY_PROFILES.find((entry) => entry.id === 'human-bcr');
+const mouseProfile = root.COMPATIBILITY_PROFILES.find((entry) => entry.id === 'mouse-bcr');
+const humanQualified = humanProfile?.qualificationState === 'qualified';
+const mouseQualified = mouseProfile?.qualificationState === 'qualified';
 const humanRequest = {
   sequence: query,
   scope: { kind: 'known', organism: 'human', locus: 'IGH' },
@@ -224,14 +228,29 @@ try {
   ambiguousRecord = humanDirect.annotate(ambiguousRequest);
   if (!${frozenV110}) {
     assert.deepEqual(ambiguousRecord.provenance.qualification, {
-      status: 'unqualified', evidenceId: null, reason: 'OUTSIDE_QUALIFIED_SCOPE',
+      status: 'unqualified',
+      evidenceId: null,
+      reason: humanQualified ? 'OUTSIDE_QUALIFIED_SCOPE' : 'PROFILE_NOT_QUALIFIED',
     });
   }
   assert.equal(humanRecord.schema, 'cdr3po.annotation/2');
   assert.equal(humanRecord.provenance.compatibilityProfile.id, 'human-bcr');
   assert.equal(humanRecord.provenance.reference.packId, 'human-bcr@1');
-  assert.equal(humanRecord.provenance.qualification.status, 'qualified');
-  assert.equal(humanRecord.provenance.qualification.reason, null);
+  assert.equal(humanRecord.provenance.qualification.status, humanQualified ? 'qualified' : 'unqualified');
+  assert.equal(humanRecord.provenance.qualification.reason, humanQualified ? null : 'PROFILE_NOT_QUALIFIED');
+  if (humanProfile?.revision >= 5) {
+    assert.deepEqual(humanDirect.annotate(query), humanRecord);
+    assert.deepEqual(humanDirect.annotate({ sequence: query, scope: { kind: 'known', organism: 'human' } }), humanRecord);
+    assert.deepEqual(humanDirect.annotate({ sequence: query, scope: { kind: 'known', locus: 'IGH' } }), humanRecord);
+    assert.throws(
+      () => humanDirect.annotate({ sequence: query, scope: { kind: 'known', organism: 'mouse' } }),
+      (err) => root.isCdr3poError(err) && err.code === 'PROFILE_SCOPE_MISMATCH',
+    );
+    assert.throws(
+      () => humanDirect.annotate({ sequence: query, scope: { kind: 'known', locus: 'TRA' } }),
+      (err) => root.isCdr3poError(err) && err.code === 'PROFILE_SCOPE_MISMATCH',
+    );
+  }
   assert.throws(
     () => humanDirect.annotate({ sequence: query, scope: { kind: 'known', organism: 'mouse', locus: 'IGH' } }),
     (err) => root.isCdr3poError(err) && err.code === 'PROFILE_SCOPE_MISMATCH',
@@ -251,8 +270,8 @@ try {
   assert.equal(mouseRecord.schema, 'cdr3po.annotation/2');
   assert.equal(mouseRecord.provenance.compatibilityProfile.id, 'mouse-bcr');
   assert.equal(mouseRecord.provenance.reference.packId, 'mouse-bcr@1');
-  assert.equal(mouseRecord.provenance.qualification.status, 'qualified');
-  assert.equal(mouseRecord.provenance.qualification.reason, null);
+  assert.equal(mouseRecord.provenance.qualification.status, mouseQualified ? 'qualified' : 'unqualified');
+  assert.equal(mouseRecord.provenance.qualification.reason, mouseQualified ? null : 'PROFILE_NOT_QUALIFIED');
 } finally {
   mouseDirect.dispose();
 }
@@ -282,6 +301,19 @@ await withWorkerRuntime(async () => {
     const workerHumanRecord = await humanWorker.annotate(humanRequest);
     assert.ok(isDeepStrictEqual(workerHumanRecord, humanRecord), 'Worker human-bcr record differed from Direct');
     assert.deepEqual(await humanWorker.annotate(ambiguousRequest), ambiguousRecord);
+    if (humanProfile?.revision >= 5) {
+      assert.deepEqual(await humanWorker.annotate(query), humanRecord);
+      assert.deepEqual(await humanWorker.annotate({ sequence: query, scope: { kind: 'known', organism: 'human' } }), humanRecord);
+      assert.deepEqual(await humanWorker.annotate({ sequence: query, scope: { kind: 'known', locus: 'IGH' } }), humanRecord);
+      await assert.rejects(
+        humanWorker.annotate({ sequence: query, scope: { kind: 'known', organism: 'mouse' } }),
+        (err) => root.isCdr3poError(err) && err.code === 'PROFILE_SCOPE_MISMATCH' && err.details.locus === null,
+      );
+      await assert.rejects(
+        humanWorker.annotate({ sequence: query, scope: { kind: 'known', locus: 'TRA' } }),
+        (err) => root.isCdr3poError(err) && err.code === 'PROFILE_SCOPE_MISMATCH' && err.details.organism === null,
+      );
+    }
   } finally {
     humanWorker.dispose();
   }

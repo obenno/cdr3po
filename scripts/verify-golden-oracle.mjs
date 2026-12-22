@@ -382,7 +382,7 @@ function runCliSurface(rows, stagedRefs, cliBin) {
   return records;
 }
 
-function verifySurfaceAgainstOracle(surface, rows, records) {
+function verifySurfaceAgainstOracle(surface, rows, records, expectedProfileQualification) {
   let comparisons = 0;
   const mismatches = [];
 
@@ -390,11 +390,27 @@ function verifySurfaceAgainstOracle(surface, rows, records) {
     const key = `${row.suite}:${row.id}`;
     const record = records.get(key);
     assert.ok(record, `${surface}: missing record for ${key}`);
+    const expected = expectedProfileQualification.get(row.profile) ?? {
+      status: 'unqualified',
+      reason: 'PROFILE_NOT_QUALIFIED',
+    };
     assert.equal(
       record.provenance?.qualification?.status,
-      'qualified',
-      `${surface}: expected qualified provenance for ${key}`,
+      expected.status,
+      `${surface}: expected ${expected.status} provenance for ${key}`,
     );
+    assert.equal(
+      record.provenance?.qualification?.reason,
+      expected.reason,
+      `${surface}: expected qualification reason ${expected.reason} for ${key}`,
+    );
+    if (expected.status === 'unqualified') {
+      assert.equal(
+        record.provenance?.qualification?.evidenceId,
+        null,
+        `${surface}: expected null evidenceId for unqualified ${key}`,
+      );
+    }
     assert.equal(
       record.result?.airr?.sequence,
       row.sequence,
@@ -436,6 +452,16 @@ async function main() {
   ];
   assert.equal(allRows.length, 564);
 
+  const { COMPATIBILITY_PROFILES } = await import(pathToFileURL(path.join(REPO_ROOT, 'npm/dist/index.js')).href);
+  const expectedProfileQualification = new Map(
+    COMPATIBILITY_PROFILES.map((profile) => [
+      profile.id,
+      profile.qualificationState === 'qualified'
+        ? { status: 'qualified', reason: null }
+        : { status: 'unqualified', reason: 'PROFILE_NOT_QUALIFIED' },
+    ]),
+  );
+
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cdr3po-golden-oracle-'));
   try {
     const stagedRefs = prepareVerifiedReferences(referencesDir, bundleManifest.references, tempDir);
@@ -460,7 +486,7 @@ async function main() {
       } else if (surface === 'cli') {
         records = runCliSurface(allRows, stagedRefs, resolveCliBinary(cliBin));
       }
-      const comparisons = verifySurfaceAgainstOracle(surface, allRows, records);
+      const comparisons = verifySurfaceAgainstOracle(surface, allRows, records, expectedProfileQualification);
       const elapsedMs = Math.round(performance.now() - start);
       recordsBySurface.set(surface, records);
       summary.surfaces[surface] = { rows: allRows.length, comparisons, mismatches: 0, elapsedMs };

@@ -614,13 +614,13 @@ process.stdout.write(JSON.stringify(output) + "\\n");
         id: "human-bcr",
         pack_id: "human-bcr@1",
         raw_sha256: "1".repeat(64),
-        revision: 4,
+        revision: 5,
       },
       mouse: {
         id: "mouse-bcr",
         pack_id: "mouse-bcr@1",
         raw_sha256: "2".repeat(64),
-        revision: 4,
+        revision: 5,
       },
     },
     policy: {
@@ -762,11 +762,11 @@ function annotationRecord(row) {
         sourceBaselineVersion: "v1.1.10",
       },
       cdr3poVersion: "0.1.0",
-      compatibilityProfile: { id: row.organism === "human" ? "human-bcr" : "mouse-bcr", revision: 4 },
+      compatibilityProfile: { id: row.organism === "human" ? "human-bcr" : "mouse-bcr", revision: 5 },
       qualification: {
-        evidenceId: "cdr3po-1.2.0-bcr-qualification-2026-12-20",
-        reason: null,
-        status: "qualified",
+        evidenceId: null,
+        reason: "PROFILE_NOT_QUALIFIED",
+        status: "unqualified",
       },
       queryPreparationPolicy: "iupac-query-preparation/1",
       reference: {
@@ -2103,8 +2103,8 @@ test("rejects an unknown Annotation Result warning even when every surface agree
 
 for (const [field, current, wrong, diagnostic] of [
   ["version", '"cdr3poVersion":"0.1.0"', '"cdr3poVersion":"0.1.1"', /cdr3po version provenance drift/],
-  ["profile revision", '"revision":4', '"revision":3', /compatibility-profile provenance drift/],
-  ["evidence ID", "cdr3po-1.2.0-bcr-qualification-2026-12-20", "cdr3po-1.1.0-bcr-qualification-2026-12-06", /candidate qualification provenance drift/],
+  ["profile revision", '"revision":5', '"revision":4', /compatibility-profile provenance drift/],
+  ["qualification reason", '"reason":"PROFILE_NOT_QUALIFIED"', '"reason":"CUSTOM_REFERENCE"', /candidate qualification provenance drift/],
 ]) {
   test(`rejects globally consistent Annotation Provenance drift: ${field}`, () => {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-provenance-drift-"));

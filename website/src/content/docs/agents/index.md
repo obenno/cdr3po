@@ -16,14 +16,15 @@ The prompt authorizes an [installation](/cdr3po/getting-started/installation/) i
 Paste the block into your agent. The setup report should include the package location and the observed V call.
 
 ```text
-Use @obenno/cdr3po@1.2.0 from the npm registry. If missing or unverified,
+Use @obenno/cdr3po@1.3.0 from the npm registry. If missing or unverified,
 install it now in a fresh temporary directory. Leave my project unchanged.
 Report the installed version and path. Before asking for input, use
 @obenno/cdr3po/direct to annotate CAGGTGCAGCTGGTGGAGTCTGGG
-with human-bcr and human IGH scope.
+with human-bcr.
 Report the V call. Say “Ready” only for IGHV3-11*01; otherwise explain and stop.
 
-Then annotate my sequence. Ask only for missing input or reference.
+Then annotate my sequence. Ask only for missing input or reference (do not ask
+for locus or chain type if unknown; pass unspecified scope).
 Never reuse demo metadata or guess scope. Show calls, junction,
 productivity, warnings and qualification limits in a chat table.
 
@@ -40,15 +41,15 @@ The check exercises WebAssembly and the `human-bcr@1` pack. For the 24-base [qui
 | D and J calls | Unassigned |
 | C call | `IGHM` |
 | Junction and productivity | No junction called. Productivity unavailable |
-| Profile status | `qualified` |
+| Profile status | `qualified` (or `unqualified` / `PROFILE_NOT_QUALIFIED` on pending pre-qualification builds) |
 
 The short fragment has a V call but no junction. A missing junction leaves productivity unknown. If setup fails, check the [asset and runtime troubleshooting guide](/cdr3po/troubleshooting/).
 
 ## Annotate your own sequence
 
-After **Ready**, supply a sequence or local file path and the reference to use. Only share data your research policy allows the agent to access. Include the organism, locus and original orientation if known. Unknown metadata can stay unspecified. See the [complete record and field definitions](/cdr3po/reference/output-format/).
+After **Ready**, supply a sequence or local file path and the reference to use. Only share data your research policy allows the agent to access. Organism and locus are optional and independent; unknown metadata can stay unspecified without prompting. See the [complete record and field definitions](/cdr3po/reference/output-format/).
 
-Check the [evidence limits](/cdr3po/reference/compatibility-profiles/). Version 1.2.0 reports `OUTSIDE_QUALIFIED_SCOPE` for reverse results and for ambiguity without a forward human IGH result. You still need to verify the original orientation. With a built-in profile, unspecified scope gives `SCOPE_UNVERIFIED`. A custom reference gives `CUSTOM_REFERENCE`.
+Check the [evidence limits](/cdr3po/reference/compatibility-profiles/). Qualified builds report `OUTSIDE_QUALIFIED_SCOPE` for reverse results and for ambiguity without a forward human `IGH` result (`human-bcr`, locus `IGH`, `revComp: "F"`). You still need to verify sample origin and original orientation. A custom reference gives `CUSTOM_REFERENCE`.
 
 ## Share a guide with your agent
 

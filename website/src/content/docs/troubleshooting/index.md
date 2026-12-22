@@ -25,7 +25,7 @@ Serve the original `.fa.gz` as `application/gzip` with no `Content-Encoding: gzi
 
 Check the target first. Standard Node.js needs [Direct](/cdr3po/guides/direct-annotator/). In a browser, verify that the same-origin `worker-runtime.js` loads as JavaScript and the [CSP permits compilation and fetches](/cdr3po/guides/browser-integration/).
 
-If an update triggered the failure, replace the JavaScript and WASM together. A cached v1.1.0 WASM file cannot initialize the v1.2.0 adapters. If startup stalls, check whether asset resolution and loading finish within the 30-second deadline. Retry with default locations and confirm the [Worker sample](/cdr3po/guides/worker-annotator/) prints three outcomes.
+If an update triggered the failure, replace the JavaScript and WASM together. A cached v1.1.0 or v1.2.0 WASM file cannot initialize the v1.3.0 adapters (`cdr3po.runtime-validation/3`). If startup stalls, check whether asset resolution and loading finish within the 30-second deadline. Retry with default locations and confirm the [Worker sample](/cdr3po/guides/worker-annotator/) prints three outcomes.
 
 ## `QUERY_REQUIRED` or `RESOURCE_LIMIT_EXCEEDED`
 
@@ -35,9 +35,9 @@ Pass only the sequence, without a FASTA header. Do not truncate or split a query
 
 ## `PROFILE_SCOPE_MISMATCH` or an unqualified record
 
-For a mismatch, check the selected pack against the organism and locus supplied by your data source. Use a matching profile only if the metadata supports it. A T-cell receptor locus does not match either BCR profile.
+For a mismatch, check the selected pack against any organism or locus supplied by your data source (an omitted partner field appears as `null` in `details`). Use a matching profile only if the metadata supports it. A T-cell receptor locus does not match either BCR profile.
 
-For an unqualified record, inspect `qualification.reason`. `SCOPE_UNVERIFIED` means the built-in profile lacks known scope. `CUSTOM_REFERENCE` is expected with a custom FASTA. `OUTSIDE_QUALIFIED_SCOPE` means the result fell outside [documented coverage](/cdr3po/reference/compatibility-profiles/). An unqualified result has a null evidence ID. Do not infer metadata from a hit to change that status.
+For an unqualified record, inspect `qualification.reason`. `CUSTOM_REFERENCE` is expected with a custom FASTA. `PROFILE_NOT_QUALIFIED` appears on pre-qualification builds. `OUTSIDE_QUALIFIED_SCOPE` means the result fell outside [documented coverage](/cdr3po/reference/compatibility-profiles/) (reverse result or ambiguity without forward human `IGH`). (`SCOPE_UNVERIFIED` was retired in v1.3.0.) An unqualified result has a null evidence ID. Do not infer metadata from a hit to change that status.
 
 ## `junction: null` with a successful call
 

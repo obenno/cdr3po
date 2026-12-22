@@ -2533,9 +2533,9 @@ function validateProvenance(provenance, row, surface, contract) {
     `${surface} ${row.id} qualification provenance`,
   );
   if (
-    provenance.qualification.status !== "qualified" ||
-    provenance.qualification.evidenceId !== "cdr3po-1.2.0-bcr-qualification-2026-12-20" ||
-    provenance.qualification.reason !== null
+    provenance.qualification.status !== "unqualified" ||
+    provenance.qualification.evidenceId !== null ||
+    provenance.qualification.reason !== "PROFILE_NOT_QUALIFIED"
   ) {
     fail(`${surface} ${row.id} candidate qualification provenance drift`);
   }

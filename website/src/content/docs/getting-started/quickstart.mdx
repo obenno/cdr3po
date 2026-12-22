@@ -10,7 +10,7 @@ Run one example and check its V gene call, junction and qualification. The CLI e
 Follow [Installation](/cdr3po/getting-started/installation/) for **one** of these paths. Both examples include the entire query. Do not append dots to indicate missing bases: each dot becomes `N`.
 
 - **CLI:** Use a `linux-64` checkout after `pixi run --locked build`. Run commands from the repository root. No npm install or external data needed.
-- **JavaScript:** Use a project with `@obenno/cdr3po@1.2.0` installed and Node.js ≥22 or Bun ≥1.4. Use the [browser walkthrough](/cdr3po/guides/browser-integration/) if you need a Worker in a web page.
+- **JavaScript:** Use a project with `@obenno/cdr3po@1.3.0` installed and Node.js ≥22 or Bun ≥1.4. Use the [browser walkthrough](/cdr3po/guides/browser-integration/) if you need a Worker in a web page.
 
 ## 1. Run an annotation
 
@@ -39,10 +39,7 @@ try {
   annotator = await createDirectAnnotator({
     reference: { kind: "profile", profile: "human-bcr" },
   });
-  const record = annotator.annotate({
-    sequence: "CAGGTGCAGCTGGTGGAGTCTGGG",
-    scope: { kind: "known", organism: "human", locus: "IGH" },
-  });
+  const record = annotator.annotate("CAGGTGCAGCTGGTGGAGTCTGGG");
   console.log(JSON.stringify(record, null, 2));
 } catch (err) {
   if (isCdr3poError(err)) console.error(err.code, err.operation);
@@ -61,10 +58,10 @@ Both examples return `schema: "cdr3po.annotation/2"`. Compare your output with t
 | `result.queryLength` | `81` | `24` |
 | `result.vCall.id` | `IGHV-port*01` | `IGHV3-11*01` |
 | `result.junction` | Object with `aminoAcids: "WIWLQWWYHLWDVW"` | `null` |
-| `provenance.qualification.status` | `unqualified` | `qualified` |
-| `provenance.qualification.reason` | `CUSTOM_REFERENCE` | `null` |
+| `provenance.qualification.status` | `unqualified` | `qualified` (or `unqualified` on pending pre-qualification builds) |
+| `provenance.qualification.reason` | `CUSTOM_REFERENCE` | `null` (or `PROFILE_NOT_QUALIFIED` while pending) |
 
-The toy query has a junction but uses a custom reference. The short fragment has no junction, even though the selected profile and scope match. **Qualification does not measure confidence in a gene call.** The [complete example records](/cdr3po/reference/output-format/) show both outcomes.
+The toy query has a junction but uses a custom reference. The short fragment has no junction even against the built-in `human-bcr` profile. **Qualification does not measure confidence in a gene call.** The [complete example records](/cdr3po/reference/output-format/) show both outcomes.
 
 ## 3. Distinguish an error from a missing call
 

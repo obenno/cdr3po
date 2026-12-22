@@ -148,6 +148,14 @@ PACKAGE_METADATA.version = '9.9.9';
 promise.then((annotator) => {
   const record: AnnotationRecord = annotator.annotate('ATGC');
   const directRecord: DirectAnnotationRecord = record;
+  annotator.annotate({ sequence: 'ATGC', scope: { kind: 'unspecified' } });
+  annotator.annotate({ sequence: 'ATGC', scope: { kind: 'known', organism: 'human' } });
+  annotator.annotate({ sequence: 'ATGC', scope: { kind: 'known', locus: 'IGH' } });
+  annotator.annotate({ sequence: 'ATGC', scope: { kind: 'known', organism: 'human', locus: 'IGH' } });
+  // @ts-expect-error known scope requires at least organism or locus
+  annotator.annotate({ sequence: 'ATGC', scope: { kind: 'known' } });
+  // @ts-expect-error locus cannot be null on known scope
+  annotator.annotate({ sequence: 'ATGC', scope: { kind: 'known', organism: 'human', locus: null } });
   console.log(
     PACKAGE_NAME,
     directRecord.schema,
@@ -162,6 +170,12 @@ promiseFromAb.then((annotator) => {
 });
 workerPromise.then(async (annotator) => {
   const record: WorkerAnnotationRecord = await annotator.annotate('ATGC');
+  await annotator.annotate({ sequence: 'ATGC', scope: { kind: 'unspecified' } });
+  await annotator.annotate({ sequence: 'ATGC', scope: { kind: 'known', organism: 'human' } });
+  await annotator.annotate({ sequence: 'ATGC', scope: { kind: 'known', locus: 'IGH' } });
+  await annotator.annotate({ sequence: 'ATGC', scope: { kind: 'known', organism: 'human', locus: 'IGH' } });
+  // @ts-expect-error known scope requires at least organism or locus
+  await annotator.annotate({ sequence: 'ATGC', scope: { kind: 'known' } });
   console.log(
     record.schema,
     WorkerCdr3poError.name,

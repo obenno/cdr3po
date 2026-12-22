@@ -27,24 +27,11 @@ export function runtimeValidationFor(mutant = {}) {
     profile: mutant.profile ?? null,
     scope: mutant.scope ?? { kind: 'unspecified' },
   });
-  const { qualification: _qualification, schema: _schema, ...validation } = envelope.record.provenance;
-  const unspecifiedScope = annotationEnvelope('ATGC', {
-    profile: mutant.profile ?? null,
-    scope: { kind: 'unspecified' },
-  }).record.provenance.qualification;
-  const knownScope = annotationEnvelope('ATGC', {
-    profile: mutant.profile ?? null,
-    scope: mutant.profile === undefined
-      ? { kind: 'unspecified' }
-      : { kind: 'known', organism: 'human', locus: 'IGH' },
-  }).record.provenance.qualification;
+  const { qualification, schema: _schema, ...validation } = envelope.record.provenance;
   return {
-    schema: 'cdr3po.runtime-validation/2',
+    schema: 'cdr3po.runtime-validation/3',
     ...structuredClone(validation),
-    qualification: {
-      unspecifiedScope: structuredClone(unspecifiedScope),
-      knownScope: structuredClone(knownScope),
-    },
+    qualification: structuredClone(qualification),
   };
 }
 
@@ -107,8 +94,7 @@ export function coordinatedQualificationForgery({
 } = {}) {
   const mutant = profile === undefined ? {} : { profile, scope };
   const validation = runtimeValidationFor(mutant);
-  const branch = scope.kind === 'known' ? 'knownScope' : 'unspecifiedScope';
-  validation.qualification[branch] = structuredClone(qualification);
+  validation.qualification = structuredClone(qualification);
   const envelope = annotationEnvelopeFor(mutant);
   envelope.record.provenance.qualification = structuredClone(qualification);
   envelope.binding.provenance = bindingProvenance(envelope.record.provenance);
@@ -232,7 +218,7 @@ export function annotationRecordMutants() {
     mutation('algorithm source commit mismatch', 'provenance.algorithm.sourceBaselineCommit', 'value', ({ record }) => { record.provenance.algorithm.sourceBaselineCommit = '0'.repeat(40); }),
     mutation('custom profile wrong type', 'provenance.compatibilityProfile', 'type', ({ record }) => { record.provenance.compatibilityProfile = 'human-bcr'; }),
     mutation('custom profile nullability mismatch', 'provenance.compatibilityProfile', 'value', ({ record }) => {
-      record.provenance.compatibilityProfile = { id: 'human-bcr', revision: 4 };
+      record.provenance.compatibilityProfile = { id: 'human-bcr', revision: 5 };
     }),
     mutation('custom TRUST4 baseline wrong type', 'provenance.trust4Baseline', 'type', ({ record }) => { record.provenance.trust4Baseline = 'v1.1.10'; }),
     mutation('custom TRUST4 baseline nullability mismatch', 'provenance.trust4Baseline', 'value', ({ record }) => {
@@ -258,7 +244,7 @@ export function annotationRecordMutants() {
       record.provenance.qualification = { status: 'unqualified', evidenceId: 'evidence', reason: null };
     }),
     mutation('custom qualification reason mismatch', 'provenance.qualification.reason', 'mismatch', ({ record }) => {
-      record.provenance.qualification.reason = 'SCOPE_UNVERIFIED';
+      record.provenance.qualification.reason = 'PROFILE_NOT_QUALIFIED';
     }),
     mutation('warnings wrong type', 'result.warnings', 'type', ({ record }) => { record.result.warnings = 'warning'; }),
     mutation('warning entry wrong type', 'result.warnings[0]', 'type', ({ record }) => { record.result.warnings = [1]; }),
@@ -312,15 +298,15 @@ export function annotationRecordMutants() {
     profileMutation('profile TRUST4 baseline extra field', knownScope, 'provenance.trust4Baseline', 'fields', ({ record }) => { record.provenance.trust4Baseline.extra = true; }),
     profileMutation('profile TRUST4 version mismatch', knownScope, 'provenance.trust4Baseline.version', 'value', ({ record }) => { record.provenance.trust4Baseline.version = 'v0'; }),
     profileMutation('profile TRUST4 commit mismatch', knownScope, 'provenance.trust4Baseline.commit', 'value', ({ record }) => { record.provenance.trust4Baseline.commit = '0'.repeat(40); }),
-    profileMutation('profile qualification evidence ID mismatch', knownScope, 'provenance.qualification.evidenceId', 'mismatch', ({ record }) => { record.provenance.qualification.evidenceId = 'forged-evidence'; }),
+    profileMutation('profile qualification reason mismatch', knownScope, 'provenance.qualification.reason', 'mismatch', ({ record }) => { record.provenance.qualification.reason = 'CUSTOM_REFERENCE'; }),
     profileMutation('profile qualification status mismatch', knownScope, 'provenance.qualification.status', 'value', ({ record }) => {
-      record.provenance.qualification = { status: 'unqualified', evidenceId: null, reason: 'PROFILE_NOT_QUALIFIED' };
+      record.provenance.qualification = { status: 'qualified', evidenceId: 'evidence', reason: null };
     }),
     profileMutation('profile binding scope mismatch', knownScope, 'binding.scope', 'mismatch', ({ binding }) => {
       binding.scope = { kind: 'known', organism: 'human', locus: 'IGK' };
     }),
     profileMutation('unspecified profile qualification reason mismatch', { kind: 'unspecified' }, 'provenance.qualification.reason', 'mismatch', ({ record }) => {
-      record.provenance.qualification.reason = 'PROFILE_NOT_QUALIFIED';
+      record.provenance.qualification.reason = 'CUSTOM_REFERENCE';
     }),
   );
   return cases;
@@ -328,7 +314,7 @@ export function annotationRecordMutants() {
 
 function annotationEnvelope(sequence, { profile, scope }) {
   if (sequence !== 'ATGC') throw new Error('annotation mutant fixtures only support ATGC');
-  const profileProvenance = profile === null ? null : { id: profile, revision: 4 };
+  const profileProvenance = profile === null ? null : { id: profile, revision: 5 };
   const reference = profile === null
     ? { kind: 'custom', packId: null, rawSha256: CUSTOM_REFERENCE_SHA256 }
     : { kind: 'pack', packId: 'human-bcr@1', rawSha256: HUMAN_REFERENCE_SHA256 };
@@ -337,13 +323,7 @@ function annotationEnvelope(sequence, { profile, scope }) {
     : { version: 'v1.1.10', commit: SOURCE_BASELINE_COMMIT };
   const qualification = profile === null
     ? { status: 'unqualified', evidenceId: null, reason: 'CUSTOM_REFERENCE' }
-    : scope.kind === 'known'
-      ? {
-          status: 'qualified',
-          evidenceId: 'cdr3po-1.2.0-bcr-qualification-2026-12-20',
-          reason: null,
-        }
-      : { status: 'unqualified', evidenceId: null, reason: 'SCOPE_UNVERIFIED' };
+    : { status: 'unqualified', evidenceId: null, reason: 'PROFILE_NOT_QUALIFIED' };
   const call = (id) => ({ id, queryStart: 1, queryEnd: 4, referenceStart: 1, referenceEnd: 4 });
   return {
     record: {
@@ -375,7 +355,7 @@ function annotationEnvelope(sequence, { profile, scope }) {
       },
       provenance: {
         schema: 'cdr3po.annotation-provenance/1',
-        cdr3poVersion: '1.2.0',
+        cdr3poVersion: '1.3.0',
         algorithm: {
           id: 'trust4-standalone-port',
           sourceBaselineVersion: 'v1.1.10',

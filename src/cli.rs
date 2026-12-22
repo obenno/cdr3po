@@ -450,11 +450,7 @@ fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CliArgs, String> {
         else {
             return Err(usage_error());
         };
-        let scope = match (organism, locus) {
-            (None, None) => QueryScopeEvidence::Unspecified,
-            (Some(organism), Some(locus)) => QueryScopeEvidence::Known { organism, locus },
-            _ => return Err(invalid("--organism and --locus must be provided together")),
-        };
+        let scope = QueryScopeEvidence::from_parts(organism, locus);
         if positional.len() != 1 {
             return Err(usage_error());
         }
@@ -550,7 +546,7 @@ fn take_path_argument(
 
 fn usage(program: &str) -> String {
     format!(
-        "usage: {program} [--engine trust4-port] [--record] <query-sequence> <combined-vdj.fasta>\n       {program} [--engine trust4-port] [--record] <query-sequence> <v.fasta> <d.fasta> <j.fasta>\n       {program} --profile <human-bcr|mouse-bcr> --reference-pack <pack.fa.gz> --manifest <manifest.json> [--organism <human|mouse> --locus <IGH|IGK|IGL|TRA|TRB|TRD|TRG>] <query-sequence>"
+        "usage: {program} [--engine trust4-port] [--record] <query-sequence> <combined-vdj.fasta>\n       {program} [--engine trust4-port] [--record] <query-sequence> <v.fasta> <d.fasta> <j.fasta>\n       {program} --profile <human-bcr|mouse-bcr> --reference-pack <pack.fa.gz> --manifest <manifest.json> [--organism <human|mouse>] [--locus <IGH|IGK|IGL|TRA|TRB|TRD|TRG>] <query-sequence>"
     )
 }
 

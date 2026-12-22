@@ -866,17 +866,8 @@ fn record_and_verified_modes_render_argument_failures_as_json() {
         &["--record", "--engine", "prototype"][..],
         &["--engine=prototype", "--record"],
         &["--profile=unknown"],
-        &[
-            "--reference-pack",
-            "pack",
-            "--manifest",
-            "manifest",
-            "--profile",
-            "human-bcr",
-            "--organism",
-            "human",
-            QUERY,
-        ],
+        &["--record", "--organism", "human", QUERY, "ref.fa"],
+        &["--record", "--locus", "IGH", QUERY, "ref.fa"],
         &["--record", "--manifest"],
     ] {
         let output = run_annotator_output(args);
@@ -1186,6 +1177,28 @@ fn cli_profile_path_emits_typed_scope_errors_before_annotation() {
         "IGH",
         QUERY,
     ]);
+    let organism_only_output = run_annotator_output(&[
+        "--profile",
+        "repository-test-bcr",
+        "--reference-pack",
+        pack.to_str().expect("UTF-8 pack path"),
+        "--manifest",
+        manifest.to_str().expect("UTF-8 manifest path"),
+        "--organism",
+        "mouse",
+        QUERY,
+    ]);
+    let locus_only_output = run_annotator_output(&[
+        "--profile",
+        "repository-test-bcr",
+        "--reference-pack",
+        pack.to_str().expect("UTF-8 pack path"),
+        "--manifest",
+        manifest.to_str().expect("UTF-8 manifest path"),
+        "--locus",
+        "TRA",
+        QUERY,
+    ]);
     fs::remove_dir_all(&directory).expect("temporary directory should be removed");
 
     assert!(!output.status.success());
@@ -1200,6 +1213,17 @@ fn cli_profile_path_emits_typed_scope_errors_before_annotation() {
     assert_eq!(error["details"]["expectedOrganism"], "human");
     assert_eq!(error["details"]["actualOrganism"], "mouse");
     assert_eq!(error["details"]["locus"], "IGH");
+
+    let organism_only_error = typed_error(&organism_only_output);
+    assert_eq!(organism_only_error["code"], "PROFILE_SCOPE_MISMATCH");
+    assert_eq!(organism_only_error["details"]["expectedOrganism"], "human");
+    assert_eq!(organism_only_error["details"]["actualOrganism"], "mouse");
+    assert_eq!(organism_only_error["details"]["locus"], Value::Null);
+
+    let locus_only_error = typed_error(&locus_only_output);
+    assert_eq!(locus_only_error["code"], "PROFILE_SCOPE_MISMATCH");
+    assert_eq!(locus_only_error["details"]["organism"], Value::Null);
+    assert_eq!(locus_only_error["details"]["locus"], "TRA");
 }
 
 #[test]
@@ -1214,20 +1238,57 @@ fn cli_profile_path_loads_a_verified_pack_and_emits_provenance() {
     fs::write(&manifest, fixture_manifest_json()).expect("manifest should be written");
     let pack = fixture_path("trust4_port_toy.fa.gz");
 
+    let pack_str = pack.to_str().expect("UTF-8 pack path");
+    let manifest_str = manifest.to_str().expect("UTF-8 manifest path");
     let record = run_annotator(&[
         "--profile",
         "repository-test-bcr",
         "--reference-pack",
-        pack.to_str().expect("UTF-8 pack path"),
+        pack_str,
         "--manifest",
-        manifest.to_str().expect("UTF-8 manifest path"),
+        manifest_str,
         "--organism",
         "human",
         "--locus",
         "IGH",
         QUERY,
     ]);
+    let unspecified = run_annotator(&[
+        "--profile",
+        "repository-test-bcr",
+        "--reference-pack",
+        pack_str,
+        "--manifest",
+        manifest_str,
+        QUERY,
+    ]);
+    let organism_only = run_annotator(&[
+        "--profile",
+        "repository-test-bcr",
+        "--reference-pack",
+        pack_str,
+        "--manifest",
+        manifest_str,
+        "--organism",
+        "human",
+        QUERY,
+    ]);
+    let locus_only = run_annotator(&[
+        "--profile",
+        "repository-test-bcr",
+        "--reference-pack",
+        pack_str,
+        "--manifest",
+        manifest_str,
+        "--locus",
+        "IGH",
+        QUERY,
+    ]);
     fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+
+    assert_eq!(unspecified, record);
+    assert_eq!(organism_only, record);
+    assert_eq!(locus_only, record);
 
     assert_eq!(record["schema"], "cdr3po.annotation/2");
     assert_eq!(record["result"]["airr"]["sequence"], QUERY);

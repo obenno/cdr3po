@@ -7,7 +7,7 @@ Run one annotation in a browser module Worker and display the V gene call and re
 
 ## Prerequisites
 
-Use an empty project directory with [the npm or Bun package installed](/cdr3po/getting-started/installation/), a POSIX shell with `cp`, Python 3 for the local server, and a browser with WebAssembly, import maps and module Workers. The example uses `@obenno/cdr3po@1.2.0` and its bundled human pack. No framework or build step is required.
+Use an empty project directory with [the npm or Bun package installed](/cdr3po/getting-started/installation/), a POSIX shell with `cp`, Python 3 for the local server, and a browser with WebAssembly, import maps and module Workers. The example uses `@obenno/cdr3po@1.3.0` and its bundled human pack. No framework or build step is required.
 
 ## 1. Copy the installed assets
 
@@ -21,7 +21,7 @@ cp -R "$pkg/references" public/vendor/cdr3po/
 cp "$pkg/LICENSE" "$pkg/LICENSES.md" "$pkg/NOTICE" "$pkg/README.md" public/vendor/cdr3po/
 ```
 
-Copy all files from the same installation. During updates, replace the deployed tree together and invalidate stale cached files. Version 1.2.0 JavaScript cannot initialize the v1.1.0 WASM module.
+Copy all files from the same installation. During updates, replace the deployed tree together and invalidate stale cached files. Version 1.3.0 JavaScript requires `cdr3po.runtime-validation/3` and cannot initialize older WASM modules.
 
 ## 2. Map the package imports
 
@@ -73,10 +73,7 @@ try {
     reference: { kind: "profile", profile: "human-bcr" },
   });
   if (!closed) {
-    const { result, provenance } = await worker.annotate({
-      sequence: "CAGGTGCAGCTGGTGGAGTCTGGG",
-      scope: { kind: "known", organism: "human", locus: "IGH" },
-    });
+    const { result, provenance } = await worker.annotate("CAGGTGCAGCTGGTGGAGTCTGGG");
     output.textContent = [result.vCall?.id, provenance.reference.packId,
       provenance.qualification.status].join(" / ");
   }
@@ -97,7 +94,7 @@ Serve only `public/` from the project root:
 python3 -m http.server 8000 --bind 127.0.0.1 --directory public
 ```
 
-Open `http://127.0.0.1:8000/`. Expect `IGHV3-11*01 / human-bcr@1 / qualified`. The status refers to the [profile and supplied scope](/cdr3po/reference/compatibility-profiles/). Stop the local server with Ctrl+C.
+Open `http://127.0.0.1:8000/`. Expect `IGHV3-11*01 / human-bcr@1 / qualified` on qualified releases (or `unqualified` on pending pre-qualification builds). The status refers to the [selected profile and result-level checks](/cdr3po/reference/compatibility-profiles/). Stop the local server with Ctrl+C.
 
 If the page stays on “Loading reference…” or displays an error, first inspect the Network panel for module requests returning an HTML fallback. Then check [startup and integrity failures](/cdr3po/troubleshooting/).
 
