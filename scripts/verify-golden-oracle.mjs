@@ -439,6 +439,36 @@ function verifySurfaceAgainstOracle(surface, rows, records, expectedProfileQuali
   return comparisons;
 }
 
+async function loadExpectedProfileQualification() {
+  const distIndex = path.join(REPO_ROOT, 'npm/dist/index.js');
+  if (fs.existsSync(distIndex)) {
+    const { COMPATIBILITY_PROFILES } = await import(pathToFileURL(distIndex).href);
+    return new Map(
+      COMPATIBILITY_PROFILES.map((profile) => [
+        profile.id,
+        profile.qualificationState === 'qualified'
+          ? { status: 'qualified', reason: null }
+          : { status: 'unqualified', reason: 'PROFILE_NOT_QUALIFIED' },
+      ]),
+    );
+  }
+  const metadataSource = fs.readFileSync(path.join(REPO_ROOT, 'npm/src/metadata.ts'), 'utf8');
+  const map = new Map();
+  for (const id of ['human-bcr', 'mouse-bcr']) {
+    const match = metadataSource.match(
+      new RegExp(`id:\\s*"${id}"[\\s\\S]*?qualificationState:\\s*"([^"]+)"`),
+    );
+    assert.ok(match, `Could not read qualificationState for ${id} from npm/src/metadata.ts`);
+    map.set(
+      id,
+      match[1] === 'qualified'
+        ? { status: 'qualified', reason: null }
+        : { status: 'unqualified', reason: 'PROFILE_NOT_QUALIFIED' },
+    );
+  }
+  return map;
+}
+
 async function main() {
   const { referencesDir, surfaces, cliBin } = parseArgs(process.argv.slice(2));
   const bundleManifest = JSON.parse(
@@ -452,15 +482,7 @@ async function main() {
   ];
   assert.equal(allRows.length, 564);
 
-  const { COMPATIBILITY_PROFILES } = await import(pathToFileURL(path.join(REPO_ROOT, 'npm/dist/index.js')).href);
-  const expectedProfileQualification = new Map(
-    COMPATIBILITY_PROFILES.map((profile) => [
-      profile.id,
-      profile.qualificationState === 'qualified'
-        ? { status: 'qualified', reason: null }
-        : { status: 'unqualified', reason: 'PROFILE_NOT_QUALIFIED' },
-    ]),
-  );
+  const expectedProfileQualification = await loadExpectedProfileQualification();
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cdr3po-golden-oracle-'));
   try {
