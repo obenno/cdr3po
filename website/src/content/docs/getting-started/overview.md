@@ -19,19 +19,19 @@ When reporting your results, include the cdr3po version and build, reference pac
 cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
 :::
 
-cdr3po v1.2.0 matched the standalone TRUST4 `v1.1.10` annotator on all 20 compared fields in the [release comparison](/cdr3po/reference/compatibility-profiles/). A Compatibility Profile binds an organism and loci to an exact Reference Pack and comparison method. The caller supplies the organism and locus. A gene call cannot establish either one.
+cdr3po matched the standalone TRUST4 `v1.1.10` annotator on all 20 compared fields in the [release comparison](/cdr3po/reference/compatibility-profiles/). A Compatibility Profile binds an organism and loci to an exact Reference Pack and comparison method. Matching a sample to the selected profile is the caller's responsibility; `organism` and `locus` scope fields are optional and independent.
 
 | Input or task | What to expect |
 |---|---|
-| Natural forward A/C/G/T input, human or mouse `IGH`, `IGK`, `IGL` | Covered with the matching `human-bcr` or `mouse-bcr` profile, pack and known scope |
-| Ambiguous input | Evidence only for forward human `IGH` with `revComp: "F"` |
-| Reverse input or result, other organisms, other ambiguity | Outside the comparison evidence |
-| Built-in profile without known scope | An unqualified record with `SCOPE_UNVERIFIED` |
+| Natural forward A/C/G/T input, human or mouse `IGH`, `IGK`, `IGL` | Covered with the matching `human-bcr` or `mouse-bcr` profile and pack; `organism` and `locus` scope fields are optional |
+| Ambiguous input | Evidence only for forward human `IGH` (`human-bcr`, locus `IGH`, `revComp: "F"`) |
+| Reverse-oriented input or a sample from another organism | Outside the evidence. You must verify the original orientation and organism; cdr3po cannot infer them. |
+| Reverse result (`revComp: "T"`) or ambiguity outside forward human `IGH` | `unqualified`: `OUTSIDE_QUALIFIED_SCOPE` on qualified profiles |
 | Custom FASTA | An unqualified record with `CUSTOM_REFERENCE` |
-| Mismatched human/mouse scope or T-cell receptor locus under a BCR profile | `PROFILE_SCOPE_MISMATCH` |
+| Supplied organism or locus conflicts with the selected BCR profile | `PROFILE_SCOPE_MISMATCH` |
 | Read extraction, assembly or partial CDR3 imputation | Outside the standalone annotation path |
 
-**v1.2.0 checks each result.** The [qualification rules](/cdr3po/reference/compatibility-profiles/#result-level-checks) exclude reverse results and ambiguity outside forward human IGH. You still need to verify the original orientation of the sample.
+**v1.3.0 aligns scope ergonomics with TRUST4.** Required `organism`+`locus` pairing and `SCOPE_UNVERIFIED` are removed while keeping [result-level checks](/cdr3po/reference/compatibility-profiles/#result-level-checks) for reverse results and ambiguity outside forward human `IGH`. You still need to verify the original orientation and sample identity separately.
 
 ## The three JavaScript entry points
 

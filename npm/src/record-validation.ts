@@ -7,13 +7,16 @@ import type {
   AnnotationResult,
   GeneCall,
   Junction,
+  Organism,
   ProfileId,
   QueryScopeEvidence,
   QualificationProvenance,
+  ReceptorLocus,
   ReferencePackId,
   ReferenceProvenance
 } from "./contracts.js";
 import { Cdr3poError, errorFromEnvelope, safeContractViolationDetails } from "./errors.js";
+import { isOrganismValue, isReceptorLocusValue, knownScopeFromParts } from "./request.js";
 
 export interface ResultBinding {
   readonly schema: "cdr3po.result-binding/1";
@@ -35,8 +38,8 @@ export interface PreparedQueryBinding {
 
 type ResultBindingProvenance = AnnotationProvenance;
 
-// Direct, the host validator and Worker startup all require result-aware Rust validation.
-const RUNTIME_VALIDATION_SCHEMA = "cdr3po.runtime-validation/2";
+// Direct, the host validator and Worker startup all require partial-scope & single-qualification validation.
+const RUNTIME_VALIDATION_SCHEMA = "cdr3po.runtime-validation/3";
 
 export interface RuntimeValidationContract {
   readonly schema: typeof RUNTIME_VALIDATION_SCHEMA;
@@ -50,10 +53,7 @@ export interface RuntimeValidationContract {
   readonly qualification: RuntimeQualificationContract;
 }
 
-export interface RuntimeQualificationContract {
-  readonly unspecifiedScope: QualificationProvenance;
-  readonly knownScope: QualificationProvenance;
-}
+export type RuntimeQualificationContract = QualificationProvenance;
 
 export interface AnnotationValidationContext {
   readonly binding: ResultBinding;
@@ -221,8 +221,7 @@ export function sameRuntimeValidationContract(
     sameOptionalProfile(left.compatibilityProfile, right.compatibilityProfile) &&
     sameReference(left.reference, right.reference) &&
     sameOptionalBaseline(left.trust4Baseline, right.trust4Baseline) &&
-    sameQualification(left.qualification.unspecifiedScope, right.qualification.unspecifiedScope) &&
-    sameQualification(left.qualification.knownScope, right.qualification.knownScope);
+    sameQualification(left.qualification, right.qualification);
 }
 
 export function decodeRuntimeValidationContract(
@@ -258,7 +257,10 @@ export function decodeRuntimeValidationContract(
     validation.trust4Baseline,
     "runtime.validation.trust4Baseline"
   );
-  const qualification = validateRuntimeQualification(validation.qualification);
+  const qualification = validateQualificationAt(
+    validation.qualification,
+    "runtime.validation.qualification"
+  );
   const decoded: RuntimeValidationContract = {
     schema: RUNTIME_VALIDATION_SCHEMA,
     cdr3poVersion: validation.cdr3poVersion,
@@ -300,8 +302,7 @@ export function decodeAnnotationRecord(
   const provenance = validateProvenance(
     record.provenance,
     binding.provenance,
-    runtime,
-    binding.scope
+    runtime
   );
   return { schema: "cdr3po.annotation/2", result, provenance };
 }
@@ -314,37 +315,50 @@ function validateRequestBinding(binding: ResultBinding, request: Required<Annota
 
 function validateScope(value: unknown, path: string): QueryScopeEvidence {
   const data = exactDataProperties(objectAt(value, path), path);
+  if (!Object.hasOwn(data, "kind")) violation(path, "fields");
+  if (typeof data.kind !== "string") violation(`${path}.kind`, "type");
   if (data.kind === "unspecified") {
     exactKeys(data, ["kind"], path);
     return { kind: "unspecified" };
   }
-  const scope = exactKeys(data, ["kind", "locus", "organism"], path);
-  literal(scope.kind, "known", `${path}.kind`);
-  if (scope.organism !== "human" && scope.organism !== "mouse") {
-    violation(`${path}.organism`, "value");
+  literal(data.kind, "known", `${path}.kind`);
+  const hasOrganism = Object.hasOwn(data, "organism");
+  const hasLocus = Object.hasOwn(data, "locus");
+  if (!hasOrganism && !hasLocus) {
+    violation(path, "fields");
   }
-  if (
-    scope.locus !== "IGH" &&
-    scope.locus !== "IGK" &&
-    scope.locus !== "IGL" &&
-    scope.locus !== "TRA" &&
-    scope.locus !== "TRB" &&
-    scope.locus !== "TRD" &&
-    scope.locus !== "TRG"
-  ) {
-    violation(`${path}.locus`, "value");
+  const expectedKeys =
+    hasOrganism && hasLocus
+      ? (["kind", "locus", "organism"] as const)
+      : hasOrganism
+        ? (["kind", "organism"] as const)
+        : (["kind", "locus"] as const);
+  const scope = exactKeys(data, expectedKeys, path);
+  let organism: Organism | undefined;
+  let locus: ReceptorLocus | undefined;
+  if (hasOrganism) {
+    if (typeof scope.organism !== "string") violation(`${path}.organism`, "type");
+    if (!isOrganismValue(scope.organism)) violation(`${path}.organism`, "value");
+    organism = scope.organism;
   }
-  return {
-    kind: "known",
-    organism: scope.organism,
-    locus: scope.locus
-  };
+  if (hasLocus) {
+    if (typeof scope.locus !== "string") violation(`${path}.locus`, "type");
+    if (!isReceptorLocusValue(scope.locus)) violation(`${path}.locus`, "value");
+    locus = scope.locus;
+  }
+  const normalized = knownScopeFromParts(organism, locus);
+  if (normalized === null) violation(path, "fields");
+  return normalized;
 }
 
 function sameScope(left: QueryScopeEvidence, right: QueryScopeEvidence): boolean {
   if (left.kind !== right.kind) return false;
   if (left.kind === "unspecified" || right.kind === "unspecified") return true;
-  return left.organism === right.organism && left.locus === right.locus;
+  for (const key of ["organism", "locus"] as const) {
+    const present = Object.hasOwn(left, key);
+    if (present !== Object.hasOwn(right, key) || (present && left[key] !== right[key])) return false;
+  }
+  return true;
 }
 
 function sameProvenance(left: AnnotationProvenance, right: AnnotationProvenance): boolean {
@@ -545,8 +559,7 @@ function nullableJunction(value: unknown, queryLength: number): Junction | null 
 function validateProvenance(
   value: unknown,
   binding: ResultBindingProvenance,
-  runtime: RuntimeValidationContract,
-  scope: QueryScopeEvidence
+  runtime: RuntimeValidationContract
 ): AnnotationProvenance {
   const provenance = exactKeys(
     objectAt(value, "provenance"),
@@ -587,12 +600,10 @@ function validateProvenance(
   const reference = validateReference(provenance.reference, runtime.reference);
   equalReference(reference, binding.reference);
   const qualification = validateQualification(provenance.qualification);
-  const runtimeQualification = scope.kind === "known"
-    ? runtime.qualification.knownScope
-    : runtime.qualification.unspecifiedScope;
+  const runtimeQualification = runtime.qualification;
   // Only Rust can determine whether a specific checked result is covered.
   // The transport still requires the record and its private binding to agree.
-  const outsideScope = scope.kind === "known" && runtimeQualification.status === "qualified" &&
+  const outsideScope = runtimeQualification.status === "qualified" &&
     binding.qualification.reason === "OUTSIDE_QUALIFIED_SCOPE";
   if (!outsideScope) {
     equalQualification(binding.qualification, runtimeQualification, "binding.provenance.qualification");
@@ -715,23 +726,6 @@ function validateBindingProvenance(value: unknown): ResultBindingProvenance {
   };
 }
 
-function validateRuntimeQualification(value: unknown): RuntimeQualificationContract {
-  const qualification = exactKeys(
-    objectAt(value, "runtime.validation.qualification"),
-    ["knownScope", "unspecifiedScope"],
-    "runtime.validation.qualification"
-  );
-  const unspecifiedScope = validateQualificationAt(
-    qualification.unspecifiedScope,
-    "runtime.validation.qualification.unspecifiedScope"
-  );
-  const knownScope = validateQualificationAt(
-    qualification.knownScope,
-    "runtime.validation.qualification.knownScope"
-  );
-  return { unspecifiedScope, knownScope };
-}
-
 function validateAlgorithmShape(value: unknown, path: string): AnnotationProvenance["algorithm"] {
   const algorithm = exactKeys(
     objectAt(value, path),
@@ -787,14 +781,9 @@ function validateRuntimeReferenceBinding(
     "runtime.validation.runtimeLimitPolicy"
   );
   equalQualification(
-    runtime.qualification.unspecifiedScope,
-    expected.qualification.unspecifiedScope,
-    "runtime.validation.qualification.unspecifiedScope"
-  );
-  equalQualification(
-    runtime.qualification.knownScope,
-    expected.qualification.knownScope,
-    "runtime.validation.qualification.knownScope"
+    runtime.qualification,
+    expected.qualification,
+    "runtime.validation.qualification"
   );
   if (expected.kind === "custom") {
     if (runtime.reference.kind !== "custom") {

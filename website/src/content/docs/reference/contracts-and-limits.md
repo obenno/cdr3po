@@ -3,7 +3,7 @@ title: Contracts, Limits & Errors
 description: Look up the cdr3po request shape, query preparation rules, runtime-limits/2 ceilings, JavaScript exports and all 21 error codes.
 ---
 
-Use this reference to check inputs and handle failures in the v1.2.0 package and native checkout. Rust owns query preparation, reference checks and the Annotation Record. JavaScript adds asset, lifecycle and Worker errors.
+Use this reference to check inputs and handle failures in the v1.3.0 package and native checkout. Rust owns query preparation, reference checks and the Annotation Record. JavaScript adds asset, lifecycle and Worker errors.
 
 ## Request and response contracts
 
@@ -14,15 +14,15 @@ Direct and Worker accept `AnnotationRequest | string`. A string supplies only `s
 | `sequence` | Nucleotide string, without FASTA header | Required, nonempty after preparation |
 | `scope` | `QueryScopeEvidence` | Optional. Defaults to `{ kind: "unspecified" }` |
 | `scope.kind` | `"known"` or `"unspecified"` | Required when passing scope |
-| `scope.organism` | `"human"` or `"mouse"` | Required for `known` only |
-| `scope.locus` | `"IGH"`, `"IGK"`, `"IGL"`, `"TRA"`, `"TRB"`, `"TRD"`, `"TRG"` | Required for `known` only. BCR profiles reject T-cell loci |
+| `scope.organism` | `"human"` or `"mouse"` | Optional for `known` (at least one of `organism` or `locus` required) |
+| `scope.locus` | `"IGH"`, `"IGK"`, `"IGL"`, `"TRA"`, `"TRB"`, `"TRD"`, `"TRG"` | Optional for `known` (at least one of `organism` or `locus` required). BCR profiles reject T-cell loci |
 
-Example request for a human profile:
+Example request for a human profile (`scope` is optional and may include `organism`, `locus`, or both):
 
 ```json
 {
   "sequence": "CAGGTGCAGCTGGTGGAGTCTGGG",
-  "scope": { "kind": "known", "organism": "human", "locus": "IGH" }
+  "scope": { "kind": "known", "locus": "IGH" }
 }
 ```
 
@@ -61,7 +61,7 @@ The retained context estimate is not a cap on process memory. The Worker option 
 
 ## Typed errors (`cdr3po.error/1`)
 
-Check `code` for the failure and `operation` for where it occurred. The message is for display. `details` is a code-specific object and can be empty. For example, requesting `TRB` under `human-bcr` returns:
+Check `code` for the failure and `operation` for where it occurred. The message is for display. `details` is a code-specific object and can be empty. For example, requesting `TRB` alone under `human-bcr` returns (an omitted partner field serializes as `null`):
 
 ```json
 {
@@ -69,7 +69,7 @@ Check `code` for the failure and `operation` for where it occurred. The message 
   "code": "PROFILE_SCOPE_MISMATCH",
   "operation": "annotation.annotate",
   "message": "query receptor locus is outside the selected compatibility profile",
-  "details": { "profile": "human-bcr", "organism": "human", "locus": "TRB" }
+  "details": { "profile": "human-bcr", "organism": null, "locus": "TRB" }
 }
 ```
 

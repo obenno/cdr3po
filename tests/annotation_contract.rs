@@ -195,13 +195,10 @@ fn verified_fixture_runtime() -> AnnotationRuntime {
 fn profile_descriptors_bind_the_approved_compatibility_contract() {
     let human = compatibility_profile(ProfileId::HumanBcr);
     assert_eq!(human.id, ProfileId::HumanBcr);
-    assert_eq!(human.revision, 4);
+    assert_eq!(human.revision, 5);
     assert_eq!(human.query_preparation_policy, "iupac-query-preparation/1");
-    assert_eq!(human.qualification_state, "qualified");
-    assert_eq!(
-        human.qualification_evidence_id,
-        Some("cdr3po-1.2.0-bcr-qualification-2026-12-20")
-    );
+    assert_eq!(human.qualification_state, "pending");
+    assert_eq!(human.qualification_evidence_id, None);
     assert_eq!(human.organism, Organism::Human);
     assert_eq!(
         human.loci,
@@ -264,13 +261,10 @@ fn profile_descriptors_bind_the_approved_compatibility_contract() {
     );
 
     let mouse = compatibility_profile(ProfileId::MouseBcr);
-    assert_eq!(mouse.revision, 4);
+    assert_eq!(mouse.revision, 5);
     assert_eq!(mouse.query_preparation_policy, "iupac-query-preparation/1");
-    assert_eq!(mouse.qualification_state, "qualified");
-    assert_eq!(
-        mouse.qualification_evidence_id,
-        Some("cdr3po-1.2.0-bcr-qualification-2026-12-20")
-    );
+    assert_eq!(mouse.qualification_state, "pending");
+    assert_eq!(mouse.qualification_evidence_id, None);
     assert_eq!(mouse.organism, Organism::Mouse);
     assert_eq!(mouse.reference_pack.id, "mouse-bcr@1");
     assert_eq!(
@@ -593,6 +587,8 @@ fn repository_test_profile_stays_out_of_the_public_descriptor_list() {
 fn profile_scope_uses_caller_evidence_and_fails_known_mismatches() {
     let runtime = verified_fixture_runtime();
     for scope in [
+        QueryScopeEvidence::Organism(Organism::Mouse),
+        QueryScopeEvidence::Locus(ReceptorLocus::Tra),
         QueryScopeEvidence::Known {
             organism: Organism::Mouse,
             locus: ReceptorLocus::Igh,
@@ -607,21 +603,31 @@ fn profile_scope_uses_caller_evidence_and_fails_known_mismatches() {
                 sequence: QUERY,
                 scope,
             })
-            .expect_err("known out-of-profile scope must fail");
+            .expect_err("out-of-profile scope must fail");
         assert_eq!(error.code(), Cdr3poErrorCode::ProfileScopeMismatch);
         assert_eq!(error.operation(), Cdr3poOperation::Annotation);
     }
 
-    let record = runtime
-        .annotate(AnnotationRequest {
-            sequence: QUERY,
-            scope: QueryScopeEvidence::Unspecified,
-        })
-        .expect("unspecified scope may annotate without qualification");
-    assert_eq!(
-        record.provenance().qualification.reason.as_deref(),
-        Some("SCOPE_UNVERIFIED")
-    );
+    for scope in [
+        QueryScopeEvidence::Unspecified,
+        QueryScopeEvidence::Organism(Organism::Human),
+        QueryScopeEvidence::Locus(ReceptorLocus::Igh),
+        QueryScopeEvidence::Known {
+            organism: Organism::Human,
+            locus: ReceptorLocus::Igh,
+        },
+    ] {
+        let record = runtime
+            .annotate(AnnotationRequest {
+                sequence: QUERY,
+                scope,
+            })
+            .expect("unspecified, partial, and paired in-profile scopes must annotate");
+        assert_eq!(
+            record.provenance().qualification.reason.as_deref(),
+            Some("PROFILE_NOT_QUALIFIED")
+        );
+    }
 }
 
 #[test]

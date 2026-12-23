@@ -39,8 +39,8 @@ A versioned definition of removable formatting, accepted nucleotide symbols, cas
 _Avoid_: Adapter normalization, incidental cleanup
 
 **Query Scope Evidence**:
-Provenance-bound organism and receptor-locus information supplied with a query to establish whether it is inside a Compatibility Profile; it is not inferred from a best hit.
-_Avoid_: Best-hit organism inference, profile guess
+Optional caller-supplied organism and/or receptor-locus provenance supplied with a query; any supplied field is checked against the selected Compatibility Profile (`PROFILE_SCOPE_MISMATCH` on conflict), and neither field is required or inferred from a best hit.
+_Avoid_: Best-hit organism inference, profile guess, mandatory organism+locus pairing
 
 **Runtime Limit Policy**:
 The versioned target-independent ceilings and checked-arithmetic rules applied to reference loading, retained context construction, and singleton annotation before public input reaches parity-sensitive allocation code.
@@ -79,7 +79,7 @@ A deterministic versioned identity returned with a result that records the actua
 _Avoid_: Process log, package version alone
 
 **Compatibility-qualified Result**:
-An annotation produced with an exact approved compatibility profile reference and within that profile's organism and receptor scope.
+An annotation produced with an exact qualified Compatibility Profile reference that satisfies the profile's result-level scope checks (forward pure-ACGT result, or forward Human IGH ambiguity when locus `IGH` is supplied) without a conflicting caller scope claim.
 _Avoid_: Any result produced by the same algorithm
 
 **Direct Annotator**:

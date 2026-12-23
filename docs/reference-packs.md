@@ -174,11 +174,15 @@ contract. The host resolves WASM and the selected pack once, then the module
 worker owns one Direct Annotator and returns asynchronous records equivalent to
 Direct.
 
-In v1.2.0 both profiles use revision 4 and evidence ID
-`cdr3po-1.2.0-bcr-qualification-2026-12-20`. Coverage is limited to natural,
-forward-oriented BCR IGH/IGK/IGL queries. Ambiguous inputs require a forward
-human IGH result. Reverse results, unspecified scope and custom references
-remain unqualified. The release record binds evidence to an exact archive.
+In v1.3.0 both profiles advance to revision 5 (`pending` / `PROFILE_NOT_QUALIFIED`
+until fresh qualification completes), dropping required `organism`+`locus` pairing
+and retiring `SCOPE_UNVERIFIED` per ADR-0008 while retaining identical `@1` pack
+bytes. Coverage remains limited to natural, forward-oriented BCR `IGH`/`IGK`/`IGL`
+queries; ambiguous inputs require `human-bcr` with locus `IGH` and a forward
+result (`revComp: "F"`). Reverse results, uncovered ambiguity, and custom
+references remain unqualified. The frozen v1.2.0 release used revision 4 and
+evidence ID `cdr3po-1.2.0-bcr-qualification-2026-12-20`. The release record binds
+evidence to an exact archive.
 
 ## Cleanup and continuing gate
 

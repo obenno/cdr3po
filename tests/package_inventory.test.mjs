@@ -2975,7 +2975,7 @@ test('installed-consumer smoke cleans up .cdr3po-installed-consumer-mutations on
       resolve(installed, 'package.json'),
       JSON.stringify({
         name: '@obenno/cdr3po',
-        version: '1.2.0',
+        version: '1.3.0',
         type: 'module',
         exports: {
           '.': './npm/dist/index.js',
@@ -2987,8 +2987,8 @@ test('installed-consumer smoke cleans up .cdr3po-installed-consumer-mutations on
     await writeFile(
       resolve(dist, 'index.js'),
       `export const PACKAGE_NAME = '@obenno/cdr3po';
-export const VERSION = '1.2.0';
-export const PACKAGE_METADATA = Object.freeze({ version: '1.2.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
+export const VERSION = '1.3.0';
+export const PACKAGE_METADATA = Object.freeze({ version: '1.3.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
 export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/2', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
 export const REFERENCE_PACKS = Object.freeze([Object.freeze({ asset: 'human-bcr@1.fa.gz' })]);
 export const RUNTIME_LIMITS = Object.freeze({ queryBytes: 1024, queryTransportBytes: 2048 });
@@ -3365,7 +3365,7 @@ test('installed and packed consumer smoke harnesses guard queued capacity promis
       resolve(installed, 'package.json'),
       JSON.stringify({
         name: '@obenno/cdr3po',
-        version: '1.2.0',
+        version: '1.3.0',
         type: 'module',
         exports: {
           '.': './npm/dist/index.js',
@@ -3377,8 +3377,8 @@ test('installed and packed consumer smoke harnesses guard queued capacity promis
     await writeFile(
       resolve(dist, 'index.js'),
       `export const PACKAGE_NAME = '@obenno/cdr3po';
-export const VERSION = '1.2.0';
-export const PACKAGE_METADATA = Object.freeze({ version: '1.2.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
+export const VERSION = '1.3.0';
+export const PACKAGE_METADATA = Object.freeze({ version: '1.3.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
 export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/2', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
 export const REFERENCE_PACKS = Object.freeze([Object.freeze({ asset: 'human-bcr@1.fa.gz' })]);
 export const RUNTIME_LIMITS = Object.freeze({ queryBytes: 1024, queryTransportBytes: 2048 });
@@ -3872,7 +3872,7 @@ test('M7: smoke-installed-consumer fails fast on leaked workers and smoke script
       resolve(installed, 'package.json'),
       JSON.stringify({
         name: '@obenno/cdr3po',
-        version: '1.2.0',
+        version: '1.3.0',
         type: 'module',
         exports: {
           '.': './npm/dist/index.js',
@@ -3884,8 +3884,8 @@ test('M7: smoke-installed-consumer fails fast on leaked workers and smoke script
     await writeFile(
       resolve(dist, 'index.js'),
       `export const PACKAGE_NAME = '@obenno/cdr3po';
-export const VERSION = '1.2.0';
-export const PACKAGE_METADATA = Object.freeze({ version: '1.2.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
+export const VERSION = '1.3.0';
+export const PACKAGE_METADATA = Object.freeze({ version: '1.3.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
 export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/2', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
 export const REFERENCE_PACKS = Object.freeze([Object.freeze({ asset: 'human-bcr@1.fa.gz' })]);
 export const RUNTIME_LIMITS = Object.freeze({ queryBytes: 1024, queryTransportBytes: 2048 });

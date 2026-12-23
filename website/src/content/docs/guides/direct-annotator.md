@@ -7,7 +7,7 @@ Use `@obenno/cdr3po/direct` when the calling thread can wait for alignment. Dire
 
 ## Prerequisites
 
-Use Node.js ≥22 or Bun ≥1.4 and [install `@obenno/cdr3po@1.2.0`](/cdr3po/getting-started/installation/) in a JavaScript project. The first example uses the bundled human pack and needs no other files. In a browser UI, prefer the [Worker Annotator](/cdr3po/guides/worker-annotator/).
+Use Node.js ≥22 or Bun ≥1.4 and [install `@obenno/cdr3po@1.3.0`](/cdr3po/getting-started/installation/) in a JavaScript project. The first example uses the bundled human pack and needs no other files. In a browser UI, prefer the [Worker Annotator](/cdr3po/guides/worker-annotator/).
 
 ## Reuse one annotator across queries
 
@@ -25,10 +25,7 @@ try {
   });
   for (const [index, sequence] of sequences.entries()) {
     try {
-      const record = annotator.annotate({
-        sequence,
-        scope: { kind: "known", organism: "human", locus: "IGH" },
-      });
+      const record = annotator.annotate(sequence);
       console.log(index, record.result.vCall?.id ?? "no V call");
     } catch (err) {
       if (!isCdr3poError(err)) throw err;
@@ -58,7 +55,7 @@ Expected output:
 2 no V call
 ```
 
-For real data, supply each query's own scope. Use a bare sequence string when scope is unknown. A bare string against a built-in profile gives `SCOPE_UNVERIFIED`. Read [qualification and evidence coverage](/cdr3po/reference/compatibility-profiles/) before interpreting a `qualified` status.
+Scope is optional. Pass a bare sequence string (defaulting to `{ kind: "unspecified" }`), or supply `{ kind: "known", organism }`, `{ kind: "known", locus }`, or both when you want mismatch checks (`PROFILE_SCOPE_MISMATCH`) or forward human `IGH` ambiguity qualification. Read [qualification and evidence coverage](/cdr3po/reference/compatibility-profiles/) before interpreting a `qualified` status.
 
 ## Supply custom FASTA bytes
 

@@ -110,15 +110,12 @@ fn custom_runtime_validation(reference: &[u8], encoding: u32) -> serde_json::Val
 fn validation_only_custom_reference_does_not_retain_a_runtime() {
     assert_eq!(cdr3po::wasm::cdr3po_runtime_live_count(), 0);
     let validation = custom_runtime_validation(REFERENCE, 0);
-    assert_eq!(validation["schema"], "cdr3po.runtime-validation/2");
+    assert_eq!(validation["schema"], "cdr3po.runtime-validation/3");
     assert_eq!(
         validation["reference"]["rawSha256"],
         "ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"
     );
-    assert_eq!(
-        validation["qualification"]["knownScope"]["reason"],
-        "CUSTOM_REFERENCE"
-    );
+    assert_eq!(validation["qualification"]["reason"], "CUSTOM_REFERENCE");
     assert_eq!(cdr3po::wasm::cdr3po_runtime_live_count(), 0);
 }
 
@@ -133,9 +130,9 @@ fn retained_runtime_returns_annotation_2_and_reuses_one_context() {
     );
     assert_eq!(
         created["validation"]["schema"],
-        "cdr3po.runtime-validation/2"
+        "cdr3po.runtime-validation/3"
     );
-    assert_eq!(created["validation"]["cdr3poVersion"], "1.2.0");
+    assert_eq!(created["validation"]["cdr3poVersion"], "1.3.0");
     assert_eq!(
         created["validation"]["queryPreparationPolicy"],
         "iupac-query-preparation/1"
@@ -145,16 +142,12 @@ fn retained_runtime_returns_annotation_2_and_reuses_one_context() {
         "runtime-limits/2"
     );
     assert_eq!(
-        created["validation"]["qualification"]["unspecifiedScope"],
+        created["validation"]["qualification"],
         serde_json::json!({
             "status": "unqualified",
             "evidenceId": null,
             "reason": "CUSTOM_REFERENCE",
         })
-    );
-    assert_eq!(
-        created["validation"]["qualification"]["knownScope"],
-        created["validation"]["qualification"]["unspecifiedScope"]
     );
     let handle = created["handle"].as_u64().expect("handle must be numeric") as u32;
     assert_ne!(handle, 0);
@@ -260,6 +253,49 @@ fn retained_runtime_error_transport_uses_camel_case_profile_scope_details() {
             "locus": "TRA",
         })
     );
+
+    let organism_only_error = annotate_with_scope(handle, b"ATGC", 2, 0);
+    assert_eq!(organism_only_error["code"], "PROFILE_SCOPE_MISMATCH");
+    assert_eq!(
+        organism_only_error["details"],
+        serde_json::json!({
+            "profile": "repository-test-bcr",
+            "expectedOrganism": "human",
+            "actualOrganism": "mouse",
+            "locus": null,
+        })
+    );
+
+    let locus_only_error = annotate_with_scope(handle, b"ATGC", 0, 4);
+    assert_eq!(locus_only_error["code"], "PROFILE_SCOPE_MISMATCH");
+    assert_eq!(
+        locus_only_error["details"],
+        serde_json::json!({
+            "profile": "repository-test-bcr",
+            "organism": null,
+            "locus": "TRA",
+        })
+    );
+
+    let organism_only_ok = annotate_with_scope(handle, QUERY.as_bytes(), 1, 0);
+    assert_eq!(organism_only_ok["record"]["schema"], "cdr3po.annotation/2");
+    assert_eq!(
+        organism_only_ok["binding"]["scope"],
+        serde_json::json!({ "kind": "known", "organism": "human" })
+    );
+    assert_eq!(
+        organism_only_ok["record"]["provenance"]["qualification"]["reason"],
+        "PROFILE_NOT_QUALIFIED"
+    );
+
+    let locus_only_ok = annotate_with_scope(handle, QUERY.as_bytes(), 0, 1);
+    assert_eq!(locus_only_ok["record"]["schema"], "cdr3po.annotation/2");
+    assert_eq!(
+        locus_only_ok["binding"]["scope"],
+        serde_json::json!({ "kind": "known", "locus": "IGH" })
+    );
+    assert_eq!(locus_only_ok["record"], organism_only_ok["record"]);
+
     assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
 }
 
@@ -809,7 +845,7 @@ fn validate_annotation_record_abi_rejects_u32_overflow_unsafe_negative_and_scope
 
     let profile = cdr3po::compatibility_profile(cdr3po::ProfileId::HumanBcr);
     let human_validation = serde_json::json!({
-        "schema": "cdr3po.runtime-validation/2",
+        "schema": "cdr3po.runtime-validation/3",
         "cdr3poVersion": env!("CARGO_PKG_VERSION"),
         "algorithm": created["validation"]["algorithm"],
         "queryPreparationPolicy": "iupac-query-preparation/1",
@@ -828,16 +864,9 @@ fn validate_annotation_record_abi_rejects_u32_overflow_unsafe_negative_and_scope
             "commit": profile.trust4_baseline.commit,
         },
         "qualification": {
-            "unspecifiedScope": {
-                "status": "unqualified",
-                "evidenceId": null,
-                "reason": "SCOPE_UNVERIFIED",
-            },
-            "knownScope": {
-                "status": "qualified",
-                "evidenceId": profile.qualification_evidence_id,
-                "reason": null,
-            },
+            "status": "unqualified",
+            "evidenceId": null,
+            "reason": "PROFILE_NOT_QUALIFIED",
         },
     });
     let mut scope_mismatch = base_envelope;
@@ -848,16 +877,18 @@ fn validate_annotation_record_abi_rejects_u32_overflow_unsafe_negative_and_scope
     scope_mismatch["record"]["provenance"]["trust4Baseline"] =
         human_validation["trust4Baseline"].clone();
     scope_mismatch["record"]["provenance"]["qualification"] =
-        human_validation["qualification"]["knownScope"].clone();
-    scope_mismatch["scope"] = serde_json::json!({
-        "kind": "known",
-        "organism": "mouse",
-        "locus": "TRA",
-    });
-    let error = validate(&scope_mismatch);
-    assert_eq!(error["code"], "RESULT_CONTRACT_VIOLATION");
-    assert_eq!(error["details"]["path"], "binding.scope");
-    assert_eq!(error["details"]["category"], "value");
+        human_validation["qualification"].clone();
+    for invalid_scope in [
+        serde_json::json!({ "kind": "known", "organism": "mouse" }),
+        serde_json::json!({ "kind": "known", "locus": "TRA" }),
+        serde_json::json!({ "kind": "known", "organism": "mouse", "locus": "TRA" }),
+    ] {
+        scope_mismatch["scope"] = invalid_scope;
+        let error = validate(&scope_mismatch);
+        assert_eq!(error["code"], "RESULT_CONTRACT_VIOLATION");
+        assert_eq!(error["details"]["path"], "binding.scope");
+        assert_eq!(error["details"]["category"], "value");
+    }
 
     assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
 }

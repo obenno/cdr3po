@@ -67,9 +67,9 @@ test('root import is metadata-only and side-effect-free', async () => {
   try {
     const rootModule = await import(`${rootEntry}?root-side-effects=${Date.now()}`);
     assert.equal(rootModule.PACKAGE_NAME, '@obenno/cdr3po');
-    assert.equal(rootModule.VERSION, '1.2.0');
+    assert.equal(rootModule.VERSION, '1.3.0');
     assert.equal(rootModule.COMPATIBILITY_PROFILES.length, 2);
-    assert.equal(rootModule.COMPATIBILITY_PROFILES[0].revision, 4);
+    assert.equal(rootModule.COMPATIBILITY_PROFILES[0].revision, 5);
     assert.equal(
       rootModule.COMPATIBILITY_PROFILES[0].queryPreparationPolicy,
       'iupac-query-preparation/1',
@@ -601,20 +601,18 @@ test('Direct canonicalizes untrusted contract violation envelopes', async () => 
   }
 });
 
-test('Direct forwards a bound per-result downgrade to Rust for validation', async () => {
+test('Direct forwards partial scopes and bound qualification to Rust and allows OUTSIDE_QUALIFIED_SCOPE on qualified contracts', async () => {
   const { createDirectAnnotator } = await import(directEntry);
+  const { decodeAnnotationRecord } = await import(pathToFileURL(resolve(root, 'npm/dist/record-validation.js')).href);
   const originalInstantiate = WebAssembly.instantiate;
   const { instance: { exports } } = await originalInstantiate(await readFile(wasmUrl), {});
   const fake = fakeRuntimeExports([]);
   const profile = 'human-bcr';
-  const scope = { kind: 'known', organism: 'human', locus: 'IGH' };
-  const { record, binding } = annotationEnvelopeFor({ profile, scope });
-  record.result.revComp = 'T';
-  record.provenance.qualification = { status: 'unqualified', evidenceId: null, reason: 'OUTSIDE_QUALIFIED_SCOPE' };
-  binding.provenance = bindingProvenance(record.provenance);
+  let currentScope = { kind: 'unspecified' };
+  let currentEnvelope = annotationEnvelopeFor({ profile, scope: currentScope });
   fake.exports.cdr3po_runtime_annotate_bound_json = () => {
-    fake.setPendingResultBinding(binding);
-    return fake.writeJson({ record, binding });
+    fake.setPendingResultBinding(currentEnvelope.binding);
+    return fake.writeJson(currentEnvelope);
   };
   fake.exports.cdr3po_validate_annotation_record_json = (ptr, len) => {
     const input = exports.cdr3po_alloc(len);
@@ -635,13 +633,78 @@ test('Direct forwards a bound per-result downgrade to Rust for validation', asyn
       reference: { kind: 'profile', profile },
       locateAsset: asset => asset === 'wasm' ? wasmUrl : fixtureUrl,
     });
-    const request = { sequence: 'ATGC', scope };
-    assert.deepEqual(annotator.annotate(request).provenance.qualification, record.provenance.qualification);
-    record.result.revComp = 'F';
-    assert.throws(() => annotator.annotate(request), { code: 'RESULT_CONTRACT_VIOLATION' });
+    for (const scope of [
+      { kind: 'unspecified' },
+      { kind: 'known', organism: 'human' },
+      { kind: 'known', locus: 'IGH' },
+      { kind: 'known', organism: 'human', locus: 'IGH' },
+    ]) {
+      currentScope = scope;
+      currentEnvelope = annotationEnvelopeFor({ profile, scope });
+      const actual = annotator.annotate({ sequence: 'ATGC', scope });
+      assert.deepEqual(actual.provenance.qualification, {
+        status: 'unqualified',
+        evidenceId: null,
+        reason: 'PROFILE_NOT_QUALIFIED',
+      });
+    }
+    for (const invalidScope of [
+      { kind: 'known' },
+      { kind: 'unspecified', organism: 'mouse' },
+      { kind: 'unspecified', locus: 'TRA' },
+    ]) {
+      assert.throws(
+        () => annotator.annotate({ sequence: 'ATGC', scope: invalidScope }),
+        (error) => error.code === 'QUERY_INVALID' && error.details.field === 'scope',
+      );
+    }
+    currentScope = { kind: 'known', organism: 'human', locus: 'IGH' };
+    currentEnvelope = annotationEnvelopeFor({ profile, scope: currentScope });
+    currentEnvelope.record.provenance.qualification = {
+      status: 'unqualified',
+      evidenceId: null,
+      reason: 'OUTSIDE_QUALIFIED_SCOPE',
+    };
+    currentEnvelope.binding.provenance = bindingProvenance(currentEnvelope.record.provenance);
+    assert.throws(() => annotator.annotate({ sequence: 'ATGC', scope: currentScope }), {
+      code: 'RESULT_CONTRACT_VIOLATION',
+    });
   } finally {
     annotator?.dispose();
     WebAssembly.instantiate = originalInstantiate;
+  }
+
+  for (const scope of [
+    { kind: 'unspecified' },
+    { kind: 'known', organism: 'human' },
+    { kind: 'known', locus: 'IGH' },
+    { kind: 'known', organism: 'human', locus: 'IGH' },
+  ]) {
+    const runtime = runtimeValidationFor({ profile });
+    runtime.qualification = { status: 'qualified', evidenceId: 'synthetic-evidence', reason: null };
+    const envelope = annotationEnvelopeFor({ profile, scope });
+    envelope.record.result.revComp = 'T';
+    envelope.record.provenance.qualification = {
+      status: 'unqualified',
+      evidenceId: null,
+      reason: 'OUTSIDE_QUALIFIED_SCOPE',
+    };
+    envelope.binding.provenance = bindingProvenance(envelope.record.provenance);
+    const decoded = decodeAnnotationRecord(
+      envelope.record,
+      {
+        binding: envelope.binding,
+        preparedQueryBinding: {
+          schema: 'cdr3po.prepared-query-binding/1',
+          queryLength: envelope.binding.queryLength,
+          querySha256: envelope.binding.querySha256,
+          rawQuerySha256: envelope.binding.rawQuerySha256,
+        },
+        runtime,
+      },
+      { sequence: 'ATGC', scope },
+    );
+    assert.equal(decoded.provenance.qualification.reason, 'OUTSIDE_QUALIFIED_SCOPE');
   }
 });
 
@@ -853,11 +916,20 @@ for (const scenario of [
     forgery: () => coordinatedRuntimeForgery({ field: 'runtimeLimitPolicy', value: 'other' }),
   },
   {
-    name: 'Human profile creation with the old profile-only validation contract',
+    name: 'Human profile creation with the old v1 validation contract',
     reference: () => ({ kind: 'profile', profile: 'human-bcr' }),
     forgery: () => {
       const forged = coordinatedProfileForgery();
       forged.validation.schema = 'cdr3po.runtime-validation/1';
+      return forged;
+    },
+  },
+  {
+    name: 'Human profile creation with the old v2 validation contract',
+    reference: () => ({ kind: 'profile', profile: 'human-bcr' }),
+    forgery: () => {
+      const forged = coordinatedProfileForgery();
+      forged.validation.schema = 'cdr3po.runtime-validation/2';
       return forged;
     },
   },
@@ -2693,7 +2765,7 @@ test('qualificationContractForReference emits evidenceId: null when profile is u
     qualificationState: 'pending',
     qualificationEvidenceId: 'stale-evidence-id',
   });
-  assert.deepEqual(contract.knownScope, {
+  assert.deepEqual(contract, {
     status: 'unqualified',
     evidenceId: null,
     reason: 'PROFILE_NOT_QUALIFIED',
@@ -3676,12 +3748,7 @@ test('Review 6 M-3: qualificationContractForReference enforces ALGORITHM_BASELIN
     qualificationState: 'qualified',
     qualificationEvidenceId: '',
   });
-  assert.deepEqual(emptyEvidence.unspecifiedScope, {
-    status: 'unqualified',
-    evidenceId: null,
-    reason: 'SCOPE_UNVERIFIED',
-  });
-  assert.deepEqual(emptyEvidence.knownScope, {
+  assert.deepEqual(emptyEvidence, {
     status: 'unqualified',
     evidenceId: null,
     reason: 'PROFILE_NOT_QUALIFIED',
@@ -3694,7 +3761,7 @@ test('Review 6 M-3: qualificationContractForReference enforces ALGORITHM_BASELIN
     qualificationState: 'qualified',
     qualificationEvidenceId: 'evidence-1',
   });
-  assert.deepEqual(versionMismatch.knownScope, {
+  assert.deepEqual(versionMismatch, {
     status: 'unqualified',
     evidenceId: null,
     reason: 'ALGORITHM_BASELINE_MISMATCH',
@@ -3707,19 +3774,19 @@ test('Review 6 M-3: qualificationContractForReference enforces ALGORITHM_BASELIN
     qualificationState: 'qualified',
     qualificationEvidenceId: 'evidence-1',
   });
-  assert.deepEqual(commitMismatch.knownScope, {
+  assert.deepEqual(commitMismatch, {
     status: 'unqualified',
     evidenceId: null,
     reason: 'ALGORITHM_BASELINE_MISMATCH',
   });
 
-  // Matching baseline + qualified + non-empty evidenceId produces qualified knownScope.
+  // Matching baseline + qualified + non-empty evidenceId produces qualified provenance.
   const qualified = qualificationContractForReference({
     ...baseProfile,
     qualificationState: 'qualified',
     qualificationEvidenceId: 'evidence-1',
   });
-  assert.deepEqual(qualified.knownScope, {
+  assert.deepEqual(qualified, {
     status: 'qualified',
     evidenceId: 'evidence-1',
     reason: null,
@@ -3983,7 +4050,7 @@ function minimalAnnotationRecord(sequence) {
     },
     provenance: {
       schema: 'cdr3po.annotation-provenance/1',
-      cdr3poVersion: '1.2.0',
+      cdr3poVersion: '1.3.0',
       algorithm: {
         id: 'trust4-standalone-port',
         sourceBaselineVersion: 'v1.1.10',

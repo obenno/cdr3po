@@ -1,6 +1,6 @@
 ---
 title: TRUST4 comparison and compatibility profiles
-description: Interpret v1.2.0 qualification status, compare it with v1.1.0 and review the 564-row TRUST4 v1.1.10 comparison method and attribution.
+description: Interpret qualification status across v1.1.0, v1.2.0 and v1.3.0, and review the 564-row TRUST4 v1.1.10 comparison method and attribution.
 ---
 
 cdr3po v1.2.0 and the standalone `annotator` from [TRUST4 v1.1.10](https://github.com/liulab-dfci/TRUST4/tree/v1.1.10) agreed on all [20 AIRR fields](/cdr3po/reference/output-format/#mapping-to-trust4---outputformat-1-airr-tsv-columns) across 564 test rows. The [release record](https://github.com/obenno/cdr3po/blob/v1.2.0/docs/reference-publication-gate.md#release-acceptance) reports **0 mismatches in 90,240 field comparisons**.
@@ -23,40 +23,43 @@ The ambiguity tests (`ambiguity-conformance-v1`) used two human `IGH` sequences 
 
 ## Built-in profiles (`cdr3po.compatibility-profile/1`)
 
-Choose the profile for your sample’s organism. If you know both the organism and locus, supply them together. Each profile requires an [exact copy of its reference pack](/cdr3po/guides/reference-packs/) and uses the `iupac-query-preparation/1` and `runtime-limits/2` policies.
+Choose the profile for your sample’s organism. Starting in `v1.3.0` (revision 5, ADR-0008, currently `pending` qualification until fresh release evidence passes), `organism` and `locus` are optional and independent—matching standalone TRUST4 ergonomics—and `SCOPE_UNVERIFIED` is retired. Each profile requires an [exact copy of its reference pack](/cdr3po/guides/reference-packs/) and uses the `iupac-query-preparation/1` and `runtime-limits/2` policies.
 
-| Profile ID | Organism | Taxon | Qualified loci | Reference pack | FASTA policy | Status (`v1.2.0`) |
-|---|---|---|---|---|---|---|
-| `human-bcr` | `human` (*Homo sapiens*) | `9606` | `IGH`, `IGK`, `IGL` | `human-bcr@1` | `trust4-human-imgt-c-fasta/1` | `qualified` |
-| `mouse-bcr` | `mouse` (*Mus musculus*) | `10090` | `IGH`, `IGK`, `IGL` | `mouse-bcr@1` | `trust4-mouse-imgt-c-fasta/1` | `qualified` |
+| Profile ID | Organism | Taxon | Qualified loci | Reference pack | FASTA policy | Latest qualified (`v1.2.0`) | Current checkout (`v1.3.0`) |
+|---|---|---|---|---|---|---|---|
+| `human-bcr` | `human` (*Homo sapiens*) | `9606` | `IGH`, `IGK`, `IGL` | `human-bcr@1` | `trust4-human-imgt-c-fasta/1` | `qualified` (rev 4) | `pending` (rev 5) |
+| `mouse-bcr` | `mouse` (*Mus musculus*) | `10090` | `IGH`, `IGK`, `IGL` | `mouse-bcr@1` | `trust4-mouse-imgt-c-fasta/1` | `qualified` (rev 4) | `pending` (rev 5) |
 
 ## Result-level checks
 
-In v1.1.0, `qualified` means the organism and locus you supplied match the selected profile. The label doesn’t tell you whether your sequence appeared in the test set or whether cdr3po found a junction.
+In v1.1.0, `qualified` meant the organism and locus you supplied matched the selected profile. Version 1.2.0 (revision 4) added per-result orientation and alphabet checks. Version 1.3.0 (revision 5, ADR-0008) drops required `organism`+`locus` pairing and retires `SCOPE_UNVERIFIED`, so once qualified, forward pure-`ACGT` inputs on a built-in profile qualify regardless of whether scope is omitted, partial, or paired. The public record schema stays the same; use `provenance.cdr3poVersion` and `provenance.compatibilityProfile.revision` to distinguish builds.
 
-Version 1.2.0 uses revision 4 of both profiles. It also checks the prepared sequence and the orientation of the alignment. The public record schema stays the same. Use `provenance.cdr3poVersion` and `provenance.compatibilityProfile.revision` to distinguish builds.
+| Input on a qualified built-in profile (without conflicting scope) | v1.1.0 (rev 3) | v1.2.0 (rev 4) | v1.3.0 (rev 5, once qualified) |
+|---|---|---|---|
+| A/C/G/T only, `revComp` is `"F"` or `""`, paired known BCR scope | `qualified` | `qualified` | `qualified` |
+| A/C/G/T only, `revComp` is `"F"` or `""`, unspecified scope | `unqualified` (`SCOPE_UNVERIFIED`) | `unqualified` (`SCOPE_UNVERIFIED`) | `qualified` |
+| A/C/G/T only, `revComp` is `"F"` or `""`, partial scope (`organism` or `locus` only) | Rejected (`QUERY_INVALID` / CLI arg error) | Rejected (`QUERY_INVALID` / CLI arg error) | `qualified` |
+| Reverse result (`revComp: "T"`), paired known BCR scope | `qualified` | `unqualified` (`OUTSIDE_QUALIFIED_SCOPE`) | `unqualified` (`OUTSIDE_QUALIFIED_SCOPE`) |
+| Reverse result (`revComp: "T"`), unspecified or partial scope | `SCOPE_UNVERIFIED` (unspecified) / Rejected (partial) | `SCOPE_UNVERIFIED` (unspecified) / Rejected (partial) | `unqualified` (`OUTSIDE_QUALIFIED_SCOPE`) |
+| Ambiguity, `human-bcr` with paired `human` + `IGH`, `revComp: "F"` | `qualified` | `qualified` | `qualified` |
+| Ambiguity, `human-bcr` with locus-only `IGH`, `revComp: "F"` | Rejected (pairing required) | Rejected (pairing required) | `qualified` |
+| Other ambiguity (mouse, `IGK`/`IGL`, empty `revComp`), paired known BCR scope | `qualified` | `unqualified` (`OUTSIDE_QUALIFIED_SCOPE`) | `unqualified` (`OUTSIDE_QUALIFIED_SCOPE`) |
+| Other ambiguity with unspecified scope or `organism`-only scope | `SCOPE_UNVERIFIED` (unspecified) / Rejected (partial) | `SCOPE_UNVERIFIED` (unspecified) / Rejected (partial) | `unqualified` (`OUTSIDE_QUALIFIED_SCOPE`) |
 
-| Input with a matching built-in profile and known BCR scope | v1.1.0 (revision 3) | v1.2.0 (revision 4) |
-|---|---|---|
-| A/C/G/T only, `revComp` is `"F"` or `""` | `qualified` | `qualified` |
-| Any reverse result (`revComp: "T"`) | `qualified` | `unqualified` |
-| Ambiguity, human `IGH`, `revComp: "F"` | `qualified` | `qualified` |
-| Other ambiguity, including empty `revComp` | `qualified` | `unqualified` |
+For example, a mouse IGH sequence containing `N` received `qualified` in v1.1.0 because the organism and locus matched. Versions 1.2.0 and 1.3.0 report `unqualified` because the ambiguity tests covered only human IGH.
 
-For example, a mouse IGH sequence containing `N` received `qualified` in v1.1.0 because the organism and locus matched. Version 1.2.0 reports `unqualified` because the ambiguity tests covered only human IGH.
+For both result-level exclusions in the table, cdr3po returns `reason: "OUTSIDE_QUALIFIED_SCOPE"` and `evidenceId: null`. Any symbol outside `ACGT` in the prepared sequence counts as ambiguous. An empty `revComp` doesn’t establish a forward result.
 
-For both exclusions in the table, v1.2.0 returns `reason: "OUTSIDE_QUALIFIED_SCOPE"` and `evidenceId: null`. Any symbol outside `ACGT` in the prepared sequence counts as ambiguous. An empty `revComp` doesn’t establish a forward result.
-
-Keep track of the original input orientation and whether the sequence was naturally observed. Neither build can establish those facts from the alignment.
+Keep track of the sample’s biological origin, original input orientation, and whether the sequence was naturally observed. No build can establish those facts from the alignment.
 
 ## Explicitly unqualified or unsupported scope
 
 The comparison covers forward human and mouse BCR queries. Check these limits before applying the results to your sample:
 
 - **Reverse orientation.** Reverse-oriented inputs and reverse results (`rev_comp=T`) fall outside the comparison, even if the package reports `qualified`.
-- **Ambiguous bases.** The evidence covers only human IGH with a forward result. It excludes mouse sequences with ambiguity and ambiguous `IGK` or `IGL` sequences in either species.
-- **Custom references or unknown scope.** Both yield `qualification.status = "unqualified"`. The reason is `CUSTOM_REFERENCE` for a custom reference or `SCOPE_UNVERIFIED` for a built-in profile without a declared scope.
-- **Mismatched scope.** Both `human-bcr` and `mouse-bcr` reject T-cell receptor loci (`TRA`, `TRB`, `TRD`, `TRG`) with `PROFILE_SCOPE_MISMATCH`. You’ll see the same error if you select one species and supply the other. Only `human` and `mouse` are valid organism values. See [query preparation and errors](/cdr3po/reference/contracts-and-limits/) for invalid inputs.
+- **Ambiguous bases.** The evidence covers only human IGH (`human-bcr` with locus `IGH`) with a forward result (`revComp: "F"`). It excludes mouse sequences with ambiguity, ambiguous `IGK` or `IGL` sequences in either species, and ambiguous queries with unspecified locus.
+- **Custom references.** Always yield `qualification.status = "unqualified"` with reason `CUSTOM_REFERENCE`. (On `v1.1.0` and `v1.2.0`, unspecified scope on a built-in profile yielded `SCOPE_UNVERIFIED`; `v1.3.0` retires `SCOPE_UNVERIFIED`.)
+- **Mismatched scope.** Both `human-bcr` and `mouse-bcr` reject any supplied T-cell receptor locus (`TRA`, `TRB`, `TRD`, `TRG`) or conflicting organism with `PROFILE_SCOPE_MISMATCH`, whether supplied alone or paired. Only `human` and `mouse` are valid organism values. See [query preparation and errors](/cdr3po/reference/contracts-and-limits/) for invalid inputs.
 
 cdr3po implements the standalone annotation step. It omits partial CDR3 anchor imputation (`--noImpute` in the comparison) and custom IMGT gap descriptors (`--imgtAdditionalGap`). The rest of the TRUST4 pipeline falls outside the port, including read extraction, assembly, the `run-trust4` wrapper and the reporting scripts (`trust-airr.pl`, `trust-barcoderep.pl`, `trust-simplerep.pl`).
 

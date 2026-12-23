@@ -2427,11 +2427,20 @@ for (const scenario of [
     forgery: () => coordinatedRuntimeForgery({ field: 'runtimeLimitPolicy', value: 'other' }),
   },
   {
-    name: 'Human profile creation with the old profile-only validation contract',
+    name: 'Human profile creation with the old v1 validation contract',
     reference: () => ({ kind: 'profile', profile: 'human-bcr' }),
     forgery: () => {
       const forged = coordinatedProfileForgery();
       forged.validation.schema = 'cdr3po.runtime-validation/1';
+      return forged;
+    },
+  },
+  {
+    name: 'Human profile creation with the old v2 validation contract',
+    reference: () => ({ kind: 'profile', profile: 'human-bcr' }),
+    forgery: () => {
+      const forged = coordinatedProfileForgery();
+      forged.validation.schema = 'cdr3po.runtime-validation/2';
       return forged;
     },
   },
@@ -5599,7 +5608,7 @@ function minimalAnnotationRecord(sequence) {
     },
     provenance: {
       schema: 'cdr3po.annotation-provenance/1',
-      cdr3poVersion: '1.2.0',
+      cdr3poVersion: '1.3.0',
       algorithm: {
         id: 'trust4-standalone-port',
         sourceBaselineVersion: 'v1.1.10',
@@ -5795,6 +5804,226 @@ function prepareFixtureQuery(raw) {
 function sha256Hex(value) {
   return createHash('sha256').update(value).digest('hex');
 }
+
+test('Worker end-to-end preserves Direct parity across partial scopes and rejects malformed or conflicting partial scopes', async () => {
+  await withBrowserWorker(NodeBrowserWorker, async () => {
+    const { createDirectAnnotator } = await import(directEntry);
+    const { createWorkerAnnotator } = await import(workerEntry);
+    const direct = await createDirectAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+    const worker = await createWorkerAnnotator({
+      reference: { kind: 'custom', bytes: fixture },
+      locateAsset: () => wasmUrl,
+    });
+
+    try {
+      const baseline = direct.annotate(query);
+      for (const scope of [
+        { kind: 'unspecified' },
+        { kind: 'known', organism: 'human' },
+        { kind: 'known', locus: 'IGH' },
+        { kind: 'known', organism: 'human', locus: 'IGH' },
+      ]) {
+        const directRecord = direct.annotate({ sequence: query, scope });
+        const workerRecord = await worker.annotate({ sequence: query, scope });
+        assert.deepEqual(directRecord, baseline);
+        assert.deepEqual(workerRecord, directRecord);
+      }
+
+      class Scope {
+        reads = { kind: 0, organism: 0, locus: 0 };
+        get kind() { this.reads.kind += 1; return 'known'; }
+        get organism() { this.reads.organism += 1; return 'human'; }
+        get locus() { this.reads.locus += 1; return 'IGH'; }
+      }
+      for (const annotator of [direct, worker]) {
+        const scope = new Scope();
+        assert.deepEqual(await annotator.annotate({ sequence: query, scope }), baseline);
+        assert.deepEqual(scope.reads, { kind: 1, organism: 1, locus: 1 });
+      }
+
+      Object.defineProperty(Object.prototype, 'organism', {
+        configurable: true,
+        get() { throw new Error('an omitted field must stay omitted'); },
+      });
+      try {
+        const request = { sequence: query, scope: { kind: 'known', locus: 'IGH' } };
+        assert.deepEqual(direct.annotate(request), baseline);
+        assert.deepEqual(await worker.annotate(request), baseline);
+      } finally {
+        delete Object.prototype.organism;
+      }
+
+      for (const invalidScope of [
+        { kind: 'known' },
+        { kind: 'unspecified', organism: 'mouse' },
+        { kind: 'unspecified', locus: 'TRA' },
+      ]) {
+        await assert.rejects(
+          worker.annotate({ sequence: query, scope: invalidScope }),
+          (error) => error?.code === 'QUERY_INVALID' && error?.details?.field === 'scope',
+        );
+      }
+
+      const revoked = Proxy.revocable({}, {});
+      revoked.revoke();
+      const invalidRequest = { sequence: query, scope: revoked.proxy };
+      const { Cdr3poError } = await import(rootEntry);
+      const invalidScope = (error) => error instanceof Cdr3poError && error.code === 'QUERY_INVALID' &&
+        error.operation === 'annotation.annotate' && error.details.field === 'scope';
+      assert.throws(() => direct.annotate(invalidRequest), invalidScope);
+      await assert.rejects(worker.annotate(invalidRequest), invalidScope);
+
+      // Both annotators remain healthy after recoverable QUERY_INVALID rejections.
+      assert.deepEqual(direct.annotate(query), baseline);
+      assert.deepEqual(
+        await worker.annotate({ sequence: query, scope: { kind: 'known', organism: 'human' } }),
+        baseline,
+      );
+    } finally {
+      worker.dispose();
+      direct.dispose();
+    }
+  });
+});
+
+test('Worker host validator rejects partial-scope PROFILE_SCOPE_MISMATCH before posting and stays healthy', async () => {
+  const { createRuntimeValidator } = await import(
+    pathToFileURL(resolve(root, 'npm/dist/runtime-validator.js')).href
+  );
+  const { createWorkerAnnotator } = await import(workerEntry);
+  const originalInstantiate = WebAssembly.instantiate;
+  const { instance: { exports: realExports } } = await originalInstantiate(await readFile(wasmUrl), {});
+  const fake = fakeRuntimeExportsForWorker({}, runtimeValidationFor({ profile: 'human-bcr' }));
+  // Delegate scoped preparation to the real compiled WASM core.
+  fake.exports.cdr3po_prepare_scoped_query_binding_json = (ptr, len, profile, organism, locus) => {
+    const input = realExports.cdr3po_alloc(len);
+    new Uint8Array(realExports.memory.buffer, input, len).set(
+      new Uint8Array(fake.exports.memory.buffer, ptr, len),
+    );
+    const out = realExports.cdr3po_prepare_scoped_query_binding_json(input, len, profile, organism, locus);
+    try {
+      const bytes = new Uint8Array(realExports.memory.buffer, out);
+      return fake.writeJson(JSON.parse(new TextDecoder().decode(bytes.subarray(0, bytes.indexOf(0)))));
+    } finally {
+      realExports.cdr3po_free_string(out);
+      realExports.cdr3po_dealloc(input, len);
+    }
+  };
+  let postedAnnotations = 0;
+  class ProfileWorker extends ScriptedWorker {
+    onPost(message) {
+      if (message.type === 'initialize') {
+        this.emitMessage({
+          schema: 'cdr3po.worker/1',
+          type: 'initialized',
+          validation: runtimeValidationFor({ profile: 'human-bcr' }),
+        });
+        return;
+      }
+      if (message.type === 'annotate') {
+        postedAnnotations += 1;
+        const envelope = annotationEnvelopeFor({ profile: 'human-bcr', scope: message.request.scope });
+        this.emitMessage({
+          schema: 'cdr3po.worker/1',
+          type: 'result',
+          id: message.id,
+          record: envelope.record,
+          binding: envelope.binding,
+        });
+      }
+    }
+  }
+  WebAssembly.instantiate = async () => ({ instance: { exports: fake.exports } });
+  try {
+    await withBrowserWorker(ProfileWorker, async () => {
+      const worker = await createWorkerAnnotator({
+        reference: { kind: 'profile', profile: 'human-bcr' },
+        locateAsset: (asset) => (asset === 'wasm' ? wasmUrl : fixtureUrl),
+      });
+      try {
+        class MouseScope {
+          kind = 'known';
+          locus = 'IGH';
+          get organism() { return 'mouse'; }
+        }
+        await assert.rejects(worker.annotate({ sequence: 'ATGC', scope: new MouseScope() }), {
+          code: 'PROFILE_SCOPE_MISMATCH',
+          details: { profile: 'human-bcr', expectedOrganism: 'human', actualOrganism: 'mouse', locus: 'IGH' },
+        });
+        await assert.rejects(
+          worker.annotate({ sequence: 'ATGC', scope: { kind: 'known', organism: 'mouse' } }),
+          (error) => error?.code === 'PROFILE_SCOPE_MISMATCH' &&
+            error?.details?.expectedOrganism === 'human' &&
+            error?.details?.actualOrganism === 'mouse' &&
+            error?.details?.locus === null,
+        );
+        await assert.rejects(
+          worker.annotate({ sequence: 'ATGC', scope: { kind: 'known', locus: 'TRA' } }),
+          (error) => error?.code === 'PROFILE_SCOPE_MISMATCH' &&
+            error?.details?.organism === null &&
+            error?.details?.locus === 'TRA',
+        );
+        assert.equal(postedAnnotations, 0, 'host validator must reject partial mismatches before posting');
+        const okOrganism = await worker.annotate({ sequence: 'ATGC', scope: { kind: 'known', organism: 'human' } });
+        const okLocus = await worker.annotate({ sequence: 'ATGC', scope: { kind: 'known', locus: 'IGH' } });
+        assert.equal(okOrganism.schema, 'cdr3po.annotation/2');
+        assert.deepEqual(okLocus, okOrganism);
+        assert.equal(postedAnnotations, 2);
+      } finally {
+        worker.dispose();
+      }
+    });
+    assert.equal(typeof createRuntimeValidator, 'function');
+  } finally {
+    WebAssembly.instantiate = originalInstantiate;
+  }
+});
+
+test('Worker error parser accepts partial-scope PROFILE_SCOPE_MISMATCH details with explicit null partner fields', async () => {
+  const { workerErrorFromEnvelope } = await import(
+    pathToFileURL(resolve(root, 'npm/dist/errors.js')).href
+  );
+  const organismOnly = workerErrorFromEnvelope({
+    schema: 'cdr3po.error/1',
+    code: 'PROFILE_SCOPE_MISMATCH',
+    operation: 'annotation.annotate',
+    message: 'query organism is outside the selected compatibility profile',
+    details: {
+      profile: 'human-bcr',
+      expectedOrganism: 'human',
+      actualOrganism: 'mouse',
+      locus: null,
+    },
+  });
+  assert.equal(organismOnly.code, 'PROFILE_SCOPE_MISMATCH');
+  assert.deepEqual(organismOnly.details, {
+    profile: 'human-bcr',
+    expectedOrganism: 'human',
+    actualOrganism: 'mouse',
+    locus: null,
+  });
+
+  const locusOnly = workerErrorFromEnvelope({
+    schema: 'cdr3po.error/1',
+    code: 'PROFILE_SCOPE_MISMATCH',
+    operation: 'annotation.annotate',
+    message: 'query receptor locus is outside the selected compatibility profile',
+    details: {
+      profile: 'human-bcr',
+      organism: null,
+      locus: 'TRA',
+    },
+  });
+  assert.equal(locusOnly.code, 'PROFILE_SCOPE_MISMATCH');
+  assert.deepEqual(locusOnly.details, {
+    profile: 'human-bcr',
+    organism: null,
+    locus: 'TRA',
+  });
+});
 
 async function promiseState(promise) {
   return Promise.race([

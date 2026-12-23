@@ -20,6 +20,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
+import { COMPATIBILITY_PROFILES } from '../npm/src/metadata.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -382,7 +383,7 @@ function runCliSurface(rows, stagedRefs, cliBin) {
   return records;
 }
 
-function verifySurfaceAgainstOracle(surface, rows, records) {
+function verifySurfaceAgainstOracle(surface, rows, records, expectedProfileQualification) {
   let comparisons = 0;
   const mismatches = [];
 
@@ -390,10 +391,12 @@ function verifySurfaceAgainstOracle(surface, rows, records) {
     const key = `${row.suite}:${row.id}`;
     const record = records.get(key);
     assert.ok(record, `${surface}: missing record for ${key}`);
-    assert.equal(
-      record.provenance?.qualification?.status,
-      'qualified',
-      `${surface}: expected qualified provenance for ${key}`,
+    const expected = expectedProfileQualification.get(row.profile);
+    assert.ok(expected, `Missing qualification descriptor for ${row.profile}`);
+    assert.deepEqual(
+      record.provenance?.qualification,
+      expected,
+      `${surface}: expected ${expected.status} provenance for ${key}`,
     );
     assert.equal(
       record.result?.airr?.sequence,
@@ -423,6 +426,22 @@ function verifySurfaceAgainstOracle(surface, rows, records) {
   return comparisons;
 }
 
+function loadExpectedProfileQualification() {
+  const map = new Map();
+  for (const id of ['human-bcr', 'mouse-bcr']) {
+    const profiles = COMPATIBILITY_PROFILES.filter((profile) => profile.id === id);
+    assert.equal(profiles.length, 1, `Invalid profile count for ${id}`);
+    const { qualificationState: state, qualificationEvidenceId: evidenceId } = profiles[0];
+    const pending = state === 'pending' && evidenceId === null;
+    const qualified = state === 'qualified' && typeof evidenceId === 'string' && evidenceId.trim().length > 0;
+    assert.ok(pending || qualified, `Invalid qualification descriptor for ${id}`);
+    map.set(id, qualified
+      ? { status: 'qualified', evidenceId, reason: null }
+      : { status: 'unqualified', evidenceId: null, reason: 'PROFILE_NOT_QUALIFIED' });
+  }
+  return map;
+}
+
 async function main() {
   const { referencesDir, surfaces, cliBin } = parseArgs(process.argv.slice(2));
   const bundleManifest = JSON.parse(
@@ -435,6 +454,8 @@ async function main() {
     ...loadSuite('ambiguity-v1', bundleManifest.suites['ambiguity-v1']),
   ];
   assert.equal(allRows.length, 564);
+
+  const expectedProfileQualification = loadExpectedProfileQualification();
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cdr3po-golden-oracle-'));
   try {
@@ -460,7 +481,7 @@ async function main() {
       } else if (surface === 'cli') {
         records = runCliSurface(allRows, stagedRefs, resolveCliBinary(cliBin));
       }
-      const comparisons = verifySurfaceAgainstOracle(surface, allRows, records);
+      const comparisons = verifySurfaceAgainstOracle(surface, allRows, records, expectedProfileQualification);
       const elapsedMs = Math.round(performance.now() - start);
       recordsBySurface.set(surface, records);
       summary.surfaces[surface] = { rows: allRows.length, comparisons, mismatches: 0, elapsedMs };

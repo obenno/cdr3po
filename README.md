@@ -10,17 +10,18 @@ cdr3po annotates one immune receptor nucleotide sequence at a time. The Rust lib
 
 ## What the evidence covers
 
-`qualified` describes compatibility with a particular TRUST4 comparison. A short sequence can return `qualified` and still have no junction. Supply the organism and locus from your own data; the engine does not infer them from a gene call.
+`qualified` describes compatibility with a particular TRUST4 comparison. A short sequence can return `qualified` and still have no junction. Matching a sample to the selected profile is the caller's responsibility; optional `organism` and `locus` scope fields may be supplied independently or omitted without changing annotation output.
 
 | Input | Evidence or behavior |
 |---|---|
-| Natural, forward-oriented A/C/G/T queries with the matching `human-bcr` or `mouse-bcr` profile and reference | Human and mouse B-cell receptors (BCR), loci `IGH`, `IGK`, `IGL` |
-| Ambiguous bases | Evidence only for human `IGH` with a forward result (`revComp: "F"`) |
-| Reverse-oriented input, reverse results, other organisms or other ambiguity | Outside the evidence |
-| Built-in profile with unknown scope, or a custom reference | `unqualified`: `SCOPE_UNVERIFIED` or `CUSTOM_REFERENCE`, respectively |
-| Wrong supported organism or a T-cell receptor locus under a BCR profile | `PROFILE_SCOPE_MISMATCH` instead of a record |
+| Natural, forward-oriented A/C/G/T queries with the matching `human-bcr` or `mouse-bcr` profile and reference | Human and mouse B-cell receptors (BCR), loci `IGH`, `IGK`, `IGL`; `organism` and `locus` scope flags are optional |
+| Ambiguous bases | Evidence only for human `IGH` (`human-bcr` with locus `IGH`) and a forward result (`revComp: "F"`) |
+| Reverse-oriented input or a sample from another organism | Outside the evidence. You must verify the original orientation and organism; cdr3po cannot infer them. |
+| Reverse result (`revComp: "T"`) or ambiguity outside forward human `IGH` | `unqualified`: `OUTSIDE_QUALIFIED_SCOPE` on qualified profiles |
+| Custom reference | `unqualified`: `CUSTOM_REFERENCE` |
+| Supplied organism or locus conflicts with the selected BCR profile | `PROFILE_SCOPE_MISMATCH` instead of a record |
 
-**Upgrading from v1.1.0:** v1.2.0 clears the evidence ID and reports `OUTSIDE_QUALIFIED_SCOPE` for reverse results and for ambiguity without a forward human IGH result. Check the original orientation of your input separately. See [profiles, exact packs, invocation and comparison evidence](https://obenno.github.io/cdr3po/reference/compatibility-profiles/).
+**Upgrading to v1.3.0 (profile revision 5, pending qualification):** v1.3.0 drops required `organism`+`locus` pairing across Rust, WASM, JavaScript, and CLI to match standalone TRUST4 ergonomics and retires `SCOPE_UNVERIFIED`. Optional `organism` and `locus` values are still validated against the selected profile (`PROFILE_SCOPE_MISMATCH` on conflict). Reverse results and ambiguity without a forward human `IGH` result continue to report `OUTSIDE_QUALIFIED_SCOPE` on qualified builds. Check the original orientation of your input separately. See [profiles, exact packs, invocation and comparison evidence](https://obenno.github.io/cdr3po/reference/compatibility-profiles/).
 
 ## Choose an interface
 
@@ -62,11 +63,11 @@ Check `result.queryLength` (`81`), `result.vCall.id` (`IGHV-port*01`) and `resul
 In a JavaScript project with npm registry access or a populated cache, use Node.js ≥22 with npm or Bun ≥1.4. Choose one install command:
 
 ```bash
-npm install --save-exact @obenno/cdr3po@1.2.0
+npm install --save-exact @obenno/cdr3po@1.3.0
 ```
 
 ```bash
-bun add --exact @obenno/cdr3po@1.2.0
+bun add --exact @obenno/cdr3po@1.3.0
 ```
 
 Save the example as `annotate.mjs` and run `node annotate.mjs` or `bun annotate.mjs`. The package includes both reference packs. Load a pack once and reuse the annotator for subsequent queries.
@@ -80,10 +81,7 @@ try {
   annotator = await createDirectAnnotator({
     reference: { kind: "profile", profile: "human-bcr" },
   });
-  const { result, provenance } = annotator.annotate({
-    sequence: "CAGGTGCAGCTGGTGGAGTCTGGG",
-    scope: { kind: "known", organism: "human", locus: "IGH" },
-  });
+  const { result, provenance } = annotator.annotate("CAGGTGCAGCTGGTGGAGTCTGGG");
   console.log(result.vCall?.id, result.junction, provenance.qualification.status);
 } catch (err) {
   if (isCdr3poError(err)) console.error(err.code, err.operation);
@@ -93,10 +91,10 @@ try {
 }
 ```
 
-Expected output for this short fragment:
+Expected output for this short fragment on the current pending v1.3.0 build (qualified v1.3.0 releases report `qualified`):
 
 ```text
-IGHV3-11*01 null qualified
+IGHV3-11*01 null unqualified
 ```
 
 For a browser, use the [runnable module Worker example](https://obenno.github.io/cdr3po/guides/browser-integration/). Keep the JavaScript modules and WASM from the same build. Serve `.fa.gz` files as `application/gzip` without `Content-Encoding: gzip` so the engine receives the bytes it verifies.
@@ -128,14 +126,15 @@ flowchart TB
 Use an agent with Node.js ≥22 and npm. The [npm package](https://www.npmjs.com/package/@obenno/cdr3po) includes WASM and both reference packs. This prompt authorizes a temporary install if needed. For application changes, use the [developer integration prompt](https://obenno.github.io/cdr3po/agents/developer-integration/).
 
 ```text
-Use @obenno/cdr3po@1.2.0 from the npm registry. If missing or unverified,
+Use @obenno/cdr3po@1.3.0 from the npm registry. If missing or unverified,
 install it now in a fresh temporary directory. Leave my project unchanged.
 Report the installed version and path. Before asking for input, use
 @obenno/cdr3po/direct to annotate CAGGTGCAGCTGGTGGAGTCTGGG
-with human-bcr and human IGH scope.
+with human-bcr.
 Report the V call. Say “Ready” only for IGHV3-11*01; otherwise explain and stop.
 
-Then annotate my sequence. Ask only for missing input or reference.
+Then annotate my sequence. Ask only for missing input or reference (do not ask
+for locus or chain type if unknown; pass unspecified scope).
 Never reuse demo metadata or guess scope. Show calls, junction,
 productivity, warnings and qualification limits in a chat table.
 

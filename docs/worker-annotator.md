@@ -54,10 +54,12 @@ worker-owned runtime constructs the sole retained annotation context. A
 validation-only host WASM instance independently verifies the same fixed bytes
 and emits identity/semantic attestations without retaining another annotation
 runtime. The worker returns the same profile provenance as Direct
-(`qualified` with evidence ID `cdr3po-1.2.0-bcr-qualification-2026-12-20` for a
-covered result with matching BCR scope, or `SCOPE_UNVERIFIED` for unspecified scope).
-Version 1.2.0 reports `OUTSIDE_QUALIFIED_SCOPE` for reverse results
-and ambiguous inputs without a forward human IGH result, with no evidence ID.
+(v1.3.0 revision 5 currently reports `PROFILE_NOT_QUALIFIED` until fresh
+qualification completes; once qualified, forward pure-ACGT queries qualify with
+unspecified, partial, or paired scope, `SCOPE_UNVERIFIED` is retired, and
+reverse results or ambiguous inputs without a forward human `IGH` result report
+`OUTSIDE_QUALIFIED_SCOPE` with no evidence ID). Any supplied `organism` and/or
+`locus` outside the selected profile still rejects with `PROFILE_SCOPE_MISMATCH`.
 For custom references, the host validator obtains the Rust-decoded raw-reference
 digest through a separate validation-only binding export before accepting the
 runtime identity contract.
@@ -88,8 +90,8 @@ runtime identity contract.
   semantic revalidation as Direct before resolving it. Rust revalidation
   receives the worker runtime's exact initialization contract and result scope,
   so custom-reference digests, profile/reference/baseline identity, and the
-  selected qualification branch cannot be inferred from or substituted by the
-  returned record. Startup also compares
+  runtime qualification contract (`cdr3po.runtime-validation/3`) cannot be
+  inferred from or substituted by the returned record. Startup also compares
   independently initialized
   package, algorithm, policy, profile, reference, and TRUST4-baseline identity;
   qualification remains the Worker runtime's Rust-authored value. A malformed,

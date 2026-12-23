@@ -17,7 +17,7 @@ Pass a UTF-8 query as one argument, not a filename or a FASTA record. Quote whit
 cdr3po [--record] [--] QUERY COMBINED.fa
 cdr3po [--record] [--] QUERY V.fa D.fa J.fa
 cdr3po --profile PROFILE --reference-pack PACK.fa.gz --manifest MANIFEST.json
-       [--organism ORGANISM --locus LOCUS] [--] QUERY
+       [--organism ORGANISM] [--locus LOCUS] [--] QUERY
 ```
 
 Options that take values accept `--name value` or `--name=value`. Use `--` before positional arguments that start with `-`. There are no short aliases, built-in `--help` or shell completion commands. Run without arguments to print usage on stderr.
@@ -29,8 +29,8 @@ Options that take values accept `--name value` or `--name=value`. Use `--` befor
 | `--profile` | `human-bcr`, `mouse-bcr` | Required with both verified file paths |
 | `--reference-pack` | Path to the matching `.fa.gz` | Required in verified mode, no default |
 | `--manifest` | Path to `manifest.json` | Required in verified mode, no default |
-| `--organism` | `human`, `mouse` | Verified only. Supply with `--locus` or omit both for unspecified scope |
-| `--locus` | `IGH`, `IGK`, `IGL`, `TRA`, `TRB`, `TRD`, `TRG` | Verified only. BCR profiles reject T-cell loci with `PROFILE_SCOPE_MISMATCH` |
+| `--organism` | `human`, `mouse` | Verified only, optional. Can be passed alone, with `--locus`, or omitted |
+| `--locus` | `IGH`, `IGK`, `IGL`, `TRA`, `TRB`, `TRD`, `TRG` | Verified only, optional. Can be passed alone, with `--organism`, or omitted. BCR profiles reject T-cell loci with `PROFILE_SCOPE_MISMATCH` |
 
 ### Combined custom FASTA
 
@@ -70,10 +70,10 @@ Set `refs` to the installed package's `references/` directory. The compressed pa
 refs=node_modules/@obenno/cdr3po/references
 ./target/release/cdr3po --profile human-bcr \
   --reference-pack "$refs/human-bcr@1.fa.gz" --manifest "$refs/manifest.json" \
-  --organism human --locus IGH CAGGTGCAGCTGGTGGAGTCTGGG
+  CAGGTGCAGCTGGTGGAGTCTGGG
 ```
 
-Check `provenance.reference.packId` for `human-bcr@1`. Omitting both scope flags gives `SCOPE_UNVERIFIED`. Supply only [known scope evidence](/cdr3po/reference/compatibility-profiles/).
+Check `provenance.reference.packId` for `human-bcr@1`. `--organism` and `--locus` are optional and independent (omit both to match standalone TRUST4 invocation, or pass either/both for mismatch checks or forward human `IGH` ambiguity coverage). See [compatibility profiles](/cdr3po/reference/compatibility-profiles/).
 
 ## Output, errors and exit codes
 

@@ -14,7 +14,8 @@ Each descriptor binds the exact raw Reference Pack SHA-256, deterministic gzip
 transport identity, TRUST4 `v1.1.10` commit, `qualification-natural-v1` corpus
 source/selection/manifest identities plus all six FASTA byte/digest identities,
 isolated oracle invocation, ordered 20-field comparator contract,
-query-preparation policy, and `runtime-limits/2` (profile revision 4). The historical revision-1
+query-preparation policy, and `runtime-limits/2` (profile revision 5 in `1.3.0`,
+currently `pending` qualification). The historical revision-1
 local candidate identified by SHA-256
 `60669f7a37f864942af915b0dced1a18fe1f64c7dda7274923b1b94522994d0a`
 passed the complete 300-row × 20-field Rust-library, native-CLI, Direct, and
@@ -46,7 +47,7 @@ open Publication Gate in `docs/reference-publication-gate.md`.
 
 ## Query Preparation Policy
 
-Human and Mouse Compatibility Profile revisions 2 through 4 bind
+Human and Mouse Compatibility Profile revisions 2 through 5 bind
 `iupac-query-preparation/1`. The policy is owned and applied once by the Rust
 Annotation Runtime:
 
@@ -67,7 +68,10 @@ The typed Rust policy value serializes and deserializes only as
 `iupac-query-preparation/1`. The incidental spelling
 `iupac-query-preparation-v1` is not a compatibility alias and is rejected.
 
-The revision-4 descriptors (`1.2.0`, `runtime-limits/2`) use the identifier
+The revision-5 descriptors (`1.3.0`, `runtime-limits/2`, `pending`) drop
+required `organism`+`locus` pairing and retire `SCOPE_UNVERIFIED` per ADR-0008,
+requiring fresh qualification before a `1.3.0` release. The frozen revision-4
+descriptors (`1.2.0`, `runtime-limits/2`) use the identifier
 `cdr3po-1.2.0-bcr-qualification-2026-12-20`. The release gate requires fresh
 qualification of the exact archive. The revision-3 descriptors bind
 `cdr3po-1.1.0-bcr-qualification-2026-12-06` for the `1.1.0` release line; prior
@@ -86,12 +90,17 @@ found no approved `rev_comp=T` source. The report binds that result through
 reverse-oriented input behavior. Mouse ambiguity and IGK/IGL ambiguity remain
 outside the claim.
 
-Version 1.2.0 enforces these exclusions on each checked result. For a
-qualified profile with matching known scope, `revComp: "T"` or a prepared
-symbol outside `ACGT` without a human IGH forward result (`revComp: "F"`) yields `unqualified`,
-`evidenceId: null`, and `reason: "OUTSIDE_QUALIFIED_SCOPE"`. Original input
-orientation is still the caller's responsibility. The frozen v1.1.0 runtime
-reported profile-level status and did not enforce these per-result exclusions.
+Version 1.2.0 introduced result-level exclusions on each checked result.
+Starting in version 1.3.0 (revision 5, ADR-0008), `SCOPE_UNVERIFIED` is retired
+and `organism` and `locus` are optional and independent: for a qualified built-in
+profile, forward pure-`ACGT` queries (`revComp != "T"`) qualify whether scope is
+omitted, partial, or paired, while any supplied organism or locus outside the
+profile still fails with `PROFILE_SCOPE_MISMATCH`. `revComp: "T"` or a prepared
+symbol outside `ACGT` without `human-bcr`, locus `IGH`, and `revComp: "F"`
+yields `unqualified`, `evidenceId: null`, and `reason: "OUTSIDE_QUALIFIED_SCOPE"`.
+Original input orientation and biological sample matching remain the caller's
+responsibility. The frozen v1.1.0 runtime reported profile-level status and did
+not enforce these per-result exclusions.
 
 ## Loading a verified pack in Rust
 
@@ -137,12 +146,15 @@ publication checks.
 
 ## Scope evidence
 
-`QueryScopeEvidence` is caller-supplied provenance, not a best-hit inference.
-A known organism or receptor locus outside the selected profile fails with
-`PROFILE_SCOPE_MISMATCH`. Unspecified evidence may be annotated, but provenance
-is unqualified with `SCOPE_UNVERIFIED`. TCR loci, other organisms, reverse-
-orientation qualification, and unsupported/ambiguous scope never inherit a BCR
-Compatibility Profile claim.
+`QueryScopeEvidence` is optional caller-supplied provenance (`Unspecified`,
+`Organism(Organism)`, `Locus(ReceptorLocus)`, or `Known { organism, locus }`),
+not a best-hit inference. Any supplied organism or receptor locus outside the
+selected profile fails with `PROFILE_SCOPE_MISMATCH` (serializing an omitted
+partner field as explicit `null`). Omitting either or both fields aligns with
+standalone TRUST4 ergonomics: forward pure-`ACGT` queries on a qualified
+built-in profile no longer downgrade to `SCOPE_UNVERIFIED`, while TCR loci,
+conflicting organisms, reverse results, and ambiguity outside forward human
+`IGH` never inherit a BCR Compatibility Profile claim.
 
 ## Annotation records and custom references
 
@@ -174,8 +186,8 @@ Rust-prepared query length,
 and provenance must match the runtime's initialized profile/reference identity
 and caller-supplied scope evidence. A validation-only Rust/WASM pass then checks
 the accepted record against that exact runtime contract, prepared-query
-attestation, custom or packed reference identity, and the qualification branch
-selected by the result scope.
+attestation, custom or packed reference identity, and the per-result
+qualification rules (`cdr3po.runtime-validation/3`).
 
 Caller-provided custom references use the same strict FASTA and bounded loading
 path under `runtime-limits/2`, receive an exact raw SHA-256 identity, and are
@@ -234,9 +246,9 @@ cdr3po \
 ```
 
 Verified-profile mode always emits `cdr3po.annotation/2`; typed failures are
-rendered as `cdr3po.error/1` JSON on stderr. `--organism` and `--locus` must be
-provided together. Omitting both records unspecified scope and cannot produce a
-Compatibility-qualified result.
+rendered as `cdr3po.error/1` JSON on stderr. `--organism` and `--locus` are
+optional and independent: supply either, both, or omit both to match standalone
+TRUST4 invocation.
 
 ## `runtime-limits/2`
 

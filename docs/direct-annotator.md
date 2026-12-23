@@ -43,22 +43,24 @@ const annotator = await createDirectAnnotator({
 });
 
 try {
-  const record = annotator.annotate({
-    sequence: query,
-    scope: { kind: "known", organism: "human", locus: "IGH" },
-  });
+  // Scope is optional; supply organism, locus, both, or omit scope (unspecified).
+  const record = annotator.annotate(query);
   console.log(record.provenance.reference.packId); // human-bcr@1
 } finally {
   annotator.dispose();
 }
 ```
 
-The v1.2.0 `human-bcr` and `mouse-bcr` profiles use revision 4 and
-`runtime-limits/2`. A covered result with matching known BCR scope (`IGH`,
-`IGK`, or `IGL`) reports `qualified` with evidence ID
-`cdr3po-1.2.0-bcr-qualification-2026-12-20`. Unspecified scope reports
-`SCOPE_UNVERIFIED`. Reverse results and ambiguity without a forward human IGH
-result report `OUTSIDE_QUALIFIED_SCOPE`. Both exclusions clear the evidence ID.
+The v1.3.0 `human-bcr` and `mouse-bcr` profiles use revision 5 and
+`runtime-limits/2` (currently `pending` / `PROFILE_NOT_QUALIFIED` until fresh
+v1.3.0 qualification completes). Starting in v1.3.0, `organism` and `locus` no
+longer have to be paired and `SCOPE_UNVERIFIED` is retired: once qualified, any
+forward pure-ACGT query on a built-in profile reports `qualified` whether scope
+is unspecified, organism-only, locus-only, or paired, while any supplied
+organism or locus outside the profile still throws `PROFILE_SCOPE_MISMATCH`.
+Reverse results and ambiguity without a forward human `IGH` result (`locus: "IGH"`
+on `human-bcr` with `revComp: "F"`) report `OUTSIDE_QUALIFIED_SCOPE` with a null
+evidence ID.
 
 ## Custom references
 
