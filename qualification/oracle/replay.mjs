@@ -608,7 +608,8 @@ function parseFasta(file) {
   return records;
 }
 
-function runControlledReplay(args, contract, corpus, stagingRoot) {
+// Internal execution only. Each caller verifies its own inputs and storage boundary.
+export function runControlledReplay(args, contract, corpus, stagingRoot) {
   const runsRoot = path.join(stagingRoot, "runs");
   fs.mkdirSync(runsRoot, { recursive: true, mode: 0o700 });
   const runs = [];
@@ -1205,9 +1206,11 @@ function main() {
   }
 }
 
-try {
-  main();
-} catch (error) {
-  process.stderr.write(`TRUST4 oracle replay failed: ${error.message}\n`);
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    main();
+  } catch (error) {
+    process.stderr.write(`TRUST4 oracle replay failed: ${error.message}\n`);
+    process.exitCode = 1;
+  }
 }

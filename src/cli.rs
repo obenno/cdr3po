@@ -8,10 +8,11 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use crate::{
-    runtime::checked, runtime_limits_v2, AnnotationEngine, AnnotationRequest, AnnotationRuntime,
-    Cdr3poError, Cdr3poOperation, Organism, ProfileId, ProfileSelection, QueryScopeEvidence,
-    ReceptorLocus, ReferenceEncoding, ReferenceInput, ReferencePackManifest, RuntimeConfig,
-    RuntimeLimitPolicyId,
+    compatibility_profile,
+    runtime::{checked, CustomPack},
+    runtime_limits_v2, AnnotationRequest, AnnotationRuntime, Cdr3poError, Cdr3poOperation,
+    ProfileId, ProfileSelection, ReferenceEncoding, ReferenceInput, ReferencePackManifest,
+    RuntimeConfig, RuntimeLimitPolicyId,
 };
 
 #[derive(Debug)]
@@ -74,6 +75,10 @@ impl BoundedReadError {
 #[derive(Debug)]
 enum ReferenceArgs {
     Combined(PathBuf),
+    CustomDirectory {
+        directory: PathBuf,
+        pack_id: Option<String>,
+    },
     Split {
         v_path: PathBuf,
         d_path: PathBuf,
@@ -81,10 +86,114 @@ enum ReferenceArgs {
     },
     Verified {
         profile: ProfileId,
-        pack_path: PathBuf,
-        manifest_path: PathBuf,
-        scope: QueryScopeEvidence,
+        files: Option<ProfileFiles>,
     },
+}
+
+#[derive(Debug)]
+struct ProfileFiles {
+    pack: PathBuf,
+    manifest: PathBuf,
+}
+
+#[derive(Debug)]
+enum ProfileSource {
+    Files(ProfileFiles),
+    #[cfg(cdr3po_embedded_references)]
+    Embedded {
+        pack: &'static [u8],
+        manifest: &'static [u8],
+    },
+}
+
+#[cfg(cdr3po_embedded_references)]
+fn embedded_profile(profile: ProfileId) -> Option<(&'static [u8], &'static [u8])> {
+    static EMBEDDED_MANIFEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/manifest.json"));
+    static EMBEDDED_HUMAN_BCR: &[u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/human-bcr@1.fa.gz"));
+    static EMBEDDED_MOUSE_BCR: &[u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/mouse-bcr@1.fa.gz"));
+    match profile {
+        ProfileId::HumanBcr => Some((EMBEDDED_HUMAN_BCR, EMBEDDED_MANIFEST)),
+        ProfileId::MouseBcr => Some((EMBEDDED_MOUSE_BCR, EMBEDDED_MANIFEST)),
+        #[cfg(feature = "repository-test-profile")]
+        ProfileId::RepositoryTestBcr => None,
+    }
+}
+
+impl ProfileFiles {
+    fn in_directory(profile: ProfileId, directory: PathBuf) -> Result<Self, Cdr3poError> {
+        // Use the compiled profile's filename. The runtime validates the manifest
+        // against this same identity before it accepts any pack bytes.
+        let asset = Path::new(compatibility_profile(profile).reference_pack.asset);
+        let name = asset.file_name().ok_or_else(|| {
+            Cdr3poError::reference_manifest_invalid("asset", "profile has no pack file name")
+        })?;
+        let pack = directory.join(name);
+        let manifest = directory.join("manifest.json");
+        if !manifest.is_file() {
+            return Err(Cdr3poError::reference_manifest_invalid(
+                "io",
+                "cannot find manifest.json; set CDR3PO_REFERENCES_DIR to the installed references directory",
+            ));
+        }
+        if !pack.is_file() {
+            return Err(Cdr3poError::reference_format_invalid(
+                "io",
+                "profile pack is missing; install it beside manifest.json or set CDR3PO_REFERENCES_DIR",
+            ));
+        }
+        Ok(Self { pack, manifest })
+    }
+}
+
+impl ProfileSource {
+    fn discover(profile: ProfileId) -> Result<Self, Cdr3poError> {
+        if let Some(path) = env::var_os("CDR3PO_REFERENCES_DIR") {
+            if path.is_empty() {
+                return Err(Cdr3poError::reference_manifest_invalid(
+                    "io",
+                    "CDR3PO_REFERENCES_DIR must name a directory",
+                ));
+            }
+            return ProfileFiles::in_directory(profile, PathBuf::from(path)).map(Self::Files);
+        }
+        let executable = env::current_exe().map_err(|_| {
+            Cdr3poError::reference_manifest_invalid(
+                "io",
+                "cannot locate executable; set CDR3PO_REFERENCES_DIR",
+            )
+        })?;
+        let executable = executable.canonicalize().unwrap_or(executable);
+        let adjacent = executable.with_file_name("references");
+        // An incomplete or unreadable installation must not silently select a
+        // different manifest. Only absence permits using embedded or project packs.
+        match adjacent.join("manifest.json").symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                #[cfg(cdr3po_embedded_references)]
+                if let Some((pack, manifest)) = embedded_profile(profile) {
+                    return Ok(Self::Embedded { pack, manifest });
+                }
+                ProfileFiles::in_directory(
+                    profile,
+                    PathBuf::from("node_modules/@obenno/cdr3po-wasm/references"),
+                )
+                .map(Self::Files)
+            }
+            _ => ProfileFiles::in_directory(profile, adjacent).map(Self::Files),
+        }
+    }
+
+    fn load_bytes(self) -> Result<(Cow<'static, [u8]>, Cow<'static, [u8]>), String> {
+        match self {
+            Self::Files(files) => Ok((
+                Cow::Owned(read_pack(&files.pack)?),
+                Cow::Owned(read_manifest(&files.manifest)?),
+            )),
+            #[cfg(cdr3po_embedded_references)]
+            Self::Embedded { pack, manifest } => Ok((Cow::Borrowed(pack), Cow::Borrowed(manifest))),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -95,27 +204,56 @@ struct CliArgs {
 }
 
 pub(crate) fn run_from_env() -> Result<(), String> {
-    let args = parse_args()?;
-    let typed_errors =
-        matches!(args.references, ReferenceArgs::Verified { .. }) || args.emit_record;
-    let (runtime, scope) = match &args.references {
+    let raw_args = collect_arguments(env::args_os()).map_err(render_typed_error)?;
+    if let [program, option] = raw_args.as_slice() {
+        if option == "--help" || option == "-h" {
+            println!("{}", usage(&program.to_string_lossy()));
+            return Ok(());
+        }
+        if option == "--version" || option == "-V" {
+            println!("cdr3po {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+    }
+    let args = parse_args_from(raw_args)?;
+    let runtime = load_reference(args.references, args.emit_record)?;
+    let record = runtime
+        .annotate(AnnotationRequest {
+            sequence: &args.query,
+        })
+        .map_err(|error| render_error(error, args.emit_record))?;
+
+    let output = if args.emit_record {
+        record.to_json()
+    } else {
+        crate::runtime::serialize_annotation_result_checked(record.result())
+    };
+    print!(
+        "{}",
+        output.map_err(|error| render_error(error, args.emit_record))?
+    );
+    Ok(())
+}
+
+fn load_reference(
+    references: ReferenceArgs,
+    typed_errors: bool,
+) -> Result<AnnotationRuntime, String> {
+    let runtime = match references {
         ReferenceArgs::Combined(path) => {
             let reference = read_file_bounded(
-                path,
+                &path,
                 runtime_limits_v2().decompressed_reference_bytes,
                 0,
                 "decompressed_reference_bytes",
                 "combined V/D/J/C FASTA",
             )
             .map_err(|error| error.render_reference(typed_errors))?;
-            (
-                AnnotationRuntime::load(RuntimeConfig {
-                    reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
-                    profile: ProfileSelection::Custom,
-                    limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
-                }),
-                QueryScopeEvidence::Unspecified,
-            )
+            AnnotationRuntime::load(RuntimeConfig {
+                reference: ReferenceInput::custom(&reference, ReferenceEncoding::Fasta),
+                profile: ProfileSelection::Custom,
+                limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
+            })
         }
         ReferenceArgs::Split {
             v_path,
@@ -124,78 +262,93 @@ pub(crate) fn run_from_env() -> Result<(), String> {
         } => {
             let limit = runtime_limits_v2().decompressed_reference_bytes;
             let mut total = 0usize;
-            let v = read_split_fasta_bounded(v_path, limit, &mut total, "V FASTA")
+            let v = read_split_fasta_bounded(&v_path, limit, &mut total, "V FASTA")
                 .map_err(|error| error.render_reference(typed_errors))?;
-            let d = read_split_fasta_bounded(d_path, limit, &mut total, "D FASTA")
+            let d = read_split_fasta_bounded(&d_path, limit, &mut total, "D FASTA")
                 .map_err(|error| error.render_reference(typed_errors))?;
-            let j = read_split_fasta_bounded(j_path, limit, &mut total, "J FASTA")
+            let j = read_split_fasta_bounded(&j_path, limit, &mut total, "J FASTA")
                 .map_err(|error| error.render_reference(typed_errors))?;
-            (
-                AnnotationRuntime::load_strict_split_fastas(&v, &d, &j),
-                QueryScopeEvidence::Unspecified,
-            )
+            AnnotationRuntime::load_strict_split_fastas(&v, &d, &j)
         }
-        ReferenceArgs::Verified {
-            profile,
-            pack_path,
-            manifest_path,
-            scope,
-        } => {
-            let compressed = read_file_bounded(
-                pack_path,
-                runtime_limits_v2().compressed_reference_bytes,
-                0,
-                "compressed_reference_bytes",
-                "compressed reference pack",
-            )
-            .map_err(BoundedReadError::render_reference_pack)?;
-            let manifest_bytes = read_file_bounded(
-                manifest_path,
-                runtime_limits_v2().reference_manifest_bytes,
-                0,
-                "reference_manifest_bytes",
-                "reference manifest",
-            )
-            .map_err(BoundedReadError::render_manifest)?;
+        ReferenceArgs::CustomDirectory { directory, pack_id } => {
+            let manifest = directory.join("manifest.json");
+            if !is_regular_file(&manifest) {
+                return Err(render_typed_error(Cdr3poError::reference_manifest_invalid(
+                    "io",
+                    "--references-dir requires a regular manifest.json file",
+                )));
+            }
+            let pack = CustomPack::from_manifest(&read_manifest(&manifest)?, pack_id.as_deref())
+                .map_err(render_typed_error)?;
+            let path = custom_asset_path(&directory, &pack.asset).map_err(render_typed_error)?;
+            let compressed = read_pack(&path)?;
+            AnnotationRuntime::load_custom_pack(&compressed, &pack)
+        }
+        ReferenceArgs::Verified { profile, files } => {
+            let source = match files {
+                Some(files) => ProfileSource::Files(files),
+                None => ProfileSource::discover(profile).map_err(render_typed_error)?,
+            };
+            let (compressed, manifest_bytes) = source.load_bytes()?;
             let manifest =
                 ReferencePackManifest::from_bytes(&manifest_bytes).map_err(render_typed_error)?;
             let entry = manifest
-                .entry_for_profile(*profile)
+                .entry_for_profile(profile)
                 .map_err(render_typed_error)?;
-            (
-                AnnotationRuntime::load(RuntimeConfig {
-                    reference: ReferenceInput::verified_pack(&compressed, entry),
-                    profile: ProfileSelection::BuiltIn(*profile),
-                    limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
-                }),
-                *scope,
-            )
+            AnnotationRuntime::load(RuntimeConfig {
+                reference: ReferenceInput::verified_pack(&compressed, entry),
+                profile: ProfileSelection::BuiltIn(profile),
+                limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
+            })
         }
     };
-    let runtime = runtime.map_err(|error| render_error(error, typed_errors))?;
-    let record = runtime
-        .annotate(AnnotationRequest {
-            sequence: &args.query,
-            scope,
-        })
-        .map_err(|error| render_error(error, typed_errors))?;
+    runtime.map_err(|error| render_error(error, typed_errors))
+}
 
-    if args.emit_record {
-        print!(
-            "{}",
-            record
-                .to_json()
-                .map_err(|error| render_error(error, true))?
-        );
-    } else {
-        print!(
-            "{}",
-            crate::runtime::serialize_annotation_result_checked(record.result())
-                .map_err(|error| render_error(error, typed_errors))?
-        );
+fn is_regular_file(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+}
+
+fn custom_asset_path(directory: &Path, asset: &str) -> Result<PathBuf, Cdr3poError> {
+    // Package manifests use a package-relative `references/` prefix. Both
+    // supported spellings name a single file beside the selected manifest.
+    let name = asset.strip_prefix("references/").unwrap_or(asset);
+    if matches!(name, "" | "." | "..") || name.contains(['/', '\\', ':', '\0']) {
+        return Err(Cdr3poError::reference_manifest_invalid(
+            "asset",
+            "reference asset must be a file name in the references directory",
+        ));
     }
+    let path = directory.join(name);
+    if !is_regular_file(&path) {
+        return Err(Cdr3poError::reference_format_invalid(
+            "io",
+            "custom reference pack must be a regular file beside manifest.json",
+        ));
+    }
+    Ok(path)
+}
 
-    Ok(())
+fn read_manifest(path: &Path) -> Result<Vec<u8>, String> {
+    read_file_bounded(
+        path,
+        runtime_limits_v2().reference_manifest_bytes,
+        0,
+        "reference_manifest_bytes",
+        "reference manifest",
+    )
+    .map_err(BoundedReadError::render_manifest)
+}
+
+fn read_pack(path: &Path) -> Result<Vec<u8>, String> {
+    read_file_bounded(
+        path,
+        runtime_limits_v2().compressed_reference_bytes,
+        0,
+        "compressed_reference_bytes",
+        "compressed reference pack",
+    )
+    .map_err(BoundedReadError::render_reference_pack)
 }
 
 fn read_file_bounded(
@@ -297,11 +450,6 @@ fn render_error(error: Cdr3poError, typed: bool) -> String {
     }
 }
 
-fn parse_args() -> Result<CliArgs, String> {
-    let raw_args = collect_arguments(env::args_os()).map_err(render_typed_error)?;
-    parse_args_from(raw_args)
-}
-
 fn collect_arguments<I>(arguments: I) -> Result<Vec<OsString>, Cdr3poError>
 where
     I: IntoIterator<Item = OsString>,
@@ -334,7 +482,14 @@ fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CliArgs, String> {
             arg == "--record"
                 || matches!(
                     name,
-                    Some(b"--profile" | b"--reference-pack" | b"--manifest")
+                    Some(
+                        b"--profile"
+                            | b"--reference-pack"
+                            | b"--manifest"
+                            | b"--reference"
+                            | b"--references-dir"
+                            | b"--pack-id"
+                    )
                 )
         });
     let invalid = |message: &str| {
@@ -357,7 +512,13 @@ fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CliArgs, String> {
     };
     let next_value_index = |index: &mut usize| {
         *index += 1;
-        raw_args.get(*index).map(|_| *index).ok_or_else(usage_error)
+        raw_args
+            .get(*index)
+            .filter(|value| !value.is_empty() && !has_ascii_prefix(value, "--"))
+            .map(|_| *index)
+            .ok_or_else(|| {
+                invalid("option requires a value; use --name=value for a path starting with --")
+            })
     };
     let mut positional = checked::try_vec_with_capacity(
         raw_args.len().min(4),
@@ -366,15 +527,18 @@ fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CliArgs, String> {
     )
     .map_err(render_typed_error)?;
     let mut profile = None;
+    let mut reference = None;
+    let mut directory = None;
+    let mut pack_id = None;
     let mut pack_path = None::<(usize, usize)>;
     let mut manifest_path = None::<(usize, usize)>;
-    let mut organism = None;
-    let mut locus = None;
+    let mut record_seen = false;
     let mut end_of_options = false;
     let mut index = 1usize;
 
     while index < raw_args.len() {
-        if end_of_options {
+        let current = raw_args[index].as_os_str();
+        if end_of_options || !has_ascii_prefix(current, "-") {
             checked::try_push(
                 &mut positional,
                 index,
@@ -386,87 +550,79 @@ fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CliArgs, String> {
             continue;
         }
 
-        let current = raw_args[index].as_os_str();
         if current == OsStr::new("--") {
             end_of_options = true;
             index += 1;
             continue;
         }
 
-        if has_ascii_prefix(current, "--reference-pack=") {
-            pack_path = Some((index, "--reference-pack=".len()));
-            index += 1;
-            continue;
-        }
-        if has_ascii_prefix(current, "--manifest=") {
-            manifest_path = Some((index, "--manifest=".len()));
+        // Match path options before UTF-8 conversion, including --name=PATH.
+        let bytes = current.as_encoded_bytes();
+        let name = bytes.split(|&b| b == b'=').next().unwrap_or_default();
+        let path_slot = match name {
+            b"--reference" => Some(&mut reference),
+            b"--references-dir" => Some(&mut directory),
+            b"--reference-pack" => Some(&mut pack_path),
+            b"--manifest" => Some(&mut manifest_path),
+            _ => None,
+        };
+        if let Some(slot) = path_slot {
+            if slot.is_some() {
+                return Err(invalid("reference path option supplied more than once"));
+            }
+            *slot = Some(if name.len() == bytes.len() {
+                (next_value_index(&mut index)?, 0)
+            } else if name.len() + 1 == bytes.len() {
+                return Err(invalid("reference path cannot be empty"));
+            } else {
+                (index, name.len() + 1)
+            });
             index += 1;
             continue;
         }
 
-        if has_ascii_prefix(current, "-") {
-            let option = require_utf8_option(current)?;
-            let (name, inline) = option
-                .split_once('=')
-                .map_or((option, None), |(name, value)| (name, Some(value)));
-            let mut value = || match inline {
-                Some(value) => Ok(value),
-                None => require_utf8_option(&raw_args[next_value_index(&mut index)?]),
-            };
-            match name {
-                "--engine" => {
-                    AnnotationEngine::parse(value()?)
-                        .map_err(|error| invalid(&error.to_string()))?;
-                }
-                "--profile" => profile = Some(parse_profile(value()?).map_err(invalid)?),
-                "--reference-pack" => {
-                    pack_path = Some((next_value_index(&mut index)?, 0));
-                }
-                "--manifest" => {
-                    manifest_path = Some((next_value_index(&mut index)?, 0));
-                }
-                "--organism" => organism = Some(parse_organism(value()?).map_err(invalid)?),
-                "--locus" => locus = Some(parse_locus(value()?).map_err(invalid)?),
-                "--record" if inline.is_none() => (),
-                _ if typed_errors => return Err(invalid("unknown CLI option")),
-                _ => return Err(format!("unknown option {option}")),
+        let option = require_utf8_option(current)?;
+        let (name, inline) = option
+            .split_once('=')
+            .map_or((option, None), |(name, value)| (name, Some(value)));
+        let mut value = || match inline {
+            Some("") => Err(invalid("option value cannot be empty")),
+            Some(value) => Ok(value),
+            None => require_utf8_option(&raw_args[next_value_index(&mut index)?]),
+        };
+        match name {
+            "--profile" if profile.is_none() => {
+                profile = Some(parse_profile(value()?).map_err(invalid)?)
             }
-        } else {
-            checked::try_push(
-                &mut positional,
-                index,
-                "cli_positional_arguments",
-                Cdr3poOperation::Annotation,
-            )
-            .map_err(render_typed_error)?;
+            "--pack-id" if pack_id.is_none() => {
+                pack_id = Some(
+                    checked::try_string_from_str(
+                        value()?,
+                        "cli_argument_vector",
+                        Cdr3poOperation::Annotation,
+                    )
+                    .map_err(render_typed_error)?,
+                );
+            }
+            "--record" if inline.is_some() => return Err(invalid("--record takes no value")),
+            "--record" if !record_seen => record_seen = true,
+            "--profile" | "--record" | "--pack-id" => {
+                return Err(invalid(&format!("{name} supplied more than once")));
+            }
+            _ if typed_errors => return Err(invalid("unknown CLI option")),
+            _ => return Err(format!("unknown option {option}")),
         }
         index += 1;
     }
 
-    let verified_values = profile.is_some() || pack_path.is_some() || manifest_path.is_some();
-    let references = if verified_values {
-        let (Some(profile), Some(pack_path), Some(manifest_path)) =
-            (profile, pack_path, manifest_path)
-        else {
-            return Err(usage_error());
-        };
-        let scope = QueryScopeEvidence::from_parts(organism, locus);
-        if positional.len() != 1 {
-            return Err(usage_error());
-        }
-        ReferenceArgs::Verified {
-            profile,
-            pack_path: take_path_argument(&mut raw_args, pack_path)?,
-            manifest_path: take_path_argument(&mut raw_args, manifest_path)?,
-            scope,
-        }
-    } else {
-        if organism.is_some() || locus.is_some() {
-            return Err(invalid(
-                "scope evidence requires --profile, --reference-pack, and --manifest",
-            ));
-        }
-        match positional.as_slice() {
+    if directory.is_none() && pack_id.is_some() {
+        return Err(invalid("--pack-id requires --references-dir"));
+    }
+    if (pack_path.is_some() || manifest_path.is_some()) && profile.is_none() {
+        return Err(invalid("--reference-pack and --manifest require --profile"));
+    }
+    let references = match (profile, reference, directory) {
+        (None, None, None) => match positional.as_slice() {
             [_query, combined_path] => ReferenceArgs::Combined(PathBuf::from(std::mem::take(
                 &mut raw_args[*combined_path],
             ))),
@@ -476,8 +632,40 @@ fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CliArgs, String> {
                 j_path: PathBuf::from(std::mem::take(&mut raw_args[*j_path])),
             },
             _ => return Err(usage_error()),
+        },
+        (Some(profile), None, None) => {
+            let files = match (pack_path, manifest_path) {
+                (None, None) => None,
+                (Some(pack), Some(manifest)) => Some(ProfileFiles {
+                    pack: take_path_argument(&mut raw_args, pack)?,
+                    manifest: take_path_argument(&mut raw_args, manifest)?,
+                }),
+                _ => {
+                    return Err(invalid(
+                        "supply --reference-pack and --manifest together or omit both",
+                    ))
+                }
+            };
+            ReferenceArgs::Verified { profile, files }
+        }
+        (None, Some(path), None) => {
+            ReferenceArgs::Combined(take_path_argument(&mut raw_args, path)?)
+        }
+        (None, None, Some(path)) => ReferenceArgs::CustomDirectory {
+            directory: take_path_argument(&mut raw_args, path)?,
+            pack_id,
+        },
+        _ => {
+            return Err(invalid(
+                "choose only one of --profile, --reference or --references-dir",
+            ))
         }
     };
+    if (profile.is_some() || reference.is_some() || directory.is_some()) && positional.len() != 1 {
+        return Err(invalid(
+            "a named reference requires exactly one query argument",
+        ));
+    }
 
     let query = std::mem::take(&mut raw_args[positional[0]])
         .into_string()
@@ -545,8 +733,32 @@ fn take_path_argument(
 }
 
 fn usage(program: &str) -> String {
+    #[cfg(cdr3po_embedded_references)]
+    let profile_note = "Profiles: human-bcr and mouse-bcr are embedded in this binary. Set
+CDR3PO_REFERENCES_DIR or place manifest.json and packs in references/ beside
+the executable to override. No automatic downloads.";
+    #[cfg(not(cdr3po_embedded_references))]
+    let profile_note =
+        "Profiles: set CDR3PO_REFERENCES_DIR or install manifest.json and the pack in
+references/ beside the executable or node_modules/@obenno/cdr3po-wasm/references/
+in the working directory. The first manifest wins. No automatic downloads.";
     format!(
-        "usage: {program} [--engine trust4-port] [--record] <query-sequence> <combined-vdj.fasta>\n       {program} [--engine trust4-port] [--record] <query-sequence> <v.fasta> <d.fasta> <j.fasta>\n       {program} --profile <human-bcr|mouse-bcr> --reference-pack <pack.fa.gz> --manifest <manifest.json> [--organism <human|mouse>] [--locus <IGH|IGK|IGL|TRA|TRB|TRD|TRG>] <query-sequence>"
+        "usage: {program} --profile <human-bcr|mouse-bcr> [options] QUERY
+       {program} --reference FILE.fa QUERY
+       {program} --references-dir DIR [--pack-id ID] QUERY
+       {program} [--record] QUERY COMBINED.fa
+       {program} [--record] QUERY V.fa D.fa J.fa
+
+{profile_note}
+  --reference-pack FILE.fa.gz --manifest FILE   Override both installed paths
+
+Custom references: use --reference for plain FASTA or --references-dir for
+manifest.json and gzip files. Supply --pack-id for multiple custom packs.
+Named references emit a full JSON record. Custom references have no profile.
+  --record               Include provenance with positional FASTA inputs
+  --                     End options before QUERY
+  -h, --help             Show usage
+  -V, --version          Show version"
     )
 }
 
@@ -557,27 +769,6 @@ fn parse_profile(value: &str) -> Result<ProfileId, &'static str> {
         #[cfg(feature = "repository-test-profile")]
         "repository-test-bcr" => Ok(ProfileId::RepositoryTestBcr),
         _ => Err("unsupported compatibility profile"),
-    }
-}
-
-fn parse_organism(value: &str) -> Result<Organism, &'static str> {
-    match value {
-        "human" => Ok(Organism::Human),
-        "mouse" => Ok(Organism::Mouse),
-        _ => Err("unsupported organism"),
-    }
-}
-
-fn parse_locus(value: &str) -> Result<ReceptorLocus, &'static str> {
-    match value {
-        "IGH" => Ok(ReceptorLocus::Igh),
-        "IGK" => Ok(ReceptorLocus::Igk),
-        "IGL" => Ok(ReceptorLocus::Igl),
-        "TRA" => Ok(ReceptorLocus::Tra),
-        "TRB" => Ok(ReceptorLocus::Trb),
-        "TRD" => Ok(ReceptorLocus::Trd),
-        "TRG" => Ok(ReceptorLocus::Trg),
-        _ => Err("unsupported receptor locus"),
     }
 }
 

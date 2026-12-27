@@ -158,6 +158,7 @@ export function renderMarkdownDocument(
     ...(description ? [`description: ${JSON.stringify(description)}`] : []),
     `url: ${JSON.stringify(canonicalUrl)}`,
     `package: ${JSON.stringify(pkg.name)}`,
+    'cli_package: "@obenno/cdr3po"',
     `version: ${JSON.stringify(pkg.version)}`,
     'research_only: true',
     '---',

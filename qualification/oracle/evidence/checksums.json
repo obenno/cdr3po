@@ -1,0 +1,7 @@
+{
+  "contract.json": "6b5e377cd7002a9ac3e64beb46594268aca192c12207cd87a6834d386e56ada1",
+  "environment/pixi.toml": "ede4f84074308cb2e50af238ac3d26f55fd9f282a70b2eafe1588f37c36a331f",
+  "environment/pixi.lock": "8f065b28860cd6b3d1b9aa8aade12d7b39b0d5e77896d5e1520e1e8828fa2a1d",
+  "reproduce.mjs": "c2f6873bec885b21a8a628e2bcc30533887deaad509dec21cef4f1b0b3763880",
+  "../../scripts/verify-golden-oracle.mjs": "73de2c99b8c8fe2d9bc0863cbb3b34317ed41956d8b6cc029a29f56a4e5de094"
+}

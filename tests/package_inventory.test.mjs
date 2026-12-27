@@ -330,7 +330,7 @@ test('production package staging rejects assets outside the workspace before cre
         stageControlledPackage,
         '--source-root', root,
         '--assets-root', assetsRoot,
-        '--contract', resolve(root, 'qualification/reference-packs/package-inventory.json'),
+        '--contract', resolve(root, 'qualification/reference-packs/wasm-package-inventory.json'),
         '--output', output,
         '--receipt', receipt,
       ], { cwd: root }),
@@ -2076,14 +2076,14 @@ test('packed-consumer smoke checks both installed and exported versions against 
     const tarball = resolve(fixture, 'candidate.tgz');
     const version = '2.3.4';
     const pkg = {
-      name: '@obenno/cdr3po', version, type: 'module',
+      name: '@obenno/cdr3po-wasm', version, type: 'module',
       exports: { '.': './index.js', './direct': './direct.js' },
     };
     // Stop at the first adapter import so this inventory test needs no WASM build.
     const pack = exported => writeFile(tarball, createPackageTarball([
       { path: 'package.json', bytes: Buffer.from(JSON.stringify(pkg)) },
       { path: 'index.js', bytes: Buffer.from(`
-        export const PACKAGE_NAME = '@obenno/cdr3po', VERSION = '${exported}';
+        export const PACKAGE_NAME = '@obenno/cdr3po-wasm', VERSION = '${exported}';
         export const COMPATIBILITY_PROFILES = [1, 2], REFERENCE_PACKS = [1, 2];`) },
       { path: 'direct.js', bytes: Buffer.from('throw new Error("reached adapter smoke")') },
     ]));
@@ -2725,7 +2725,8 @@ test('release workflow pins the version and archive recorded in the latest accep
   assert.equal(acceptance.split('\n')[0], version);
   const digest = workflow.match(/^  ACCEPTED_TARBALL_SHA256: '([a-f0-9]{64})'$/mu)[1];
   assert.ok(workflow.includes(`ACCEPTED_VERSION: '${version}'`));
-  assert.ok(acceptance.split('\n').some(line => line.includes(`obenno-cdr3po-${version}.tgz`) && line.includes(digest)));
+  const name = JSON.parse(inventory).package.name.slice(1).replace('/', '-');
+  assert.ok(acceptance.split('\n').some(line => line.includes(`${name}-${version}.tgz`) && line.includes(digest)));
   const inventoryDigest = createHash('sha256').update(inventory).digest('hex');
   assert.ok(workflow.includes(`ACCEPTED_INVENTORY_SHA256: '${inventoryDigest}'`));
   assert.ok(acceptance.includes(inventoryDigest));
@@ -2745,9 +2746,10 @@ test('release smoke and publication pass npm the same explicit local tarball pat
   }
   assert.ok(smoke.includes('npm publish "$TARBALL" --dry-run --offline --ignore-scripts --access public'));
   assert.ok(publish.includes('"$ACCEPTED_TARBALL_SHA256  $TARBALL" | sha256sum -c -'));
-  const commands = publish.split('\n').filter(line => line.includes('npm publish '));
-  assert.ok(commands.length > 0);
-  for (const command of commands) assert.ok(command.includes('npm publish "$TARBALL" --access public'));
+  assert.ok(publish.includes('node scripts/npm-release.mjs publish'));
+  assert.ok(workflow.includes('node scripts/npm-release.mjs rehearse'));
+  assert.ok(workflow.includes('TARBALL_NAME="obenno-cdr3po-wasm-${ACCEPTED_VERSION}.tgz"'));
+  assert.ok(workflow.includes('cp "docs/release-notes/$TAG.md" release-notes.md'));
 });
 
 test('release requires the exact accepted tag for push and non-dry dispatch', async () => {
@@ -2779,23 +2781,17 @@ test('release requires the exact accepted tag for push and non-dry dispatch', as
 });
 
 test('release requires a stable bump over every published stable npm version', async () => {
-  const workflow = await readFile(resolve(root, '.github/workflows/release.yml'), 'utf8');
-  const gate = workflow.match(/- name: Require a new stable npm version\n        shell: bash\n        run: \|\n((?:          .*\n)+)/u);
-  assert.ok(gate, 'missing release version check');
-  // Run only the read-only version check, using local registry responses.
-  const check = (version, response = '["1.10.0", "0.0.0-stage", "1.9.9"]') =>
-    execFileAsync('/bin/bash', ['-eo', 'pipefail', '-c', `
-      npm() { [[ "$1" == view ]] || exit 1; printf '%s' "$REGISTRY_RESPONSE"; }
-      ${gate[1]}`], {
-      env: { PATH: process.env.PATH, ACCEPTED_VERSION: version, REGISTRY_RESPONSE: response },
-    });
-  await check('1.10.1');
-  await check('2.0.0');
+  const { published } = await import('../scripts/npm-release.mjs');
+  const name = '@obenno/cdr3po';
+  const prior = { name, versions: { '1.10.0': {}, '0.0.0-stage': {}, '1.9.9': {} } };
+  const check = (version, metadata = prior) => published({ name, version, integrity: 'test' }, metadata);
+  assert.equal(check('1.10.1'), false);
+  assert.equal(check('2.0.0'), false);
   for (const version of ['1.10.0', '1.9.10', '1.11.0-beta', 'bad']) {
-    await assert.rejects(check(version), undefined, version);
+    assert.throws(() => check(version), undefined, version);
   }
-  for (const response of ['', '[]', 'invalid', '{"error":"unavailable"}']) {
-    await assert.rejects(check('2.0.0', response));
+  for (const response of [null, {}, { name, versions: [] }, { name, versions: {} }, { error: 'unavailable' }]) {
+    assert.throws(() => check('2.0.0', response));
   }
 });
 
@@ -2808,8 +2804,8 @@ test('docs validation and dry runs cannot deploy, and GitHub Release can retry i
   assert.match(docs, /if: inputs\.stage_pages\s+uses: actions\/upload-pages-artifact@/u);
   assert.match(docs, /artifact_name:\s+value: \$\{\{ jobs\.build\.outputs\.artifact_name \}\}/u);
   assert.match(release, /stage_pages: .*github\.event_name == 'push'.*workflow_dispatch.*inputs\.dry_run == false/u);
-  assert.match(release, /publish:\n[^\n]*\n    needs: \[build-and-verify, smoke-cross-os, build-docs\]/u);
-  assert.match(release, /github-release:\n[^\n]*\n    needs: \[build-and-verify, publish\]/u);
+  assert.match(release, /publish:\n[^\n]*\n    needs: \[build-and-verify, smoke-cross-os, build-docs, build-native, smoke-native-npm\]/u);
+  assert.match(release, /github-release:\n[^\n]*\n    needs: \[build-and-verify, build-native, publish\]/u);
   assert.doesNotMatch(release.split('\n  github-release:\n')[1], /npm publish/u);
   const deploy = release.split('\n  deploy-docs:\n')[1];
   assert.match(deploy, /needs: \[build-docs, publish, github-release\]/u);
@@ -2837,6 +2833,32 @@ test('a Pages retry requires the current npm version and latest GitHub Release t
   await assert.rejects(verify(exact, '1.2.0', 'v1.2.1'));
 });
 
+test('the quick start output examples match current record provenance without per-query qualification', async () => {
+  const { VERSION, COMPATIBILITY_PROFILES } = await import('../npm/src/metadata.ts');
+  const docs = resolve(root, 'website/src/content/docs');
+  const [reference, quickstart] = await Promise.all(['reference/output-format.md', 'getting-started/quickstart.mdx']
+    .map(file => readFile(resolve(docs, file), 'utf8')));
+  const examples = [...reference.matchAll(/^```json\n([\s\S]*?)\n```/gmu)].map(match => JSON.parse(match[1]));
+  assert.deepEqual(examples.map(record => record.provenance.reference.kind), ['pack', 'custom']);
+  const human = COMPATIBILITY_PROFILES.find(profile => profile.id === 'human-bcr');
+  assert.ok(human);
+  for (const { schema, result, provenance } of examples) {
+    assert.equal(schema, 'cdr3po.annotation/3');
+    assert.equal(provenance.schema, 'cdr3po.annotation-provenance/2');
+    assert.ok(quickstart.includes(result.airr.sequence), 'Example query differs from quick start');
+    assert.equal(provenance.cdr3poVersion, VERSION);
+    const profile = provenance.reference.kind === 'pack' ? human : undefined;
+    assert.deepEqual(provenance.compatibilityProfile, profile ? { id: profile.id, revision: profile.revision } : null);
+    assert.equal(provenance.reference.packId, profile?.referencePack.id ?? null);
+    assert.equal('qualification' in provenance, false);
+    assert.equal('organism' in provenance, false);
+    assert.equal('locus' in provenance, false);
+    assert.match(provenance.reference.rawSha256, /^[0-9a-f]{64}$/u);
+    assert.equal(provenance.algorithm.sourceBaselineVersion, 'v1.1.10');
+    assert.equal(provenance.trust4Baseline?.version ?? null, profile ? 'v1.1.10' : null);
+  }
+});
+
 test('site build keys local downloads by release and rejects stale install instructions', async t => {
   const workspace = await mkdtemp('/data/tmp/opencode/cdr3po-docs-');
   t.after(() => rm(workspace, { recursive: true, force: true }));
@@ -2846,7 +2868,9 @@ test('site build keys local downloads by release and rejects stale install instr
   await mkdir(dirname(script), { recursive: true });
   await copyFile(resolve(root, 'website/scripts/prepare-site.mjs'), script);
   await writeFile(resolve(workspace, 'package.json'), JSON.stringify({ name: '@obenno/cdr3po', version: '1.2.3' }));
-  const prepare = () => execFileAsync(process.execPath, [script], { cwd: site });
+  const prepare = (origin = '') => execFileAsync(process.execPath, [script], {
+    cwd: site, env: { CDR3PO_DOCS_ORIGIN: origin },
+  });
   const guide = '---\nversion: "1.2.3"\n---\nUse @obenno/cdr3po@1.2.3.\n';
   for (const name of ['agents.md', 'agents/developer-integration.md', 'getting-started/installation.md']) {
     await mkdir(dirname(resolve(dist, name)), { recursive: true });
@@ -2859,6 +2883,28 @@ test('site build keys local downloads by release and rejects stale install instr
   assert.equal(await readFile(resolve(dist, 'llms.txt'), 'utf8'),
     `[Agent](https://obenno.github.io/cdr3po/agents.md?v=1.2.3)\n${example}`);
   assert.equal(await readFile(resolve(dist, 'index.html'), 'utf8'), '<a href="/cdr3po/llms.txt?v=1.2.3">Docs</a>');
+  const icon = '<svg class="icon" aria-hidden="true" viewBox="0 0 24 24">';
+  await writeFile(resolve(dist, 'index.html'), `${icon}</svg><span>Run the native CLI</span>`);
+  await assert.rejects(prepare(), /Empty Starlight icon in .*index.html/u);
+  await writeFile(resolve(dist, 'index.html'), `${icon}<path d="M4 4l8 8-8 8"/></svg>`);
+  const origin = 'http://localhost:4321';
+  await writeFile(resolve(dist, 'llms.txt'), `[Agent](https://obenno.github.io/cdr3po/agents.md)\n${example}`);
+  await prepare(origin);
+  assert.equal(await readFile(resolve(dist, 'llms.txt'), 'utf8'),
+    `[Agent](${origin}/cdr3po/agents.md?v=1.2.3)\n${example}`);
+  for (const [name, notice] of [
+    ['index.html', '<p>The packages are <strong>awaiting publication</strong>.</p>'],
+    ['llms.txt', 'In the v1.2.3 preview, use a local checkout.'],
+    ['agents.md', `${guide}The SDK is **not yet published**.`],
+  ]) {
+    const file = resolve(dist, name);
+    const original = await readFile(file, 'utf8');
+    await writeFile(file, notice);
+    await assert.rejects(prepare(), /Remove prerelease copy/u);
+    await writeFile(file, original);
+  }
+  await writeFile(resolve(dist, 'agents.md'), guide + 'Check release qualification and pending requests.\n');
+  await prepare(origin);
   await writeFile(resolve(dist, 'agents.md'), guide + 'npm install @obenno/cdr3po@1.2.30\n');
   await assert.rejects(prepare(), /Update the npm install pin in agents.md/u);
   await writeFile(resolve(dist, 'agents.md'), guide + 'Use GitHub tag v1.1.0.\n');
@@ -2965,7 +3011,7 @@ test('packed-consumer smoke rejects ..-prefixed overlapping tarball inside works
 test('installed-consumer smoke cleans up .cdr3po-installed-consumer-mutations on failure', async () => {
   const fixture = await mkdtemp('/data/tmp/opencode/cdr3po-installed-mutation-cleanup-');
   try {
-    const installed = resolve(fixture, 'node_modules/@obenno/cdr3po');
+    const installed = resolve(fixture, 'node_modules/@obenno/cdr3po-wasm');
     const dist = resolve(installed, 'npm/dist');
     const inputs = resolve(fixture, 'inputs');
     await mkdir(dist, { recursive: true });
@@ -2974,7 +3020,7 @@ test('installed-consumer smoke cleans up .cdr3po-installed-consumer-mutations on
     await writeFile(
       resolve(installed, 'package.json'),
       JSON.stringify({
-        name: '@obenno/cdr3po',
+        name: '@obenno/cdr3po-wasm',
         version: '1.3.0',
         type: 'module',
         exports: {
@@ -2986,7 +3032,7 @@ test('installed-consumer smoke cleans up .cdr3po-installed-consumer-mutations on
     );
     await writeFile(
       resolve(dist, 'index.js'),
-      `export const PACKAGE_NAME = '@obenno/cdr3po';
+      `export const PACKAGE_NAME = '@obenno/cdr3po-wasm';
 export const VERSION = '1.3.0';
 export const PACKAGE_METADATA = Object.freeze({ version: '1.3.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
 export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/2', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
@@ -3355,7 +3401,7 @@ test('installed and packed consumer smoke harnesses guard queued capacity promis
   // smoke-installed-consumer must not trigger unhandledRejection.
   const fixture = await mkdtemp('/data/tmp/opencode/cdr3po-installed-capacity-guard-');
   try {
-    const installed = resolve(fixture, 'node_modules/@obenno/cdr3po');
+    const installed = resolve(fixture, 'node_modules/@obenno/cdr3po-wasm');
     const dist = resolve(installed, 'npm/dist');
     const inputs = resolve(fixture, 'inputs');
     await mkdir(dist, { recursive: true });
@@ -3364,7 +3410,7 @@ test('installed and packed consumer smoke harnesses guard queued capacity promis
     await writeFile(
       resolve(installed, 'package.json'),
       JSON.stringify({
-        name: '@obenno/cdr3po',
+        name: '@obenno/cdr3po-wasm',
         version: '1.3.0',
         type: 'module',
         exports: {
@@ -3376,7 +3422,7 @@ test('installed and packed consumer smoke harnesses guard queued capacity promis
     );
     await writeFile(
       resolve(dist, 'index.js'),
-      `export const PACKAGE_NAME = '@obenno/cdr3po';
+      `export const PACKAGE_NAME = '@obenno/cdr3po-wasm';
 export const VERSION = '1.3.0';
 export const PACKAGE_METADATA = Object.freeze({ version: '1.3.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
 export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/2', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
@@ -3862,7 +3908,7 @@ test('M7: smoke-installed-consumer fails fast on leaked workers and smoke script
 
     // Runtime check: a callback that returns normally while leaving an active worker un-terminated
     // must terminate the leaked worker and fail quickly instead of hanging forever.
-    const installed = resolve(fixture, 'node_modules/@obenno/cdr3po');
+    const installed = resolve(fixture, 'node_modules/@obenno/cdr3po-wasm');
     const dist = resolve(installed, 'npm/dist');
     const inputs = resolve(fixture, 'inputs');
     await mkdir(dist, { recursive: true });
@@ -3871,7 +3917,7 @@ test('M7: smoke-installed-consumer fails fast on leaked workers and smoke script
     await writeFile(
       resolve(installed, 'package.json'),
       JSON.stringify({
-        name: '@obenno/cdr3po',
+        name: '@obenno/cdr3po-wasm',
         version: '1.3.0',
         type: 'module',
         exports: {
@@ -3883,7 +3929,7 @@ test('M7: smoke-installed-consumer fails fast on leaked workers and smoke script
     );
     await writeFile(
       resolve(dist, 'index.js'),
-      `export const PACKAGE_NAME = '@obenno/cdr3po';
+      `export const PACKAGE_NAME = '@obenno/cdr3po-wasm';
 export const VERSION = '1.3.0';
 export const PACKAGE_METADATA = Object.freeze({ version: '1.3.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
 export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/2', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
@@ -4085,7 +4131,7 @@ async function createCandidatePackFixture(label, options = {}) {
     await mkdir(dirname(resolve(sourceRoot, path)), { recursive: true });
     await writeFile(resolve(sourceRoot, path), bytes);
   }
-  const committedInventory = resolve(sourceRoot, 'qualification/reference-packs/package-inventory.json');
+  const committedInventory = resolve(sourceRoot, 'qualification/reference-packs/wasm-package-inventory.json');
   await mkdir(dirname(committedInventory), { recursive: true });
   const contractBytes = `${JSON.stringify(contract, null, 2)}\n`;
   await writeFile(committedInventory, contractBytes);

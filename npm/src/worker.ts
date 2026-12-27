@@ -42,10 +42,7 @@ export type {
   AssetId,
   AssetLocation,
   LocateAsset,
-  Organism,
-  ProfileId,
-  QueryScopeEvidence,
-  ReceptorLocus
+  ProfileId
 } from "./contracts.js";
 export type {
   CustomReferenceSource,
@@ -448,7 +445,13 @@ function createWorkerSession(
         pending.set(id, { resolve, reject, request: normalized, preparedQueryBinding });
         postedIds.push(id);
         try {
-          worker.postMessage({ schema: WORKER_PROTOCOL_SCHEMA, type: "annotate", id, request: normalized });
+          // Keep the pending request private even if a same-realm Worker shim mutates its input.
+          worker.postMessage({
+            schema: WORKER_PROTOCOL_SCHEMA,
+            type: "annotate",
+            id,
+            request: { sequence: normalized.sequence }
+          });
         } catch {
           terminate(protocolError("worker request could not be serialized"));
         }
@@ -911,7 +914,6 @@ function isWorkerRequestError(error: Cdr3poError): boolean {
     error.code === "RUNTIME_TERMINATED" ||
     error.code === "QUERY_REQUIRED" ||
     error.code === "QUERY_INVALID" ||
-    error.code === "PROFILE_SCOPE_MISMATCH" ||
     error.code === "ANNOTATION_FAILED" ||
     (
       error.code === "RESOURCE_LIMIT_EXCEEDED" &&

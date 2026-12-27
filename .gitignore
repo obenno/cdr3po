@@ -6,6 +6,7 @@
 /npm/dist/
 /package-candidates/
 /.pixi
+/qualification/oracle/environment/.pixi/
 *.log
 *.wasm
 *.tgz

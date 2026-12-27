@@ -8,9 +8,13 @@ import {
   ACCEPTED_RUNTIME_LIMITS_COMMIT,
   decodeUtf8,
   FINAL_HANDOFF_POLICY,
+  FINAL_PACKAGE,
+  FINAL_TARBALL,
+  FINAL_VERSION,
   PUBLICATION_STATUS,
   canonicalJson,
 } from './binding.mjs';
+import { verifyInstalledProfileEvidence } from './consumer.mjs';
 import {
   NETWORK_CONFINEMENT_EXECUTABLES,
   NETWORK_CONFINEMENT_EXECUTABLE_IDENTITIES,
@@ -237,8 +241,9 @@ export function validateDistributionReport(report) {
   assert.equal(report.status, DISTRIBUTION_REPORT_STATUS, 'distribution report status drift');
   measuredWorkspace(report.workspace);
   assert.deepEqual(report.storageFreeze?.workspace, report.workspace, 'distribution freeze workspace drift');
-  assert.equal(report.candidate?.package, '@obenno/cdr3po', 'distribution candidate package drift');
-  assert.equal(report.candidate?.version, '1.3.0', 'distribution candidate version drift');
+  assert.equal(report.candidate?.package, FINAL_PACKAGE, 'distribution candidate package drift');
+  assert.equal(report.candidate?.version, FINAL_VERSION, 'distribution candidate version drift');
+  assert.equal(report.candidate?.filename, FINAL_TARBALL, 'distribution candidate filename drift');
   assert.match(report.candidate?.sha256 ?? '', /^[0-9a-f]{64}$/u, 'distribution candidate digest drift');
   assert.equal(report.source?.workingTreeClean, true, 'distribution source is not clean');
   assert.equal(report.source?.untrackedFiles, 0, 'distribution source has untracked files');
@@ -265,6 +270,9 @@ export function validateDistributionReport(report) {
   assert.equal(report.priorQualification?.stageReceipt?.sha256.length, 64);
   assert.equal(report.consumers?.npm?.status, 'passed', 'npm distribution consumer failed');
   assert.equal(report.consumers?.bun?.status, 'passed', 'Bun distribution consumer failed');
+  for (const runtime of ['npm', 'bun']) {
+    verifyInstalledProfileEvidence(report.consumers[runtime].behavior?.exactProfiles, runtime);
+  }
   assert.equal(report.browser?.status, 'passed', 'browser distribution consumer failed');
   assert.match(report.browser?.liveInputs?.fixture?.sha256 ?? '', /^[0-9a-f]{64}$/u, 'browser fixture identity drift');
   assert.deepEqual(Object.keys(report.browser.liveInputs.fixture).sort(), ['bytes', 'sha256']);

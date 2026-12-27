@@ -3,36 +3,54 @@ title: Quick Start
 description: Run one cdr3po annotation with the CLI or JavaScript, check the expected gene call and distinguish a missing junction from an error.
 ---
 
-Run one example and check its V gene call, junction and qualification. The CLI example uses a synthetic reference from Git, while the JavaScript example uses a pack from npm.
+Run one example and check the V gene call and junction. Both the prebuilt CLI and JavaScript SDK include the human and mouse BCR packs out of the box; the second CLI example shows a custom FASTA.
 
 ## Prerequisites
 
-Follow [Installation](/cdr3po/getting-started/installation/) for **one** of these paths. Both examples include the entire query. Do not append dots to indicate missing bases: each dot becomes `N`.
+Follow [Installation](/cdr3po/getting-started/installation/) for **one** of these paths. Each example includes the entire query. Do not append dots to indicate missing bases: each dot becomes `N`.
 
-- **CLI:** Use a `linux-64` checkout after `pixi run --locked build`. Run commands from the repository root. No npm install or external data needed.
-- **JavaScript:** Use a project with `@obenno/cdr3po@1.3.0` installed and Node.js ≥22 or Bun ≥1.4. Use the [browser walkthrough](/cdr3po/guides/browser-integration/) if you need a Worker in a web page.
+- **Standalone CLI:** [Download the native archive and put `cdr3po` on `PATH`](/cdr3po/getting-started/installation/#native-cli-downloads). Both BCR profiles are embedded in the binary.
+- **CLI via npm:** Use Node.js ≥22 and `@obenno/cdr3po@1.3.0` installed globally on a [supported platform](/cdr3po/getting-started/installation/#native-cli-downloads).
+- **JavaScript:** Use a project with `@obenno/cdr3po-wasm@1.3.0` installed and Node.js ≥22 or Bun ≥1.4. For a Worker in a web page, use the [browser walkthrough](/cdr3po/guides/browser-integration/).
 
 ## 1. Run an annotation
 
-Choose a path and keep the JSON output for the checks below. The two examples intentionally use different inputs.
+Choose a path and keep the JSON output for the checks below.
+
+### CLI with the human pack
+
+Prebuilt `cdr3po` binaries embed `human-bcr@1` and `mouse-bcr@1`, and the npm launcher supplies them from its SDK dependency. If you have set `CDR3PO_REFERENCES_DIR`, unset it first to use the bundled packs.
+
+```bash
+cdr3po --profile human-bcr CAGGTGCAGCTGGTGGAGTCTGGG
+```
 
 ### CLI with a toy reference
 
-Pass the query as the first argument and a combined FASTA file as the second. `--record` includes provenance.
+To test custom FASTA input (or a source build without embedded packs), create `toy.fa` and run `cdr3po`:
 
 ```bash
-./target/release/cdr3po --record \
-  ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTGGGACGTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG \
-  tests/fixtures/trust4_port_toy.fa
+cat > toy.fa <<'FASTA'
+>IGHV-port*01
+ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT
+>IGHD1-port*01
+GGGACGTT
+>IGHJ-port*01
+TGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG
+FASTA
+cdr3po --reference toy.fa \
+  ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTGGGACGTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG
 ```
+
+If you [built from source](/cdr3po/getting-started/installation/#build-from-source-on-linux-optional) and added `target/release` to `PATH`, you can pass `tests/fixtures/trust4_port_toy.fa` from the repository root instead of creating `toy.fa`.
 
 ### JavaScript with the human pack
 
 Save as `first.mjs` and run `node first.mjs` or `bun first.mjs`. The Direct Annotator loads the pack asynchronously. Once the factory resolves, `annotate()` returns a record synchronously.
 
 ```js
-import { isCdr3poError } from "@obenno/cdr3po";
-import { createDirectAnnotator } from "@obenno/cdr3po/direct";
+import { isCdr3poError } from "@obenno/cdr3po-wasm";
+import { createDirectAnnotator } from "@obenno/cdr3po-wasm/direct";
 
 let annotator;
 try {
@@ -51,17 +69,16 @@ try {
 
 ## 2. Check the record
 
-Both examples return `schema: "cdr3po.annotation/2"`. Compare your output with the column for your input:
+All three examples return `schema: "cdr3po.annotation/3"`. Check `provenance.cdr3poVersion` for `1.3.0`. The human pack column applies to both the CLI (standalone or npm) and JavaScript.
 
-| Field | CLI toy query | JavaScript fragment |
+| Field | CLI toy query | Human pack fragment |
 |---|---|---|
 | `result.queryLength` | `81` | `24` |
 | `result.vCall.id` | `IGHV-port*01` | `IGHV3-11*01` |
 | `result.junction` | Object with `aminoAcids: "WIWLQWWYHLWDVW"` | `null` |
-| `provenance.qualification.status` | `unqualified` | `qualified` (or `unqualified` on pending pre-qualification builds) |
-| `provenance.qualification.reason` | `CUSTOM_REFERENCE` | `null` (or `PROFILE_NOT_QUALIFIED` while pending) |
+| `provenance.reference.packId` | `null` | `"human-bcr@1"` |
 
-The toy query has a junction but uses a custom reference. The short fragment has no junction even against the built-in `human-bcr` profile. **Qualification does not measure confidence in a gene call.** The [complete example records](/cdr3po/reference/output-format/) show both outcomes.
+Both annotations succeeded. For the short human fragment, cdr3po found a V gene match but could not locate a junction. Compare your JSON with the complete records for the [human pack fragment](/cdr3po/reference/output-format/#human-profile-with-a-short-query) or the [toy FASTA](/cdr3po/reference/output-format/#custom-reference-with-a-called-junction).
 
 ## 3. Distinguish an error from a missing call
 

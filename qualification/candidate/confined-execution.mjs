@@ -12,11 +12,12 @@ const RUNTIME_ROOT = path.join(PINNED_RUNTIME_ROOT, "qualification");
 const NODE = path.join(RUNTIME_ROOT, "bin/node");
 const NATIVE = path.join(RUNTIME_ROOT, "bin/native");
 const LDD_EXECUTABLE = "/usr/bin/ldd";
-// Ubuntu libc-bin 2.43-2ubuntu2.7 and 2.8 differ only in their version banner.
+// Ubuntu libc-bin 2.43-2ubuntu2.7 through 2.9 differ only in their version banner.
 const LDD_BYTES = 5390;
 const LDD_SHA256 = Object.freeze([
   "c1e7e48ebb430dc26245c77811202791937f2eee9283d153dff6c4d74effa6df",
   "494c5f9f57de713d0fd0f663f51e11c2734392c9b7611fe99c798fde5383258f",
+  "843d4d4e3e80a8d66551a808b9e6b9c636d544f5b651d1f32ff029e834956343",
 ]);
 const MAX_SHARED_LIBRARY_BYTES = 256 * 1024 * 1024;
 const SHARED_LIBRARY_NAME = /^lib.*\.so(?:\.|$)/u;

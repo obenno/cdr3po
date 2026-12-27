@@ -11,7 +11,7 @@ import {
 } from "./subprocess.mjs";
 
 const SURFACES = ["direct-annotator", "worker-annotator"];
-const PRODUCTION_MUTATION_CASES = 155;
+const PRODUCTION_MUTATION_CASES = 146;
 const CHILD_OUTPUT_MAX_BYTES = 1024 * 1024;
 const CHILD_TIMEOUT_MS = 2 * 60 * 1000;
 

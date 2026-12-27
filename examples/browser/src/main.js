@@ -45,18 +45,25 @@ try {
     RUNTIME_LIMITS,
   } = rootModule;
   Cdr3poError = rootModule.Cdr3poError;
+  assert(PACKAGE_METADATA.name === '@obenno/cdr3po-wasm', 'root metadata must identify the WASM SDK');
   assert(PACKAGE_METADATA.researchOnly === true, 'root metadata must state research-only use');
   assert(
     PACKAGE_METADATA.publicationStatus === 'APPROVED_FOR_PUBLIC_NPM',
     'root metadata must match approved publication status',
   );
   assert(COMPATIBILITY_PROFILES.length === 2, 'expected two built-in Compatibility Profiles');
+  for (const profile of COMPATIBILITY_PROFILES) {
+    assert(profile.schema === 'cdr3po.compatibility-profile/2' && profile.revision === 5, 'profile revision');
+    for (const key of ['qualification', 'qualificationState', 'qualificationEvidenceId']) {
+      assert(!(key in profile), `obsolete profile field: ${key}`);
+    }
+  }
   assert(REFERENCE_PACKS.length === 2, 'expected two built-in Reference Packs');
   pass('root-import', 'Package root imported without initializing WASM or a worker.');
 
   nativeWorkers = installNativeWorkerTracker();
-  ({ createDirectAnnotator } = await import('@obenno/cdr3po/direct'));
-  ({ createWorkerAnnotator } = await import('@obenno/cdr3po/worker'));
+  ({ createDirectAnnotator } = await import('@obenno/cdr3po-wasm/direct'));
+  ({ createWorkerAnnotator } = await import('@obenno/cdr3po-wasm/worker'));
 
   const customReference = await fetchOk('./fixtures/trust4_port_toy.fa', 'custom fixture');
   const customBytes = await customReference.arrayBuffer();
@@ -65,7 +72,10 @@ try {
   });
   cleanup.push(() => direct.dispose());
   const directRecord = direct.annotate(customQuery);
-  assert(directRecord.provenance.qualification.reason === 'CUSTOM_REFERENCE', 'custom provenance');
+  assertProvenance(directRecord);
+  assert(directRecord.provenance.reference.kind === 'custom', 'custom reference');
+  assert(directRecord.provenance.reference.packId === null, 'custom reference pack');
+  assert(directRecord.provenance.compatibilityProfile === null, 'custom profile');
   assert(JSON.stringify(direct.annotate(customQuery)) === JSON.stringify(directRecord), 'Direct determinism');
   const prepared = direct.annotate(' acgtryswkmbdhvn-5\u0085é\n');
   assert(prepared.result.airr.sequence === 'ACGTRYSWKMBDHVNNNNN', 'query preparation result');
@@ -91,7 +101,7 @@ try {
     },
   });
   cleanup.push(() => relocated.dispose());
-  assert(relocated.annotate('ATGC').schema === 'cdr3po.annotation/2', 'relocated Direct record');
+  assertProvenance(relocated.annotate('ATGC'));
   relocated.dispose();
   assert(JSON.stringify(relocatedAssets) === JSON.stringify(['wasm']), 'custom relocation sequence');
   pass('direct-relocation', 'locateAsset relocated the WASM asset through a copied static path.');
@@ -131,20 +141,15 @@ try {
       },
     });
     cleanup.push(() => directProfile.dispose());
-    const request = {
-      sequence: query,
-      scope: { kind: 'known', organism: profileCase.organism, locus: 'IGH' },
-    };
+    const request = { sequence: query };
     const defaultRecord = defaultDirect.annotate(request);
     const directProfileRecord = directProfile.annotate(request);
     assert(JSON.stringify(directProfileRecord) === JSON.stringify(defaultRecord), 'default/relocated Direct equality');
+    assertProvenance(directProfileRecord);
+    const profile = directProfileRecord.provenance.compatibilityProfile;
+    assert(profile.id === profileCase.id && profile.revision === 5, 'profile identity');
+    assert(directProfileRecord.provenance.reference.kind === 'pack', 'profile reference');
     assert(directProfileRecord.provenance.reference.packId === profileCase.pack, 'profile pack identity');
-    assert(
-      directProfileRecord.provenance.qualification.status === 'unqualified' &&
-        directProfileRecord.provenance.qualification.evidenceId === null &&
-        directProfileRecord.provenance.qualification.reason === 'PROFILE_NOT_QUALIFIED',
-      'profile qualification status',
-    );
     assert(
       JSON.stringify(located) === JSON.stringify(['wasm', profileCase.pack]),
       'profile relocation order',
@@ -181,10 +186,6 @@ try {
     renderProfile(profileCase.id, directProfileRecord.provenance);
   }
   pass('profiles', 'Human BCR and Mouse BCR profiles loaded gzip assets and matched across Direct and Worker.');
-
-  const scopeErrors = await captureProfileScopeErrors();
-  errors.scopeOrganism = scopeErrors.organism;
-  errors.scopeLocus = scopeErrors.locus;
 
   const worker = await createTrackedWorker({
     reference: { kind: 'custom', bytes: customBytes },
@@ -320,7 +321,7 @@ async function importRootWithoutSideEffects() {
     },
   });
   try {
-    const rootModule = await import('@obenno/cdr3po');
+    const rootModule = await import('@obenno/cdr3po-wasm');
     assert(fetchCalls === 0, `root import unexpectedly invoked fetch (${fetchCalls})`);
     assert(
       wasmInstantiateCalls === 0,
@@ -357,35 +358,6 @@ function disposeAll() {
     }
   }
   return failures;
-}
-
-async function captureProfileScopeErrors() {
-  const annotator = await createTrackedDirect({
-    reference: { kind: 'profile', profile: 'human-bcr' },
-    locateAsset: relocatedAsset,
-  });
-  cleanup.push(() => annotator.dispose());
-  try {
-    const organism = captureSyncError('PROFILE_SCOPE_MISMATCH', () =>
-      annotator.annotate({
-        sequence: customQuery,
-        scope: { kind: 'known', organism: 'mouse', locus: 'IGH' },
-      }),
-    );
-    assert(organism.details.profile === 'human-bcr', 'scope organism profile detail');
-    assert(organism.details.expectedOrganism === 'human', 'scope expected organism detail');
-    assert(organism.details.actualOrganism === 'mouse', 'scope actual organism detail');
-    assert(organism.details.locus === 'IGH', 'scope organism locus detail');
-    const locus = captureSyncError('PROFILE_SCOPE_MISMATCH', () =>
-      annotator.annotate({
-        sequence: customQuery,
-        scope: { kind: 'known', organism: 'human', locus: 'TRA' },
-      }),
-    );
-    return Object.freeze({ organism, locus });
-  } finally {
-    annotator.dispose();
-  }
 }
 
 async function captureWorkerStartError(referenceBytes) {
@@ -666,13 +638,23 @@ function renderCheck(status, id, detail) {
   checkList.append(item);
 }
 
+function assertProvenance(record) {
+  assert(record.schema === 'cdr3po.annotation/3', 'annotation schema');
+  const { provenance } = record;
+  assert(provenance.schema === 'cdr3po.annotation-provenance/2', 'provenance schema');
+  assert(!('qualification' in record) && !('qualification' in provenance), 'obsolete qualification field');
+  for (const key of ['organism', 'locus']) {
+    assert(!(key in provenance), `retired provenance.${key}`);
+  }
+}
+
 function renderProfile(id, provenance) {
   const article = document.createElement('article');
   article.className = 'card';
   const heading = document.createElement('h3');
   heading.textContent = id;
   const summary = document.createElement('p');
-  summary.textContent = `${provenance.reference.packId} · ${provenance.qualification.status} · ${provenance.qualification.reason}`;
+  summary.textContent = `${provenance.reference.packId} · rev ${provenance.compatibilityProfile.revision}`;
   const pre = document.createElement('pre');
   pre.tabIndex = 0;
   pre.setAttribute('role', 'region');

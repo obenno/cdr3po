@@ -1,9 +1,9 @@
 ---
 title: Contracts, Limits & Errors
-description: Look up the cdr3po request shape, query preparation rules, runtime-limits/2 ceilings, JavaScript exports and all 21 error codes.
+description: Look up the cdr3po request shape, query preparation rules, runtime-limits/2 ceilings, JavaScript exports and all 20 error codes.
 ---
 
-Use this reference to check inputs and handle failures in the v1.3.0 package and native checkout. Rust owns query preparation, reference checks and the Annotation Record. JavaScript adds asset, lifecycle and Worker errors.
+Use this reference to check inputs and handle failures in the v1.3.0 SDK, native CLI and Rust library. Rust owns query preparation, reference checks and the Annotation Record. JavaScript adds asset, lifecycle and Worker errors.
 
 ## Request and response contracts
 
@@ -12,21 +12,8 @@ Direct and Worker accept `AnnotationRequest | string`. A string supplies only `s
 | Request field | Type or values | Required or default |
 |---|---|---|
 | `sequence` | Nucleotide string, without FASTA header | Required, nonempty after preparation |
-| `scope` | `QueryScopeEvidence` | Optional. Defaults to `{ kind: "unspecified" }` |
-| `scope.kind` | `"known"` or `"unspecified"` | Required when passing scope |
-| `scope.organism` | `"human"` or `"mouse"` | Optional for `known` (at least one of `organism` or `locus` required) |
-| `scope.locus` | `"IGH"`, `"IGK"`, `"IGL"`, `"TRA"`, `"TRB"`, `"TRD"`, `"TRG"` | Optional for `known` (at least one of `organism` or `locus` required). BCR profiles reject T-cell loci |
 
-Example request for a human profile (`scope` is optional and may include `organism`, `locus`, or both):
-
-```json
-{
-  "sequence": "CAGGTGCAGCTGGTGGAGTCTGGG",
-  "scope": { "kind": "known", "locus": "IGH" }
-}
-```
-
-`cdr3po.annotation/2` wraps a checked `result` and `cdr3po.annotation-provenance/1` metadata. The [output reference](/cdr3po/reference/output-format/) defines every field and the TSV projection. See [profile status and result exclusions](/cdr3po/reference/compatibility-profiles/) before interpreting qualification. The [native CLI](/cdr3po/guides/rust-and-cli/) omits provenance for custom FASTA unless you pass `--record`.
+`cdr3po.annotation/3` wraps a checked `result` and `cdr3po.annotation-provenance/2` metadata. The [output reference](/cdr3po/reference/output-format/) defines every field and the TSV projection. The [native CLI](/cdr3po/guides/rust-and-cli/) omits provenance only for positional FASTA paths without `--record`.
 
 ## Query preparation (`iupac-query-preparation/1`)
 
@@ -61,31 +48,30 @@ The retained context estimate is not a cap on process memory. The Worker option 
 
 ## Typed errors (`cdr3po.error/1`)
 
-Check `code` for the failure and `operation` for where it occurred. The message is for display. `details` is a code-specific object and can be empty. For example, requesting `TRB` alone under `human-bcr` returns (an omitted partner field serializes as `null`):
+Check `code` for the failure and `operation` for where it occurred. The message is for display. `details` is a code-specific object and can be empty. For example, exceeding the 8,192-byte prepared sequence ceiling stops on the first byte past the limit (whereas `query_transport_bytes` reports the full raw UTF-8 length) and returns:
 
 ```json
 {
   "schema": "cdr3po.error/1",
-  "code": "PROFILE_SCOPE_MISMATCH",
+  "code": "RESOURCE_LIMIT_EXCEEDED",
   "operation": "annotation.annotate",
-  "message": "query receptor locus is outside the selected compatibility profile",
-  "details": { "profile": "human-bcr", "organism": null, "locus": "TRB" }
+  "message": "runtime resource limit exceeded",
+  "details": { "policy": "runtime-limits/2", "resource": "query_bytes", "actual": 8193, "limit": 8192 }
 }
 ```
 
-JavaScript exposes `Cdr3poError` and `isCdr3poError(value)` from the root. The guard tests the error instance, not parsed JSON. `err.toJSON()` returns a `Cdr3poErrorEnvelope`. Branch on the following 21 codes. See [troubleshooting](/cdr3po/troubleshooting/) for recovery checks.
+JavaScript exposes `Cdr3poError` and `isCdr3poError(value)` from the root. The guard tests the error instance, not parsed JSON. `err.toJSON()` returns a `Cdr3poErrorEnvelope`. Branch on the following 20 codes. See [troubleshooting](/cdr3po/troubleshooting/) for recovery checks.
 
 | Code | Typical operation | What to check |
 |---|---|---|
 | `QUERY_REQUIRED` | `annotation.annotate` | Input is missing or empty after preparation |
-| `QUERY_INVALID` | `annotation.annotate` | Request field, type or scope value |
+| `QUERY_INVALID` | `annotation.annotate` | Request field or type |
 | `RESOURCE_LIMIT_EXCEEDED` | `annotation.annotate`, `reference.load`, `runtime.lifecycle` | `policy`, `resource`, `actual`, `limit` |
 | `REFERENCE_DECOMPRESSION_FAILED` | `reference.load` | Gzip data and encoding |
 | `REFERENCE_INTEGRITY_MISMATCH` | `reference.load` | Expected and actual pack identity |
 | `REFERENCE_FORMAT_INVALID` | `reference.load` | FASTA line, field or encoding |
 | `REFERENCE_MANIFEST_INVALID` | `reference.load` | Manifest file and fields |
 | `REFERENCE_PROFILE_MISMATCH` | `reference.load` | Pack and profile selection |
-| `PROFILE_SCOPE_MISMATCH` | `annotation.annotate` | Organism and locus against selected profile |
 | `PROFILE_UNSUPPORTED` | `reference.load` | Profile ID |
 | `CONTEXT_BUILD_FAILED` | `reference.load` | Reference index construction |
 | `ANNOTATION_FAILED` | `annotation.annotate` | Annotation failure or invalid CLI arguments |
@@ -101,7 +87,9 @@ JavaScript exposes `Cdr3poError` and `isCdr3poError(value)` from the root. The g
 
 ## Package root exports
 
-The ESM root `@obenno/cdr3po` reads no assets on import. In v1.2.0, `/direct` and `/worker` also export `Cdr3poError`, `isCdr3poError` and shared record types. Use the root exports if you support v1.1.0 as well.
+The v1.3.0 SDK root `@obenno/cdr3po-wasm` reads no assets on import. The `/direct` and `/worker` entry points also export `Cdr3poError`, `isCdr3poError` and shared record types, as they did in v1.2.0. Version 1.1.0 requires the root exports.
+
+For the previous SDK, pin `@obenno/cdr3po@1.2.0` exactly. Version 1.3.0 of `@obenno/cdr3po` launches the native CLI. See [SDK migration and installation](/cdr3po/getting-started/installation/).
 
 | Value exports | Purpose |
 |---|---|

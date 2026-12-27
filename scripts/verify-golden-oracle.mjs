@@ -62,7 +62,7 @@ function sha256(buf) {
 }
 
 function parseArgs(argv) {
-  let referencesDir = null;
+  let referencesDir = process.env.CDR3PO_REFERENCES_DIR;
   let surfaces = ['direct', 'cli'];
   let cliBin = null;
 
@@ -82,7 +82,7 @@ function parseArgs(argv) {
       cliBin = arg.slice('--cli-bin='.length);
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        'Usage: node scripts/verify-golden-oracle.mjs --references-dir <dir> [--surfaces direct,cli,worker] [--cli-bin <path>]',
+        'Usage: bun scripts/verify-golden-oracle.mjs [--references-dir <dir>] [--surfaces direct,cli,worker] [--cli-bin <path>]\nReferences default to CDR3PO_REFERENCES_DIR. Worker requires Bun.',
       );
       process.exit(0);
     } else {
@@ -149,7 +149,7 @@ function canonicalDecimal(value) {
 
 function projectComparatorFields(record) {
   const { result } = record;
-  assert.equal(record.schema, 'cdr3po.annotation/2', 'Expected cdr3po.annotation/2 record');
+  assert.equal(record.schema, 'cdr3po.annotation/3', 'Expected cdr3po.annotation/3 record');
   assert.equal(result.engine, 'trust4-port', 'Expected trust4-port engine');
   for (const w of result.warnings) {
     assert.ok(ALLOWED_WARNINGS.has(w), `Unexpected warning: ${w}`);
@@ -194,7 +194,7 @@ function canonicalJson(value) {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
 }
 
-function prepareVerifiedReferences(referencesDir, bundleRefs, tempDir) {
+export function prepareVerifiedReferences(referencesDir, bundleRefs, tempDir) {
   const resolved = {};
   for (const [packId, meta] of Object.entries(bundleRefs)) {
     const gzCandidate = path.join(referencesDir, `${packId}.fa.gz`);
@@ -223,7 +223,7 @@ function prepareVerifiedReferences(referencesDir, bundleRefs, tempDir) {
     assert.equal(sha256(decompressed), meta.rawSha256, `${packId} decompressed rawSha256 mismatch`);
 
     const stagedPath = path.join(tempDir, `${packId}.fa.gz`);
-    fs.writeFileSync(stagedPath, gzBytes);
+    fs.writeFileSync(stagedPath, gzBytes, { flag: 'wx', mode: 0o600 });
     resolved[packId] = stagedPath;
   }
   return resolved;
@@ -261,11 +261,15 @@ function loadSuite(suiteName, suiteMeta) {
     if (!line.trim()) continue;
     const obj = JSON.parse(line);
     assert.equal(obj.schema, 'cdr3po.trust4-oracle-comparator/1');
+    assert.ok(!expectedById.has(obj.id), `${suiteName} duplicate comparator ID`);
     expectedById.set(obj.id, obj.fields);
   }
   assert.equal(expectedById.size, suiteMeta.rows, `${suiteName} aggregate row count mismatch`);
 
-  const rows = manifest.rows.map((row) => {
+  const fastaIds = [...fastaRows.keys()];
+  const expectedIds = [...expectedById.keys()];
+  const rows = manifest.rows.map((row, index) => {
+    assert.ok(row.id === fastaIds[index] && row.id === expectedIds[index], `${suiteName} row order mismatch`);
     assert.equal(fastaRows.get(row.id), row.sequence, `${suiteName} FASTA vs manifest mismatch for ${row.id}`);
     const expected = expectedById.get(row.id);
     assert.ok(expected, `${suiteName} missing oracle row for ${row.id}`);
@@ -317,10 +321,7 @@ async function runDirectSurface(rows, stagedRefs) {
   const records = new Map();
   try {
     for (const row of rows) {
-      const record = annotators[row.profile].annotate({
-        sequence: row.sequence,
-        scope: { kind: 'known', organism: row.organism, locus: row.locus },
-      });
+      const record = annotators[row.profile].annotate(row.sequence);
       records.set(`${row.suite}:${row.id}`, record);
     }
   } finally {
@@ -344,10 +345,7 @@ async function runWorkerSurface(rows, stagedRefs) {
   const records = new Map();
   try {
     for (const row of rows) {
-      const record = await annotators[row.profile].annotate({
-        sequence: row.sequence,
-        scope: { kind: 'known', organism: row.organism, locus: row.locus },
-      });
+      const record = await annotators[row.profile].annotate(row.sequence);
       records.set(`${row.suite}:${row.id}`, record);
     }
   } finally {
@@ -369,21 +367,17 @@ function runCliSurface(rows, stagedRefs, cliBin) {
         stagedRefs[row.packId],
         '--manifest',
         MANIFEST_PATH,
-        '--organism',
-        row.organism,
-        '--locus',
-        row.locus,
         '--',
         row.sequence,
       ],
-      { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 },
+      { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] },
     );
     records.set(`${row.suite}:${row.id}`, JSON.parse(stdout));
   }
   return records;
 }
 
-function verifySurfaceAgainstOracle(surface, rows, records, expectedProfileQualification) {
+function verifySurfaceAgainstOracle(surface, rows, records, profiles, bundle) {
   let comparisons = 0;
   const mismatches = [];
 
@@ -391,13 +385,18 @@ function verifySurfaceAgainstOracle(surface, rows, records, expectedProfileQuali
     const key = `${row.suite}:${row.id}`;
     const record = records.get(key);
     assert.ok(record, `${surface}: missing record for ${key}`);
-    const expected = expectedProfileQualification.get(row.profile);
-    assert.ok(expected, `Missing qualification descriptor for ${row.profile}`);
-    assert.deepEqual(
-      record.provenance?.qualification,
-      expected,
-      `${surface}: expected ${expected.status} provenance for ${key}`,
-    );
+    const provenance = record.provenance;
+    assert.equal(provenance.schema, 'cdr3po.annotation-provenance/2');
+    assert.ok(!Object.hasOwn(provenance, 'qualification'), 'Unexpected per-record qualification');
+    assert.ok(!Object.hasOwn(provenance, 'organism'), 'Unexpected provenance.organism');
+    assert.ok(!Object.hasOwn(provenance, 'locus'), 'Unexpected provenance.locus');
+    assert.deepEqual(provenance.compatibilityProfile, profiles.get(row.profile));
+    assert.deepEqual(provenance.reference, {
+      kind: 'pack', packId: row.packId, rawSha256: bundle.references[row.packId].rawSha256,
+    });
+    assert.deepEqual(provenance.trust4Baseline, {
+      version: bundle.trust4Baseline.version, commit: bundle.trust4Baseline.commit,
+    });
     assert.equal(
       record.result?.airr?.sequence,
       row.sequence,
@@ -410,43 +409,36 @@ function verifySurfaceAgainstOracle(surface, rows, records, expectedProfileQuali
       const actualJson = canonicalJson(actual[field]);
       const expectedJson = canonicalJson(row.expected[field]);
       if (actualJson !== expectedJson) {
-        mismatches.push({ surface, key, field, expected: row.expected[field], actual: actual[field] });
+        mismatches.push(field);
       }
     }
   }
 
   if (mismatches.length > 0) {
-    console.error(`Oracle mismatch on surface ${surface} (${mismatches.length} field mismatches):`);
-    for (const m of mismatches.slice(0, 10)) {
-      console.error(`  ${m.key} [${m.field}]: expected=${JSON.stringify(m.expected)} actual=${JSON.stringify(m.actual)}`);
-    }
-    process.exit(1);
+    throw new Error(`${surface}: ${mismatches.length} field mismatches in ${[...new Set(mismatches)].join(', ')}`);
   }
 
   return comparisons;
 }
 
-function loadExpectedProfileQualification() {
+function loadExpectedProfiles() {
   const map = new Map();
   for (const id of ['human-bcr', 'mouse-bcr']) {
     const profiles = COMPATIBILITY_PROFILES.filter((profile) => profile.id === id);
-    assert.equal(profiles.length, 1, `Invalid profile count for ${id}`);
-    const { qualificationState: state, qualificationEvidenceId: evidenceId } = profiles[0];
-    const pending = state === 'pending' && evidenceId === null;
-    const qualified = state === 'qualified' && typeof evidenceId === 'string' && evidenceId.trim().length > 0;
-    assert.ok(pending || qualified, `Invalid qualification descriptor for ${id}`);
-    map.set(id, qualified
-      ? { status: 'qualified', evidenceId, reason: null }
-      : { status: 'unqualified', evidenceId: null, reason: 'PROFILE_NOT_QUALIFIED' });
+    if (profiles.length !== 1) throw new Error(`Invalid profile count for ${id}`);
+    const { revision } = profiles[0];
+    if (revision !== 5) throw new Error(`Invalid profile revision for ${id}`);
+    map.set(id, { id, revision });
   }
   return map;
 }
 
-async function main() {
-  const { referencesDir, surfaces, cliBin } = parseArgs(process.argv.slice(2));
-  const bundleManifest = JSON.parse(
-    fs.readFileSync(path.join(GOLDEN_ROOT, 'bundle-manifest.json'), 'utf8'),
-  );
+// Pin the manifest independently of the hashes inside it. Review any replacement baseline.
+export function loadGoldenBundle() {
+  const bytes = fs.readFileSync(path.join(GOLDEN_ROOT, 'bundle-manifest.json'));
+  const digest = sha256(bytes);
+  assert.equal(digest, 'dffc6504c12af8aa0f473c3a26ec53a39139036e08c9ac607facc0625ecbe0c7', 'Golden manifest drift');
+  const bundleManifest = JSON.parse(bytes);
   assert.equal(bundleManifest.schema, 'cdr3po.golden-oracle-bundle/1');
 
   const allRows = [
@@ -454,8 +446,13 @@ async function main() {
     ...loadSuite('ambiguity-v1', bundleManifest.suites['ambiguity-v1']),
   ];
   assert.equal(allRows.length, 564);
+  return { bundleManifest, allRows, digest };
+}
 
-  const expectedProfileQualification = loadExpectedProfileQualification();
+async function main() {
+  const { referencesDir, surfaces, cliBin } = parseArgs(process.argv.slice(2));
+  const { bundleManifest, allRows } = loadGoldenBundle();
+  const profiles = loadExpectedProfiles();
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cdr3po-golden-oracle-'));
   try {
@@ -481,7 +478,7 @@ async function main() {
       } else if (surface === 'cli') {
         records = runCliSurface(allRows, stagedRefs, resolveCliBinary(cliBin));
       }
-      const comparisons = verifySurfaceAgainstOracle(surface, allRows, records, expectedProfileQualification);
+      const comparisons = verifySurfaceAgainstOracle(surface, allRows, records, profiles, bundleManifest);
       const elapsedMs = Math.round(performance.now() - start);
       recordsBySurface.set(surface, records);
       summary.surfaces[surface] = { rows: allRows.length, comparisons, mismatches: 0, elapsedMs };
@@ -508,7 +505,11 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().catch((err) => {
+    // A failed child command or assertion can carry query bytes and entire records.
+    console.error(err.code === 'ERR_ASSERTION' || err.cmd || err instanceof SyntaxError
+      ? 'Golden oracle verification failed: check inputs, builds and output integrity.' : err.message);
+    process.exitCode = 1;
+  });
+}

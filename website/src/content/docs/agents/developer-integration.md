@@ -7,28 +7,34 @@ Use this prompt when you want a coding agent to change an application. For an an
 
 ## Copy the integration prompt
 
-Open the existing project and describe the feature you want. The agent should use the project's package manager and [installation path for its runtime](/cdr3po/getting-started/installation/). If you are testing a preview, share the relevant guide using **View .md**.
+Use an agent that can edit your project and run local commands. Describe the feature and supply the build and test commands if the project doesn't document them. Check the [tools and installation options](/cdr3po/getting-started/installation/) for your runtime. Use **View .md** to share a guide with the agent.
 
 ```text
-Inspect my existing app. Clarify any missing requirements before editing.
-Implement only the requested cdr3po feature. Ask before installs or hosting changes.
+Implement the requested cdr3po 1.3.0 feature in my app. Inspect the manifest,
+lockfile and build configuration. Use local 1.3.0 docs or README unless
+https://obenno.github.io/cdr3po/llms.txt identifies both version 1.3.0
+and the @obenno/cdr3po-wasm SDK.
+Clarify ambiguous requirements. Ask before installs or hosting changes.
 
-Choose one interface using the matching docs:
-- JS/TS: npm @obenno/cdr3po@1.3.0. Use /direct for Node.js or Bun scripts,
-  /worker for browser UIs.
-- Rust or CLI: build GitHub obenno/cdr3po tag v1.3.0. Verified profiles
-  need the matching npm reference pack and manifest.
+Choose the interface that fits the project:
+- JS/TS: @obenno/cdr3po-wasm@1.3.0. Migrate imports, import maps and asset
+  paths. Use /direct for Node.js or Bun scripts, /worker for browser UIs.
+- CLI: prebuilt native release archive (embeds both BCR packs; no Node.js
+  needed) or Node.js >=22 with @obenno/cdr3po@1.3.0 on a supported platform.
+- Rust: use the supplied 1.3.0 checkout or GitHub obenno/cdr3po tag v1.3.0.
+  Verified profiles need matching SDK packs and manifest.
 
-Never infer scope. Check evidence limits, handle errors by code and
-release resources. Test success and failure with synthetic data.
-Report the source, version, files changed and test results.
+Verify version 1.3.0. If setup fails twice, report the error and stop.
+Preserve provenance, handle errors by code and release resources. Test success
+and failure with synthetic data. Run the project's build and tests. Report the
+source, version, files changed and test results.
 
 State that cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
 ```
 
 ## Choose the matching Markdown guide
 
-For JavaScript or TypeScript, the [npm package](https://www.npmjs.com/package/@obenno/cdr3po) includes WASM, declarations and both reference packs. For native Rust or CLI work, the [GitHub source at v1.3.0](https://github.com/obenno/cdr3po/tree/v1.3.0) includes the manifest. Verified native runs also need the matching pack from the npm installation.
+The [SDK](/cdr3po/getting-started/installation.md) and prebuilt native `cdr3po` downloads include both reference packs. The npm CLI installs the SDK at the same version. A [source checkout](https://github.com/obenno/cdr3po) includes only the manifest, so supply matching packs separately for verified profiles when building from source.
 
 | Task | Markdown guides |
 |---|---|
@@ -43,7 +49,6 @@ For JavaScript or TypeScript, the [npm package](https://www.npmjs.com/package/@o
 
 Review these cases against the target installation:
 
-- A new query starts with unspecified scope unless the caller supplies `organism`, `locus`, or both. Do not prompt for locus or chain type when unknown; any supplied field is still checked against the selected profile (`PROFILE_SCOPE_MISMATCH`).
 - A blank query fails with `QUERY_REQUIRED`. A valid short query can succeed with `junction: null`. Preserve `false` when productivity is explicitly negative.
-- Check `provenance.qualification`. Pending profiles (v1.3.0 revision 5) return `unqualified` with `PROFILE_NOT_QUALIFIED`. On qualified profiles, reverse results and ambiguity outside forward human `IGH` return `OUTSIDE_QUALIFIED_SCOPE`. Both reasons have a null evidence ID. Verify the original orientation and organism separately.
+- Preserve the cdr3po and TRUST4 versions, reference identity and checksum from `provenance`.
 - JavaScript callers handle errors with `isCdr3poError` and `err.code`. They call `dispose()` on teardown and handle pending Worker rejections.

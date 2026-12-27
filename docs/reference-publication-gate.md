@@ -129,10 +129,23 @@ TRUST4’s distribution and an archive sequence match help identify the material
 
 ## Release workflow handoff
 
-After acceptance, the release maintainer verifies the retained `.tgz` against
-the signed-off digest above. Where Actions artifact storage is authorized,
+**v1.3.0 package split:** Before approval, verify the CLI and all three SDK
+imports in the [breaking-change notice](release-notes/v1.3.0.md) against
+the final packages. Publish the pinning warning before uploading the 1.3.0 CLI to npm.
+Put the verified notice first in the GitHub release notes and update the
+installation guides. The single-package approval below does not cover the
+new distribution.
+
+Keep the 1.2.0 `packed-inventory.json` and `package-inventory.json` as historical
+evidence. The new SDK uses `wasm-packed-inventory.json` for the 41-file package
+and `wasm-package-inventory.json` for controlled staging. These describe a
+candidate. They do not establish release acceptance. Review the revised notices,
+the renamed SDK's reference rights and each software-only package before release.
+
+After acceptance, the release maintainer verifies the retained SDK `.tgz`
+against its signed-off digest. Where Actions artifact storage is authorized,
 use the approved handoff run in this repository to upload only that file as
-`approved-npm-candidate`, with `obenno-cdr3po-<version>.tgz` at the artifact
+`approved-npm-candidate`, with `obenno-cdr3po-wasm-<version>.tgz` at the artifact
 root. Set the repository variable `CDR3PO_ACCEPTED_RUN_ID` to that run's numeric
 ID. The input comes from controlled storage; regular CI builds are not a source
 of accepted tarballs. If the authorized handoff is unavailable, release stays
@@ -149,21 +162,49 @@ Before the first release with this workflow, configure the `github-pages`
 environment to allow release **tags** matching `v*.*.*`. A `main` or `dev`
 branch rule alone cannot authorize a tag deployment. Keep Pages configured
 to publish through GitHub Actions. Check the `npm-release` environment's
-tag policy and the approved handoff before publishing.
+tag policy and the approved handoff before publishing. Confirm npm publish
+access for the SDK, the four platform packages and the CLI launcher. Check
+each package's trusted publisher configuration against `release.yml` and
+the `npm-release` environment. Remove preview-only wording in the guides
+before approving the final bytes.
 
-1. Run **Release npm Package** with `dry_run` enabled. The workflow checks
-   the sealed archive and inventory, runs consumer smoke tests and builds
-   the docs. A dry run cannot publish.
+1. Run **Release npm and native CLI** with `dry_run` enabled. The workflow
+   verifies the accepted npm archive, tests its consumers, builds the docs and
+   verifies all four native archives. It packages the verified executables,
+   installs the CLI by name on each platform from a temporary loopback registry
+   and rehearses all six uploads offline. A dry run cannot publish. To exercise
+   native packaging before npm acceptance, use **Verify native archives**.
 2. After promotion to `main`, push the exact `v<version>` tag or run the
    workflow on that tag with `dry_run` disabled. The workflow builds the
-   site at the tagged commit and stages it for seven days. A failed site
-   build blocks publication. The npm version check runs immediately before
-   publishing the approved archive.
-3. After npm publication, the GitHub Release job checks that npm `latest`
-   points to the accepted version. Pages then checks both npm and the latest
-   GitHub Release before deploying the staged site.
+   site and native archives at the tagged commit and stages them for seven
+   days. Any missing target, failed download check or failed site build blocks
+   npm publication. Confirm the release policy covers unsigned CLI binaries.
+3. Publish the four platform packages, then `@obenno/cdr3po-wasm`, then
+   `@obenno/cdr3po`. Each dependency must be visible at the expected version
+   and integrity before advancing. Retry a partial upload only with the same
+   staged artifacts. The workflow skips byte-identical published versions
+   and stops on conflicting versions or digests.
+4. After npm publication, the GitHub Release job checks that npm `latest`
+   points to the accepted version. It verifies the staged files, uploads the
+   four archives and `SHA256SUMS` to a draft and downloads them again for
+   verification before publication. Pages checks both public versions before
+   deploying the staged site.
 
 If GitHub Release or Pages fails after npm succeeds, correct the cause and
 rerun **only failed jobs** in the same run while the artifact is available.
-This preserves the successful npm job. If a newer release supersedes this one
-or the artifact expires, stop. The next package release will build a fresh site.
+This preserves the successful npm job. A retry adds only missing files to a
+draft. A published release must already contain the exact verified downloads.
+Stop on conflicting bytes, expired artifacts or a superseding release. Never
+rebuild or overwrite assets to complete a partial release.
+
+### Native archive scope
+
+The [native build workflow](../.github/workflows/native-dry-run.yml) runs
+without publication permissions. Each target checks the extracted commands,
+the CLI oracle and the retained download. The staging job checks each artifact
+against its originating job's ID and SHA-256, version, commit, tag and target.
+Only the four archive files and a combined `SHA256SUMS` enter the release.
+Keep the per-target evidence in Actions. Standalone checks retain artifacts
+for one day. Release calls retain them for seven days.
+
+Archives contain the commands (`cdr3po` with `human-bcr@1` and `mouse-bcr@1` embedded at release build time via `CDR3PO_EMBED_REFERENCES_DIR`, plus `compare-trust4`), instructions, and software and data notices (`LICENSE`, `LICENSES.md`, `NOTICE`). The `.fa.gz` packs remain excluded from Git, the Cargo crate, and standalone CI artifacts; release builds source the verified bytes from the approved npm package and check their exact pinned SHA-256s in `build.rs`. Because the component rights bases in `trust4-npm-rights-review-2026-12-03` (IMGT® CC BY 4.0 and GRCh38/GENCODE/INSDC open reuse) are channel-agnostic, extending `1.3.0` release acceptance covers both `@obenno/cdr3po-wasm` on npm and the embedded prebuilt `cdr3po` executables in GitHub Release archives and npm platform packages (`@obenno/cdr3po-*`), subject to retaining `LICENSE`, `LICENSES.md`, and `NOTICE`. See [ADR-0010](adr/0010-native-release-assets.md).

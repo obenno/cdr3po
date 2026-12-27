@@ -3,8 +3,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::runtime::{
-    checked, AnnotationRequest, AnnotationRuntime, ProfileSelection, QueryScopeEvidence,
-    ReferenceEncoding, ReferenceInput, RuntimeConfig, RuntimeLimitPolicyId,
+    checked, AnnotationRequest, AnnotationRuntime, ProfileSelection, ReferenceEncoding,
+    ReferenceInput, RuntimeConfig, RuntimeLimitPolicyId,
 };
 use crate::Cdr3poOperation;
 
@@ -471,10 +471,7 @@ impl Annotator {
 
     pub fn annotate(&self, query: &str) -> Result<AnnotationResult, String> {
         self.runtime
-            .annotate(AnnotationRequest {
-                sequence: query,
-                scope: QueryScopeEvidence::Unspecified,
-            })
+            .annotate(AnnotationRequest { sequence: query })
             .map(|record| record.into_result())
             .map_err(|error| error.to_string())
     }

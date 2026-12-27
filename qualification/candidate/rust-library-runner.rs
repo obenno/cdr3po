@@ -4,9 +4,8 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use cdr3po::{
-    AnnotationRequest, AnnotationRuntime, Organism, ProfileId, ProfileSelection,
-    QueryScopeEvidence, ReceptorLocus, ReferenceInput, ReferencePackManifest, RuntimeConfig,
-    RuntimeLimitPolicyId,
+    AnnotationRequest, AnnotationRuntime, Organism, ProfileId, ProfileSelection, ReferenceInput,
+    ReferencePackManifest, RuntimeConfig, RuntimeLimitPolicyId,
 };
 
 struct Args {
@@ -58,7 +57,7 @@ fn run() -> Result<(), String> {
         let mut fields = line.split('\t');
         let id = required_field(fields.next(), "id")?;
         let organism_text = required_field(fields.next(), "organism")?;
-        let locus_text = required_field(fields.next(), "locus")?;
+        let _locus_text = required_field(fields.next(), "locus")?;
         let sequence = required_field(fields.next(), "sequence")?;
         if fields.next().is_some() {
             return Err(format!("qualification input row {id} has extra fields"));
@@ -70,16 +69,12 @@ fn run() -> Result<(), String> {
             return Err(format!("qualification input row has an unsafe identifier: {id}"));
         }
         let organism = parse_organism(organism_text)?;
-        let locus = parse_locus(locus_text)?;
         let runtime = match organism {
             Organism::Human => &human,
             Organism::Mouse => &mouse,
         };
         let record = runtime
-            .annotate(AnnotationRequest {
-                sequence,
-                scope: QueryScopeEvidence::Known { organism, locus },
-            })
+            .annotate(AnnotationRequest { sequence })
             .map_err(|error| error.to_json().unwrap_or_else(|_| error.to_string()))?;
         let record_json = record
             .to_json()
@@ -161,19 +156,6 @@ fn parse_organism(value: &str) -> Result<Organism, String> {
         "human" => Ok(Organism::Human),
         "mouse" => Ok(Organism::Mouse),
         _ => Err(format!("unsupported organism: {value}")),
-    }
-}
-
-fn parse_locus(value: &str) -> Result<ReceptorLocus, String> {
-    match value {
-        "IGH" => Ok(ReceptorLocus::Igh),
-        "IGK" => Ok(ReceptorLocus::Igk),
-        "IGL" => Ok(ReceptorLocus::Igl),
-        "TRA" => Ok(ReceptorLocus::Tra),
-        "TRB" => Ok(ReceptorLocus::Trb),
-        "TRD" => Ok(ReceptorLocus::Trd),
-        "TRG" => Ok(ReceptorLocus::Trg),
-        _ => Err(format!("unsupported receptor locus: {value}")),
     }
 }
 

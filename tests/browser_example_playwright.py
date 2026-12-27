@@ -171,7 +171,6 @@ def main() -> None:
             expected_error_codes = {
                 "ASSET_LOAD_FAILED",
                 "REFERENCE_INTEGRITY_MISMATCH",
-                "PROFILE_SCOPE_MISMATCH",
                 "RESOURCE_LIMIT_EXCEEDED",
                 "WORKER_START_FAILED",
                 "WORKER_CAPACITY_EXCEEDED",
@@ -180,43 +179,19 @@ def main() -> None:
             }
             actual_error_codes = {entry["code"] for entry in report["errors"].values()}
             assert expected_error_codes.issubset(actual_error_codes)
-            assert report["profiles"]["human-bcr"]["qualification"] == {
-                "status": "unqualified",
-                "evidenceId": None,
-                "reason": "PROFILE_NOT_QUALIFIED",
-            }
-            assert report["profiles"]["mouse-bcr"]["qualification"] == {
-                "status": "unqualified",
-                "evidenceId": None,
-                "reason": "PROFILE_NOT_QUALIFIED",
-            }
+            for organism in ("human", "mouse"):
+                profile = f"{organism}-bcr"
+                provenance = report["profiles"][profile]
+                assert provenance["schema"] == "cdr3po.annotation-provenance/2"
+                assert provenance["compatibilityProfile"] == {"id": profile, "revision": 5}
+                assert provenance["reference"]["packId"] == f"{profile}@1"
+                assert "organism" not in provenance
+                assert "locus" not in provenance
+                assert "qualification" not in provenance
             assert report["errors"]["queryBytes"]["details"]["resource"] == "query_bytes"
             assert report["errors"]["queryTransportBytes"]["details"]["resource"] == "query_transport_bytes"
             assert report["errors"]["workerQueryBytes"]["details"]["resource"] == "query_bytes"
             assert report["errors"]["workerQueryTransportBytes"]["details"]["resource"] == "query_transport_bytes"
-            assert report["errors"]["scopeOrganism"] == {
-                "schema": "cdr3po.error/1",
-                "code": "PROFILE_SCOPE_MISMATCH",
-                "operation": "annotation.annotate",
-                "message": "query organism is outside the selected compatibility profile",
-                "details": {
-                    "profile": "human-bcr",
-                    "expectedOrganism": "human",
-                    "actualOrganism": "mouse",
-                    "locus": "IGH",
-                },
-            }
-            assert report["errors"]["scopeLocus"] == {
-                "schema": "cdr3po.error/1",
-                "code": "PROFILE_SCOPE_MISMATCH",
-                "operation": "annotation.annotate",
-                "message": "query receptor locus is outside the selected compatibility profile",
-                "details": {
-                    "profile": "human-bcr",
-                    "organism": "human",
-                    "locus": "TRA",
-                },
-            }
             assert report["workerProtocol"]["pendingShared"] is True
             assert report["workerProtocol"]["futureShared"] is True
             assert report["cleanup"]["complete"] is True

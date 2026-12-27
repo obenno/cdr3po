@@ -2,12 +2,12 @@
 /**
  * Slim cross-OS (Linux/macOS/Windows) packed-tarball consumer smoke test.
  *
- * Clean-installs a packed `@obenno/cdr3po` `.tgz` with npm and/or Bun inside a
+ * Clean-installs a packed `@obenno/cdr3po-wasm` `.tgz` with npm and/or Bun inside a
  * fresh OS temp directory and verifies:
  *   1. Optional exact SHA-256 of the `.tgz` artifact.
  *   2. Side-effect-free root import + shared error helpers (root only on the frozen 1.1.0 artifact).
  *   3. Direct Annotator: custom FASTA, bundled `human-bcr` and `mouse-bcr` packs (default `file:` URLs),
- *      typed error handling (`QUERY_REQUIRED`, `PROFILE_SCOPE_MISMATCH`, `ANNOTATOR_DISPOSED`), idempotent dispose.
+ *      typed error handling (`QUERY_REQUIRED`, `QUERY_INVALID`, `ANNOTATOR_DISPOSED`; plus `PROFILE_SCOPE_MISMATCH` on frozen 1.1.0/1.2.0 artifacts), idempotent dispose.
  *   4. Worker Annotator (native `Worker` on Bun, minimal `node:worker_threads` bridge on Node):
  *      exact parity with Direct on custom FASTA and bundled `human-bcr` pack + clean disposal.
  *
@@ -32,6 +32,8 @@ const tarballPath = resolve(options.tarball);
 const tarballBytes = await readFile(tarballPath);
 const actualSha256 = createHash('sha256').update(tarballBytes).digest('hex');
 const frozenV110 = actualSha256 === '7f9b82633c92c538e23d9f60e76884504cb7d83fc6226458dc580b873ec573fb';
+const frozen = frozenV110 || actualSha256 === 'c16314b25cb858c639f196d27a39e141bd395b2af1bebcab94c0b4d7265c5952';
+const sdk = frozen ? '@obenno/cdr3po' : '@obenno/cdr3po-wasm';
 
 if (options.expectedSha256 !== null) {
   assert.equal(
@@ -101,6 +103,7 @@ async function runConsumerSmoke(runtime, sourceTarball) {
   try {
     await copyFile(sourceTarball, join(workspace, 'package.tgz'));
     await copyFile(fixturePath, join(workspace, 'fixture.fa'));
+    await copyFile(join(repoRoot, 'scripts/smoke-provenance.mjs'), join(workspace, 'smoke-provenance.mjs'));
     await writeFile(
       join(workspace, 'package.json'),
       `${JSON.stringify({ name: `cdr3po-${runtime}-cross-os-smoke`, version: '1.0.0', private: true, type: 'module' }, null, 2)}\n`,
@@ -147,9 +150,11 @@ function consumerSource(runtime) {
 import { readFile } from 'node:fs/promises';
 import { Worker as NodeWorker } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
+import { assertAnnotation, assertProfileDescriptors } from './smoke-provenance.mjs';
 
+const frozen = ${frozen};
 const installedPkg = JSON.parse(
-  await readFile(new URL('./node_modules/@obenno/cdr3po/package.json', import.meta.url), 'utf8'),
+  await readFile(new URL('./node_modules/${sdk}/package.json', import.meta.url), 'utf8'),
 );
 
 // 1. Root entry is inert (zero WASM instantiation or fetch)
@@ -165,20 +170,21 @@ globalThis.fetch = async (...args) => {
   rootFetches += 1;
   return originalFetch(...args);
 };
-const root = await import('@obenno/cdr3po');
+const root = await import('${sdk}');
 WebAssembly.instantiate = originalInstantiate;
 globalThis.fetch = originalFetch;
 
-assert.equal(root.PACKAGE_NAME, '@obenno/cdr3po');
+assert.equal(root.PACKAGE_NAME, '${sdk}');
 assert.equal(root.VERSION, installedPkg.version);
 assert.equal(root.COMPATIBILITY_PROFILES.length, 2);
+if (!frozen) assertProfileDescriptors(root.COMPATIBILITY_PROFILES);
 assert.equal(root.REFERENCE_PACKS.length, 2);
 assert.equal(rootInstantiations, 0);
 assert.equal(rootFetches, 0);
 
 // 2. Single-import error helper re-exports match across all 3 entries
-const directMod = await import('@obenno/cdr3po/direct');
-const workerMod = await import('@obenno/cdr3po/worker');
+const directMod = await import('${sdk}/direct');
+const workerMod = await import('${sdk}/worker');
 if (!${frozenV110}) {
   assert.equal(directMod.Cdr3poError, root.Cdr3poError);
   assert.equal(workerMod.Cdr3poError, root.Cdr3poError);
@@ -194,9 +200,13 @@ const customDirect = await directMod.createDirectAnnotator({
   reference: { kind: 'custom', bytes: fixture },
 });
 const customRecord = customDirect.annotate(query);
-assert.equal(customRecord.schema, 'cdr3po.annotation/2');
+if (frozen) {
+  assert.equal(customRecord.schema, 'cdr3po.annotation/2');
+  assert.equal(customRecord.provenance.qualification.reason, 'CUSTOM_REFERENCE');
+} else {
+  assertAnnotation(customRecord);
+}
 assert.equal(customRecord.result.airr.sequence, query);
-assert.equal(customRecord.provenance.qualification.reason, 'CUSTOM_REFERENCE');
 assert.throws(
   () => customDirect.annotate('   \\n\\t'),
   (err) => root.isCdr3poError(err) && err.code === 'QUERY_REQUIRED',
@@ -212,49 +222,46 @@ assert.throws(
 const humanDirect = await directMod.createDirectAnnotator({
   reference: { kind: 'profile', profile: 'human-bcr' },
 });
-const humanProfile = root.COMPATIBILITY_PROFILES.find((entry) => entry.id === 'human-bcr');
-const mouseProfile = root.COMPATIBILITY_PROFILES.find((entry) => entry.id === 'mouse-bcr');
-const humanQualified = humanProfile?.qualificationState === 'qualified';
-const mouseQualified = mouseProfile?.qualificationState === 'qualified';
-const humanRequest = {
-  sequence: query,
-  scope: { kind: 'known', organism: 'human', locus: 'IGH' },
-};
-const ambiguousRequest = { sequence: 'ATGN', scope: { ...humanRequest.scope, locus: 'IGK' } };
+// Only the two frozen SHA-256 values select this historical contract.
+function assertFrozenProfile(record, id) {
+  const profile = root.COMPATIBILITY_PROFILES.find((entry) => entry.id === id);
+  const qualified = profile?.qualificationState === 'qualified';
+  assert.equal(record.schema, 'cdr3po.annotation/2');
+  assert.equal(record.provenance.compatibilityProfile.id, id);
+  assert.equal(record.provenance.reference.packId, id + '@1');
+  assert.equal(record.provenance.qualification.status, qualified ? 'qualified' : 'unqualified');
+  assert.equal(record.provenance.qualification.reason, qualified ? null : 'PROFILE_NOT_QUALIFIED');
+  return qualified;
+}
+const humanRequest = frozen
+  ? { sequence: query, scope: { kind: 'known', organism: 'human', locus: 'IGH' } }
+  : { sequence: query };
+const ambiguousRequest = frozen
+  ? { sequence: 'ATGN', scope: { ...humanRequest.scope, locus: 'IGK' } }
+  : 'ATGN';
 let humanRecord;
 let ambiguousRecord;
 try {
   humanRecord = humanDirect.annotate(humanRequest);
   ambiguousRecord = humanDirect.annotate(ambiguousRequest);
-  if (!${frozenV110}) {
-    assert.deepEqual(ambiguousRecord.provenance.qualification, {
-      status: 'unqualified',
-      evidenceId: null,
-      reason: humanQualified ? 'OUTSIDE_QUALIFIED_SCOPE' : 'PROFILE_NOT_QUALIFIED',
-    });
-  }
-  assert.equal(humanRecord.schema, 'cdr3po.annotation/2');
-  assert.equal(humanRecord.provenance.compatibilityProfile.id, 'human-bcr');
-  assert.equal(humanRecord.provenance.reference.packId, 'human-bcr@1');
-  assert.equal(humanRecord.provenance.qualification.status, humanQualified ? 'qualified' : 'unqualified');
-  assert.equal(humanRecord.provenance.qualification.reason, humanQualified ? null : 'PROFILE_NOT_QUALIFIED');
-  if (humanProfile?.revision >= 5) {
+  if (frozen) {
+    const humanQualified = assertFrozenProfile(humanRecord, 'human-bcr');
+    if (!${frozenV110}) {
+      assert.deepEqual(ambiguousRecord.provenance.qualification, {
+        status: 'unqualified',
+        evidenceId: null,
+        reason: humanQualified ? 'OUTSIDE_QUALIFIED_SCOPE' : 'PROFILE_NOT_QUALIFIED',
+      });
+    }
+    assert.throws(
+      () => humanDirect.annotate({ sequence: query, scope: { kind: 'known', organism: 'mouse', locus: 'IGH' } }),
+      (err) => root.isCdr3poError(err) && err.code === 'PROFILE_SCOPE_MISMATCH',
+    );
+  } else {
+    assertAnnotation(humanRecord, 'human-bcr');
+    assertAnnotation(ambiguousRecord, 'human-bcr');
     assert.deepEqual(humanDirect.annotate(query), humanRecord);
-    assert.deepEqual(humanDirect.annotate({ sequence: query, scope: { kind: 'known', organism: 'human' } }), humanRecord);
-    assert.deepEqual(humanDirect.annotate({ sequence: query, scope: { kind: 'known', locus: 'IGH' } }), humanRecord);
-    assert.throws(
-      () => humanDirect.annotate({ sequence: query, scope: { kind: 'known', organism: 'mouse' } }),
-      (err) => root.isCdr3poError(err) && err.code === 'PROFILE_SCOPE_MISMATCH',
-    );
-    assert.throws(
-      () => humanDirect.annotate({ sequence: query, scope: { kind: 'known', locus: 'TRA' } }),
-      (err) => root.isCdr3poError(err) && err.code === 'PROFILE_SCOPE_MISMATCH',
-    );
   }
-  assert.throws(
-    () => humanDirect.annotate({ sequence: query, scope: { kind: 'known', organism: 'mouse', locus: 'IGH' } }),
-    (err) => root.isCdr3poError(err) && err.code === 'PROFILE_SCOPE_MISMATCH',
-  );
 } finally {
   humanDirect.dispose();
 }
@@ -263,15 +270,11 @@ const mouseDirect = await directMod.createDirectAnnotator({
   reference: { kind: 'profile', profile: 'mouse-bcr' },
 });
 try {
-  const mouseRecord = mouseDirect.annotate({
-    sequence: query,
-    scope: { kind: 'known', organism: 'mouse', locus: 'IGH' },
-  });
-  assert.equal(mouseRecord.schema, 'cdr3po.annotation/2');
-  assert.equal(mouseRecord.provenance.compatibilityProfile.id, 'mouse-bcr');
-  assert.equal(mouseRecord.provenance.reference.packId, 'mouse-bcr@1');
-  assert.equal(mouseRecord.provenance.qualification.status, mouseQualified ? 'qualified' : 'unqualified');
-  assert.equal(mouseRecord.provenance.qualification.reason, mouseQualified ? null : 'PROFILE_NOT_QUALIFIED');
+  const mouseRecord = mouseDirect.annotate(
+    frozen ? { sequence: query, scope: { kind: 'known', organism: 'mouse', locus: 'IGH' } } : query,
+  );
+  if (frozen) assertFrozenProfile(mouseRecord, 'mouse-bcr');
+  else assertAnnotation(mouseRecord, 'mouse-bcr');
 } finally {
   mouseDirect.dispose();
 }
@@ -301,18 +304,8 @@ await withWorkerRuntime(async () => {
     const workerHumanRecord = await humanWorker.annotate(humanRequest);
     assert.ok(isDeepStrictEqual(workerHumanRecord, humanRecord), 'Worker human-bcr record differed from Direct');
     assert.deepEqual(await humanWorker.annotate(ambiguousRequest), ambiguousRecord);
-    if (humanProfile?.revision >= 5) {
+    if (!frozen) {
       assert.deepEqual(await humanWorker.annotate(query), humanRecord);
-      assert.deepEqual(await humanWorker.annotate({ sequence: query, scope: { kind: 'known', organism: 'human' } }), humanRecord);
-      assert.deepEqual(await humanWorker.annotate({ sequence: query, scope: { kind: 'known', locus: 'IGH' } }), humanRecord);
-      await assert.rejects(
-        humanWorker.annotate({ sequence: query, scope: { kind: 'known', organism: 'mouse' } }),
-        (err) => root.isCdr3poError(err) && err.code === 'PROFILE_SCOPE_MISMATCH' && err.details.locus === null,
-      );
-      await assert.rejects(
-        humanWorker.annotate({ sequence: query, scope: { kind: 'known', locus: 'TRA' } }),
-        (err) => root.isCdr3poError(err) && err.code === 'PROFILE_SCOPE_MISMATCH' && err.details.organism === null,
-      );
     }
   } finally {
     humanWorker.dispose();

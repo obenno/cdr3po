@@ -71,6 +71,28 @@ function hostileWorkerObjectMutants() {
       },
     },
     {
+      name: 'an accessor supplying a provenance locus',
+      details: { path: 'provenance', category: 'fields' },
+      mutate({ record }) {
+        Object.defineProperty(record.provenance, 'locus', {
+          enumerable: true,
+          get() { throw new Error('must not read an accessor'); },
+        });
+      },
+    },
+    {
+      name: 'a hidden organism in binding provenance',
+      details: { path: 'binding.provenance', category: 'fields' },
+      mutate({ binding }) {
+        Object.defineProperty(binding.provenance, 'organism', { value: 'human' });
+      },
+    },
+    {
+      name: 'an own undefined organism on provenance',
+      details: { path: 'provenance', category: 'fields' },
+      mutate({ record }) { record.provenance.organism = undefined; },
+    },
+    {
       name: 'warnings with a non-enumerable extra field',
       details: { path: 'result.warnings', category: 'fields' },
       mutate({ record }) {
@@ -154,7 +176,7 @@ test('Worker retains exactly one annotation runtime inside the worker', async ()
         locateAsset: () => wasmUrl,
       });
       try {
-        assert.equal((await annotator.annotate('ATGC')).schema, 'cdr3po.annotation/2');
+        assert.equal((await annotator.annotate('ATGC')).schema, 'cdr3po.annotation/3');
       } finally {
         annotator.dispose();
       }
@@ -167,7 +189,7 @@ test('Worker retains exactly one annotation runtime inside the worker', async ()
   assert.equal(Atomics.load(workerCounter, 0), 1, 'the worker must retain exactly one Direct runtime');
 });
 
-test('Direct, Worker host and Worker runtime each reject cached profile-only WASM before readiness', async () => {
+test('Direct, Worker host and Worker runtime each reject cached v3 WASM before readiness', async () => {
   const { createDirectAnnotator } = await import(directEntry);
   const { createWorkerAnnotator } = await import(workerEntry);
   const workspace = await mkdtemp(resolve(tmpdir(), 'cdr3po-stale-wasm-'));
@@ -177,9 +199,9 @@ test('Direct, Worker host and Worker runtime each reject cached profile-only WAS
     const staleUrl = pathToFileURL(resolve(workspace, 'stale.wasm'));
     const wasm = await readFile(wasmUrl);
     const prefix = 'cdr3po.runtime-validation/';
-    const offset = wasm.indexOf(prefix);
+    const offset = wasm.indexOf(`${prefix}4`);
     assert.notEqual(offset, -1);
-    wasm.write('1', offset + prefix.length);
+    wasm.write('3', offset + prefix.length);
     await writeFile(staleUrl, wasm);
     const options = { reference: { kind: 'custom', bytes: fixture }, locateAsset: () => staleUrl };
     const rejection = { code: 'INITIALIZATION_FAILED', operation: 'runtime.initialize' };
@@ -729,8 +751,8 @@ test('Worker enforces the raw UTF-8 query transport boundary before posting it',
       const justOver = 'A'.repeat(runtimeLimits.limits.queryTransportBytes + 1);
       const hostileRequest = {
         sequence: justOver,
-        get scope() {
-          throw new Error('scope must not be read before raw transport validation');
+        get extra() {
+          throw new Error('unexpected request fields must not be read before raw transport validation');
         },
       };
       await assert.rejects(
@@ -896,32 +918,23 @@ test('Worker posts only the normalized annotation request projection', async () 
     try {
       await assert.rejects(
         annotator.annotate({
-          sequence: 'ATGC',
-          scope: { kind: 'known', organism: () => 'human', locus: 'IGH' },
+          sequence: 123,
         }),
         (error) =>
           error?.code === 'QUERY_INVALID' &&
           assert.deepEqual(error.details, {
-            field: 'scope.organism',
-            value: 'function',
+            field: 'sequence',
           }) === undefined,
       );
       assert.equal(NormalizedRequestWorker.postedRequest, null);
 
       const request = {
         sequence: 'ATGC',
-        scope: {
-          kind: 'known',
-          organism: 'human',
-          locus: 'IGH',
-          extra: () => 'unserializable',
-        },
         extra: () => 'unserializable',
       };
       await assert.rejects(annotator.annotate(request), (error) => error?.code === 'QUERY_REQUIRED');
       assert.deepEqual(NormalizedRequestWorker.postedRequest, {
         sequence: 'ATGC',
-        scope: { kind: 'known', organism: 'human', locus: 'IGH' },
       });
     } finally {
       annotator.dispose();
@@ -993,7 +1006,7 @@ test('worker copies custom reference views without transferring or detaching cal
     try {
       assert.equal(storage.byteLength, fixture.byteLength + 10);
       assert.deepEqual(Buffer.from(view), before);
-      assert.equal((await annotator.annotate('ATGC')).schema, 'cdr3po.annotation/2');
+      assert.equal((await annotator.annotate('ATGC')).schema, 'cdr3po.annotation/3');
     } finally {
       annotator.dispose();
     }
@@ -1083,21 +1096,20 @@ test('worker preserves Direct typed errors and safe details', async () => {
       );
       await assert.rejects(
         annotator.annotate({
-          sequence: query,
-          scope: { kind: 'known', organism: 'rat', locus: 'IGH' },
+          sequence: 123,
         }),
         (error) =>
           error?.code === 'QUERY_INVALID' &&
-          assert.deepEqual(error.details, { field: 'scope.organism', value: 'rat' }) === undefined,
+          assert.deepEqual(error.details, { field: 'sequence' }) === undefined,
       );
-      assert.equal((await annotator.annotate('ATGC')).schema, 'cdr3po.annotation/2');
+      assert.equal((await annotator.annotate('ATGC')).schema, 'cdr3po.annotation/3');
     } finally {
       annotator.dispose();
     }
   });
 });
 
-test('worker preserves Rust profile-scope locus details', async () => {
+test('worker rejects retired PROFILE_SCOPE_MISMATCH envelopes as terminal protocol errors', async () => {
   await withBrowserWorker(
     class extends ScriptedWorker {
       onPost(message) {
@@ -1112,11 +1124,9 @@ test('worker preserves Rust profile-scope locus details', async () => {
               schema: 'cdr3po.error/1',
               code: 'PROFILE_SCOPE_MISMATCH',
               operation: 'annotation.annotate',
-              message: 'query receptor locus is outside the selected compatibility profile',
+              message: 'retired profile scope error',
               details: {
                 profile: 'human-bcr',
-                organism: 'human',
-                locus: 'TRA',
               },
             },
           });
@@ -1130,76 +1140,10 @@ test('worker preserves Rust profile-scope locus details', async () => {
         locateAsset: () => wasmUrl,
       });
       try {
-        await assert.rejects(
-          annotator.annotate('ATGC'),
-          (error) => assert.deepEqual(error?.toJSON(), {
-            schema: 'cdr3po.error/1',
-            code: 'PROFILE_SCOPE_MISMATCH',
-            operation: 'annotation.annotate',
-            message: 'query receptor locus is outside the selected compatibility profile',
-            details: {
-              profile: 'human-bcr',
-              organism: 'human',
-              locus: 'TRA',
-            },
-          }) === undefined,
-        );
-      } finally {
-        annotator.dispose();
-      }
-    },
-  );
-});
-
-test('worker preserves Rust profile-scope organism details', async () => {
-  await withBrowserWorker(
-    class extends ScriptedWorker {
-      onPost(message) {
-        if (message.type === 'initialize') {
-          this.emitMessage(initializedResponse());
-        } else if (message.type === 'annotate') {
-          this.emitMessage({
-            schema: 'cdr3po.worker/1',
-            type: 'error',
-            id: message.id,
-            error: {
-              schema: 'cdr3po.error/1',
-              code: 'PROFILE_SCOPE_MISMATCH',
-              operation: 'annotation.annotate',
-              message: 'query organism is outside the selected compatibility profile',
-              details: {
-                profile: 'human-bcr',
-                expectedOrganism: 'human',
-                actualOrganism: 'mouse',
-                locus: 'IGH',
-              },
-            },
-          });
-        }
-      }
-    },
-    async () => {
-      const { createWorkerAnnotator } = await import(workerEntry);
-      const annotator = await createWorkerAnnotator({
-        reference: { kind: 'custom', bytes: fixture },
-        locateAsset: () => wasmUrl,
-      });
-      try {
-        await assert.rejects(
-          annotator.annotate('ATGC'),
-          (error) => assert.deepEqual(error?.toJSON(), {
-            schema: 'cdr3po.error/1',
-            code: 'PROFILE_SCOPE_MISMATCH',
-            operation: 'annotation.annotate',
-            message: 'query organism is outside the selected compatibility profile',
-            details: {
-              profile: 'human-bcr',
-              expectedOrganism: 'human',
-              actualOrganism: 'mouse',
-              locus: 'IGH',
-            },
-          }) === undefined,
-        );
+        const error = await rejectionOf(annotator.annotate('ATGC'));
+        assert.equal(error?.code, 'WORKER_PROTOCOL_ERROR');
+        assert.equal(error?.operation, 'worker.protocol');
+        await assert.rejects(annotator.annotate('ATGC'), (future) => future === error);
       } finally {
         annotator.dispose();
       }
@@ -1501,7 +1445,7 @@ test('Worker treats a malformed host prepared-query attestation as one terminal 
       const { createWorkerAnnotator } = await import(workerEntry);
       const originalInstantiate = WebAssembly.instantiate;
       const fakeRuntime = fakeRuntimeExportsForWorker({});
-      fakeRuntime.exports.cdr3po_prepare_scoped_query_binding_json = () => fakeRuntime.writeJson({
+      fakeRuntime.exports.cdr3po_prepare_query_binding_json = () => fakeRuntime.writeJson({
         schema: 'cdr3po.prepared-query-binding/1',
         queryLength: 4,
         querySha256: 'bad',
@@ -1547,7 +1491,7 @@ test('Worker retires a trapped host validator without reusing its WASM instance'
       const originalInstantiate = WebAssembly.instantiate;
       const fakeRuntime = fakeRuntimeExportsForWorker({});
       let prepareCalls = 0;
-      fakeRuntime.exports.cdr3po_prepare_scoped_query_binding_json = () => {
+      fakeRuntime.exports.cdr3po_prepare_query_binding_json = () => {
         prepareCalls += 1;
         throw new WebAssembly.RuntimeError('injected host-validator trap');
       };
@@ -1638,8 +1582,8 @@ test('host validator cleanup still deallocates input after result-string cleanup
       let deallocCalls = 0;
       let deallocationsAtAnnotationStart = 0;
       let annotationStarted = false;
-      const originalPrepare = fakeRuntime.exports.cdr3po_prepare_scoped_query_binding_json;
-      fakeRuntime.exports.cdr3po_prepare_scoped_query_binding_json = (...args) => {
+      const originalPrepare = fakeRuntime.exports.cdr3po_prepare_query_binding_json;
+      fakeRuntime.exports.cdr3po_prepare_query_binding_json = (...args) => {
         deallocationsAtAnnotationStart = deallocCalls;
         annotationStarted = true;
         return originalPrepare(...args);
@@ -1988,7 +1932,7 @@ for (const mutant of annotationRecordMutants()) {
               id: message.id,
               ...structuredClone(original),
             };
-            mutant.mutate(response);
+            mutant.mutate(response, message.request);
             this.emitMessage(response);
           }
         }
@@ -2205,7 +2149,7 @@ test('Worker reconstructs typed request errors with canonical host-owned message
               code: 'QUERY_INVALID',
               operation: 'annotation.annotate',
               message: 'A T G C A T G C A T G C',
-              details: { field: 'scope.kind', value: 'other' },
+              details: { field: 'engine', value: 'other' },
             },
           });
         }
@@ -2222,8 +2166,8 @@ test('Worker reconstructs typed request errors with canonical host-owned message
         schema: 'cdr3po.error/1',
         code: 'QUERY_INVALID',
         operation: 'annotation.annotate',
-        message: 'query scope value is unsupported',
-        details: { field: 'scope.kind', value: 'other' },
+        message: 'annotation engine is unsupported',
+        details: { field: 'engine', value: 'other' },
       });
       assert.equal((await annotator.annotate('ATGC').catch((next) => next)).code, 'QUERY_INVALID');
       annotator.dispose();
@@ -2426,24 +2370,24 @@ for (const scenario of [
     reference: () => ({ kind: 'custom', bytes: fixture }),
     forgery: () => coordinatedRuntimeForgery({ field: 'runtimeLimitPolicy', value: 'other' }),
   },
-  {
-    name: 'Human profile creation with the old v1 validation contract',
+  ...[1, 2, 3].map((version) => ({
+    name: `Human profile creation with the old v${version} validation contract`,
     reference: () => ({ kind: 'profile', profile: 'human-bcr' }),
     forgery: () => {
       const forged = coordinatedProfileForgery();
-      forged.validation.schema = 'cdr3po.runtime-validation/1';
+      forged.validation.schema = `cdr3po.runtime-validation/${version}`;
       return forged;
     },
-  },
-  {
-    name: 'Human profile creation with the old v2 validation contract',
+  })),
+  ...['organism', 'locus', 'scope', 'qualificationState', 'qualificationEvidenceId'].map((key) => ({
+    name: `Human profile creation with unexpected ${key} in runtime validation`,
     reference: () => ({ kind: 'profile', profile: 'human-bcr' }),
     forgery: () => {
       const forged = coordinatedProfileForgery();
-      forged.validation.schema = 'cdr3po.runtime-validation/2';
+      forged.validation[key] = null;
       return forged;
     },
-  },
+  })),
   {
     name: 'Human profile creation attesting a different TRUST4 baseline',
     reference: () => ({ kind: 'profile', profile: 'human-bcr' }),
@@ -2620,7 +2564,7 @@ test('real Worker runtime rejects paired qualification provenance forgery', asyn
       code: 'WORKER_PROTOCOL_ERROR',
       operation: 'worker.protocol',
       message: 'worker returned an invalid Annotation Record',
-      details: { path: 'binding.provenance.qualification.status', category: 'value' },
+      details: { path: 'binding.provenance', category: 'fields' },
     });
     await assert.rejects(annotator.annotate('ATGC'), (error) => error === triggeringError);
     annotator.dispose();
@@ -2786,7 +2730,7 @@ test('worker rejects out-of-order, duplicate, and unknown reply ids without hang
         ]);
         if (scenario === 'duplicate') {
           assert.equal(settled[0].status, 'fulfilled');
-          assert.equal(settled[0].value.schema, 'cdr3po.annotation/2');
+          assert.equal(settled[0].value.schema, 'cdr3po.annotation/3');
           assert.equal(settled[1].status, 'rejected');
           assert.equal(settled[1].reason?.code, 'WORKER_PROTOCOL_ERROR');
           assert.equal(settled[1].reason?.message, 'worker response correlation is invalid');
@@ -2819,7 +2763,7 @@ test('worker rejects a synchronous forged reply before the request post is accep
             type: 'result',
             id: message.id,
             record: {
-              schema: 'cdr3po.annotation/2',
+              schema: 'cdr3po.annotation/3',
               trusted: String(message.request?.sequence ?? message.request),
             },
             binding: annotationEnvelopeFor({}).binding,
@@ -2900,7 +2844,7 @@ test('Worker preserves recoverable query allocation failure and init allocation 
           details: { bytes: new TextEncoder().encode(query).length },
         });
         const recovered = await annotator.annotate('ATGC');
-        assert.equal(recovered.schema, 'cdr3po.annotation/2');
+        assert.equal(recovered.schema, 'cdr3po.annotation/3');
       } finally {
         annotator.dispose();
       }
@@ -3016,17 +2960,16 @@ test('Worker re-entrant dispose() inside request getters rejects with annotator.
       });
       assert.equal((await rejectionOf(firstPending)).code, 'ANNOTATOR_DISPOSED');
 
-      // Below capacity, re-entrant dispose() in scope getter must not fall through to validator's runtime.lifecycle error.
+      // Below capacity, re-entrant dispose() in sequence getter must not fall through to validator's runtime.lifecycle error.
       const belowCapacity = await createWorkerAnnotator({
         reference: { kind: 'custom', bytes: fixture },
         locateAsset: () => wasmUrl,
       });
       const reentrantBelowCapacity = await rejectionOf(
         belowCapacity.annotate({
-          sequence: 'ATGC',
-          get scope() {
+          get sequence() {
             belowCapacity.dispose();
-            return { kind: 'unspecified' };
+            return 'ATGC';
           },
         }),
       );
@@ -3265,7 +3208,7 @@ test('Worker runtime-validator readCString rejects negative and out-of-bounds po
   const originalInstantiate = WebAssembly.instantiate;
   for (const badPointer of [-1, 1024 * 1024 * 64, 0x1_0000_0001]) {
     const fake = fakeRuntimeExportsForWorker();
-    fake.exports.cdr3po_prepare_scoped_query_binding_json = () => badPointer;
+    fake.exports.cdr3po_prepare_query_binding_json = () => badPointer;
     WebAssembly.instantiate = async () => ({ instance: { exports: fake.exports } });
     try {
       await withBrowserWorker(
@@ -3304,20 +3247,7 @@ test('Worker handles synchronous valid reply emitted inside postMessage without 
         postMessage(message) {
           if (message.type === 'annotate') {
             const record = minimalAnnotationRecord('ATGC');
-            const binding = {
-              ...resultBinding('ATGC'),
-              provenance: {
-                schema: 'cdr3po.annotation-provenance/1',
-                cdr3poVersion: record.provenance.cdr3poVersion,
-                algorithm: record.provenance.algorithm,
-                queryPreparationPolicy: record.provenance.queryPreparationPolicy,
-                runtimeLimitPolicy: record.provenance.runtimeLimitPolicy,
-                compatibilityProfile: record.provenance.compatibilityProfile,
-                reference: record.provenance.reference,
-                trust4Baseline: record.provenance.trust4Baseline,
-                qualification: record.provenance.qualification,
-              },
-            };
+            const binding = { ...resultBinding('ATGC'), provenance: structuredClone(record.provenance) };
             this.emitMessage({
               schema: 'cdr3po.worker/1',
               type: 'result',
@@ -3343,7 +3273,7 @@ test('Worker handles synchronous valid reply emitted inside postMessage without 
         });
         try {
           const record = await annotator.annotate('ATGC');
-          assert.equal(record.schema, 'cdr3po.annotation/2');
+          assert.equal(record.schema, 'cdr3po.annotation/3');
         } finally {
           annotator.dispose();
         }
@@ -3493,7 +3423,7 @@ test('Worker preserves RESOURCE_LIMIT_EXCEEDED with u64::MAX limit and actual on
         assert.equal(second.details.actual, u64MaxJson);
         assert.equal(second.details.limit, u64MaxJson);
         const recovered = await annotator.annotate('ATGC');
-        assert.equal(recovered.schema, 'cdr3po.annotation/2');
+        assert.equal(recovered.schema, 'cdr3po.annotation/3');
       } finally {
         annotator.dispose();
       }
@@ -3559,7 +3489,7 @@ test('Worker accepts cross-realm ArrayBuffer and ignores overridden BufferSource
     });
     try {
       const record = await annotator.annotate('ATGC');
-      assert.equal(record.schema, 'cdr3po.annotation/2');
+      assert.equal(record.schema, 'cdr3po.annotation/3');
     } finally {
       annotator.dispose();
     }
@@ -3600,7 +3530,7 @@ test('Worker accepts cross-realm ArrayBuffer and ignores overridden BufferSource
     });
     try {
       const record = await hostiled.annotate('ATGC');
-      assert.equal(record.schema, 'cdr3po.annotation/2');
+      assert.equal(record.schema, 'cdr3po.annotation/3');
       assert.equal(sliceCalls, 0);
     } finally {
       hostiled.dispose();
@@ -3901,7 +3831,7 @@ test('Worker runtime-validator returns INITIALIZATION_FAILED and recoverable ANN
           });
           // Worker and validator must still be alive after recoverable allocation failure.
           const recovered = await annotator.annotate('ATGC');
-          assert.equal(recovered.schema, 'cdr3po.annotation/2');
+          assert.equal(recovered.schema, 'cdr3po.annotation/3');
 
           // 3. Validator validateRecord allocation failure is also recoverable ANNOTATION_FAILED with { bytes }.
           let allocsAfterStart = 0;
@@ -3918,7 +3848,7 @@ test('Worker runtime-validator returns INITIALIZATION_FAILED and recoverable ANN
           assert.equal(typeof validateFailed?.details?.bytes, 'number');
           assert.ok(validateFailed.details.bytes > 0);
           const recoveredAfterValidate = await annotator.annotate('ATGC');
-          assert.equal(recoveredAfterValidate.schema, 'cdr3po.annotation/2');
+          assert.equal(recoveredAfterValidate.schema, 'cdr3po.annotation/3');
         } finally {
           annotator.dispose();
         }
@@ -4030,7 +3960,7 @@ test('Worker preserves recoverable validator RESOURCE_LIMIT_EXCEEDED but termina
           details: { policy: 'runtime-limits/2', resource: 'annotation_json_bytes', actual: 99999999, limit: 1024 },
         });
       }
-      return fake.writeJson({ schema: 'cdr3po.annotation/2' });
+      return fake.writeJson({ schema: 'cdr3po.annotation/3' });
     };
     WebAssembly.instantiate = async () => ({ instance: { exports: fake.exports } });
     await withBrowserWorker(
@@ -4059,7 +3989,7 @@ test('Worker preserves recoverable validator RESOURCE_LIMIT_EXCEEDED but termina
           assert.equal(recoverable?.details?.resource, 'wasm_output_bytes');
           // Worker must remain usable after recoverable validator RESOURCE_LIMIT_EXCEEDED.
           const ok = await annotator.annotate('ATGC');
-          assert.equal(ok.schema, 'cdr3po.annotation/2');
+          assert.equal(ok.schema, 'cdr3po.annotation/3');
 
           // Oversized worker payload (annotation_json_bytes) remains terminal WORKER_PROTOCOL_ERROR.
           mode = 'annotation_json_bytes';
@@ -4720,7 +4650,7 @@ test('Worker decodes fresh plain nested objects immune to stateful Proxies and p
   let expectedJunctionSeq = null;
   let expectedWarnings = null;
   let airrGetTraps = 0;
-  let scopeGetTraps = 0;
+  let bindingProvenanceGetTraps = 0;
   try {
     await withBrowserWorker(
       class extends ScriptedWorker {
@@ -4750,11 +4680,11 @@ test('Worker decodes fresh plain nested objects immune to stateful Proxies and p
                 return Reflect.get(target, prop, receiver);
               },
             });
-            const originalScope = envelope.binding.scope;
-            envelope.binding.scope = new Proxy(originalScope, {
+            const originalBindingProvenance = envelope.binding.provenance;
+            envelope.binding.provenance = new Proxy(originalBindingProvenance, {
               get(target, prop, receiver) {
-                scopeGetTraps += 1;
-                if (prop === 'kind') return 'known';
+                bindingProvenanceGetTraps += 1;
+                if (prop === 'cdr3poVersion') return '9.9.9';
                 return Reflect.get(target, prop, receiver);
               },
             });
@@ -4773,7 +4703,8 @@ test('Worker decodes fresh plain nested objects immune to stateful Proxies and p
             envelope.record.result.warnings.push('MUTATED_WARNING');
             envelope.record.provenance.algorithm.id = 'MUTATED_ALGO';
             envelope.record.provenance.reference.rawSha256 = '0'.repeat(64);
-            envelope.record.provenance.qualification.status = 'qualified';
+            envelope.record.provenance.organism = 'mouse';
+            envelope.record.provenance.locus = 'TRB';
           }
         }
       },
@@ -4785,23 +4716,28 @@ test('Worker decodes fresh plain nested objects immune to stateful Proxies and p
         try {
           const record = await annotator.annotate('ATGC');
           assert.equal(airrGetTraps, 0, 'record decoder must read own data descriptors without invoking Proxy get traps');
-          assert.equal(scopeGetTraps, 0, 'binding.scope must never be read via Proxy get trap');
+          assert.equal(bindingProvenanceGetTraps, 0, 'binding.provenance must never be read via Proxy get trap');
           assert.equal(validatedInput?.record?.result?.airr?.sequence, 'ATGC');
-          assert.deepEqual(validatedInput?.scope, { kind: 'unspecified' });
+          assert.deepEqual(Object.keys(validatedInput).sort(), [
+            'preparedQueryBinding',
+            'record',
+            'runtimeValidation',
+          ]);
           assert.equal(record.result.airr.sequence, 'ATGC');
           assert.equal(record.result.vCall.id, expectedVCallId);
           assert.equal(record.result.junction.sequence, expectedJunctionSeq);
           assert.deepEqual(record.result.warnings, expectedWarnings);
           assert.equal(record.provenance.algorithm.id, 'trust4-standalone-port');
           assert.notEqual(record.provenance.reference.rawSha256, '0'.repeat(64));
-          assert.equal(record.provenance.qualification.status, 'unqualified');
+          assert.equal(Object.hasOwn(record.provenance, 'organism'), false);
+          assert.equal(Object.hasOwn(record.provenance, 'locus'), false);
           assert.notEqual(record.result.airr, emitted.record.result.airr);
           assert.notEqual(record.result.vCall, emitted.record.result.vCall);
           assert.notEqual(record.result.junction, emitted.record.result.junction);
           assert.notEqual(record.result.warnings, emitted.record.result.warnings);
           assert.notEqual(record.provenance.algorithm, emitted.record.provenance.algorithm);
           assert.notEqual(record.provenance.reference, emitted.record.provenance.reference);
-          assert.notEqual(record.provenance.qualification, emitted.record.provenance.qualification);
+          assert.notEqual(record.provenance, emitted.record.provenance);
         } finally {
           annotator.dispose();
         }
@@ -4851,7 +4787,7 @@ test('Worker resolveAssets stops before locating reference pack after startupDea
   }
 });
 
-test('B-1: Worker rejects binding.scope with own __proto__ key as WORKER_PROTOCOL_ERROR and terminates worker', async () => {
+test('B-1: Worker rejects binding.provenance with own __proto__ key as WORKER_PROTOCOL_ERROR and terminates worker', async () => {
   const { createWorkerAnnotator } = await import(workerEntry);
   const originalInstantiate = WebAssembly.instantiate;
   const fake = fakeRuntimeExportsForWorker({});
@@ -4869,7 +4805,12 @@ test('B-1: Worker rejects binding.scope with own __proto__ key as WORKER_PROTOCO
             this.emitMessage(initializedResponse());
           } else if (message.type === 'annotate') {
             const envelope = annotationEnvelopeFor({});
-            envelope.binding.scope = JSON.parse('{"__proto__": {"extra": true}, "kind": "unspecified"}');
+            envelope.binding.provenance = JSON.parse(
+              JSON.stringify(envelope.binding.provenance).replace(
+                '{"schema":',
+                '{"__proto__":{"extra":true},"schema":',
+              ),
+            );
             this.emitMessage({
               schema: 'cdr3po.worker/1',
               type: 'result',
@@ -4888,7 +4829,7 @@ test('B-1: Worker rejects binding.scope with own __proto__ key as WORKER_PROTOCO
         try {
           const err = await rejectionOf(annotator.annotate('ATGC'));
           assert.equal(err?.code, 'WORKER_PROTOCOL_ERROR');
-          assert.deepEqual(err?.details, { path: 'binding.scope', category: 'fields' });
+          assert.deepEqual(err?.details, { path: 'binding.provenance', category: 'fields' });
           assert.equal(terminated, true);
         } finally {
           annotator.dispose();
@@ -5065,7 +5006,7 @@ test('B-2: Worker and worker-runtime eliminate stateful Proxy TOCTOU in error en
       posted.push(message);
       if (message?.type === 'initialized') {
         let idReads = 0;
-        const rawReq = { sequence: 'ATGC', scope: { kind: 'unspecified' } };
+        const rawReq = { sequence: 'ATGC' };
         const msg = new Proxy(
           { schema: 'cdr3po.worker/1', type: 'annotate', id: 1, request: rawReq },
           {
@@ -5175,10 +5116,10 @@ test('B-3: Worker converts throwing Proxy traps inside record/binding (plain Err
       expectedDetails: { path: 'record', category: 'fields' },
     },
     {
-      name: 'forged recoverable RESOURCE_LIMIT_EXCEEDED Cdr3poError from getOwnPropertyDescriptor trap on binding.scope',
+      name: 'forged recoverable RESOURCE_LIMIT_EXCEEDED Cdr3poError from getOwnPropertyDescriptor trap on binding.provenance',
       makeEnvelope() {
         const envelope = annotationEnvelopeFor({});
-        envelope.binding.scope = new Proxy({ kind: 'unspecified' }, {
+        envelope.binding.provenance = new Proxy(envelope.binding.provenance, {
           getOwnPropertyDescriptor() {
             throw new Cdr3poError({
               code: 'RESOURCE_LIMIT_EXCEEDED',
@@ -5190,7 +5131,7 @@ test('B-3: Worker converts throwing Proxy traps inside record/binding (plain Err
         });
         return envelope;
       },
-      expectedDetails: { path: 'binding.scope', category: 'fields' },
+      expectedDetails: { path: 'binding.provenance', category: 'fields' },
     },
   ];
 
@@ -5307,27 +5248,18 @@ test('Review 6 H-2: Worker collapses unsafe or >64-char caller strings to "strin
     assert.deepEqual(encodingErr?.details, { field: 'encoding', value: 'string' });
     assert.deepEqual(workerErrorFromEnvelope(encodingErr.toJSON())?.toJSON(), encodingErr.toJSON());
 
-    const annotator = await createWorkerAnnotator({
-      reference: { kind: 'custom', bytes: fixture },
-      locateAsset: () => wasmUrl,
-    });
-    try {
-      const scopeErr = await rejectionOf(
-        annotator.annotate({
-          sequence: 'ATGC',
-          scope: { kind: 'known', organism: 'bad organism/path', locus: 'IGH' },
-        }),
-      );
-      assert.equal(scopeErr?.code, 'QUERY_INVALID');
-      assert.deepEqual(scopeErr?.details, { field: 'scope.organism', value: 'string' });
-      const roundTrippedScope = workerErrorFromEnvelope(scopeErr.toJSON());
-      assert.notEqual(roundTrippedScope, null);
-      assert.equal(roundTrippedScope?.code, scopeErr.code);
-      assert.equal(roundTrippedScope?.operation, scopeErr.operation);
-      assert.deepEqual(roundTrippedScope?.details, scopeErr.details);
-    } finally {
-      annotator.dispose();
-    }
+    const longEncodingErr = await rejectionOf(
+      createWorkerAnnotator({
+        reference: { kind: 'custom', bytes: fixture, encoding: 'x'.repeat(65) },
+        locateAsset: () => wasmUrl,
+      }),
+    );
+    assert.equal(longEncodingErr?.code, 'REFERENCE_FORMAT_INVALID');
+    assert.deepEqual(longEncodingErr?.details, { field: 'encoding', value: 'string' });
+    assert.deepEqual(
+      workerErrorFromEnvelope(longEncodingErr.toJSON())?.toJSON(),
+      longEncodingErr.toJSON(),
+    );
   });
 });
 
@@ -5580,7 +5512,7 @@ function initializedResponse(
 
 function minimalAnnotationRecord(sequence) {
   return {
-    schema: 'cdr3po.annotation/2',
+    schema: 'cdr3po.annotation/3',
     result: {
       engine: 'trust4-port',
       queryLength: sequence.length,
@@ -5607,7 +5539,7 @@ function minimalAnnotationRecord(sequence) {
       warnings: [],
     },
     provenance: {
-      schema: 'cdr3po.annotation-provenance/1',
+      schema: 'cdr3po.annotation-provenance/2',
       cdr3poVersion: '1.3.0',
       algorithm: {
         id: 'trust4-standalone-port',
@@ -5623,12 +5555,11 @@ function minimalAnnotationRecord(sequence) {
         rawSha256: 'ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c',
       },
       trust4Baseline: null,
-      qualification: { status: 'unqualified', evidenceId: null, reason: 'CUSTOM_REFERENCE' },
     },
   };
 }
 
-function resultBinding(sequence, scope = { kind: 'unspecified' }) {
+function resultBinding(sequence) {
   if (sequence !== 'ATGC') throw new Error('fixture binding only supports ATGC');
   return {
     schema: 'cdr3po.result-binding/1',
@@ -5637,7 +5568,6 @@ function resultBinding(sequence, scope = { kind: 'unspecified' }) {
     querySha256: '9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c',
     rawQuerySha256: '9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c',
     rawReferenceSha256: 'ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c',
-    scope,
   };
 }
 
@@ -5683,7 +5613,7 @@ function fakeRuntimeExportsForWorker(mutant = {}, initializationValidation) {
       }),
       cdr3po_runtime_validation_custom_json: () => writeJson(validation),
       cdr3po_runtime_validation_verified_json: () => writeJson(validation),
-      cdr3po_prepare_scoped_query_binding_json: (pointer, length) => {
+      cdr3po_prepare_query_binding_json: (pointer, length) => {
         const raw = new TextDecoder().decode(new Uint8Array(memory.buffer, pointer, length));
         const prepared = prepareFixtureQuery(raw);
         if (prepared.length > runtimeLimits.limits.queryBytes) {
@@ -5718,7 +5648,7 @@ function fakeRuntimeExportsForWorker(mutant = {}, initializationValidation) {
         if (rejectUnexpectedRecordValidation) {
           throw new Error(`shared TypeScript validator did not reject ${mutant.name ?? 'record'}`);
         }
-        return writeJson({ schema: 'cdr3po.annotation/2' });
+        return writeJson({ schema: 'cdr3po.annotation/3' });
       },
       cdr3po_runtime_annotate_json: () => writeJson({
         schema: 'cdr3po.error/1',
@@ -5805,7 +5735,7 @@ function sha256Hex(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
-test('Worker end-to-end preserves Direct parity across partial scopes and rejects malformed or conflicting partial scopes', async () => {
+test('Worker end-to-end preserves Direct parity for object requests and rejects malformed or revoked requests', async () => {
   await withBrowserWorker(NodeBrowserWorker, async () => {
     const { createDirectAnnotator } = await import(directEntry);
     const { createWorkerAnnotator } = await import(workerEntry);
@@ -5820,68 +5750,53 @@ test('Worker end-to-end preserves Direct parity across partial scopes and reject
 
     try {
       const baseline = direct.annotate(query);
-      for (const scope of [
-        { kind: 'unspecified' },
-        { kind: 'known', organism: 'human' },
-        { kind: 'known', locus: 'IGH' },
-        { kind: 'known', organism: 'human', locus: 'IGH' },
-      ]) {
-        const directRecord = direct.annotate({ sequence: query, scope });
-        const workerRecord = await worker.annotate({ sequence: query, scope });
-        assert.deepEqual(directRecord, baseline);
-        assert.deepEqual(workerRecord, directRecord);
+      assert.equal(baseline.schema, 'cdr3po.annotation/3');
+      assert.equal(baseline.provenance.schema, 'cdr3po.annotation-provenance/2');
+      assert.equal(baseline.provenance.trust4Baseline, null);
+      for (const key of ['organism', 'locus', 'qualification', 'scope']) {
+        assert.equal(Object.hasOwn(baseline.provenance, key), false);
       }
 
-      class Scope {
-        reads = { kind: 0, organism: 0, locus: 0 };
-        get kind() { this.reads.kind += 1; return 'known'; }
-        get organism() { this.reads.organism += 1; return 'human'; }
-        get locus() { this.reads.locus += 1; return 'IGH'; }
+      const directRecord = direct.annotate({ sequence: query });
+      const workerRecord = await worker.annotate({ sequence: query });
+      assert.deepEqual(directRecord, baseline);
+      assert.deepEqual(workerRecord, baseline);
+
+      class Request {
+        reads = { sequence: 0 };
+        get sequence() { this.reads.sequence += 1; return query; }
       }
       for (const annotator of [direct, worker]) {
-        const scope = new Scope();
-        assert.deepEqual(await annotator.annotate({ sequence: query, scope }), baseline);
-        assert.deepEqual(scope.reads, { kind: 1, organism: 1, locus: 1 });
+        const req = new Request();
+        assert.deepEqual(await annotator.annotate(req), baseline);
+        assert.deepEqual(req.reads, { sequence: 1 });
       }
 
       Object.defineProperty(Object.prototype, 'organism', {
         configurable: true,
-        get() { throw new Error('an omitted field must stay omitted'); },
+        get() { throw new Error('retired fields must not be read from Object.prototype'); },
       });
       try {
-        const request = { sequence: query, scope: { kind: 'known', locus: 'IGH' } };
+        const request = { sequence: query };
         assert.deepEqual(direct.annotate(request), baseline);
         assert.deepEqual(await worker.annotate(request), baseline);
       } finally {
         delete Object.prototype.organism;
       }
 
-      for (const invalidScope of [
-        { kind: 'known' },
-        { kind: 'unspecified', organism: 'mouse' },
-        { kind: 'unspecified', locus: 'TRA' },
-      ]) {
-        await assert.rejects(
-          worker.annotate({ sequence: query, scope: invalidScope }),
-          (error) => error?.code === 'QUERY_INVALID' && error?.details?.field === 'scope',
-        );
-      }
-
       const revoked = Proxy.revocable({}, {});
       revoked.revoke();
-      const invalidRequest = { sequence: query, scope: revoked.proxy };
       const { Cdr3poError } = await import(rootEntry);
-      const invalidScope = (error) => error instanceof Cdr3poError && error.code === 'QUERY_INVALID' &&
-        error.operation === 'annotation.annotate' && error.details.field === 'scope';
-      assert.throws(() => direct.annotate(invalidRequest), invalidScope);
-      await assert.rejects(worker.annotate(invalidRequest), invalidScope);
+      const invalidSequence = (error) => error instanceof Cdr3poError && error.code === 'QUERY_INVALID' &&
+        error.operation === 'annotation.annotate' && error.details.field === 'sequence';
+      for (const invalidRequest of [null, undefined, 123, {}, { sequence: 123 }, revoked.proxy]) {
+        assert.throws(() => direct.annotate(invalidRequest), invalidSequence);
+        await assert.rejects(worker.annotate(invalidRequest), invalidSequence);
+      }
 
       // Both annotators remain healthy after recoverable QUERY_INVALID rejections.
       assert.deepEqual(direct.annotate(query), baseline);
-      assert.deepEqual(
-        await worker.annotate({ sequence: query, scope: { kind: 'known', organism: 'human' } }),
-        baseline,
-      );
+      assert.deepEqual(await worker.annotate({ sequence: query }), baseline);
     } finally {
       worker.dispose();
       direct.dispose();
@@ -5889,7 +5804,7 @@ test('Worker end-to-end preserves Direct parity across partial scopes and reject
   });
 });
 
-test('Worker host validator rejects partial-scope PROFILE_SCOPE_MISMATCH before posting and stays healthy', async () => {
+test('Worker host validator delegates query preparation to real WASM core before posting and stays healthy', async () => {
   const { createRuntimeValidator } = await import(
     pathToFileURL(resolve(root, 'npm/dist/runtime-validator.js')).href
   );
@@ -5897,13 +5812,13 @@ test('Worker host validator rejects partial-scope PROFILE_SCOPE_MISMATCH before 
   const originalInstantiate = WebAssembly.instantiate;
   const { instance: { exports: realExports } } = await originalInstantiate(await readFile(wasmUrl), {});
   const fake = fakeRuntimeExportsForWorker({}, runtimeValidationFor({ profile: 'human-bcr' }));
-  // Delegate scoped preparation to the real compiled WASM core.
-  fake.exports.cdr3po_prepare_scoped_query_binding_json = (ptr, len, profile, organism, locus) => {
+  // Delegate query preparation to the real compiled WASM core.
+  fake.exports.cdr3po_prepare_query_binding_json = (ptr, len) => {
     const input = realExports.cdr3po_alloc(len);
     new Uint8Array(realExports.memory.buffer, input, len).set(
       new Uint8Array(fake.exports.memory.buffer, ptr, len),
     );
-    const out = realExports.cdr3po_prepare_scoped_query_binding_json(input, len, profile, organism, locus);
+    const out = realExports.cdr3po_prepare_query_binding_json(input, len);
     try {
       const bytes = new Uint8Array(realExports.memory.buffer, out);
       return fake.writeJson(JSON.parse(new TextDecoder().decode(bytes.subarray(0, bytes.indexOf(0)))));
@@ -5925,7 +5840,7 @@ test('Worker host validator rejects partial-scope PROFILE_SCOPE_MISMATCH before 
       }
       if (message.type === 'annotate') {
         postedAnnotations += 1;
-        const envelope = annotationEnvelopeFor({ profile: 'human-bcr', scope: message.request.scope });
+        const envelope = annotationEnvelopeFor({ profile: 'human-bcr' });
         this.emitMessage({
           schema: 'cdr3po.worker/1',
           type: 'result',
@@ -5944,34 +5859,16 @@ test('Worker host validator rejects partial-scope PROFILE_SCOPE_MISMATCH before 
         locateAsset: (asset) => (asset === 'wasm' ? wasmUrl : fixtureUrl),
       });
       try {
-        class MouseScope {
-          kind = 'known';
-          locus = 'IGH';
-          get organism() { return 'mouse'; }
-        }
-        await assert.rejects(worker.annotate({ sequence: 'ATGC', scope: new MouseScope() }), {
-          code: 'PROFILE_SCOPE_MISMATCH',
-          details: { profile: 'human-bcr', expectedOrganism: 'human', actualOrganism: 'mouse', locus: 'IGH' },
-        });
         await assert.rejects(
-          worker.annotate({ sequence: 'ATGC', scope: { kind: 'known', organism: 'mouse' } }),
-          (error) => error?.code === 'PROFILE_SCOPE_MISMATCH' &&
-            error?.details?.expectedOrganism === 'human' &&
-            error?.details?.actualOrganism === 'mouse' &&
-            error?.details?.locus === null,
+          worker.annotate({ sequence: '   \n\t' }),
+          (error) => error?.code === 'QUERY_REQUIRED' && error?.operation === 'annotation.annotate',
         );
-        await assert.rejects(
-          worker.annotate({ sequence: 'ATGC', scope: { kind: 'known', locus: 'TRA' } }),
-          (error) => error?.code === 'PROFILE_SCOPE_MISMATCH' &&
-            error?.details?.organism === null &&
-            error?.details?.locus === 'TRA',
-        );
-        assert.equal(postedAnnotations, 0, 'host validator must reject partial mismatches before posting');
-        const okOrganism = await worker.annotate({ sequence: 'ATGC', scope: { kind: 'known', organism: 'human' } });
-        const okLocus = await worker.annotate({ sequence: 'ATGC', scope: { kind: 'known', locus: 'IGH' } });
-        assert.equal(okOrganism.schema, 'cdr3po.annotation/2');
-        assert.deepEqual(okLocus, okOrganism);
-        assert.equal(postedAnnotations, 2);
+        assert.equal(postedAnnotations, 0, 'host validator must reject empty queries before posting');
+        const ok = await worker.annotate({ sequence: 'ATGC' });
+        assert.equal(ok.schema, 'cdr3po.annotation/3');
+        assert.equal(Object.hasOwn(ok.provenance, 'organism'), false);
+        assert.equal(Object.hasOwn(ok.provenance, 'locus'), false);
+        assert.equal(postedAnnotations, 1);
       } finally {
         worker.dispose();
       }
@@ -5982,47 +5879,38 @@ test('Worker host validator rejects partial-scope PROFILE_SCOPE_MISMATCH before 
   }
 });
 
-test('Worker error parser accepts partial-scope PROFILE_SCOPE_MISMATCH details with explicit null partner fields', async () => {
+test('Worker error parser rejects retired PROFILE_SCOPE_MISMATCH envelopes and scope detail keys', async () => {
   const { workerErrorFromEnvelope } = await import(
     pathToFileURL(resolve(root, 'npm/dist/errors.js')).href
   );
-  const organismOnly = workerErrorFromEnvelope({
-    schema: 'cdr3po.error/1',
-    code: 'PROFILE_SCOPE_MISMATCH',
-    operation: 'annotation.annotate',
-    message: 'query organism is outside the selected compatibility profile',
-    details: {
-      profile: 'human-bcr',
-      expectedOrganism: 'human',
-      actualOrganism: 'mouse',
-      locus: null,
-    },
-  });
-  assert.equal(organismOnly.code, 'PROFILE_SCOPE_MISMATCH');
-  assert.deepEqual(organismOnly.details, {
-    profile: 'human-bcr',
-    expectedOrganism: 'human',
-    actualOrganism: 'mouse',
-    locus: null,
-  });
-
-  const locusOnly = workerErrorFromEnvelope({
-    schema: 'cdr3po.error/1',
-    code: 'PROFILE_SCOPE_MISMATCH',
-    operation: 'annotation.annotate',
-    message: 'query receptor locus is outside the selected compatibility profile',
-    details: {
-      profile: 'human-bcr',
-      organism: null,
-      locus: 'TRA',
-    },
-  });
-  assert.equal(locusOnly.code, 'PROFILE_SCOPE_MISMATCH');
-  assert.deepEqual(locusOnly.details, {
-    profile: 'human-bcr',
-    organism: null,
-    locus: 'TRA',
-  });
+  assert.equal(
+    workerErrorFromEnvelope({
+      schema: 'cdr3po.error/1',
+      code: 'PROFILE_SCOPE_MISMATCH',
+      operation: 'annotation.annotate',
+      message: 'query organism is outside the selected compatibility profile',
+      details: {
+        profile: 'human-bcr',
+        expectedOrganism: 'human',
+        actualOrganism: 'mouse',
+        locus: null,
+      },
+    }),
+    null,
+  );
+  for (const retiredKey of ['organism', 'locus', 'expectedOrganism', 'actualOrganism']) {
+    assert.equal(
+      workerErrorFromEnvelope({
+        schema: 'cdr3po.error/1',
+        code: 'QUERY_INVALID',
+        operation: 'annotation.annotate',
+        message: 'annotation request is invalid',
+        details: { field: 'sequence', [retiredKey]: 'human' },
+      }),
+      null,
+      retiredKey,
+    );
+  }
 });
 
 async function promiseState(promise) {

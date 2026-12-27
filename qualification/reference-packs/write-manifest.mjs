@@ -88,7 +88,7 @@ async function readBoundedRegularFile(filePath, maxBytes, label) {
 
 function validate(manifest) {
   assert.equal(manifest.schema, 'cdr3po.reference-manifest/1');
-  assert.equal(manifest.package?.name, '@obenno/cdr3po');
+  assert.equal(manifest.package?.name, '@obenno/cdr3po-wasm');
   assert.ok(
     typeof manifest.packageVersion === 'string' && manifest.packageVersion.length > 0,
     'manifest packageVersion must be a nonempty string',

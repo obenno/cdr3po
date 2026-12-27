@@ -6,16 +6,16 @@ head:
   - tag: title
     content: cdr3po — Rust & WebAssembly V(D)J Annotation
 hero:
-  tagline: Annotate an immune receptor sequence and inspect its gene calls, junction and reference provenance in one JSON record.
+  tagline: Annotate an immune receptor sequence against a reference you choose. Get gene calls, alignments and junction details in one JSON record.
   actions:
+    - text: Install or upgrade
+      link: /cdr3po/getting-started/installation/
+      icon: right-arrow
     - text: Run the quick start
       link: /cdr3po/getting-started/quickstart/
-      icon: right-arrow
+      variant: secondary
     - text: Use with an AI agent
       link: /cdr3po/agents/
-      variant: secondary
-    - text: Compare with TRUST4
-      link: /cdr3po/reference/compatibility-profiles/
       variant: minimal
 ---
 
@@ -25,30 +25,30 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
   <strong>Research use only:</strong> cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
 </div>
 
-## Agreement with TRUST4’s standalone annotator
-
-cdr3po is an independent Rust implementation of the standalone V(D)J annotation method from [TRUST4 (Song et al., 2021)](https://doi.org/10.1038/s41592-021-01142-2). In release testing, **cdr3po v1.2.0 matched TRUST4 v1.1.10 on all 20 compared AIRR fields across 564 test rows**.
-
-The tests covered 300 natural, forward-oriented human and mouse BCR sequences. Another 264 rows tested ambiguity and controls in human IGH with forward results. See the [comparison results and scope](/cdr3po/reference/compatibility-profiles/) and [how to cite TRUST4](/cdr3po/getting-started/overview/#trust4-acknowledgment-and-citation).
-
 ## Choose a starting point
 
-[Choose an interface](/cdr3po/getting-started/overview/) for your work, or use one of the guides below.
+**Breaking change in 1.3.0:** `@obenno/cdr3po` launches the native CLI. JavaScript and TypeScript imports move to `@obenno/cdr3po-wasm`. [Migrate your imports or pin the previous SDK](/cdr3po/getting-started/installation/#migrate-from-120) before updating dependencies.
 
 <CardGrid>
-  <Card title="Run the native CLI" icon="terminal">
-    [Build the binaries](/cdr3po/getting-started/installation/) and [pipe a record to jq](/cdr3po/guides/rust-and-cli/) with the included toy FASTA.
+  <Card title="Run the native CLI" icon="seti:powershell">
+    [Download the prebuilt CLI](/cdr3po/getting-started/installation/#native-cli-downloads) or [install with npm](/cdr3po/getting-started/installation/#native-cli-with-npm). Both include `human-bcr` and `mouse-bcr` out of the box.
   </Card>
   <Card title="Integrate a library" icon="puzzle">
     Use [Direct in Node.js or Bun](/cdr3po/guides/direct-annotator/), a [Worker in the browser](/cdr3po/guides/browser-integration/) or the [Rust library](/cdr3po/guides/rust-library/).
   </Card>
   <Card title="Interpret an annotation" icon="open-book">
-    [Read two complete records and export TSV](/cdr3po/reference/output-format/). Check [which inputs the TRUST4 comparison covers](/cdr3po/reference/compatibility-profiles/).
+    [Read two complete records and export TSV](/cdr3po/reference/output-format/). See [how to distinguish a missing call from an error](/cdr3po/getting-started/quickstart/#3-distinguish-an-error-from-a-missing-call).
   </Card>
   <Card title="Diagnose a failure" icon="approve-check">
     [Troubleshoot missing assets and queue failures](/cdr3po/troubleshooting/) or [look up a limit or error code](/cdr3po/reference/contracts-and-limits/).
   </Card>
 </CardGrid>
+
+## How cdr3po relates to TRUST4
+
+cdr3po independently implements the standalone annotation method from [TRUST4 (Song et al., 2021)](https://doi.org/10.1038/s41592-021-01142-2). You are responsible for checking the input sequence, choosing a suitable reference and interpreting the annotation in the context of your sample.
+
+See [how we compare the two programs during release testing](/cdr3po/reference/compatibility-profiles/#how-release-testing-works) and [how to cite TRUST4](/cdr3po/getting-started/overview/#trust4-acknowledgment-and-citation).
 
 ## Work with an AI agent
 

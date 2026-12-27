@@ -30,16 +30,16 @@ const inputRoot = path.resolve(inputRootInput);
 const queryRoot = path.join(inputRoot, 'queries');
 const fixturePath = path.join(inputRoot, 'fixture.fa');
 const workerHostPath = path.join(inputRoot, 'worker-node-host.mjs');
-const installedRoot = path.resolve(projectRoot, 'node_modules/@obenno/cdr3po');
+const installedRoot = path.resolve(projectRoot, 'node_modules/@obenno/cdr3po-wasm');
 assert.equal(
   path.resolve(fileURLToPath(import.meta.url)),
   path.resolve(projectRoot, 'smoke-installed-consumer.mjs'),
   'installed consumer harness must execute from the clean consumer project',
 );
 phase = 'package-import';
-const root = await import('@obenno/cdr3po');
-const directModule = await import('@obenno/cdr3po/direct');
-const workerModule = await import('@obenno/cdr3po/worker');
+const root = await import('@obenno/cdr3po-wasm');
+const directModule = await import('@obenno/cdr3po-wasm/direct');
+const workerModule = await import('@obenno/cdr3po-wasm/worker');
 assert.strictEqual(
   root,
   await import(pathToFileURL(path.join(installedRoot, 'npm/dist/index.js')).href),
@@ -63,7 +63,7 @@ const workerResources = { active: 0, created: 0, terminated: 0 };
 const mutationRoot = path.join(projectRoot, '.cdr3po-installed-consumer-mutations');
 
 phase = 'package-metadata';
-assert.equal(root.PACKAGE_NAME, '@obenno/cdr3po');
+assert.equal(root.PACKAGE_NAME, '@obenno/cdr3po-wasm');
 assert.equal(root.VERSION, '1.3.0');
 assert.equal(root.PACKAGE_METADATA.publicationStatus, 'APPROVED_FOR_PUBLIC_NPM');
 assert.equal(root.COMPATIBILITY_PROFILES[0].queryPreparationPolicy, 'iupac-query-preparation/1');
@@ -247,11 +247,22 @@ try {
 }
 
 phase = 'profile-checks';
+assert.equal(directRecord.schema, 'cdr3po.annotation/3');
+assert.ok(!('qualification' in directRecord));
+assert.equal(directRecord.provenance.schema, 'cdr3po.annotation-provenance/2');
+assert.equal(directRecord.provenance.reference.kind, 'custom');
+assert.equal(directRecord.provenance.reference.packId, null);
+assert.equal(directRecord.provenance.compatibilityProfile, null);
+for (const key of ['qualification', 'organism', 'locus']) assert.ok(!(key in directRecord.provenance));
 const exactProfiles = [];
 for (const descriptor of [
   { profile: 'human-bcr', pack: 'human-bcr@1', organism: 'human', queryFile: 'human-igh.fa', querySha256: '2bee3e236d1a01f66b55b644a94c5da4ef37b4699896d34b17ae18973ddf56d1' },
   { profile: 'mouse-bcr', pack: 'mouse-bcr@1', organism: 'mouse', queryFile: 'mouse-igh.fa', querySha256: '95b5811017138235ccf64cc116bd2eed573fdb026a7fca538b1fe29c4c1e00d7' },
 ]) {
+  const profile = root.COMPATIBILITY_PROFILES.find(entry => entry.id === descriptor.profile);
+  assert.equal(profile.schema, 'cdr3po.compatibility-profile/2');
+  assert.equal(profile.revision, 5);
+  for (const key of ['qualification', 'qualificationState', 'qualificationEvidenceId']) assert.ok(!(key in profile));
   const exactQuery = firstFastaSequence(path.join(queryRoot, descriptor.queryFile), descriptor.querySha256);
   const defaultDirect = await createTrackedDirect({ reference: { kind: 'profile', profile: descriptor.profile } });
   const relocated = [];
@@ -268,84 +279,27 @@ for (const descriptor of [
     },
   });
   try {
-    const request = {
-      sequence: exactQuery,
-      scope: { kind: 'known', organism: descriptor.organism, locus: 'IGH' },
-    };
+    const request = { sequence: exactQuery };
     const defaultRecord = defaultDirect.annotate(request);
     assert.deepEqual(relocatedDirect.annotate(request), defaultRecord);
     assert.deepEqual(relocated, ['wasm', descriptor.pack]);
-    assert.equal(defaultRecord.provenance.compatibilityProfile.id, descriptor.profile);
-    assert.equal(defaultRecord.provenance.reference.packId, descriptor.pack);
-    assert.equal(defaultRecord.provenance.qualification.status, 'unqualified');
-    assert.equal(defaultRecord.provenance.qualification.evidenceId, null);
-    assert.equal(defaultRecord.provenance.qualification.reason, 'PROFILE_NOT_QUALIFIED');
-    const mismatchedOrganism = descriptor.organism === 'human' ? 'mouse' : 'human';
-    assert.throws(
-      () => defaultDirect.annotate({
-        sequence: exactQuery,
-        scope: {
-          kind: 'known',
-          organism: mismatchedOrganism,
-          locus: 'IGH',
-        },
-      }),
-      (error) =>
-        error?.code === 'PROFILE_SCOPE_MISMATCH' &&
-        error?.details?.profile === descriptor.profile &&
-        error?.details?.expectedOrganism === descriptor.organism &&
-        error?.details?.actualOrganism === mismatchedOrganism &&
-        error?.details?.locus === 'IGH',
-    );
-    const mismatchedLocus = descriptor.profile === 'human-bcr' ? 'TRA' : 'TRB';
-    assert.throws(
-      () => defaultDirect.annotate({
-        sequence: exactQuery,
-        scope: {
-          kind: 'known',
-          organism: descriptor.organism,
-          locus: mismatchedLocus,
-        },
-      }),
-      (error) => error?.code === 'PROFILE_SCOPE_MISMATCH',
-    );
+    const { provenance } = defaultRecord;
+    assert.equal(defaultRecord.schema, 'cdr3po.annotation/3');
+    assert.equal(provenance.schema, 'cdr3po.annotation-provenance/2');
+    assert.deepEqual(provenance.compatibilityProfile, { id: descriptor.profile, revision: 5 });
+    assert.equal(provenance.reference.kind, 'pack');
+    assert.equal(provenance.reference.packId, descriptor.pack);
+    assert.equal(provenance.reference.rawSha256, profile.referencePack.rawSha256);
+    assert.ok(!('organism' in provenance) && !('locus' in provenance));
+    assert.ok(!('qualification' in defaultRecord) && !('qualification' in provenance));
     const workerProfileChecks = await withWorkerRuntime(runtime, async () => {
       const worker = await createTrackedWorker({
         reference: { kind: 'profile', profile: descriptor.profile },
       });
       try {
         const record = await worker.annotate(request);
-        const organismError = await worker.annotate({
-          sequence: exactQuery,
-          scope: {
-            kind: 'known',
-            organism: mismatchedOrganism,
-            locus: 'IGH',
-          },
-        }).catch((error) => error);
-        assert.deepEqual(organismError?.toJSON(), {
-          schema: 'cdr3po.error/1',
-          code: 'PROFILE_SCOPE_MISMATCH',
-          operation: 'annotation.annotate',
-          message: 'query organism is outside the selected compatibility profile',
-          details: {
-            profile: descriptor.profile,
-            expectedOrganism: descriptor.organism,
-            actualOrganism: mismatchedOrganism,
-            locus: 'IGH',
-          },
-        });
-        const locusError = await worker.annotate({
-          sequence: exactQuery,
-          scope: {
-            kind: 'known',
-            organism: descriptor.organism,
-            locus: mismatchedLocus,
-          },
-        }).catch((error) => error);
-        assert.equal(locusError?.code, 'PROFILE_SCOPE_MISMATCH');
-        assert.equal((await worker.annotate(request)).schema, 'cdr3po.annotation/2');
-        return { locusError, organismError, record };
+        assert.deepEqual(await worker.annotate(request), defaultRecord);
+        return { record };
       } finally {
         worker.dispose();
       }
@@ -355,18 +309,8 @@ for (const descriptor of [
       profile: descriptor.profile,
       pack: descriptor.pack,
       recordSha256: sha256(Buffer.from(JSON.stringify(defaultRecord))),
-      qualification: defaultRecord.provenance.qualification,
+      revision: provenance.compatibilityProfile.revision,
       directWorkerParity: true,
-      scopeFailures: Object.freeze({
-        direct: Object.freeze({
-          organism: 'PROFILE_SCOPE_MISMATCH',
-          locus: 'PROFILE_SCOPE_MISMATCH',
-        }),
-        worker: Object.freeze({
-          organism: workerProfileChecks.organismError.code,
-          locus: workerProfileChecks.locusError.code,
-        }),
-      }),
     });
   } finally {
     relocatedDirect.dispose();

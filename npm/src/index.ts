@@ -11,8 +11,6 @@ export type {
   Junction,
   Organism,
   ProfileId,
-  QualificationProvenance,
-  QueryScopeEvidence,
   ReceptorLocus,
   ReferencePackId,
   ReferenceProvenance,

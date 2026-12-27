@@ -64,19 +64,13 @@ const REPOSITORY_TEST_MANIFEST_ENTRY: &str = r#"{
 
 fn annotate(handle: u32, query: &[u8]) -> serde_json::Value {
     take_json(unsafe {
-        cdr3po::wasm::cdr3po_runtime_annotate_json(handle, query.as_ptr(), query.len(), 0, 0)
+        cdr3po::wasm::cdr3po_runtime_annotate_json(handle, query.as_ptr(), query.len())
     })
 }
 
-fn annotate_with_scope(handle: u32, query: &[u8], organism: u32, locus: u32) -> serde_json::Value {
+fn annotate_bound(handle: u32, query: &[u8]) -> serde_json::Value {
     take_json(unsafe {
-        cdr3po::wasm::cdr3po_runtime_annotate_bound_json(
-            handle,
-            query.as_ptr(),
-            query.len(),
-            organism,
-            locus,
-        )
+        cdr3po::wasm::cdr3po_runtime_annotate_bound_json(handle, query.as_ptr(), query.len())
     })
 }
 
@@ -110,17 +104,23 @@ fn custom_runtime_validation(reference: &[u8], encoding: u32) -> serde_json::Val
 fn validation_only_custom_reference_does_not_retain_a_runtime() {
     assert_eq!(cdr3po::wasm::cdr3po_runtime_live_count(), 0);
     let validation = custom_runtime_validation(REFERENCE, 0);
-    assert_eq!(validation["schema"], "cdr3po.runtime-validation/3");
+    assert_eq!(validation["schema"], "cdr3po.runtime-validation/4");
     assert_eq!(
         validation["reference"]["rawSha256"],
         "ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"
     );
-    assert_eq!(validation["qualification"]["reason"], "CUSTOM_REFERENCE");
+    assert_eq!(
+        validation.get("trust4Baseline"),
+        Some(&serde_json::Value::Null)
+    );
+    for field in ["qualification", "organism", "locus", "scope"] {
+        assert!(validation.get(field).is_none());
+    }
     assert_eq!(cdr3po::wasm::cdr3po_runtime_live_count(), 0);
 }
 
 #[test]
-fn retained_runtime_returns_annotation_2_and_reuses_one_context() {
+fn retained_runtime_returns_annotation_3_and_reuses_one_context() {
     assert_eq!(cdr3po::wasm::cdr3po_runtime_live_count(), 0);
     let created = create_custom(REFERENCE);
     assert_eq!(created["schema"], "cdr3po.runtime-handle/1");
@@ -130,7 +130,7 @@ fn retained_runtime_returns_annotation_2_and_reuses_one_context() {
     );
     assert_eq!(
         created["validation"]["schema"],
-        "cdr3po.runtime-validation/3"
+        "cdr3po.runtime-validation/4"
     );
     assert_eq!(created["validation"]["cdr3poVersion"], "1.3.0");
     assert_eq!(
@@ -142,12 +142,8 @@ fn retained_runtime_returns_annotation_2_and_reuses_one_context() {
         "runtime-limits/2"
     );
     assert_eq!(
-        created["validation"]["qualification"],
-        serde_json::json!({
-            "status": "unqualified",
-            "evidenceId": null,
-            "reason": "CUSTOM_REFERENCE",
-        })
+        created["validation"],
+        custom_runtime_validation(REFERENCE, 0)
     );
     let handle = created["handle"].as_u64().expect("handle must be numeric") as u32;
     assert_ne!(handle, 0);
@@ -157,12 +153,13 @@ fn retained_runtime_returns_annotation_2_and_reuses_one_context() {
     let unrelated = annotate(handle, b"ATGC");
     let repeated = annotate(handle, QUERY.as_bytes());
 
-    assert_eq!(first["schema"], "cdr3po.annotation/2");
+    assert_eq!(first["schema"], "cdr3po.annotation/3");
     assert_eq!(first["result"]["airr"]["sequence"], QUERY);
     assert_eq!(
-        first["provenance"]["qualification"]["reason"],
-        "CUSTOM_REFERENCE"
+        first["provenance"]["schema"],
+        "cdr3po.annotation-provenance/2"
     );
+    assert!(first["provenance"].get("qualification").is_none());
     assert_ne!(unrelated["result"]["airr"]["sequence"], QUERY);
     assert_eq!(repeated, first);
 
@@ -176,10 +173,10 @@ fn retained_runtime_bound_transport_carries_request_and_reference_identity() {
     let created = create_custom(REFERENCE);
     let handle = created["handle"].as_u64().expect("runtime handle") as u32;
     let result = take_json(unsafe {
-        cdr3po::wasm::cdr3po_runtime_annotate_bound_json(handle, b"ATGC".as_ptr(), 4, 0, 0)
+        cdr3po::wasm::cdr3po_runtime_annotate_bound_json(handle, b"ATGC".as_ptr(), 4)
     });
 
-    assert_eq!(result["record"]["schema"], "cdr3po.annotation/2");
+    assert_eq!(result["record"]["schema"], "cdr3po.annotation/3");
     assert_eq!(result["binding"]["schema"], "cdr3po.result-binding/1");
     assert_eq!(result["binding"]["engine"], "trust4-port");
     assert_eq!(result["binding"]["queryLength"], 4);
@@ -195,10 +192,10 @@ fn retained_runtime_bound_transport_carries_request_and_reference_identity() {
         result["binding"]["rawReferenceSha256"],
         created["validation"]["reference"]["rawSha256"]
     );
-    assert_eq!(result["binding"]["scope"]["kind"], "unspecified");
+    assert!(result["binding"].get("scope").is_none());
     assert_eq!(
-        result["binding"]["provenance"]["qualification"],
-        result["record"]["provenance"]["qualification"]
+        result["binding"]["provenance"],
+        result["record"]["provenance"]
     );
     let retained_binding = take_json(cdr3po::wasm::cdr3po_runtime_take_result_binding_json());
     assert_eq!(retained_binding, result["binding"]);
@@ -210,91 +207,34 @@ fn retained_runtime_bound_transport_carries_request_and_reference_identity() {
 }
 
 #[cfg(feature = "repository-test-profile")]
-#[test]
-fn retained_runtime_error_transport_uses_camel_case_profile_scope_details() {
-    let compressed = include_bytes!("fixtures/trust4_port_toy.fa.gz");
-    let created = create_verified(
-        compressed,
+fn create_verified_fixture() -> serde_json::Value {
+    create_verified(
+        include_bytes!("fixtures/trust4_port_toy.fa.gz"),
         REPOSITORY_TEST_MANIFEST_ENTRY.as_bytes(),
         REPOSITORY_TEST_PROFILE_WIRE_VALUE,
-    );
+    )
+}
+
+#[cfg(feature = "repository-test-profile")]
+#[test]
+fn verified_records_omit_retired_scope_fields_and_validate() {
+    let created = create_verified_fixture();
     let handle = created["handle"].as_u64().expect("runtime handle") as u32;
-
-    let empty = b" \t\n";
-    let organism_error = annotate_with_scope(handle, empty, 2, 1);
-    assert_eq!(organism_error["code"], "PROFILE_SCOPE_MISMATCH");
-    let worker_preparation_error = take_json(unsafe {
-        cdr3po::wasm::cdr3po_prepare_scoped_query_binding_json(
-            empty.as_ptr(),
-            empty.len(),
-            REPOSITORY_TEST_PROFILE_WIRE_VALUE,
-            2,
-            1,
-        )
+    let query_binding = prepared_query_binding(QUERY.as_bytes());
+    let bound = annotate_bound(handle, QUERY.as_bytes());
+    let record = &bound["record"];
+    assert_eq!(record["schema"], "cdr3po.annotation/3");
+    assert_eq!(bound["binding"]["provenance"], record["provenance"]);
+    assert!(bound["binding"].get("scope").is_none());
+    for key in ["organism", "locus", "qualification", "scope"] {
+        assert!(record["provenance"].get(key).is_none());
+    }
+    let envelope = serde_json::json!({
+        "record": record,
+        "preparedQueryBinding": query_binding,
+        "runtimeValidation": created["validation"],
     });
-    assert_eq!(worker_preparation_error, organism_error);
-    assert_eq!(
-        organism_error["details"],
-        serde_json::json!({
-            "profile": "repository-test-bcr",
-            "expectedOrganism": "human",
-            "actualOrganism": "mouse",
-            "locus": "IGH",
-        })
-    );
-
-    let locus_error = annotate_with_scope(handle, b"ATGC", 1, 4);
-    assert_eq!(locus_error["code"], "PROFILE_SCOPE_MISMATCH");
-    assert_eq!(
-        locus_error["details"],
-        serde_json::json!({
-            "profile": "repository-test-bcr",
-            "organism": "human",
-            "locus": "TRA",
-        })
-    );
-
-    let organism_only_error = annotate_with_scope(handle, b"ATGC", 2, 0);
-    assert_eq!(organism_only_error["code"], "PROFILE_SCOPE_MISMATCH");
-    assert_eq!(
-        organism_only_error["details"],
-        serde_json::json!({
-            "profile": "repository-test-bcr",
-            "expectedOrganism": "human",
-            "actualOrganism": "mouse",
-            "locus": null,
-        })
-    );
-
-    let locus_only_error = annotate_with_scope(handle, b"ATGC", 0, 4);
-    assert_eq!(locus_only_error["code"], "PROFILE_SCOPE_MISMATCH");
-    assert_eq!(
-        locus_only_error["details"],
-        serde_json::json!({
-            "profile": "repository-test-bcr",
-            "organism": null,
-            "locus": "TRA",
-        })
-    );
-
-    let organism_only_ok = annotate_with_scope(handle, QUERY.as_bytes(), 1, 0);
-    assert_eq!(organism_only_ok["record"]["schema"], "cdr3po.annotation/2");
-    assert_eq!(
-        organism_only_ok["binding"]["scope"],
-        serde_json::json!({ "kind": "known", "organism": "human" })
-    );
-    assert_eq!(
-        organism_only_ok["record"]["provenance"]["qualification"]["reason"],
-        "PROFILE_NOT_QUALIFIED"
-    );
-
-    let locus_only_ok = annotate_with_scope(handle, QUERY.as_bytes(), 0, 1);
-    assert_eq!(locus_only_ok["record"]["schema"], "cdr3po.annotation/2");
-    assert_eq!(
-        locus_only_ok["binding"]["scope"],
-        serde_json::json!({ "kind": "known", "locus": "IGH" })
-    );
-    assert_eq!(locus_only_ok["record"], organism_only_ok["record"]);
+    assert_eq!(validate_record(&envelope), *record);
 
     assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
 }
@@ -306,7 +246,7 @@ fn retained_runtime_preserves_the_iupac_query_policy() {
     let raw_query = " acgtryswkmbdhvn-5\u{0085}é\n";
 
     let result = annotate(handle, raw_query.as_bytes());
-    assert_eq!(result["schema"], "cdr3po.annotation/2");
+    assert_eq!(result["schema"], "cdr3po.annotation/3");
     assert_eq!(result["result"]["airr"]["sequence"], "ACGTRYSWKMBDHVNNNNN");
     assert_eq!(
         result["provenance"]["queryPreparationPolicy"],
@@ -458,7 +398,7 @@ fn retained_runtime_applies_the_query_limit_after_whitespace_preparation() {
     let query = format!("{}{}", " ".repeat(1_025), QUERY);
 
     let result = annotate(handle, query.as_bytes());
-    assert_eq!(result["schema"], "cdr3po.annotation/2");
+    assert_eq!(result["schema"], "cdr3po.annotation/3");
     assert_eq!(result["result"]["queryLength"], QUERY.len());
     assert_eq!(result["result"]["airr"]["sequence"], QUERY);
     assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
@@ -532,7 +472,7 @@ fn retained_runtime_rejects_declared_oversized_lengths_before_dereference() {
     let handle = created["handle"].as_u64().expect("runtime handle") as u32;
     let just_over = limits.query_transport_bytes + 1;
     let just_over_error = take_json(unsafe {
-        cdr3po::wasm::cdr3po_runtime_annotate_json(handle, std::ptr::null(), just_over, 0, 0)
+        cdr3po::wasm::cdr3po_runtime_annotate_json(handle, std::ptr::null(), just_over)
     });
     assert_eq!(just_over_error["code"], "RESOURCE_LIMIT_EXCEEDED");
     assert_eq!(
@@ -550,8 +490,6 @@ fn retained_runtime_rejects_declared_oversized_lengths_before_dereference() {
             handle,
             std::ptr::null(),
             runtime_limit_cases::declared_length(query_transport),
-            0,
-            0,
         )
     });
     assert_eq!(
@@ -571,7 +509,7 @@ fn retained_runtime_accepts_the_exact_raw_query_transport_boundary() {
     assert_eq!(query.len(), limits.query_transport_bytes);
 
     let result = annotate(handle, &query);
-    assert_eq!(result["schema"], "cdr3po.annotation/2");
+    assert_eq!(result["schema"], "cdr3po.annotation/3");
     assert_eq!(result["result"]["airr"]["sequence"], QUERY);
     assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
 }
@@ -623,7 +561,7 @@ fn retained_runtime_applies_the_shared_query_limit_matrix() {
                     .chars()
                     .filter(|character| *character != ' ')
                     .count();
-                assert_eq!(value["schema"], "cdr3po.annotation/2", "case {}", case.id);
+                assert_eq!(value["schema"], "cdr3po.annotation/3", "case {}", case.id);
                 assert_eq!(value["result"]["queryLength"], expected, "case {}", case.id);
                 assert_eq!(
                     value["result"]["airr"]["sequence"].as_str().map(str::len),
@@ -659,7 +597,7 @@ fn retained_runtime_accepts_zero_length_transport_for_typed_validation() {
     let created = create_custom(REFERENCE);
     let handle = created["handle"].as_u64().expect("handle must be numeric") as u32;
     let empty_query = take_json(unsafe {
-        cdr3po::wasm::cdr3po_runtime_annotate_json(handle, std::ptr::null(), 0, 0, 0)
+        cdr3po::wasm::cdr3po_runtime_annotate_json(handle, std::ptr::null(), 0)
     });
     assert_eq!(empty_query["schema"], "cdr3po.error/1");
     assert_eq!(empty_query["code"], "QUERY_REQUIRED");
@@ -681,7 +619,7 @@ fn disposed_handles_are_never_rebound_to_later_runtimes() {
     assert_eq!(stale["code"], "RUNTIME_TERMINATED");
     assert_eq!(
         annotate(second_handle, QUERY.as_bytes())["schema"],
-        "cdr3po.annotation/2"
+        "cdr3po.annotation/3"
     );
 
     assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose_all(), 1);
@@ -723,29 +661,6 @@ fn invalid_wire_enums_do_not_fabricate_supported_values() {
         invalid_encoding["details"],
         serde_json::json!({ "field": "encoding", "value": 99 })
     );
-
-    let created = create_custom(REFERENCE);
-    let handle = created["handle"].as_u64().expect("handle must be numeric") as u32;
-    let invalid_organism = take_json(unsafe {
-        cdr3po::wasm::cdr3po_runtime_annotate_json(handle, QUERY.as_ptr(), QUERY.len(), 99, 1)
-    });
-    assert_eq!(invalid_organism["code"], "QUERY_INVALID");
-    assert_eq!(invalid_organism["operation"], "annotation.annotate");
-    assert_eq!(
-        invalid_organism["details"],
-        serde_json::json!({ "field": "scope.organism", "value": 99 })
-    );
-
-    let invalid_locus = take_json(unsafe {
-        cdr3po::wasm::cdr3po_runtime_annotate_json(handle, QUERY.as_ptr(), QUERY.len(), 1, 99)
-    });
-    assert_eq!(invalid_locus["code"], "QUERY_INVALID");
-    assert_eq!(invalid_locus["operation"], "annotation.annotate");
-    assert_eq!(
-        invalid_locus["details"],
-        serde_json::json!({ "field": "scope.locus", "value": 99 })
-    );
-    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
 }
 
 #[test]
@@ -763,13 +678,12 @@ fn validate_annotation_record_accepts_large_valid_runtime_limits_v2_records() {
     let created = create_custom(fasta.as_bytes());
     let handle = created["handle"].as_u64().expect("runtime handle") as u32;
     let record = annotate(handle, QUERY.as_bytes());
-    assert_eq!(record["schema"], "cdr3po.annotation/2");
+    assert_eq!(record["schema"], "cdr3po.annotation/3");
 
     let envelope = serde_json::json!({
         "record": record,
         "preparedQueryBinding": prepared_query_binding(QUERY.as_bytes()),
         "runtimeValidation": created["validation"],
-        "scope": { "kind": "unspecified" },
     });
     let payload = serde_json::to_vec(&envelope).expect("validation envelope should serialize");
     assert!(
@@ -781,7 +695,7 @@ fn validate_annotation_record_accepts_large_valid_runtime_limits_v2_records() {
     let validated = take_json(unsafe {
         cdr3po::wasm::cdr3po_validate_annotation_record_json(payload.as_ptr(), payload.len())
     });
-    assert_eq!(validated["schema"], "cdr3po.annotation/2");
+    assert_eq!(validated["schema"], "cdr3po.annotation/3");
     assert_eq!(validated, envelope["record"]);
 
     let oversized = take_json(unsafe {
@@ -806,8 +720,71 @@ fn validation_only_custom_reference_rejects_orphan_only_fasta_like_create_custom
     assert_eq!(cdr3po::wasm::cdr3po_runtime_live_count(), 0);
 }
 
+fn validate_record(envelope: &serde_json::Value) -> serde_json::Value {
+    let payload = serde_json::to_vec(envelope).expect("envelope should serialize");
+    take_json(unsafe {
+        cdr3po::wasm::cdr3po_validate_annotation_record_json(payload.as_ptr(), payload.len())
+    })
+}
+
 #[test]
-fn validate_annotation_record_abi_rejects_u32_overflow_unsafe_negative_and_scope_mismatch() {
+fn validate_annotation_record_abi_rejects_retired_scope_and_qualification_fields() {
+    let created = create_custom(REFERENCE);
+    let handle = created["handle"].as_u64().expect("runtime handle") as u32;
+    let envelope = serde_json::json!({
+        "record": annotate(handle, QUERY.as_bytes()),
+        "preparedQueryBinding": prepared_query_binding(QUERY.as_bytes()),
+        "runtimeValidation": created["validation"],
+    });
+    assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
+    assert_eq!(validate_record(&envelope), envelope["record"]);
+
+    let assert_violation = |input: &serde_json::Value, path: &str, category: &str| {
+        let error = validate_record(input);
+        assert_eq!(
+            error["code"], "RESULT_CONTRACT_VIOLATION",
+            "{path} {category}"
+        );
+        assert_eq!(error["operation"], "annotation.annotate");
+        assert_eq!(
+            error["details"],
+            serde_json::json!({ "path": path, "category": category })
+        );
+    };
+    for (key, value) in [
+        ("organism", serde_json::json!("human")),
+        ("organism", serde_json::Value::Null),
+        ("locus", serde_json::json!("IGH")),
+        ("locus", serde_json::Value::Null),
+        ("qualification", serde_json::json!({})),
+        ("extra", serde_json::json!({})),
+        ("scope", serde_json::json!({})),
+    ] {
+        let mut changed = envelope.clone();
+        changed["record"]["provenance"][key] = value;
+        assert_violation(&changed, "provenance", "fields");
+    }
+    let mut with_top_level_scope = envelope.clone();
+    with_top_level_scope["scope"] = serde_json::json!({ "kind": "unspecified" });
+    assert_violation(&with_top_level_scope, "record", "fields");
+
+    for (key, value) in [
+        (
+            "qualification",
+            serde_json::json!({ "status": "unqualified", "reason": "CUSTOM_REFERENCE", "evidenceId": null }),
+        ),
+        ("organism", serde_json::json!("human")),
+        ("locus", serde_json::json!("IGH")),
+        ("scope", serde_json::json!({ "kind": "unspecified" })),
+    ] {
+        let mut changed = envelope.clone();
+        changed["runtimeValidation"][key] = value;
+        assert_violation(&changed, "runtime.validation", "fields");
+    }
+}
+
+#[test]
+fn validate_annotation_record_abi_rejects_u32_overflow_and_unsafe_negative() {
     let created = create_custom(REFERENCE);
     let handle = created["handle"].as_u64().expect("runtime handle") as u32;
     let record = annotate(handle, QUERY.as_bytes());
@@ -815,80 +792,25 @@ fn validate_annotation_record_abi_rejects_u32_overflow_unsafe_negative_and_scope
         "record": record,
         "preparedQueryBinding": prepared_query_binding(QUERY.as_bytes()),
         "runtimeValidation": created["validation"],
-        "scope": { "kind": "unspecified" },
     });
-
-    let validate = |envelope: &serde_json::Value| {
-        let payload = serde_json::to_vec(envelope).expect("envelope should serialize");
-        take_json(unsafe {
-            cdr3po::wasm::cdr3po_validate_annotation_record_json(payload.as_ptr(), payload.len())
-        })
-    };
 
     let mut overflow_ref = base_envelope.clone();
     overflow_ref["record"]["result"]["vCall"]["referenceStart"] =
         serde_json::json!(4_294_967_296_u64);
     overflow_ref["record"]["result"]["vCall"]["referenceEnd"] =
         serde_json::json!(4_294_967_296_u64);
-    let error = validate(&overflow_ref);
+    let error = validate_record(&overflow_ref);
     assert_eq!(error["code"], "RESULT_CONTRACT_VIOLATION");
     assert_eq!(error["details"]["path"], "result.vCall.referenceStart");
     assert_eq!(error["details"]["category"], "integer");
 
-    let mut unsafe_negative = base_envelope.clone();
+    let mut unsafe_negative = base_envelope;
     unsafe_negative["record"]["result"]["queryLength"] =
         serde_json::json!(-9_007_199_254_740_992_i64);
-    let error = validate(&unsafe_negative);
+    let error = validate_record(&unsafe_negative);
     assert_eq!(error["code"], "RESULT_CONTRACT_VIOLATION");
     assert_eq!(error["details"]["path"], "result.queryLength");
     assert_eq!(error["details"]["category"], "integer");
-
-    let profile = cdr3po::compatibility_profile(cdr3po::ProfileId::HumanBcr);
-    let human_validation = serde_json::json!({
-        "schema": "cdr3po.runtime-validation/3",
-        "cdr3poVersion": env!("CARGO_PKG_VERSION"),
-        "algorithm": created["validation"]["algorithm"],
-        "queryPreparationPolicy": "iupac-query-preparation/1",
-        "runtimeLimitPolicy": "runtime-limits/2",
-        "compatibilityProfile": {
-            "id": "human-bcr",
-            "revision": profile.revision,
-        },
-        "reference": {
-            "kind": "pack",
-            "packId": profile.reference_pack.id,
-            "rawSha256": profile.reference_pack.raw_sha256,
-        },
-        "trust4Baseline": {
-            "version": profile.trust4_baseline.version,
-            "commit": profile.trust4_baseline.commit,
-        },
-        "qualification": {
-            "status": "unqualified",
-            "evidenceId": null,
-            "reason": "PROFILE_NOT_QUALIFIED",
-        },
-    });
-    let mut scope_mismatch = base_envelope;
-    scope_mismatch["runtimeValidation"] = human_validation.clone();
-    scope_mismatch["record"]["provenance"]["compatibilityProfile"] =
-        human_validation["compatibilityProfile"].clone();
-    scope_mismatch["record"]["provenance"]["reference"] = human_validation["reference"].clone();
-    scope_mismatch["record"]["provenance"]["trust4Baseline"] =
-        human_validation["trust4Baseline"].clone();
-    scope_mismatch["record"]["provenance"]["qualification"] =
-        human_validation["qualification"].clone();
-    for invalid_scope in [
-        serde_json::json!({ "kind": "known", "organism": "mouse" }),
-        serde_json::json!({ "kind": "known", "locus": "TRA" }),
-        serde_json::json!({ "kind": "known", "organism": "mouse", "locus": "TRA" }),
-    ] {
-        scope_mismatch["scope"] = invalid_scope;
-        let error = validate(&scope_mismatch);
-        assert_eq!(error["code"], "RESULT_CONTRACT_VIOLATION");
-        assert_eq!(error["details"]["path"], "binding.scope");
-        assert_eq!(error["details"]["category"], "value");
-    }
 
     assert_eq!(cdr3po::wasm::cdr3po_runtime_dispose(handle), 1);
 }
@@ -902,7 +824,6 @@ fn validate_annotation_record_abi_rejects_duplicate_json_keys() {
         "record": record,
         "preparedQueryBinding": prepared_query_binding(QUERY.as_bytes()),
         "runtimeValidation": created["validation"],
-        "scope": { "kind": "unspecified" },
     });
     let base_json = serde_json::to_string(&base_envelope).expect("envelope should serialize");
 
@@ -913,8 +834,8 @@ fn validate_annotation_record_abi_rejects_duplicate_json_keys() {
     };
 
     let top_level_duplicate = base_json.replacen(
-        "\"scope\":{\"kind\":\"unspecified\"}",
-        "\"scope\":{\"kind\":\"unspecified\"},\"scope\":{\"kind\":\"unspecified\"}",
+        "\"preparedQueryBinding\":",
+        "\"preparedQueryBinding\":{},\"preparedQueryBinding\":",
         1,
     );
     assert_ne!(top_level_duplicate, base_json);
@@ -971,7 +892,6 @@ fn validate_annotation_record_abi_rejects_mismatched_junction_sequence() {
         "record": record,
         "preparedQueryBinding": prepared_query_binding(QUERY.as_bytes()),
         "runtimeValidation": created["validation"],
-        "scope": { "kind": "unspecified" },
     });
 
     envelope["record"]["result"]["junction"] = serde_json::json!({

@@ -10,10 +10,9 @@ use crate::runtime::{
 };
 use crate::{
     compatibility_profiles, runtime_limits_v2, AnnotationEngine, AnnotationRequest,
-    AnnotationRuntime, Cdr3poError, Cdr3poOperation, CompatibilityProfileDescriptor, Organism,
-    ProfileId, ProfileSelection, QueryScopeEvidence, ReceptorLocus, ReferenceEncoding,
-    ReferenceInput, ReferencePackManifestEntry, RuntimeConfig, RuntimeLimitPolicy,
-    RuntimeLimitPolicyId, COMPARED_FIELDS, IUPAC_QUERY_PREPARATION_POLICY_ID,
+    AnnotationRuntime, Cdr3poError, Cdr3poOperation, CompatibilityProfileDescriptor, ProfileId,
+    ProfileSelection, ReferenceEncoding, ReferenceInput, ReferencePackManifestEntry, RuntimeConfig,
+    RuntimeLimitPolicy, RuntimeLimitPolicyId, COMPARED_FIELDS, IUPAC_QUERY_PREPARATION_POLICY_ID,
     RUNTIME_LIMIT_POLICY_ID, STRICT_CUSTOM_FASTA_POLICY_ID,
 };
 
@@ -194,7 +193,6 @@ pub unsafe extern "C" fn cdr3po_annotate_json(
 /// [`cdr3po_runtime_validation_custom_json`],
 /// [`cdr3po_runtime_validation_verified_json`],
 /// [`cdr3po_prepare_query_binding_json`],
-/// [`cdr3po_prepare_scoped_query_binding_json`],
 /// [`cdr3po_custom_reference_binding_json`],
 /// [`cdr3po_validate_annotation_record_json`],
 /// [`cdr3po_runtime_annotate_json`], [`cdr3po_runtime_annotate_bound_json`],
@@ -410,42 +408,13 @@ pub unsafe extern "C" fn cdr3po_prepare_query_binding_json(
     query: *const u8,
     query_length: usize,
 ) -> *mut c_char {
-    cdr3po_prepare_scoped_query_binding_json(query, query_length, 0, 0, 0)
-}
-
-#[no_mangle]
-#[doc(hidden)]
-/// Returns an independent validation-only attestation after checking the
-/// selected profile's scope, without creating an annotation runtime.
-/// Profile zero means a custom reference; other wire values are built-in profiles.
-///
-/// # Safety
-///
-/// `query` must point to `query_length` readable bytes. Free the returned string once.
-pub unsafe extern "C" fn cdr3po_prepare_scoped_query_binding_json(
-    query: *const u8,
-    query_length: usize,
-    profile: u32,
-    organism: u32,
-    locus: u32,
-) -> *mut c_char {
     let result = (|| {
         enforce_query_transport_limit(query_length)?;
         let query = read_utf8_bytes(query, query_length, "query", Cdr3poError::query_invalid)?;
-        let scope = parse_scope(organism, locus)?;
-        let profile = if profile == 0 {
-            ProfileSelection::Custom
-        } else {
-            ProfileSelection::BuiltIn(parse_profile(profile)?)
-        };
         let binding = prepare_query_binding(
             crate::QueryPreparationPolicyId::IupacQueryPreparationV1,
             RuntimeLimitPolicyId::RuntimeLimitsV2,
-            profile,
-            AnnotationRequest {
-                sequence: query,
-                scope,
-            },
+            AnnotationRequest { sequence: query },
         )?;
         binding.to_json()
     })();
@@ -553,11 +522,7 @@ pub unsafe extern "C" fn cdr3po_validate_annotation_record_json(
 }
 
 #[no_mangle]
-/// Annotates one query through a retained runtime and returns annotation/2 or error/1 JSON.
-///
-/// `organism` and `locus` are decoded independently (`0` means unspecified).
-/// Non-zero values use organism `1` (human) or `2` (mouse) and locus `1`
-/// through `7` for IGH/IGK/IGL/TRA/TRB/TRD/TRG.
+/// Annotates one query through a retained runtime and returns annotation/3 or error/1 JSON.
 ///
 /// # Safety
 ///
@@ -567,24 +532,18 @@ pub unsafe extern "C" fn cdr3po_runtime_annotate_json(
     handle: u32,
     query: *const u8,
     query_length: usize,
-    organism: u32,
-    locus: u32,
 ) -> *mut c_char {
     clear_annotation_bindings();
     let result = (|| {
         enforce_query_transport_limit(query_length)?;
         let query = read_utf8_bytes(query, query_length, "query", Cdr3poError::query_invalid)?;
-        let scope = parse_scope(organism, locus)?;
         RUNTIMES.with(|runtimes| {
             let runtimes = runtimes.borrow();
             let runtime = runtimes
                 .get(handle)
                 .ok_or_else(Cdr3poError::runtime_terminated)?;
             runtime
-                .annotate(AnnotationRequest {
-                    sequence: query,
-                    scope,
-                })
+                .annotate(AnnotationRequest { sequence: query })
                 .and_then(|record| record.to_json())
         })
     })();
@@ -608,23 +567,17 @@ pub unsafe extern "C" fn cdr3po_runtime_annotate_bound_json(
     handle: u32,
     query: *const u8,
     query_length: usize,
-    organism: u32,
-    locus: u32,
 ) -> *mut c_char {
     clear_annotation_bindings();
     let result = (|| {
         enforce_query_transport_limit(query_length)?;
         let query = read_utf8_bytes(query, query_length, "query", Cdr3poError::query_invalid)?;
-        let scope = parse_scope(organism, locus)?;
         RUNTIMES.with(|runtimes| {
             let runtimes = runtimes.borrow();
             let runtime = runtimes
                 .get(handle)
                 .ok_or_else(Cdr3poError::runtime_terminated)?;
-            let bound = runtime.annotate_bound(AnnotationRequest {
-                sequence: query,
-                scope,
-            })?;
+            let bound = runtime.annotate_bound(AnnotationRequest { sequence: query })?;
             let bindings = AnnotationBindings {
                 result: Some(bound.binding_json()?),
                 query: Some(bound.binding.query.to_json()?),
@@ -727,7 +680,7 @@ pub extern "C" fn cdr3po_package_metadata_json() -> *mut c_char {
     }
 
     let metadata = PackageMetadata {
-        package_name: "@obenno/cdr3po",
+        package_name: "@obenno/cdr3po-wasm",
         version: env!("CARGO_PKG_VERSION"),
         research_only: true,
         license: "SEE LICENSE IN LICENSES.md",
@@ -786,10 +739,7 @@ fn annotate_json_from_bounded_raw(
         profile: ProfileSelection::Custom,
         limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })?;
-    let record = runtime.annotate(AnnotationRequest {
-        sequence: query,
-        scope: QueryScopeEvidence::Unspecified,
-    })?;
+    let record = runtime.annotate(AnnotationRequest { sequence: query })?;
     crate::runtime::serialize_annotation_result_checked(record.result())
 }
 
@@ -837,10 +787,7 @@ fn annotate_json_from_raw(
     })
     .map_err(|error| error.to_string())?;
     runtime
-        .annotate(AnnotationRequest {
-            sequence: &query,
-            scope: QueryScopeEvidence::Unspecified,
-        })
+        .annotate(AnnotationRequest { sequence: &query })
         .map_err(|error| error.to_string())?
         .result()
         .to_json()
@@ -900,39 +847,6 @@ fn parse_profile(value: u32) -> Result<ProfileId, Cdr3poError> {
         3 => Ok(ProfileId::RepositoryTestBcr),
         _ => Err(Cdr3poError::profile_wire_unsupported(value)),
     }
-}
-
-fn parse_scope(organism: u32, locus: u32) -> Result<QueryScopeEvidence, Cdr3poError> {
-    let organism = match organism {
-        0 => None,
-        1 => Some(Organism::Human),
-        2 => Some(Organism::Mouse),
-        _ => {
-            return Err(Cdr3poError::query_wire_invalid(
-                "scope.organism",
-                organism,
-                "query scope organism is unsupported",
-            ))
-        }
-    };
-    let locus = match locus {
-        0 => None,
-        1 => Some(ReceptorLocus::Igh),
-        2 => Some(ReceptorLocus::Igk),
-        3 => Some(ReceptorLocus::Igl),
-        4 => Some(ReceptorLocus::Tra),
-        5 => Some(ReceptorLocus::Trb),
-        6 => Some(ReceptorLocus::Trd),
-        7 => Some(ReceptorLocus::Trg),
-        _ => {
-            return Err(Cdr3poError::query_wire_invalid(
-                "scope.locus",
-                locus,
-                "query scope locus is unsupported",
-            ))
-        }
-    };
-    Ok(QueryScopeEvidence::from_parts(organism, locus))
 }
 
 fn create_runtime_json(runtime: Result<AnnotationRuntime, Cdr3poError>) -> *mut c_char {
@@ -1127,7 +1041,7 @@ mod tests {
         .expect("runtime handle output should be JSON");
         assert_eq!(value["schema"], "cdr3po.runtime-handle/1");
         assert_eq!(value["handle"], 1);
-        assert_eq!(value["validation"]["schema"], "cdr3po.runtime-validation/3");
+        assert_eq!(value["validation"]["schema"], "cdr3po.runtime-validation/4");
         assert_eq!(
             value["validation"]["reference"]["rawSha256"],
             "ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"
@@ -1262,7 +1176,7 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(&raw).expect("package metadata should be valid JSON");
         let expected = serde_json::json!({
-            "packageName": "@obenno/cdr3po",
+            "packageName": "@obenno/cdr3po-wasm",
             "version": env!("CARGO_PKG_VERSION"),
             "researchOnly": true,
             "license": "SEE LICENSE IN LICENSES.md",

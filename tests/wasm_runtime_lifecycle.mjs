@@ -49,15 +49,16 @@ test('compiled retained ABI stays bounded across repeated success and failure cl
     exports.cdr3po_runtime_create_custom(pointer, length, 0),
   );
   assert.equal(created.schema, 'cdr3po.runtime-handle/1');
-  assert.equal(created.validation.schema, 'cdr3po.runtime-validation/3');
+  assert.equal(created.validation.schema, 'cdr3po.runtime-validation/4');
+  assert.equal('qualification' in created.validation, false);
   assert.match(created.validation.reference.rawSha256, /^[0-9a-f]{64}$/);
   assert.equal(exports.cdr3po_runtime_live_count(), 1);
   const { handle } = created;
 
   const warm = callJson(exports, new TextEncoder().encode(query), ({ pointer, length }) =>
-    exports.cdr3po_runtime_annotate_json(handle, pointer, length, 0, 0),
+    exports.cdr3po_runtime_annotate_json(handle, pointer, length),
   );
-  assert.equal(warm.schema, 'cdr3po.annotation/2');
+  assert.equal(warm.schema, 'cdr3po.annotation/3');
   const stablePages = exports.memory.buffer.byteLength / 65_536;
 
   for (let index = 0; index < 2_000; index += 1) {
@@ -68,11 +69,11 @@ test('compiled retained ABI stays bounded across repeated success and failure cl
           ? new Uint8Array(0)
           : new TextEncoder().encode(query);
     const result = callJson(exports, bytes, ({ pointer, length }) =>
-      exports.cdr3po_runtime_annotate_json(handle, pointer, length, 0, 0),
+      exports.cdr3po_runtime_annotate_json(handle, pointer, length),
     );
     if (index % 3 === 0) assert.equal(result.code, 'QUERY_INVALID');
     else if (index % 3 === 1) assert.equal(result.code, 'QUERY_REQUIRED');
-    else assert.equal(result.schema, 'cdr3po.annotation/2');
+    else assert.equal(result.schema, 'cdr3po.annotation/3');
   }
 
   assert.equal(
@@ -85,7 +86,7 @@ test('compiled retained ABI stays bounded across repeated success and failure cl
   assert.equal(exports.cdr3po_runtime_live_count(), 0);
 
   const terminated = callJson(exports, new TextEncoder().encode(query), ({ pointer, length }) =>
-    exports.cdr3po_runtime_annotate_json(handle, pointer, length, 0, 0),
+    exports.cdr3po_runtime_annotate_json(handle, pointer, length),
   );
   assert.equal(terminated.code, 'RUNTIME_TERMINATED');
 });
@@ -109,7 +110,7 @@ test('compiled retained ABI does not rebind disposed handles and can clean all c
   assert.notEqual(third, second);
 
   const stale = callJson(exports, new TextEncoder().encode(query), ({ pointer, length }) =>
-    exports.cdr3po_runtime_annotate_json(first, pointer, length, 0, 0),
+    exports.cdr3po_runtime_annotate_json(first, pointer, length),
   );
   assert.equal(stale.code, 'RUNTIME_TERMINATED');
   assert.equal(exports.cdr3po_runtime_live_count(), 2);
@@ -138,9 +139,9 @@ test('compiled retained ABI survives deterministic allocation failure', async ()
   assert.equal(created.schema, 'cdr3po.runtime-handle/1');
   assert.equal(
     callJson(exports, new TextEncoder().encode('ATGC'), ({ pointer, length }) =>
-      exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+      exports.cdr3po_runtime_annotate_json(created.handle, pointer, length),
     ).schema,
-    'cdr3po.annotation/2',
+    'cdr3po.annotation/3',
   );
   assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
 });
@@ -173,8 +174,6 @@ test('compiled retained ABI rejects oversized declared lengths before dereferenc
     created.handle,
     0xffff_ffff,
     runtimeLimits.limits.queryTransportBytes + 1,
-    0,
-    0,
   );
   assert.notEqual(justOverPointer, 0);
   try {
@@ -194,8 +193,6 @@ test('compiled retained ABI rejects oversized declared lengths before dereferenc
     created.handle,
     0xffff_ffff,
     runtimeLimitDeclaredLength(queryTransport),
-    0,
-    0,
   );
   assert.notEqual(queryErrorPointer, 0);
   try {
@@ -216,10 +213,10 @@ test('compiled retained ABI applies the query limit after whitespace preparation
   );
   const query = new TextEncoder().encode(`${' '.repeat(1_025)}ATGC`);
   const result = callJson(exports, query, ({ pointer, length }) =>
-    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length),
   );
 
-  assert.equal(result.schema, 'cdr3po.annotation/2');
+  assert.equal(result.schema, 'cdr3po.annotation/3');
   assert.equal(result.result.queryLength, 4);
   assert.equal(result.result.airr.sequence, 'ATGC');
   assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
@@ -234,10 +231,10 @@ test('compiled retained ABI preserves the IUPAC query policy', async () => {
   );
   const rawQuery = new TextEncoder().encode(' acgtryswkmbdhvn-5\u0085é\n');
   const result = callJson(exports, rawQuery, ({ pointer, length }) =>
-    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length),
   );
 
-  assert.equal(result.schema, 'cdr3po.annotation/2');
+  assert.equal(result.schema, 'cdr3po.annotation/3');
   assert.equal(result.result.airr.sequence, 'ACGTRYSWKMBDHVNNNNN');
   assert.equal(result.provenance.queryPreparationPolicy, 'iupac-query-preparation/1');
   assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
@@ -255,14 +252,14 @@ test('compiled retained ABI applies the shared query preparation matrix repeated
   for (const caseData of expandedQueryPreparationSuccessCases) {
     for (let run = 0; run < 2; run += 1) {
       const result = callJson(exports, encoder.encode(caseData.raw), ({ pointer, length }) =>
-        exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+        exports.cdr3po_runtime_annotate_json(created.handle, pointer, length),
       );
       assert.equal(result.result.airr.sequence, caseData.prepared, caseData.id);
     }
   }
 
   const error = callJson(exports, encoder.encode(emptyAfterQueryPreparation), ({ pointer, length }) =>
-    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length),
   );
   assert.equal(error.code, 'QUERY_REQUIRED');
   assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
@@ -279,22 +276,22 @@ test('compiled retained ABI shared matrix matches complete records and typed err
 
   for (const caseData of expandedQueryPreparationSuccessCases) {
     const expected = callJson(exports, encoder.encode(caseData.prepared), ({ pointer, length }) =>
-      exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+      exports.cdr3po_runtime_annotate_json(created.handle, pointer, length),
     );
     for (let run = 0; run < 2; run += 1) {
       const actual = callJson(exports, encoder.encode(caseData.raw), ({ pointer, length }) =>
-        exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+        exports.cdr3po_runtime_annotate_json(created.handle, pointer, length),
       );
       assert.deepEqual(actual, expected, `${caseData.id} run ${run}`);
     }
   }
 
   const expectedError = callJson(exports, new Uint8Array(0), ({ pointer, length }) =>
-    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length),
   );
   for (let run = 0; run < 2; run += 1) {
     const actualError = callJson(exports, encoder.encode(emptyAfterQueryPreparation), ({ pointer, length }) =>
-      exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+      exports.cdr3po_runtime_annotate_json(created.handle, pointer, length),
     );
     assert.deepEqual(actualError, expectedError, `formatting-only run ${run}`);
   }
@@ -313,11 +310,11 @@ test('compiled retained ABI applies every shared query limit case by ID', async 
   try {
     for (const caseData of queryLimitCases(runtimeLimits.limits)) {
       const actual = callJson(exports, encoder.encode(caseData.raw), ({ pointer, length }) =>
-        exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+        exports.cdr3po_runtime_annotate_json(created.handle, pointer, length),
       );
       if (caseData.expected.kind === 'success') {
         const expected = callJson(exports, encoder.encode(caseData.expected.prepared), ({ pointer, length }) =>
-          exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+          exports.cdr3po_runtime_annotate_json(created.handle, pointer, length),
         );
         assert.deepEqual(actual, expected, caseData.id);
       } else {
@@ -349,9 +346,9 @@ test('compiled retained ABI accepts the exact raw query transport boundary', asy
   assert.equal(exact.byteLength, runtimeLimits.limits.queryTransportBytes);
 
   const result = callJson(exports, exact, ({ pointer, length }) =>
-    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length),
   );
-  assert.equal(result.schema, 'cdr3po.annotation/2');
+  assert.equal(result.schema, 'cdr3po.annotation/3');
   assert.equal(result.result.airr.sequence, query);
   assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
 });
@@ -383,7 +380,7 @@ test('compiled retained ABI uses the generated runtime limit fixture', async () 
     exports,
     materializeRuntimeLimitCase(queryScenario),
     ({ pointer, length }) =>
-      exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 0, 0),
+      exports.cdr3po_runtime_annotate_json(created.handle, pointer, length),
   );
   assert.deepEqual(result, expectedRuntimeLimitError(queryScenario));
   assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
@@ -437,7 +434,7 @@ test('compiled retained ABI reports the actual invalid profile wire value', asyn
   assert.equal(exports.cdr3po_runtime_live_count(), 0);
 });
 
-test('compiled retained ABI reports actual values for every invalid enum wire', async () => {
+test('compiled retained ABI reports actual values for invalid encoding wire', async () => {
   const { instance } = await WebAssembly.instantiate(await readFile(wasmPath), {});
   const exports = instance.exports;
   const reference = await readFile(referencePath);
@@ -448,68 +445,44 @@ test('compiled retained ABI reports actual values for every invalid enum wire', 
   assert.equal(invalidEncoding.code, 'REFERENCE_FORMAT_INVALID');
   assert.equal(invalidEncoding.operation, 'reference.load');
   assert.deepEqual(invalidEncoding.details, { field: 'encoding', value: 99 });
-
-  const created = callJson(exports, reference, ({ pointer, length }) =>
-    exports.cdr3po_runtime_create_custom(pointer, length, 0),
-  );
-  const query = new TextEncoder().encode('ATGC');
-  const invalidOrganism = callJson(exports, query, ({ pointer, length }) =>
-    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 99, 1),
-  );
-  assert.equal(invalidOrganism.code, 'QUERY_INVALID');
-  assert.equal(invalidOrganism.operation, 'annotation.annotate');
-  assert.deepEqual(invalidOrganism.details, { field: 'scope.organism', value: 99 });
-
-  const invalidLocus = callJson(exports, query, ({ pointer, length }) =>
-    exports.cdr3po_runtime_annotate_json(created.handle, pointer, length, 1, 99),
-  );
-  assert.equal(invalidLocus.code, 'QUERY_INVALID');
-  assert.equal(invalidLocus.operation, 'annotation.annotate');
-  assert.deepEqual(invalidLocus.details, { field: 'scope.locus', value: 99 });
-  assert.equal(exports.cdr3po_runtime_dispose(created.handle), 1);
 });
 
-test('compiled validator enforces runtime-validation/3, pending qualification, and partial scopes', async () => {
+test('compiled validator enforces runtime-validation/4 and rejects retired scope and qualification fields', async () => {
   const { instance: { exports } } = await WebAssembly.instantiate(await readFile(wasmPath), {});
   const profile = 'human-bcr';
-  const scope = { kind: 'known', organism: 'human', locus: 'IGK' };
-  const { record } = annotationEnvelopeFor({ profile, scope });
+  const { record } = annotationEnvelopeFor({ profile });
   const sequence = 'ATGN';
   const digest = createHash('sha256').update(sequence).digest('hex');
   record.result.airr.sequence = sequence;
   record.result.airr.sequenceAlignment = sequence;
   record.result.junction = null;
   const input = {
-    record, scope, runtimeValidation: runtimeValidationFor({ profile }),
+    record, runtimeValidation: runtimeValidationFor({ profile }),
     preparedQueryBinding: {
       schema: 'cdr3po.prepared-query-binding/1', queryLength: 4, querySha256: digest, rawQuerySha256: digest,
     },
   };
   const validate = () => callJson(exports, Buffer.from(JSON.stringify(input)), ({ pointer, length }) =>
     exports.cdr3po_validate_annotation_record_json(pointer, length));
-  for (const validScope of [
-    { kind: 'unspecified' },
-    { kind: 'known', organism: 'human' },
-    { kind: 'known', locus: 'IGH' },
-    { kind: 'known', organism: 'human', locus: 'IGK' },
+  const checked = validate();
+  assert.equal(checked.schema, 'cdr3po.annotation/3');
+  assert.deepEqual(checked.provenance, record.provenance);
+  for (const [key, value] of [
+    ['organism', 'human'],
+    ['locus', 'IGH'],
+    ['qualification', { status: 'unqualified', evidenceId: null, reason: 'PROFILE_NOT_QUALIFIED' }],
   ]) {
-    input.scope = validScope;
-    assert.equal(validate().schema, 'cdr3po.annotation/2');
+    record.provenance[key] = value;
+    assert.equal(validate().details.path, 'provenance');
+    delete record.provenance[key];
   }
-  input.scope = { kind: 'known' };
-  assert.equal(validate().details.path, 'binding.scope');
-  input.scope = { kind: 'known', organism: 'mouse' };
-  assert.equal(validate().details.path, 'binding.scope');
-  input.scope = { kind: 'known', locus: 'TRA' };
-  assert.equal(validate().details.path, 'binding.scope');
-  input.scope = { kind: 'known', organism: 'human', locus: 'IGH' };
-  record.provenance.qualification = { status: 'unqualified', evidenceId: null, reason: 'OUTSIDE_QUALIFIED_SCOPE' };
-  assert.equal(validate().details.path, 'provenance.qualification.reason');
-  record.provenance.qualification = { status: 'unqualified', evidenceId: null, reason: 'PROFILE_NOT_QUALIFIED' };
-  input.runtimeValidation.schema = 'cdr3po.runtime-validation/1';
-  assert.equal(validate().details.path, 'runtime.validation.schema');
-  input.runtimeValidation.schema = 'cdr3po.runtime-validation/2';
-  assert.equal(validate().details.path, 'runtime.validation.schema');
+  input.scope = { kind: 'unspecified' };
+  assert.equal(validate().details.path, 'record');
+  delete input.scope;
+  for (const version of [1, 2, 3]) {
+    input.runtimeValidation.schema = `cdr3po.runtime-validation/${version}`;
+    assert.equal(validate().details.path, 'runtime.validation.schema');
+  }
 });
 
 function callJson(exports, bytes, invoke) {

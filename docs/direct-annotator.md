@@ -1,16 +1,22 @@
 # Direct Annotator
 
-`@obenno/cdr3po/direct` is the in-process WebAssembly adapter for singleton V(D)J
+`@obenno/cdr3po-wasm/direct` is the in-process WebAssembly adapter for singleton V(D)J
 annotation. Its factory is asynchronous; after successful initialization,
 `annotate()` is synchronous and reuses one Rust-owned Annotation Runtime.
 
-This package is for research use only and is not validated for clinical
-diagnosis or treatment.
+This package is for research use only and is not validated for clinical diagnosis or treatment.
 
 ## Install and import
 
-The package is ESM-only. The root import is descriptor/type-only and does not
-load WebAssembly, references, the network, or a worker.
+In 1.3.0, the JavaScript and TypeScript SDK moves to
+`@obenno/cdr3po-wasm`. The old name, `@obenno/cdr3po`, launches the native CLI.
+To keep existing SDK imports, pin `@obenno/cdr3po@1.2.0` exactly: `^1.2.0`
+allows the breaking upgrade.
+
+With Node.js ≥22, run `npm install --save-exact @obenno/cdr3po-wasm@1.3.0`.
+For Bun ≥1.4, use
+`bun add --exact @obenno/cdr3po-wasm@1.3.0`. The SDK is ESM-only. Importing
+the root loads no WebAssembly, references, network resources or workers.
 
 All closed metadata exported from the root is recursively frozen at runtime,
 including nested profile, corpus, reference, limit, compared-field, and error-
@@ -24,16 +30,17 @@ import {
   REFERENCE_PACKS,
   Cdr3poError,
   isCdr3poError,
-} from "@obenno/cdr3po";
-import { createDirectAnnotator } from "@obenno/cdr3po/direct";
+} from "@obenno/cdr3po-wasm";
+import { createDirectAnnotator } from "@obenno/cdr3po-wasm/direct";
 ```
 
-Use the root error exports with v1.1.0. Version 1.2.0 also re-exports
-the error helpers and core request/result types from `@obenno/cdr3po/direct`.
+The `/direct` entry point also exports the error helpers and core request
+and result types, as it did in the 1.2.0 SDK. Version 1.1.0 requires the
+root error exports.
 
 ## Built-in exact profiles
 
-The controlled package candidate contains `human-bcr@1` and `mouse-bcr@1`.
+The SDK contains `human-bcr@1` and `mouse-bcr@1`.
 Select them by profile; Rust performs the Reference Pack integrity and profile
 checks before the factory resolves:
 
@@ -43,29 +50,25 @@ const annotator = await createDirectAnnotator({
 });
 
 try {
-  // Scope is optional; supply organism, locus, both, or omit scope (unspecified).
-  const record = annotator.annotate(query);
-  console.log(record.provenance.reference.packId); // human-bcr@1
+  const sequence = "CAGGTGCAGCTGGTGGAGTCTGGG";
+  const record = annotator.annotate(sequence);
+  console.log(record.result.vCall?.id, record.provenance.reference.packId); // IGHV3-11*01 human-bcr@1
 } finally {
   annotator.dispose();
 }
 ```
 
-The v1.3.0 `human-bcr` and `mouse-bcr` profiles use revision 5 and
-`runtime-limits/2` (currently `pending` / `PROFILE_NOT_QUALIFIED` until fresh
-v1.3.0 qualification completes). Starting in v1.3.0, `organism` and `locus` no
-longer have to be paired and `SCOPE_UNVERIFIED` is retired: once qualified, any
-forward pure-ACGT query on a built-in profile reports `qualified` whether scope
-is unspecified, organism-only, locus-only, or paired, while any supplied
-organism or locus outside the profile still throws `PROFILE_SCOPE_MISMATCH`.
-Reverse results and ambiguity without a forward human `IGH` result (`locus: "IGH"`
-on `human-bcr` with `revComp: "F"`) report `OUTSIDE_QUALIFIED_SCOPE` with a null
-evidence ID.
+Both built-in profiles use `cdr3po.compatibility-profile/2` revision 5 and
+`runtime-limits/2`. `cdr3po.annotation-provenance/2` records the software,
+policies, profile, TRUST4 baseline, and reference identity. Qualification
+tests the release against saved TRUST4 output. You assess sequence quality,
+select the reference and interpret the result.
 
 ## Custom references
 
-Supply repository-safe or otherwise authorized FASTA/gzip bytes as a custom
-reference when a built-in profile is not appropriate:
+Supply authorized FASTA or gzip bytes when a built-in profile is not
+appropriate. This browser example assumes your server provides a combined
+FASTA at `/authorized-reference.fa`:
 
 ```js
 const referenceBytes = await fetch("/authorized-reference.fa").then((response) => {
@@ -82,19 +85,18 @@ const annotator = await createDirectAnnotator({
 });
 
 try {
-  const record = annotator.annotate({
-    sequence: "ATGC...",
-    scope: { kind: "unspecified" },
-  });
+  const record = annotator.annotate({ sequence: "ATGC" });
   console.log(record.result, record.provenance);
 } finally {
   annotator.dispose();
 }
 ```
 
-Custom-reference records are deterministic `cdr3po.annotation/2` envelopes, but
-their provenance is always `unqualified` with reason `CUSTOM_REFERENCE`. A
-custom reference cannot inherit `human-bcr` or `mouse-bcr` qualification.
+For a custom FASTA, `provenance.reference.kind` is `"custom"` and
+`provenance.reference.rawSha256` identifies the uncompressed bytes.
+`provenance.reference.packId`, `provenance.compatibilityProfile` and
+`provenance.trust4Baseline` are `null`. The `algorithm` field still identifies
+the source baseline used by the port.
 
 ## Lifecycle
 
@@ -103,7 +105,7 @@ custom reference cannot inherit `human-bcr` or `mouse-bcr` qualification.
 - Malformed or detached custom-reference `BufferSource` values fail before asset
   resolution with typed `INITIALIZATION_FAILED` details for `reference.bytes`.
 - `annotate(request | sequence)` is synchronous after creation. It performs no
-  filesystem or network I/O and returns one checked `cdr3po.annotation/2`
+  filesystem or network I/O and returns one checked `cdr3po.annotation/3`
   record.
 - Before returning a record, the adapter applies one shared deep validator to
   the Rust-produced result and provenance. It requires exact nested fields and
@@ -111,8 +113,9 @@ custom reference cannot inherit `human-bcr` or `mouse-bcr` qualification.
   from `0.00` through `100.00`,
   request/result correlation, initialized reference/profile identity, and the
   closed warning policy. It then asks the same Rust/WASM core to revalidate the
-  accepted record against the exact initialization contract, prepared-query
-  binding, and selected scope before exposing it.
+  record against the initialization contract and prepared query. Keep the SDK
+  modules and WASM together: both must use the private
+  `cdr3po.runtime-validation/4` protocol.
 - The adapter computes the complete raw UTF-8 query length and rejects values
   above 32,768 bytes before WASM allocation. It does not remove whitespace or
   enforce the 8,192-byte prepared-query ceiling; the Rust Annotation Runtime is
@@ -135,7 +138,7 @@ custom reference cannot inherit `human-bcr` or `mouse-bcr` qualification.
 
 Direct annotation runs on the caller's thread. Use it only when synchronous work
 is acceptable. For asynchronous FIFO work off the UI thread, use
-[`@obenno/cdr3po/worker`](worker-annotator.md), which owns one Direct Annotator
+[`@obenno/cdr3po-wasm/worker`](worker-annotator.md), which owns one Direct Annotator
 inside a browser module worker and uses the same exact profiles and asset seam.
 
 ## Asset resolution
@@ -148,11 +151,10 @@ type LocateAsset = (
 ) => string | URL | Promise<string | URL>;
 ```
 
-The default `"wasm"` location is package-relative to the Direct ESM module; the
-default Reference Pack locations resolve from that module to package-root
-`references/*.fa.gz`.
-String locations may be absolute or relative; relative strings resolve against
-that module URL. `URL` values are used as supplied. A bundler or static host may
+Copy assets from `node_modules/@obenno/cdr3po-wasm/`. Keep `npm/dist/cdr3po.wasm`
+beside the modules and `references/*.fa.gz` at the SDK root. Relative strings
+resolve against `npm/dist/assets.js`. The adapter uses absolute strings and
+`URL` values as supplied. A bundler or static host may
 relocate assets explicitly:
 
 ```js
@@ -189,7 +191,7 @@ try {
 ```
 
 The closed code set covers asset loading and initialization, reference loading
-and integrity, profile/scope mismatch, malformed/empty/oversized queries,
+and integrity, profile mismatch, malformed/empty/oversized queries,
 annotation/allocation/contract failures, terminated runtimes, and disposed annotators.
 Unknown low-level profile wire values retain `PROFILE_UNSUPPORTED` but report
 the actual rejected numeric value as safe `reference.load` details; no supported

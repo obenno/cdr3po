@@ -63,7 +63,6 @@ test('runtime keeps later profile, limit, and typed-failure seams explicit', asy
     'pub enum ProfileSelection',
     'pub enum RuntimeLimitPolicyId',
     'pub struct AnnotationRequest',
-    'pub enum QueryScopeEvidence',
     'pub struct AnnotationRecord',
     'pub struct Cdr3poError',
   ]) {
@@ -113,7 +112,7 @@ test('JavaScript adapters leave prepared query policy to the Rust runtime', asyn
     );
   }
   assert.match(worker, /prepareQueryBinding/);
-  assert.match(validator, /cdr3po_prepare_scoped_query_binding_json/);
+  assert.match(validator, /cdr3po_prepare_query_binding_json/);
   assert.match(transport, /queryTransportBytes/);
   assert.match(transport, /query_transport_bytes/);
   assert.doesNotMatch(transport, /queryBytes|query_bytes|isEcmascriptWhitespace/);

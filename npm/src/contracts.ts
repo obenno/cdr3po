@@ -73,14 +73,8 @@ export interface Trust4BaselineProvenance {
   readonly commit: string;
 }
 
-export interface QualificationProvenance {
-  readonly status: "qualified" | "unqualified";
-  readonly evidenceId: string | null;
-  readonly reason: string | null;
-}
-
 export interface AnnotationProvenance {
-  readonly schema: "cdr3po.annotation-provenance/1";
+  readonly schema: "cdr3po.annotation-provenance/2";
   readonly cdr3poVersion: string;
   readonly algorithm: AlgorithmProvenance;
   readonly queryPreparationPolicy: string;
@@ -88,29 +82,14 @@ export interface AnnotationProvenance {
   readonly compatibilityProfile: CompatibilityProfileProvenance | null;
   readonly reference: ReferenceProvenance;
   readonly trust4Baseline: Trust4BaselineProvenance | null;
-  readonly qualification: QualificationProvenance;
 }
 
 export interface AnnotationRecord {
-  readonly schema: "cdr3po.annotation/2";
+  readonly schema: "cdr3po.annotation/3";
   readonly result: AnnotationResult;
   readonly provenance: AnnotationProvenance;
 }
 
-export type QueryScopeEvidence =
-  | { readonly kind: "unspecified" }
-  | {
-      readonly kind: "known";
-      readonly organism: Organism;
-      readonly locus?: ReceptorLocus;
-    }
-  | {
-      readonly kind: "known";
-      readonly organism?: Organism;
-      readonly locus: ReceptorLocus;
-    };
-
 export interface AnnotationRequest {
   readonly sequence: string;
-  readonly scope?: QueryScopeEvidence;
 }

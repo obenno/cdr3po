@@ -11,6 +11,7 @@ default-run = "cdr3po"
 include = [
     "/Cargo.toml",
     "/Cargo.lock",
+    "/build.rs",
     "/LICENSE",
     "/NOTICE",
     "/README.md",

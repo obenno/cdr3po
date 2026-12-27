@@ -209,7 +209,7 @@ function buildRegressionFixture(workspace) {
     },
   };
   writeCanonicalJson(referenceManifest, {
-    package: { name: "@obenno/cdr3po", version: "0.1.0" },
+    package: { name: "@obenno/cdr3po-wasm", version: "0.1.0" },
     packs: [
       {
         compressed: referencePacks.human.compressed,
@@ -244,7 +244,7 @@ function buildRegressionFixture(workspace) {
       publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
       researchOnly: true,
     },
-    name: "@obenno/cdr3po",
+    name: "@obenno/cdr3po-wasm",
     version: "0.1.0",
   });
   const tar = spawnSync("/usr/bin/tar", ["-czf", candidate, "-C", workspace, "package"], { encoding: "utf8" });
@@ -253,7 +253,7 @@ function buildRegressionFixture(workspace) {
   writeCanonicalJson(stageReceipt, {
     files: packageFiles,
     package: {
-      name: "@obenno/cdr3po",
+      name: "@obenno/cdr3po-wasm",
       publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
       researchOnly: true,
       version: "0.1.0",
@@ -280,9 +280,9 @@ function buildRegressionFixture(workspace) {
       entryCount: packageFiles.length,
       filename: path.basename(candidate),
       files: packageFiles.map(({ path, bytes }) => ({ mode: 0o644, path, size: bytes })),
-      id: "@obenno/cdr3po@0.1.0",
+      id: "@obenno/cdr3po-wasm@0.1.0",
       integrity,
-      name: "@obenno/cdr3po",
+      name: "@obenno/cdr3po-wasm",
       shasum,
       size: candidateBytes.length,
       unpackedSize,
@@ -293,7 +293,7 @@ function buildRegressionFixture(workspace) {
     artifact: {
       entryCount: packageFiles.length,
       integrity,
-      package: "@obenno/cdr3po",
+      package: "@obenno/cdr3po-wasm",
       path: candidate,
       sha1: shasum,
       sha256: measurement(candidate).sha256,
@@ -763,11 +763,6 @@ function annotationRecord(row) {
       },
       cdr3poVersion: "0.1.0",
       compatibilityProfile: { id: row.organism === "human" ? "human-bcr" : "mouse-bcr", revision: 5 },
-      qualification: {
-        evidenceId: null,
-        reason: "PROFILE_NOT_QUALIFIED",
-        status: "unqualified",
-      },
       queryPreparationPolicy: "iupac-query-preparation/1",
       reference: {
         kind: "pack",
@@ -775,7 +770,7 @@ function annotationRecord(row) {
         rawSha256: row.organism === "human" ? "1".repeat(64) : "2".repeat(64),
       },
       runtimeLimitPolicy: "runtime-limits/2",
-      schema: "cdr3po.annotation-provenance/1",
+      schema: "cdr3po.annotation-provenance/2",
       trust4Baseline: { commit: "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c", version: "v1.1.10" },
     },
     result: {
@@ -803,7 +798,7 @@ function annotationRecord(row) {
       vCall: geneCall(`${row.locus}V-fixture*01`, queryLength),
       warnings: [],
     },
-    schema: "cdr3po.annotation/2",
+    schema: "cdr3po.annotation/3",
   };
 }
 
@@ -1271,7 +1266,7 @@ function writeFixturePreparationReceipt(fixture, contract) {
     package: {
       files: fixture.packageFileCount,
       manifest: { path: fixture.referenceManifest, ...measurement(fixture.referenceManifest) },
-      name: "@obenno/cdr3po",
+      name: "@obenno/cdr3po-wasm",
       version: contract.runtime.cdr3po_version,
       wasm: { path: fixture.packedWasm, ...measurement(fixture.packedWasm) },
     },
@@ -1403,6 +1398,15 @@ test("qualification rejects a self-consistent but wrong contract and preparation
 
 test("qualification re-attests raw pack and source provenance before execution", () => {
   const cases = [
+    {
+      message: /candidate package identity drift/,
+      mutate({ actualPack, receipt, stageReceipt }) {
+        receipt.artifact.package = "@obenno/cdr3po";
+        stageReceipt.package.name = receipt.artifact.package;
+        actualPack[0].name = receipt.artifact.package;
+        actualPack[0].id = `${receipt.artifact.package}@${receipt.artifact.version}`;
+      },
+    },
     {
       message: /candidate receipt must attest exactly one successful real npm pack invocation/,
       mutate({ receipt }) {
@@ -1921,6 +1925,9 @@ test("qualifies all four public surfaces twice and emits deterministic fixture e
   assert.equal(result.status, 0, result.stderr);
   const report = JSON.parse(fs.readFileSync(path.join(output, "qualification-report.json"), "utf8"));
   assert.equal(report.schema, "cdr3po.candidate-qualification-fixture-evidence/1");
+  assert.equal(report.contract_validation.record_schema, "cdr3po.annotation/3");
+  assert.equal(report.contract_validation.provenance_schema, "cdr3po.annotation-provenance/2");
+  assert.deepEqual(report.contract_validation.query_fields_checked, []);
   assert.equal(report.status, "SYNTHETIC_FIXTURE_EVIDENCE");
   assert.equal(report.fixture, true);
   assert.deepEqual(report.lineage, JSON.parse(fs.readFileSync(fixture.contract, "utf8")).lineage);
@@ -1944,7 +1951,7 @@ test("qualifies all four public surfaces twice and emits deterministic fixture e
   assert.equal(report.trust4_oracle_parity.all_rows_all_fields_match, true);
   assert.equal(report.sealed_candidate_execution.sealed_candidate_surfaces_passed, true);
   assert.equal(report.sealed_candidate_execution.adapter_mutation_matrix.passed, true);
-  assert.equal(annotationRecordMutants().length, 155);
+  assert.equal(annotationRecordMutants().length, 146);
   assert.equal(
     report.sealed_candidate_execution.adapter_mutation_matrix.cases,
     annotationRecordMutants().length,
@@ -2104,7 +2111,11 @@ test("rejects an unknown Annotation Result warning even when every surface agree
 for (const [field, current, wrong, diagnostic] of [
   ["version", '"cdr3poVersion":"0.1.0"', '"cdr3poVersion":"0.1.1"', /cdr3po version provenance drift/],
   ["profile revision", '"revision":5', '"revision":4', /compatibility-profile provenance drift/],
-  ["qualification reason", '"reason":"PROFILE_NOT_QUALIFIED"', '"reason":"CUSTOM_REFERENCE"', /candidate qualification provenance drift/],
+  ["record schema", '"cdr3po.annotation/3"', '"cdr3po.annotation/2"', /record schema drift/],
+  ["provenance schema", '"cdr3po.annotation-provenance/2"', '"cdr3po.annotation-provenance/1"', /provenance schema drift/],
+  ["legacy qualification", '"cdr3poVersion":"0.1.0"', '"cdr3poVersion":"0.1.0","qualification":{"status":"unqualified","reason":"PROFILE_NOT_QUALIFIED","evidenceId":null}', /provenance fields are malformed/],
+  ["retired organism", '"cdr3poVersion":"0.1.0"', '"cdr3poVersion":"0.1.0","organism":"human"', /provenance fields are malformed/],
+  ["retired locus", '"cdr3poVersion":"0.1.0"', '"cdr3poVersion":"0.1.0","locus":"IGH"', /provenance fields are malformed/],
 ]) {
   test(`rejects globally consistent Annotation Provenance drift: ${field}`, () => {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-provenance-drift-"));
@@ -2740,9 +2751,9 @@ test("Review4 Medium #11: candidate qualification rejects preparation.package.ma
 
 test("Review4 Medium #12: parseActualPackOutput rejects concatenated pack JSON arrays while allowing prepack chatter", () => {
   const single = parseActualPackOutput(
-    Buffer.from('> @obenno/cdr3po@1.0.0 prepublishOnly\nnpm notice filename: pkg.tgz\n[{"name":"@obenno/cdr3po"}]\n'),
+    Buffer.from('> @obenno/cdr3po-wasm@1.3.0 prepublishOnly\nnpm notice filename: pkg.tgz\n[{"name":"@obenno/cdr3po-wasm"}]\n'),
   );
-  assert.deepEqual(single, [{ name: "@obenno/cdr3po" }]);
+  assert.deepEqual(single, [{ name: "@obenno/cdr3po-wasm" }]);
 
   assert.throws(
     () => parseActualPackOutput(Buffer.from('[{"name":"first"}]\n[{"name":"second"}]\n')),
@@ -2757,7 +2768,7 @@ test("Review4 Medium #12: parseActualPackOutput rejects concatenated pack JSON a
     /npm pack stdout must contain exactly one terminal JSON array/,
   );
   assert.throws(
-    () => parseActualPackOutput(Buffer.from('[{"a":1}]\n[{"name":"@obenno/cdr3po"}]\n')),
+    () => parseActualPackOutput(Buffer.from('[{"a":1}]\n[{"name":"@obenno/cdr3po-wasm"}]\n')),
     /npm pack stdout must contain exactly one terminal JSON array/,
   );
 });
@@ -2904,9 +2915,9 @@ test("Review6 H1/L1/Scripts-H3: pack-tar enforces 8-byte magic+version, required
 test("Review6 M4: parseActualPackOutput scans unbalanced '[' in linear time", () => {
   const prefix = "[".repeat(100_000);
   const start = performance.now();
-  const parsed = parseActualPackOutput(Buffer.from(`${prefix}\n[{"name":"@obenno/cdr3po"}]\n`));
+  const parsed = parseActualPackOutput(Buffer.from(`${prefix}\n[{"name":"@obenno/cdr3po-wasm"}]\n`));
   const elapsedMs = performance.now() - start;
-  assert.deepEqual(parsed, [{ name: "@obenno/cdr3po" }]);
+  assert.deepEqual(parsed, [{ name: "@obenno/cdr3po-wasm" }]);
   assert.ok(elapsedMs < 2000, `expected linear-time scan, took ${elapsedMs}ms`);
 });
 

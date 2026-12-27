@@ -13,9 +13,10 @@ import {
 } from "../controlled-files.mjs";
 import { measureRuntimeLibraries, runConfinedQualification } from "./confined-execution.mjs";
 import { verifyPreparedSourceBuild } from "./source-build.mjs";
-import { parseActualPackOutput } from "./pack-provenance.mjs";
+import { parseActualPackOutput, SDK_PACKAGE } from "./pack-provenance.mjs";
 import { MAX_CANDIDATE_TAR_BYTES, readCandidateTarFiles } from "./pack-tar.mjs";
 import { assertFrozenSuite, assertNaturalStrata } from "./frozen-suites.mjs";
+import { GOLDEN_BASIS, goldenEvidence } from "./golden-suites.mjs";
 import {
   assertWorkspacePaths, checkWorkspacePaths, isOutsidePath, recheckWorkspace,
 } from "../distribution/storage-control.mjs";
@@ -29,10 +30,13 @@ import {
   spawnQualificationProcess,
 } from "./subprocess.mjs";
 
-const SCRIPT_PATH = path.resolve(process.argv[1]);
+const SCRIPT_PATH = import.meta.filename;
 const QUALIFICATION_CONTRACT_SCHEMA = "cdr3po.candidate-qualification-contract/2";
 const PREPARATION_RECEIPT_SCHEMA = "cdr3po.candidate-qualification-preparation/2";
 const FINAL_LINEAGE_SCHEMA = "cdr3po.final-candidate-lineage/1";
+const RECORD_SCHEMA = "cdr3po.annotation/3";
+const PROVENANCE_SCHEMA = "cdr3po.annotation-provenance/2";
+const QUERY_FIELDS = [];
 const FINAL_HANDOFF_POLICY = "issue-13-exact-candidate-to-issue-14-distribution/1";
 const RUNTIME_LIMIT_POLICY = "runtime-limits/2";
 const QUERY_PREPARATION_POLICY = "iupac-query-preparation/1";
@@ -46,7 +50,7 @@ const SURFACE_NAMES = [
   "direct-annotator",
   "worker-annotator",
 ];
-const PRODUCTION_ADAPTER_MUTATION_CASES = 155;
+const PRODUCTION_ADAPTER_MUTATION_CASES = 146;
 const COMPARATOR_FIELDS = [
   "sequence",
   "rev_comp",
@@ -137,7 +141,7 @@ function fail(message) {
   throw new Error(message);
 }
 
-reexecWithQualificationEnvironment();
+if (import.meta.main) reexecWithQualificationEnvironment();
 
 function parseArgs(argv) {
   const values = new Map();
@@ -515,7 +519,7 @@ function validateAdapterMutationContract(value) {
     fail("adapter mutation matrix contract drift");
   }
   if (value.cases !== PRODUCTION_ADAPTER_MUTATION_CASES) {
-    fail("production adapter mutation matrix must contain exactly 155 cases");
+    fail(`production adapter mutation matrix must contain exactly ${PRODUCTION_ADAPTER_MUTATION_CASES} cases`);
   }
 }
 
@@ -787,10 +791,12 @@ function validateSuiteSet(suites) {
   if (!sameValue(names, ["acgt-regression", "ambiguity-conformance"])) {
     fail("qualification suite set drift");
   }
+  if (new Set(names.map(name => suites[name].oracle?.basis)).size !== 1) fail("mixed oracle evidence bases");
   return names.map((name) => ({ ...suites[name], name }));
 }
 
 function validateSuiteContract(suite, fixture) {
+  if (fixture && suite.oracle?.basis !== undefined) fail("fixtures cannot use a production oracle basis");
   if (suite.kind !== suite.name) fail(`qualification suite kind drift: ${suite.name}`);
   if (
     !suite.comparator ||
@@ -820,10 +826,9 @@ function validateSuiteContract(suite, fixture) {
   validateMeasurement(corpus.identity, `${suite.name} corpus identity`);
   if (suite.kind === "acgt-regression") {
     validateMeasurement(corpus.source_manifest, "qualification corpus source-manifest identity");
-    validateMeasurement(
-      corpus.selection_implementation,
-      "qualification corpus selection implementation identity",
-    );
+    if (fixture) {
+      validateMeasurement(corpus.selection_implementation, "qualification corpus selection implementation identity");
+    }
   } else {
     validateAmbiguityCoverage(corpus.coverage);
     validateReverseResultUnavailability(suite.reverse_result_unavailability, suite);
@@ -1385,6 +1390,7 @@ function verifyCandidate(contract, storage) {
     fail("candidate stage/source provenance drift");
   }
   if (
+    receipt.artifact?.package !== SDK_PACKAGE ||
     receipt.artifact?.package !== stageReceipt.package?.name ||
     receipt.artifact?.version !== stageReceipt.package?.version ||
     receipt.artifact?.version !== contract.runtime.cdr3po_version
@@ -1887,7 +1893,8 @@ function loadOracle(contract, suite, corpus) {
     suite.oracle.aggregate,
     `${suite.name} TRUST4 oracle aggregate`,
   );
-  const evidence = readJson(evidencePath, "TRUST4 oracle evidence", evidenceBytes).value;
+  const evidence = contract.fixture ? readJson(evidencePath, "TRUST4 oracle evidence", evidenceBytes).value
+    : goldenEvidence(suite, evidenceBytes);
   const acceptedSchemas = suite.kind === "ambiguity-conformance"
     ? ["cdr3po.trust4-ambiguity-oracle-evidence/1", "cdr3po.trust4-ambiguity-oracle-fixture-evidence/1"]
     : ["cdr3po.trust4-oracle-evidence/1"];
@@ -1908,8 +1915,7 @@ function loadOracle(contract, suite, corpus) {
     fail("ambiguity TRUST4 oracle evidence mode drift");
   }
   if (
-    !acceptedSchemas.includes(evidence.schema) ||
-    !acceptedStatuses.includes(evidence.status) ||
+    (contract.fixture && (!acceptedSchemas.includes(evidence.schema) || !acceptedStatuses.includes(evidence.status))) ||
     evidence.totals?.rows !== suite.corpus.records ||
     evidence.totals?.runs < 2 ||
     evidence.totals?.unknown_warnings !== 0 ||
@@ -2324,7 +2330,7 @@ function validateLifecycle(lifecycle, surface) {
 
 function validateAnnotationRecord(record, row, surface, contract) {
   assertExactKeys(record, ["provenance", "result", "schema"], `${surface} ${row.id} record`);
-  if (record.schema !== "cdr3po.annotation/2") fail(`${surface} ${row.id} record schema drift`);
+  if (record.schema !== RECORD_SCHEMA) fail(`${surface} ${row.id} record schema drift`);
   validateResult(record.result, row, surface);
   validateProvenance(record.provenance, row, surface, contract);
 }
@@ -2438,7 +2444,7 @@ function validateProvenance(provenance, row, surface, contract) {
       "algorithm",
       "cdr3poVersion",
       "compatibilityProfile",
-      "qualification",
+      ...QUERY_FIELDS,
       "queryPreparationPolicy",
       "reference",
       "runtimeLimitPolicy",
@@ -2447,7 +2453,7 @@ function validateProvenance(provenance, row, surface, contract) {
     ],
     `${surface} ${row.id} provenance`,
   );
-  if (provenance.schema !== "cdr3po.annotation-provenance/1") {
+  if (provenance.schema !== PROVENANCE_SCHEMA) {
     fail(`${surface} ${row.id} provenance schema drift`);
   }
   for (const field of ["cdr3poVersion", "queryPreparationPolicy", "runtimeLimitPolicy"]) {
@@ -2526,18 +2532,6 @@ function validateProvenance(provenance, row, surface, contract) {
     provenance.trust4Baseline.version !== contract.runtime.trust4_baseline.version
   ) {
     fail(`${surface} ${row.id} TRUST4 baseline provenance drift`);
-  }
-  assertExactKeys(
-    provenance.qualification,
-    ["evidenceId", "reason", "status"],
-    `${surface} ${row.id} qualification provenance`,
-  );
-  if (
-    provenance.qualification.status !== "unqualified" ||
-    provenance.qualification.evidenceId !== null ||
-    provenance.qualification.reason !== "PROFILE_NOT_QUALIFIED"
-  ) {
-    fail(`${surface} ${row.id} candidate qualification provenance drift`);
   }
 }
 
@@ -2699,6 +2693,7 @@ function buildSuiteReport(
     kind: suite.kind,
     name: suite.name,
     oracle: {
+      ...(suite.oracle.basis ? { basis: suite.oracle.basis } : {}),
       aggregate: oracle.aggregateMeasurement,
       canonical_evidence_identity: oracle.evidence.determinism.canonical_evidence_identity,
       comparator: oracle.evidence.comparator,
@@ -2788,6 +2783,9 @@ function buildReport(
       all_records_checked: true,
       malformed_records: 0,
       passed: true,
+      record_schema: RECORD_SCHEMA,
+      provenance_schema: PROVENANCE_SCHEMA,
+      query_fields_checked: QUERY_FIELDS,
     },
     corpus: primary.corpus,
     cross_target_conformance: {
@@ -3011,7 +3009,9 @@ ${toolchains}
 - Executable: ${report.oracle.trust4.executable.bytes} bytes, SHA-256 \`${report.oracle.trust4.executable.sha256}\`
 - TRUST4 environment manifest SHA-256: \`${report.oracle.trust4.environment.manifest.sha256}\`; lock SHA-256: \`${report.oracle.trust4.environment.lock.sha256}\`
 - TRUST4 package: \`${report.oracle.trust4.environment.package.version}\` build \`${report.oracle.trust4.environment.package.build}\`, SHA-256 \`${report.oracle.trust4.environment.package.sha256}\`
-- Host: \`${report.oracle.trust4.environment.host.platform}\` / \`${report.oracle.trust4.environment.host.architecture}\`, kernel \`${report.oracle.trust4.environment.host.kernel_release}\`, libc \`${report.oracle.trust4.environment.host.libc}\`
+${report.oracle.basis === GOLDEN_BASIS
+  ? `- Basis: ${GOLDEN_BASIS}. TRUST4 replayed the committed queries. Dataset selection and reverse-result searches are historical. The receipt does not attest a host kernel or libc.`
+  : `- Host: \`${report.oracle.trust4.environment.host.platform}\` / \`${report.oracle.trust4.environment.host.architecture}\`, kernel \`${report.oracle.trust4.environment.host.kernel_release}\`, libc \`${report.oracle.trust4.environment.host.libc}\``}
 - Invocation: \`${commandTemplate}\`
 - Environment: ${invocationEnvironment}; isolation: ${report.oracle.invocation.isolation}; threads: ${report.oracle.invocation.threads}; stdout: ${report.oracle.invocation.stdout}
 
@@ -3440,7 +3440,6 @@ function qualificationStorageInputs(contract, suites) {
       ['TRUST4 oracle evidence', suite.oracle.evidence_path],
       ...(suite.kind === 'acgt-regression' ? [
         ['corpus sources', suite.corpus.source_manifest_path],
-        ['corpus selection implementation', suite.corpus.selection_implementation_path],
       ] : []),
     ]) {
       const key = `${suite.name} ${label}`;
@@ -3455,9 +3454,21 @@ function qualificationStorageInputs(contract, suites) {
   return inputs;
 }
 
-try {
-  await main();
-} catch (error) {
-  process.stderr.write(`candidate qualification failed: ${error.message}\n`);
-  process.exitCode = 1;
+export function verifySuiteInputs(contract) {
+  for (const suite of validateSuiteSet(contract.suites)) {
+    validateSuiteContract(suite, contract.fixture === true);
+    assertFrozenSuite(suite);
+    const corpus = loadCorpus(contract, suite);
+    const oracle = loadOracle(contract, suite, corpus);
+    reattestSuiteInputs(suite, corpus, oracle);
+  }
+}
+
+if (import.meta.main) {
+  try {
+    await main();
+  } catch (error) {
+    process.stderr.write(`candidate qualification failed: ${error.message}\n`);
+    process.exitCode = 1;
+  }
 }
