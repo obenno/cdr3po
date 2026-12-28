@@ -16,12 +16,16 @@ _Avoid_: TRUST4 parity, platform validation
 Evidence that cdr3po agrees with a pinned TRUST4 version on a precisely identified reference, query corpus, invocation, and set of compared fields.
 _Avoid_: General parity, source alignment, result validation
 
+**Golden Oracle**:
+The reviewed set of queries and expected TRUST4 results used to compare each new release. Reproducing the expected results establishes the comparison baseline; each candidate still has to match it.
+_Avoid_: Release approval, candidate qualification
+
 **Distribution Qualification**:
 Evidence that the packed release artifact installs, initializes, loads a reference, annotates, reports failures, and releases resources in each claimed consumer environment. It does not establish authority to redistribute the artifact's biological data.
 _Avoid_: Build success, package validation
 
 **Qualification Corpus**:
-A versioned, provenance-bound set of natural query sequences used to establish a compatibility-qualified scope. Synthetic and reference-derived fixtures may support tests but do not substitute for its natural-sequence evidence.
+A versioned set of natural query sequences and their sources used to compare cdr3po releases with TRUST4. Synthetic and reference-derived fixtures may support tests but do not substitute for its natural-sequence evidence.
 _Avoid_: Test fixtures, example sequences
 
 ## Compatibility Scope
@@ -37,10 +41,6 @@ _Avoid_: Raw TRUST4 output, unversioned result JSON
 **Query Preparation Policy**:
 A versioned definition of removable formatting, accepted nucleotide symbols, case handling, unsupported-symbol behavior, and the canonical query passed to annotation.
 _Avoid_: Adapter normalization, incidental cleanup
-
-**Query Scope Evidence**:
-Provenance-bound organism and receptor-locus information supplied with a query to establish whether it is inside a Compatibility Profile; it is not inferred from a best hit.
-_Avoid_: Best-hit organism inference, profile guess
 
 **Runtime Limit Policy**:
 The versioned target-independent ceilings and checked-arithmetic rules applied to reference loading, retained context construction, and singleton annotation before public input reaches parity-sensitive allocation code.
@@ -62,8 +62,12 @@ _Avoid_: Embedded engine data, anonymous FASTA
 The immutable content identity of a reference pack, determined from its exact uncompressed bytes rather than a particular transport encoding.
 _Avoid_: Package version, gzip filename
 
+**Custom Reference Pack**:
+A caller-supplied compressed reference with a manifest that identifies its contents. Checking the pack against that manifest establishes file integrity only. The reference remains custom.
+_Avoid_: Compatibility Profile, qualified custom pack
+
 **Compatibility Profile**:
-A named immutable compatibility scope that binds one organism and receptor scope to an exact TRUST4 baseline, reference pack, query and limit policies, oracle corpus, invocation, and compared-field set. Its qualification state remains explicit until the bound evidence passes.
+A named, versioned choice of organism, supported loci, reference pack, TRUST4 baseline, query preparation and runtime limits. Choosing a profile does not establish the origin of a sample.
 _Avoid_: Runtime mode, inferred organism
 
 **Human BCR Profile**:
@@ -75,12 +79,12 @@ The first-release compatibility profile for mouse IGH, IGK, and IGL annotation a
 _Avoid_: Universal mouse support, mouse TCR support
 
 **Annotation Provenance**:
-A deterministic versioned identity returned with a result that records the actual cdr3po algorithm and source baseline, Query Preparation Policy, Runtime Limit Policy, Compatibility Profile or custom status, reference digest, and qualification state.
+A record of the cdr3po version, algorithm and source baseline, query preparation and limit policies, and reference identity and checksum.
 _Avoid_: Process log, package version alone
 
-**Compatibility-qualified Result**:
-An annotation produced with an exact approved compatibility profile reference and within that profile's organism and receptor scope.
-_Avoid_: Any result produced by the same algorithm
+**Release Qualification**:
+Evidence that a specific software build passes the required reference, comparison, repeatability and distribution checks. It makes no claim about the biological validity of an individual query or annotation.
+_Avoid_: Qualified sequence, qualified annotation, confidence score
 
 **Direct Annotator**:
 An in-process annotator whose initialization loads one reference and whose singleton annotation call executes synchronously after initialization.

@@ -3,19 +3,19 @@ title: Worker Annotator (Browser/Bun)
 description: Queue asynchronous annotations in a browser or Bun, bound pending work with maxPending and release the Worker on teardown.
 ---
 
-Use `@obenno/cdr3po/worker` to run alignment off the UI thread. One module Worker executes requests in first-in, first-out order, so multiple pending promises do not run alignments in parallel.
+Use `@obenno/cdr3po-wasm/worker` to run alignment off the UI thread. One module Worker executes requests in first-in, first-out order, so multiple pending promises do not run alignments in parallel.
 
 ## Prerequisites
 
-[Install `@obenno/cdr3po@1.2.0`](/cdr3po/getting-started/installation/) with Bun ≥1.4 or set up [browser hosting with the package import map](/cdr3po/guides/browser-integration/). The example needs the bundled human pack. In standard Node.js use the [Direct Annotator](/cdr3po/guides/direct-annotator/) instead of assuming a browser `Worker` global.
+Use [`@obenno/cdr3po-wasm@1.3.0`](/cdr3po/getting-started/installation/) with Bun ≥1.4 or set up [browser hosting with the package import map](/cdr3po/guides/browser-integration/). The example needs the bundled human pack. In standard Node.js use the [Direct Annotator](/cdr3po/guides/direct-annotator/) instead of assuming a browser `Worker` global.
 
 ## Process a bounded queue
 
 Save as `queue.mjs` and run `bun queue.mjs`, or use this code as the browser example's module. The loop assumes a single producer. The same constant limits both the Worker queue and the number of requests the loop submits before awaiting completion.
 
 ```js
-import { isCdr3poError } from "@obenno/cdr3po";
-import { createWorkerAnnotator } from "@obenno/cdr3po/worker";
+import { isCdr3poError } from "@obenno/cdr3po-wasm";
+import { createWorkerAnnotator } from "@obenno/cdr3po-wasm/worker";
 
 const sequences = ["CAGGTGCAGCTGGTGGAGTCTGGG", "  ", "ACGT"];
 const maxPending = 2;
@@ -27,10 +27,7 @@ try {
   });
   for (let i = 0; i < sequences.length; i += maxPending) {
     const pending = sequences.slice(i, i + maxPending).map(sequence =>
-      annotator.annotate({
-        sequence,
-        scope: { kind: "known", organism: "human", locus: "IGH" },
-      })
+      annotator.annotate(sequence)
     );
     const outcomes = await Promise.allSettled(pending);
     for (const [offset, outcome] of outcomes.entries()) {
@@ -82,7 +79,7 @@ Inspect `err.code` after `isCdr3poError(err)` succeeds. Recovery depends on whet
 
 | Symptom | Action |
 |---|---|
-| `QUERY_REQUIRED`, `PROFILE_SCOPE_MISMATCH` or a query length limit | Correct that request. Other pending work continues |
+| `QUERY_REQUIRED`, `QUERY_INVALID` or a query length limit | Correct that request. Other pending work continues |
 | `WORKER_START_FAILED` | [Check module hosting and startup time](/cdr3po/troubleshooting/) before calling the factory again |
 | `WORKER_PROTOCOL_ERROR`, `WORKER_TERMINATED` or `RUNTIME_TERMINATED` | Stop submitting work. Check the deployment and create a new instance |
 | `ANNOTATOR_DISPOSED` | Pending and future calls on a disposed instance reject. Handle those rejections and create a new instance only if the application resumes |

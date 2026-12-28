@@ -80,7 +80,7 @@ assert.ok(packedPaths.length > 0, 'npm pack must report packed files');
 
 const consumer = await mkdtemp(resolve(tmpdir(), 'cdr3po-types-'));
 try {
-  const installedPackage = resolve(consumer, 'node_modules/@obenno/cdr3po');
+  const installedPackage = resolve(consumer, 'node_modules/@obenno/cdr3po-wasm');
   for (const relPath of packedPaths) {
     const destination = resolve(installedPackage, relPath);
     await mkdir(dirname(destination), { recursive: true });
@@ -103,7 +103,13 @@ try {
   REFERENCE_PACKS,
   RUNTIME_LIMITS,
   type AnnotationRecord,
-} from '@obenno/cdr3po';
+  type Organism,
+  type ReceptorLocus,
+} from '@obenno/cdr3po-wasm';
+// @ts-expect-error qualification provenance is no longer part of the SDK
+import type { QualificationProvenance } from '@obenno/cdr3po-wasm';
+// @ts-expect-error caller query scope is no longer part of the SDK
+import type { QueryScopeEvidence } from '@obenno/cdr3po-wasm';
 import {
   Cdr3poError as DirectCdr3poError,
   createDirectAnnotator,
@@ -111,7 +117,7 @@ import {
   type AnnotationRecord as DirectAnnotationRecord,
   type CreateDirectAnnotatorOptions,
   type DirectAnnotator,
-} from '@obenno/cdr3po/direct';
+} from '@obenno/cdr3po-wasm/direct';
 import {
   Cdr3poError as WorkerCdr3poError,
   createWorkerAnnotator,
@@ -119,7 +125,7 @@ import {
   type AnnotationRecord as WorkerAnnotationRecord,
   type CreateWorkerAnnotatorOptions,
   type WorkerAnnotator,
-} from '@obenno/cdr3po/worker';
+} from '@obenno/cdr3po-wasm/worker';
 
 const options: CreateDirectAnnotatorOptions = {
   reference: { kind: 'custom', bytes: new Uint8Array([62, 120, 10, 65, 10]) },
@@ -131,6 +137,24 @@ const promise: Promise<DirectAnnotator> = createDirectAnnotator(options);
 const promiseFromAb: Promise<DirectAnnotator> = createDirectAnnotator(arrayBufferOptions);
 const workerOptions: CreateWorkerAnnotatorOptions = { ...options, maxPending: 64 };
 const workerPromise: Promise<WorkerAnnotator> = createWorkerAnnotator(workerOptions);
+const profileSchema: 'cdr3po.compatibility-profile/2' = COMPATIBILITY_PROFILES[0].schema;
+const profileOrganism: Organism = COMPATIBILITY_PROFILES[0].organism;
+const profileLocus: ReceptorLocus = COMPATIBILITY_PROFILES[0].loci[0];
+// @ts-expect-error profiles no longer report qualification state
+COMPATIBILITY_PROFILES[0].qualificationState;
+// @ts-expect-error profiles no longer report evidence IDs
+COMPATIBILITY_PROFILES[0].qualificationEvidenceId;
+function checkRecord(record: AnnotationRecord) {
+  const schema: 'cdr3po.annotation/3' = record.schema;
+  const provenanceSchema: 'cdr3po.annotation-provenance/2' = record.provenance.schema;
+  // @ts-expect-error annotations no longer report qualification
+  record.provenance.qualification;
+  // @ts-expect-error annotations no longer report caller organism
+  record.provenance.organism;
+  // @ts-expect-error annotations no longer report caller locus
+  record.provenance.locus;
+  console.log(schema, provenanceSchema, profileSchema, profileOrganism, profileLocus);
+}
 // @ts-expect-error public error metadata is readonly
 CDR3PO_ERROR_CODES.push('QUERY_REQUIRED');
 // @ts-expect-error compared fields are readonly
@@ -148,6 +172,10 @@ PACKAGE_METADATA.version = '9.9.9';
 promise.then((annotator) => {
   const record: AnnotationRecord = annotator.annotate('ATGC');
   const directRecord: DirectAnnotationRecord = record;
+  checkRecord(directRecord);
+  annotator.annotate({ sequence: 'ATGC' });
+  // @ts-expect-error caller scope is no longer accepted on AnnotationRequest
+  annotator.annotate({ sequence: 'ATGC', scope: { kind: 'unspecified' } });
   console.log(
     PACKAGE_NAME,
     directRecord.schema,
@@ -162,6 +190,10 @@ promiseFromAb.then((annotator) => {
 });
 workerPromise.then(async (annotator) => {
   const record: WorkerAnnotationRecord = await annotator.annotate('ATGC');
+  checkRecord(record);
+  await annotator.annotate({ sequence: 'ATGC' });
+  // @ts-expect-error caller scope is no longer accepted on AnnotationRequest
+  await annotator.annotate({ sequence: 'ATGC', scope: { kind: 'known', organism: 'human' } });
   console.log(
     record.schema,
     WorkerCdr3poError.name,

@@ -5,6 +5,7 @@ import { lstat, open, readlink, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 
 export const CONTROLLED_ROOT = '/data/tmp/opencode';
+export const BROWSER_SDK_PACKAGE = '@obenno/cdr3po-wasm';
 const MAX_CANDIDATE_BYTES = 64 * 1024 * 1024;
 const MAX_JSON_BYTES = 16 * 1024 * 1024;
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
@@ -77,6 +78,7 @@ export async function verifyCandidateBinding({ candidatePath, receiptPath, contr
   assert.equal(receipt.status, contract.receipt.status, 'qualification receipt status mismatch');
   assert.equal(receipt.artifact?.filename, contract.candidate.filename, 'receipt candidate filename mismatch');
   assert.equal(receipt.artifact?.package, contract.candidate.package, 'receipt package name mismatch');
+  assert.equal(contract.candidate.package, BROWSER_SDK_PACKAGE, 'browser candidate package name mismatch');
   assert.equal(receipt.artifact?.version, contract.candidate.version, 'receipt package version mismatch');
   assert.equal(receipt.artifact?.size, contract.candidate.bytes, 'receipt candidate byte length mismatch');
   assert.equal(receipt.artifact?.sha256, contract.candidate.sha256, 'receipt candidate SHA-256 mismatch');

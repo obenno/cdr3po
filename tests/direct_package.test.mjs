@@ -66,10 +66,15 @@ test('root import is metadata-only and side-effect-free', async () => {
   };
   try {
     const rootModule = await import(`${rootEntry}?root-side-effects=${Date.now()}`);
-    assert.equal(rootModule.PACKAGE_NAME, '@obenno/cdr3po');
-    assert.equal(rootModule.VERSION, '1.2.0');
+    assert.equal(rootModule.PACKAGE_NAME, '@obenno/cdr3po-wasm');
+    assert.equal(rootModule.VERSION, '1.3.0');
     assert.equal(rootModule.COMPATIBILITY_PROFILES.length, 2);
-    assert.equal(rootModule.COMPATIBILITY_PROFILES[0].revision, 4);
+    for (const profile of rootModule.COMPATIBILITY_PROFILES) {
+      assert.equal(profile.schema, 'cdr3po.compatibility-profile/2');
+      assert.equal(profile.revision, 5);
+      assert.equal(Object.hasOwn(profile, 'qualificationState'), false);
+      assert.equal(Object.hasOwn(profile, 'qualificationEvidenceId'), false);
+    }
     assert.equal(
       rootModule.COMPATIBILITY_PROFILES[0].queryPreparationPolicy,
       'iupac-query-preparation/1',
@@ -360,9 +365,11 @@ test('Direct rejects error envelopes with operations outside the closed public c
   }
 });
 
-test('Direct preserves Rust profile-scope locus details', async () => {
+test('Direct rejects retired PROFILE_SCOPE_MISMATCH envelopes as ANNOTATION_FAILED', async () => {
+  const rootModule = await import(rootEntry);
   const { createDirectAnnotator } = await import(directEntry);
   const originalInstantiate = WebAssembly.instantiate;
+  assert.equal(rootModule.CDR3PO_ERROR_CODES.includes('PROFILE_SCOPE_MISMATCH'), false);
   const fakeRuntime = fakeRuntimeExports([]);
   fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
     fakeRuntime.incrementAnnotateCalls();
@@ -370,11 +377,9 @@ test('Direct preserves Rust profile-scope locus details', async () => {
       schema: 'cdr3po.error/1',
       code: 'PROFILE_SCOPE_MISMATCH',
       operation: 'annotation.annotate',
-      message: 'query receptor locus is outside the selected compatibility profile',
+      message: 'retired profile scope error',
       details: {
         profile: 'human-bcr',
-        organism: 'human',
-        locus: 'TRA',
       },
     });
   };
@@ -387,64 +392,7 @@ test('Direct preserves Rust profile-scope locus details', async () => {
     });
     assert.throws(
       () => annotator.annotate('ATGC'),
-      (error) => assert.deepEqual(error?.toJSON(), {
-        schema: 'cdr3po.error/1',
-        code: 'PROFILE_SCOPE_MISMATCH',
-        operation: 'annotation.annotate',
-        message: 'query receptor locus is outside the selected compatibility profile',
-        details: {
-          profile: 'human-bcr',
-          organism: 'human',
-          locus: 'TRA',
-        },
-      }) === undefined,
-    );
-    annotator.dispose();
-  } finally {
-    WebAssembly.instantiate = originalInstantiate;
-  }
-});
-
-test('Direct preserves Rust profile-scope organism details', async () => {
-  const { createDirectAnnotator } = await import(directEntry);
-  const originalInstantiate = WebAssembly.instantiate;
-  const fakeRuntime = fakeRuntimeExports([]);
-  fakeRuntime.exports.cdr3po_runtime_annotate_bound_json = () => {
-    fakeRuntime.incrementAnnotateCalls();
-    return fakeRuntime.writeJson({
-      schema: 'cdr3po.error/1',
-      code: 'PROFILE_SCOPE_MISMATCH',
-      operation: 'annotation.annotate',
-      message: 'query organism is outside the selected compatibility profile',
-      details: {
-        profile: 'human-bcr',
-        expectedOrganism: 'human',
-        actualOrganism: 'mouse',
-        locus: 'IGH',
-      },
-    });
-  };
-  WebAssembly.instantiate = async () => ({ instance: { exports: fakeRuntime.exports } });
-
-  try {
-    const annotator = await createDirectAnnotator({
-      reference: { kind: 'custom', bytes: fixture },
-      locateAsset: () => wasmUrl,
-    });
-    assert.throws(
-      () => annotator.annotate('ATGC'),
-      (error) => assert.deepEqual(error?.toJSON(), {
-        schema: 'cdr3po.error/1',
-        code: 'PROFILE_SCOPE_MISMATCH',
-        operation: 'annotation.annotate',
-        message: 'query organism is outside the selected compatibility profile',
-        details: {
-          profile: 'human-bcr',
-          expectedOrganism: 'human',
-          actualOrganism: 'mouse',
-          locus: 'IGH',
-        },
-      }) === undefined,
+      (error) => error?.code === 'ANNOTATION_FAILED' && error?.operation === 'annotation.annotate',
     );
     annotator.dispose();
   } finally {
@@ -478,7 +426,7 @@ test('Direct validates each request without independently preparing it a second 
       reference: { kind: 'custom', bytes: fixture },
       locateAsset: () => wasmUrl,
     });
-    assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/2');
+    assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/3');
     assert.equal(standalonePreparationCalls, 0);
     assert.equal(fakeRuntime.annotateCalls(), 1);
     annotator.dispose();
@@ -601,20 +549,16 @@ test('Direct canonicalizes untrusted contract violation envelopes', async () => 
   }
 });
 
-test('Direct forwards a bound per-result downgrade to Rust for validation', async () => {
+test('Direct passes profile records without caller scope through Rust revalidation', async () => {
   const { createDirectAnnotator } = await import(directEntry);
   const originalInstantiate = WebAssembly.instantiate;
   const { instance: { exports } } = await originalInstantiate(await readFile(wasmUrl), {});
   const fake = fakeRuntimeExports([]);
   const profile = 'human-bcr';
-  const scope = { kind: 'known', organism: 'human', locus: 'IGH' };
-  const { record, binding } = annotationEnvelopeFor({ profile, scope });
-  record.result.revComp = 'T';
-  record.provenance.qualification = { status: 'unqualified', evidenceId: null, reason: 'OUTSIDE_QUALIFIED_SCOPE' };
-  binding.provenance = bindingProvenance(record.provenance);
+  let currentEnvelope;
   fake.exports.cdr3po_runtime_annotate_bound_json = () => {
-    fake.setPendingResultBinding(binding);
-    return fake.writeJson({ record, binding });
+    fake.setPendingResultBinding(currentEnvelope.binding);
+    return fake.writeJson(currentEnvelope);
   };
   fake.exports.cdr3po_validate_annotation_record_json = (ptr, len) => {
     const input = exports.cdr3po_alloc(len);
@@ -635,10 +579,24 @@ test('Direct forwards a bound per-result downgrade to Rust for validation', asyn
       reference: { kind: 'profile', profile },
       locateAsset: asset => asset === 'wasm' ? wasmUrl : fixtureUrl,
     });
-    const request = { sequence: 'ATGC', scope };
-    assert.deepEqual(annotator.annotate(request).provenance.qualification, record.provenance.qualification);
-    record.result.revComp = 'F';
-    assert.throws(() => annotator.annotate(request), { code: 'RESULT_CONTRACT_VIOLATION' });
+    currentEnvelope = annotationEnvelopeFor({ profile });
+    const actual = annotator.annotate({ sequence: 'ATGC' });
+    assert.equal(actual.schema, 'cdr3po.annotation/3');
+    assert.equal(actual.provenance.schema, 'cdr3po.annotation-provenance/2');
+    assert.deepEqual(actual.provenance.compatibilityProfile, { id: profile, revision: 5 });
+    assert.deepEqual(actual.provenance.trust4Baseline, {
+      version: 'v1.1.10', commit: '4032f90b82b3cca6d56aaa7645cc7ee51dd3889c',
+    });
+    for (const key of ['organism', 'locus', 'qualification']) {
+      assert.equal(Object.hasOwn(actual.provenance, key), false);
+    }
+
+    currentEnvelope = annotationEnvelopeFor({ profile });
+    currentEnvelope.record.provenance.organism = 'human';
+    assert.throws(() => annotator.annotate({ sequence: 'ATGC' }), {
+      code: 'RESULT_CONTRACT_VIOLATION',
+      details: { path: 'provenance', category: 'fields' },
+    });
   } finally {
     annotator?.dispose();
     WebAssembly.instantiate = originalInstantiate;
@@ -731,7 +689,6 @@ for (const mutant of annotationRecordMutants().filter((candidate) => candidate.r
           const fixtureEnvelope = annotationEnvelopeFor(mutant);
           input.record = fixtureEnvelope.record;
           input.runtimeValidation = runtimeValidationFor(mutant);
-          input.scope = fixtureEnvelope.binding.scope;
           mutant.mutate(input);
           const encoded = encoder.encode(JSON.stringify(input));
           const replacementPointer = exports.cdr3po_alloc(encoded.length);
@@ -852,15 +809,24 @@ for (const scenario of [
     reference: () => ({ kind: 'custom', bytes: fixture }),
     forgery: () => coordinatedRuntimeForgery({ field: 'runtimeLimitPolicy', value: 'other' }),
   },
-  {
-    name: 'Human profile creation with the old profile-only validation contract',
+  ...[1, 2, 3].map((version) => ({
+    name: `Human profile creation with the old v${version} validation contract`,
     reference: () => ({ kind: 'profile', profile: 'human-bcr' }),
     forgery: () => {
       const forged = coordinatedProfileForgery();
-      forged.validation.schema = 'cdr3po.runtime-validation/1';
+      forged.validation.schema = `cdr3po.runtime-validation/${version}`;
       return forged;
     },
-  },
+  })),
+  ...['organism', 'locus', 'scope', 'qualificationState', 'qualificationEvidenceId'].map((key) => ({
+    name: `Human profile creation with unexpected ${key} in runtime validation`,
+    reference: () => ({ kind: 'profile', profile: 'human-bcr' }),
+    forgery: () => {
+      const forged = coordinatedProfileForgery();
+      forged.validation[key] = null;
+      return forged;
+    },
+  })),
   {
     name: 'Human profile creation attesting a different TRUST4 baseline',
     reference: () => ({ kind: 'profile', profile: 'human-bcr' }),
@@ -1041,7 +1007,7 @@ test('Direct snapshots custom reference bytes exactly once before asynchronous a
     resolveWasm(wasmUrl);
     const annotator = await creating;
     assert.deepEqual(initializedBytes, new Uint8Array(fixture));
-    assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/2');
+    assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/3');
     annotator.dispose();
   } finally {
     WebAssembly.instantiate = originalInstantiate;
@@ -1062,9 +1028,15 @@ test('direct annotator initializes asynchronously and annotates synchronously', 
 
   assert.deepEqual(seen, ['wasm']);
   const first = annotator.annotate(query);
-  assert.equal(first.schema, 'cdr3po.annotation/2');
+  assert.equal(first.schema, 'cdr3po.annotation/3');
   assert.equal(first.result.airr.sequence, query);
-  assert.equal(first.provenance.qualification.reason, 'CUSTOM_REFERENCE');
+  assert.equal(first.provenance.schema, 'cdr3po.annotation-provenance/2');
+  assert.equal(first.provenance.compatibilityProfile, null);
+  assert.equal(first.provenance.trust4Baseline, null);
+  assert.equal(first.provenance.reference.kind, 'custom');
+  for (const key of ['organism', 'locus', 'qualification']) {
+    assert.equal(Object.hasOwn(first.provenance, key), false);
+  }
   assert.equal(first.provenance.reference.packId, null);
   assert.equal(first.provenance.reference.rawSha256, 'ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c');
 
@@ -1152,7 +1124,7 @@ test('relative string asset locations resolve against the direct module', async 
     reference: { kind: 'custom', bytes: fixture },
     locateAsset: () => './cdr3po.wasm',
   });
-  assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/2');
+  assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/3');
   annotator.dispose();
 });
 
@@ -1421,8 +1393,8 @@ test('direct annotator returns stable typed initialization and query failures', 
     (error) => error?.code === 'QUERY_REQUIRED' && error?.operation === 'annotation.annotate',
   );
   assert.throws(
-    () => annotator.annotate({ sequence: query, scope: { kind: 'known', organism: 'human', locus: 'BAD' } }),
-    (error) => error?.code === 'QUERY_INVALID',
+    () => annotator.annotate({ sequence: 123 }),
+    (error) => error?.code === 'QUERY_INVALID' && error?.details?.field === 'sequence',
   );
   const queryLimit = runtimeLimitCase(runtimeLimits, 'query-bytes-over-limit');
   assert.throws(
@@ -1574,7 +1546,7 @@ test('Direct enforces the raw UTF-8 query transport boundary before WASM allocat
     });
     const allocationsAfterInitialization = allocationCalls;
     assert.equal(new TextEncoder().encode(exact).byteLength, runtimeLimits.limits.queryTransportBytes);
-    assert.equal(annotator.annotate(exact).schema, 'cdr3po.annotation/2');
+    assert.equal(annotator.annotate(exact).schema, 'cdr3po.annotation/3');
     assert.equal(allocationCalls, allocationsAfterInitialization + 2);
     assert.equal(fakeRuntime.annotateCalls(), 1);
 
@@ -1584,8 +1556,8 @@ test('Direct enforces the raw UTF-8 query transport boundary before WASM allocat
     assert.equal(justOverActual, runtimeLimits.limits.queryTransportBytes + 1);
     const hostileRequest = {
       sequence: justOver,
-      get scope() {
-        throw new Error('scope must not be read before raw transport validation');
+      get extra() {
+        throw new Error('unexpected request fields must not be read before raw transport validation');
       },
     };
     assert.throws(
@@ -1794,7 +1766,7 @@ test('direct rejects an invalid runtime encoding without fabricating gzip', asyn
   );
 });
 
-test('direct rejects invalid runtime scope strings with truthful query details', async () => {
+test('direct rejects invalid runtime annotation requests with truthful query details', async () => {
   const { createDirectAnnotator } = await import(directEntry);
   const annotator = await createDirectAnnotator({
     reference: { kind: 'custom', bytes: fixture },
@@ -1802,46 +1774,35 @@ test('direct rejects invalid runtime scope strings with truthful query details',
   });
 
   try {
-    assert.throws(
-      () =>
-        annotator.annotate({
-          sequence: query,
-          scope: { kind: 'known', organism: 'rat', locus: 'IGH' },
-        }),
-      (error) =>
-        error?.code === 'QUERY_INVALID' &&
-        error?.operation === 'annotation.annotate' &&
-        assert.deepEqual(error.details, { field: 'scope.organism', value: 'rat' }) === undefined,
-    );
-    assert.throws(
-      () =>
-        annotator.annotate({
-          sequence: query,
-          scope: { kind: 'known', organism: 'human', locus: 'IGM' },
-        }),
-      (error) =>
-        error?.code === 'QUERY_INVALID' &&
-        error?.operation === 'annotation.annotate' &&
-        assert.deepEqual(error.details, { field: 'scope.locus', value: 'IGM' }) === undefined,
-    );
-    assert.throws(
-      () => annotator.annotate({ sequence: query, scope: null }),
-      (error) =>
-        error?.code === 'QUERY_INVALID' &&
-        error?.operation === 'annotation.annotate' &&
-        assert.deepEqual(error.details, { field: 'scope' }) === undefined,
-    );
-    assert.throws(
-      () =>
-        annotator.annotate({
-          sequence: query,
-          scope: { kind: 'known', organism: () => 'human', locus: 'IGH' },
-        }),
-      (error) =>
-        error?.code === 'QUERY_INVALID' &&
-        error?.operation === 'annotation.annotate' &&
-        assert.deepEqual(error.details, { field: 'scope.organism', value: 'function' }) === undefined,
-    );
+    for (const invalidRequest of [
+      null,
+      undefined,
+      123,
+      {},
+      { sequence: null },
+      { sequence: 123 },
+      { sequence: () => query },
+      { get sequence() { throw new Error('boom'); } },
+    ]) {
+      assert.throws(
+        () => annotator.annotate(invalidRequest),
+        (error) =>
+          error?.code === 'QUERY_INVALID' &&
+          error?.operation === 'annotation.annotate' &&
+          assert.deepEqual(error.details, { field: 'sequence' }) === undefined,
+      );
+    }
+
+    let extraRead = false;
+    const record = annotator.annotate({
+      sequence: query,
+      get extra() {
+        extraRead = true;
+        return 'ignored';
+      },
+    });
+    assert.equal(extraRead, false);
+    assert.equal(record.schema, 'cdr3po.annotation/3');
   } finally {
     annotator.dispose();
   }
@@ -1902,7 +1863,7 @@ test('direct adapter reacquires memory views after growth and balances ownership
       locateAsset: () => wasmUrl,
     });
     for (let index = 0; index < 32; index += 1) {
-      assert.equal(annotator.annotate(index % 2 === 0 ? query : 'ATGC').schema, 'cdr3po.annotation/2');
+      assert.equal(annotator.annotate(index % 2 === 0 ? query : 'ATGC').schema, 'cdr3po.annotation/3');
     }
     assert.throws(() => annotator.annotate('\uFEFF \n\t'), (error) => error?.code === 'QUERY_REQUIRED');
     annotator.dispose();
@@ -2034,7 +1995,7 @@ test('query allocation failure is typed and leaves the retained runtime usable',
       () => annotator.annotate(query),
       (error) => error?.code === 'ANNOTATION_FAILED' && error?.operation === 'annotation.annotate',
     );
-    assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/2');
+    assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/3');
     annotator.dispose();
   } finally {
     WebAssembly.instantiate = originalInstantiate;
@@ -2074,40 +2035,30 @@ test('failed construction releases the instantiated runtime state', async () => 
   assert.equal(disposeAllCalls, 1);
 });
 
-test('Direct re-entrant dispose() inside request getters preserves disposed state', async () => {
+test('Direct re-entrant dispose() inside request.sequence getter preserves disposed state', async () => {
   const { createDirectAnnotator } = await import(directEntry);
-  for (const trigger of ['sequence', 'scope']) {
-    const annotator = await createDirectAnnotator({
-      reference: { kind: 'custom', bytes: fixture },
-      locateAsset: () => wasmUrl,
-    });
-    const request = trigger === 'sequence'
-      ? {
-          get sequence() {
-            annotator.dispose();
-            return 'ATGC';
-          },
-        }
-      : {
-          sequence: 'ATGC',
-          get scope() {
-            annotator.dispose();
-            return { kind: 'unspecified' };
-          },
-        };
-    assert.throws(
-      () => annotator.annotate(request),
-      (error) =>
-        error?.code === 'ANNOTATOR_DISPOSED' &&
-        error?.operation === 'annotator.lifecycle',
-    );
-    assert.throws(
-      () => annotator.annotate('ATGC'),
-      (error) =>
-        error?.code === 'ANNOTATOR_DISPOSED' &&
-        error?.operation === 'annotator.lifecycle',
-    );
-  }
+  const annotator = await createDirectAnnotator({
+    reference: { kind: 'custom', bytes: fixture },
+    locateAsset: () => wasmUrl,
+  });
+  const request = {
+    get sequence() {
+      annotator.dispose();
+      return 'ATGC';
+    },
+  };
+  assert.throws(
+    () => annotator.annotate(request),
+    (error) =>
+      error?.code === 'ANNOTATOR_DISPOSED' &&
+      error?.operation === 'annotator.lifecycle',
+  );
+  assert.throws(
+    () => annotator.annotate('ATGC'),
+    (error) =>
+      error?.code === 'ANNOTATOR_DISPOSED' &&
+      error?.operation === 'annotator.lifecycle',
+  );
 });
 
 test('Direct resolveAssetLocation rejects empty/non-string values, supports cross-realm URLs, and re-throws Cdr3poError', async () => {
@@ -2153,7 +2104,7 @@ test('Direct resolveAssetLocation rejects empty/non-string values, supports cros
     locateAsset: () => crossRealmUrl,
   });
   try {
-    assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/2');
+    assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/3');
   } finally {
     annotator.dispose();
   }
@@ -2193,7 +2144,7 @@ test('Direct reads caller options and reference properties once and converts thr
     },
   });
   try {
-    assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/2');
+    assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/3');
   } finally {
     annotator.dispose();
   }
@@ -2358,30 +2309,6 @@ test('Direct dist assets module contains no static node:fs/promises import and r
   }
 });
 
-test('Direct maps non-finite scope values to valid Cdr3poErrorEnvelope string details', async () => {
-  const { createDirectAnnotator } = await import(directEntry);
-  const { isCdr3poErrorEnvelope } = await import(pathToFileURL(resolve(root, 'npm/dist/errors.js')).href);
-  const annotator = await createDirectAnnotator({
-    reference: { kind: 'custom', bytes: fixture },
-    locateAsset: () => wasmUrl,
-  });
-  try {
-    for (const badValue of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
-      let caught;
-      try {
-        annotator.annotate({ sequence: 'ATGC', scope: { kind: badValue } });
-      } catch (error) {
-        caught = error;
-      }
-      assert.equal(caught?.code, 'QUERY_INVALID');
-      assert.equal(caught?.details?.value, String(badValue));
-      assert.equal(isCdr3poErrorEnvelope(caught.toJSON()), true);
-    }
-  } finally {
-    annotator.dispose();
-  }
-});
-
 test('workerErrorFromEnvelope does not resolve Object.prototype keys in format or manifest messages', async () => {
   const { workerErrorFromEnvelope } = await import(
     pathToFileURL(resolve(root, 'npm/dist/errors.js')).href
@@ -2485,7 +2412,7 @@ test('Direct accepts cross-realm ArrayBuffer/views and ignores overridden Buffer
   });
   try {
     const record = directFromCrossRealmAb.annotate('ATGC');
-    assert.equal(record.schema, 'cdr3po.annotation/2');
+    assert.equal(record.schema, 'cdr3po.annotation/3');
   } finally {
     directFromCrossRealmAb.dispose();
   }
@@ -2498,7 +2425,7 @@ test('Direct accepts cross-realm ArrayBuffer/views and ignores overridden Buffer
     locateAsset: () => wasmUrl,
   });
   try {
-    assert.equal(directFromCrossRealmDv.annotate('ATGC').schema, 'cdr3po.annotation/2');
+    assert.equal(directFromCrossRealmDv.annotate('ATGC').schema, 'cdr3po.annotation/3');
   } finally {
     directFromCrossRealmDv.dispose();
   }
@@ -2548,7 +2475,7 @@ test('Direct accepts cross-realm ArrayBuffer/views and ignores overridden Buffer
     locateAsset: () => wasmUrl,
   });
   try {
-    assert.equal(directFromHostileAb.annotate('ATGC').schema, 'cdr3po.annotation/2');
+    assert.equal(directFromHostileAb.annotate('ATGC').schema, 'cdr3po.annotation/3');
     assert.equal(sliceCalls, 0);
   } finally {
     directFromHostileAb.dispose();
@@ -2682,22 +2609,6 @@ test('Direct rejects null or primitive custom reference binding JSON with INITIA
   } finally {
     WebAssembly.instantiate = originalInstantiate;
   }
-});
-
-test('qualificationContractForReference emits evidenceId: null when profile is unqualified even if qualificationEvidenceId is set', async () => {
-  const { COMPATIBILITY_PROFILES, qualificationContractForReference } = await import(
-    pathToFileURL(resolve(root, 'npm/dist/metadata.js')).href
-  );
-  const contract = qualificationContractForReference({
-    ...COMPATIBILITY_PROFILES[0],
-    qualificationState: 'pending',
-    qualificationEvidenceId: 'stale-evidence-id',
-  });
-  assert.deepEqual(contract.knownScope, {
-    status: 'unqualified',
-    evidenceId: null,
-    reason: 'PROFILE_NOT_QUALIFIED',
-  });
 });
 
 test('assets.loadAssetBytes rejects with ASSET_LOAD_FAILED on abort during stream read, arrayBuffer, and forwards signal to readFile', async () => {
@@ -2893,6 +2804,22 @@ test('Direct treats take-binding error envelopes/malformed JSON and invalid reva
         },
       },
       {
+        name: 'take_result_binding injects retired locus field into otherwise matching provenance',
+        expectedDetails: { path: 'binding.provenance', category: 'fields' },
+        configure(fake) {
+          const { binding } = annotationEnvelopeFor({});
+          binding.provenance.locus = 'IGH';
+          fake.exports.cdr3po_runtime_take_result_binding_json = () => fake.writeJson(binding);
+        },
+      },
+      {
+        name: 'validate_annotation_record returns a superseded record schema',
+        expectedDetails: { path: 'record', category: 'value' },
+        configure(fake) {
+          fake.exports.cdr3po_validate_annotation_record_json = () => fake.writeJson({ schema: 'cdr3po.annotation/2' });
+        },
+      },
+      {
         name: 'validate_annotation_record returns non-limit QUERY_INVALID envelope',
         expectedDetails: { path: 'record', category: 'value' },
         configure(fake) {
@@ -2961,7 +2888,7 @@ test('Direct treats take-binding error envelopes/malformed JSON and invalid reva
           details: { policy: 'runtime-limits/2', resource: 'wasm_output_bytes', actual: 1024, limit: 512 },
         });
       }
-      return recoverableFake.writeJson({ schema: 'cdr3po.annotation/2' });
+      return recoverableFake.writeJson({ schema: 'cdr3po.annotation/3' });
     };
     WebAssembly.instantiate = async () => ({ instance: { exports: recoverableFake.exports } });
     const recoverable = await createDirectAnnotator({
@@ -2970,7 +2897,7 @@ test('Direct treats take-binding error envelopes/malformed JSON and invalid reva
     });
     try {
       assert.throws(() => recoverable.annotate('ATGC'), (error) => error?.code === 'RESOURCE_LIMIT_EXCEEDED');
-      assert.equal(recoverable.annotate('ATGC').schema, 'cdr3po.annotation/2');
+      assert.equal(recoverable.annotate('ATGC').schema, 'cdr3po.annotation/3');
     } finally {
       recoverable.dispose();
     }
@@ -3064,7 +2991,7 @@ test('Direct rejects out-of-bounds views over a shrunk Resizable ArrayBuffer as 
     locateAsset: () => wasmUrl,
   });
   try {
-    assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/2');
+    assert.equal(annotator.annotate('ATGC').schema, 'cdr3po.annotation/3');
   } finally {
     annotator.dispose();
   }
@@ -3133,46 +3060,56 @@ test('Direct rejects arbitrary non-error JSON and unexpected error envelopes fro
   }
 });
 
-test('B-1: record-validation rejects own __proto__ keys in binding.scope and closed objects', async () => {
+test('B-1: record-validation rejects own __proto__ keys in binding.provenance and closed objects', async () => {
   const { decodeResultBinding, decodeAnnotationRecord } = await import(
     pathToFileURL(resolve(root, 'npm/dist/record-validation.js')).href
   );
 
-  // 1. JSON-parsed own "__proto__" key with object value in binding.scope
+  // 1. JSON-parsed own "__proto__" key with object value in binding.provenance
   const bindingObjProto = resultBinding('ATGC');
-  bindingObjProto.scope = JSON.parse('{"__proto__": {"extra": true}, "kind": "unspecified"}');
+  bindingObjProto.provenance = JSON.parse(
+    JSON.stringify(bindingObjProto.provenance).replace(
+      '{"schema":',
+      '{"__proto__":{"extra":true},"schema":',
+    ),
+  );
   const errObj = caughtError(() => decodeResultBinding(bindingObjProto));
   assert.equal(errObj?.code, 'RESULT_CONTRACT_VIOLATION');
-  assert.deepEqual(errObj?.details, { path: 'binding.scope', category: 'fields' });
+  assert.deepEqual(errObj?.details, { path: 'binding.provenance', category: 'fields' });
 
-  // 2. JSON-parsed own "__proto__" key with primitive value in binding.scope
+  // 2. JSON-parsed own "__proto__" key with primitive value in binding.provenance
   const bindingPrimProto = resultBinding('ATGC');
-  bindingPrimProto.scope = JSON.parse('{"__proto__": 123, "kind": "unspecified"}');
+  bindingPrimProto.provenance = JSON.parse(
+    JSON.stringify(bindingPrimProto.provenance).replace(
+      '{"schema":',
+      '{"__proto__":123,"schema":',
+    ),
+  );
   const errPrim = caughtError(() => decodeResultBinding(bindingPrimProto));
   assert.equal(errPrim?.code, 'RESULT_CONTRACT_VIOLATION');
-  assert.deepEqual(errPrim?.details, { path: 'binding.scope', category: 'fields' });
+  assert.deepEqual(errPrim?.details, { path: 'binding.provenance', category: 'fields' });
 
-  // 3. Own "__proto__" pointing to an object with a kind getter must never invoke the getter
+  // 3. Own "__proto__" pointing to an object with a schema getter must never invoke the getter
   let getterInvoked = false;
-  const protoWithGetter = Object.defineProperty({}, 'kind', {
+  const protoWithGetter = Object.defineProperty({}, 'schema', {
     enumerable: true,
     get() {
       getterInvoked = true;
-      return 'unspecified';
+      return 'cdr3po.annotation-provenance/2';
     },
   });
-  const scopeWithProtoGetter = Object.defineProperty({}, '__proto__', {
+  const provenanceWithProtoGetter = Object.defineProperty({}, '__proto__', {
     value: protoWithGetter,
     enumerable: true,
     configurable: true,
     writable: true,
   });
   const bindingGetterProto = resultBinding('ATGC');
-  bindingGetterProto.scope = scopeWithProtoGetter;
+  bindingGetterProto.provenance = provenanceWithProtoGetter;
   const errGetter = caughtError(() => decodeResultBinding(bindingGetterProto));
   assert.equal(getterInvoked, false, 'exactDataProperties must not attach __proto__ value as snapshot prototype');
   assert.equal(errGetter?.code, 'RESULT_CONTRACT_VIOLATION');
-  assert.deepEqual(errGetter?.details, { path: 'binding.scope', category: 'fields' });
+  assert.deepEqual(errGetter?.details, { path: 'binding.provenance', category: 'fields' });
 
   // 4. Own "__proto__" key in record fails exactKeys
   const recordWithProto = JSON.parse(
@@ -3193,7 +3130,7 @@ test('B-1: record-validation rejects own __proto__ keys in binding.scope and clo
       binding,
       preparedQueryBinding,
       runtime: runtimeValidationFor({}),
-    }),
+    }, { sequence: 'ATGC' }),
   );
   assert.equal(errRec?.code, 'RESULT_CONTRACT_VIOLATION');
   assert.deepEqual(errRec?.details, { path: 'record', category: 'fields' });
@@ -3316,7 +3253,7 @@ test('B-3: record-validation and runtime-validator convert throwing Proxy traps 
     rawQuerySha256: baseBinding.rawQuerySha256,
   };
   const runtime = runtimeValidationFor({});
-  const request = { sequence: 'ATGC', scope: { kind: 'unspecified' } };
+  const request = { sequence: 'ATGC' };
 
   const revokedObj = Proxy.revocable({}, {});
   revokedObj.revoke();
@@ -3349,17 +3286,17 @@ test('B-3: record-validation and runtime-validator convert throwing Proxy traps 
       category: 'fields',
     },
     {
-      name: 'getOwnPropertyDescriptor throwing forged RESOURCE_LIMIT_EXCEEDED on binding.scope',
+      name: 'getOwnPropertyDescriptor throwing forged RESOURCE_LIMIT_EXCEEDED on binding.provenance',
       make: () => {
         const binding = resultBinding('ATGC');
-        binding.scope = new Proxy({ kind: 'unspecified' }, {
+        binding.provenance = new Proxy(binding.provenance, {
           getOwnPropertyDescriptor() {
             throw forgedRecoverableLimit;
           },
         });
         return { record: minimalAnnotationRecord('ATGC'), binding };
       },
-      path: 'binding.scope',
+      path: 'binding.provenance',
       category: 'fields',
     },
     {
@@ -3453,12 +3390,11 @@ test('Review 6 H-1: Object.prototype.schema pollution does not break DirectAnnot
   });
   try {
     const record = annotator.annotate('ATGC');
-    assert.equal(record.schema, 'cdr3po.annotation/2');
+    assert.equal(record.schema, 'cdr3po.annotation/3');
     assert.equal(record.result.airr.sequence, 'ATGC');
 
     const prepared = validator.prepareQueryBinding({
       sequence: 'ATGC',
-      scope: { kind: 'unspecified' },
     });
     assert.equal(prepared.schema, 'cdr3po.prepared-query-binding/1');
     assert.equal(prepared.queryLength, 4);
@@ -3497,65 +3433,33 @@ test('Review 6 H-2: safeDetailValue collapses unsafe or >64-char strings to "str
   }
 
   // End-to-end DirectAnnotator error envelopes round-trip symmetrically through workerErrorFromEnvelope.
-  const annotator = await createDirectAnnotator({
-    reference: { kind: 'custom', bytes: fixture },
-    locateAsset: () => wasmUrl,
-  });
-  try {
-    const scopeErr = caughtError(() =>
-      annotator.annotate({
-        sequence: 'ATGC',
-        scope: { kind: 'known', organism: `/private/patient/${'A'.repeat(200)}`, locus: 'IGH' },
+  for (const unsafeProfile of [`/private/patient/${'A'.repeat(200)}`, '/etc/passwd', 'human-bcr\nnewline']) {
+    const profileErr = await rejectionOf(
+      createDirectAnnotator({
+        reference: { kind: 'profile', profile: unsafeProfile },
+        locateAsset: () => wasmUrl,
       }),
     );
-    assert.equal(scopeErr?.code, 'QUERY_INVALID');
-    assert.deepEqual(scopeErr?.details, { field: 'scope.organism', value: 'string' });
-    const roundTrippedScope = workerErrorFromEnvelope(scopeErr.toJSON());
-    assert.notEqual(roundTrippedScope, null);
-    assert.equal(roundTrippedScope?.code, scopeErr.code);
-    assert.equal(roundTrippedScope?.operation, scopeErr.operation);
-    assert.deepEqual(roundTrippedScope?.details, scopeErr.details);
-
-    const locusErr = caughtError(() =>
-      annotator.annotate({
-        sequence: 'ATGC',
-        scope: { kind: 'known', organism: 'human', locus: 'IGH\nnewline' },
-      }),
-    );
-    assert.equal(locusErr?.code, 'QUERY_INVALID');
-    assert.deepEqual(locusErr?.details, { field: 'scope.locus', value: 'string' });
-    const roundTrippedLocus = workerErrorFromEnvelope(locusErr.toJSON());
-    assert.notEqual(roundTrippedLocus, null);
-    assert.equal(roundTrippedLocus?.code, locusErr.code);
-    assert.equal(roundTrippedLocus?.operation, locusErr.operation);
-    assert.deepEqual(roundTrippedLocus?.details, locusErr.details);
-  } finally {
-    annotator.dispose();
+    assert.equal(profileErr?.code, 'PROFILE_UNSUPPORTED');
+    assert.deepEqual(profileErr?.details, { field: 'profile', value: 'string' });
+    const roundTrippedProfile = workerErrorFromEnvelope(profileErr.toJSON());
+    assert.notEqual(roundTrippedProfile, null);
+    assert.deepEqual(roundTrippedProfile?.toJSON(), profileErr.toJSON());
   }
 
-  const profileErr = await rejectionOf(
-    createDirectAnnotator({
-      reference: { kind: 'profile', profile: '/etc/passwd' },
-      locateAsset: () => wasmUrl,
-    }),
-  );
-  assert.equal(profileErr?.code, 'PROFILE_UNSUPPORTED');
-  assert.deepEqual(profileErr?.details, { field: 'profile', value: 'string' });
-  const roundTrippedProfile = workerErrorFromEnvelope(profileErr.toJSON());
-  assert.notEqual(roundTrippedProfile, null);
-  assert.deepEqual(roundTrippedProfile?.toJSON(), profileErr.toJSON());
-
-  const encodingErr = await rejectionOf(
-    createDirectAnnotator({
-      reference: { kind: 'custom', bytes: fixture, encoding: 'x'.repeat(65) },
-      locateAsset: () => wasmUrl,
-    }),
-  );
-  assert.equal(encodingErr?.code, 'REFERENCE_FORMAT_INVALID');
-  assert.deepEqual(encodingErr?.details, { field: 'encoding', value: 'string' });
-  const roundTrippedEncoding = workerErrorFromEnvelope(encodingErr.toJSON());
-  assert.notEqual(roundTrippedEncoding, null);
-  assert.deepEqual(roundTrippedEncoding?.toJSON(), encodingErr.toJSON());
+  for (const unsafeEncoding of ['x'.repeat(65), 'fasta\nnewline']) {
+    const encodingErr = await rejectionOf(
+      createDirectAnnotator({
+        reference: { kind: 'custom', bytes: fixture, encoding: unsafeEncoding },
+        locateAsset: () => wasmUrl,
+      }),
+    );
+    assert.equal(encodingErr?.code, 'REFERENCE_FORMAT_INVALID');
+    assert.deepEqual(encodingErr?.details, { field: 'encoding', value: 'string' });
+    const roundTrippedEncoding = workerErrorFromEnvelope(encodingErr.toJSON());
+    assert.notEqual(roundTrippedEncoding, null);
+    assert.deepEqual(roundTrippedEncoding?.toJSON(), encodingErr.toJSON());
+  }
 });
 
 test('Review 6 M-1: bounded readFileBytes honors pre-aborted and mid-read AbortSignal without hanging', async () => {
@@ -3650,7 +3554,7 @@ test('Review 6 M-2: createDirectAnnotator and createRuntimeValidator normalize n
       }
 
       const validatorFake = fakeRuntimeExports([]);
-      validatorFake.exports.cdr3po_prepare_scoped_query_binding_json = () => 0;
+      validatorFake.exports.cdr3po_prepare_query_binding_json = () => 0;
       validatorFake.exports.cdr3po_runtime_validation_custom_json = () => validatorFake.writeJson(envelope);
       validatorFake.exports.cdr3po_runtime_validation_verified_json = () => validatorFake.writeJson(envelope);
       WebAssembly.instantiate = async () => ({ instance: { exports: validatorFake.exports } });
@@ -3664,66 +3568,6 @@ test('Review 6 M-2: createDirectAnnotator and createRuntimeValidator normalize n
   } finally {
     WebAssembly.instantiate = originalInstantiate;
   }
-});
-
-test('Review 6 M-3: qualificationContractForReference enforces ALGORITHM_BASELINE_MISMATCH and non-empty qualificationEvidenceId', async () => {
-  const { COMPATIBILITY_PROFILES, qualificationContractForReference } = await import(metadataEntry);
-  const baseProfile = structuredClone(COMPATIBILITY_PROFILES[0]);
-
-  // Empty qualificationEvidenceId with qualificationState: "qualified" must remain PROFILE_NOT_QUALIFIED.
-  const emptyEvidence = qualificationContractForReference({
-    ...baseProfile,
-    qualificationState: 'qualified',
-    qualificationEvidenceId: '',
-  });
-  assert.deepEqual(emptyEvidence.unspecifiedScope, {
-    status: 'unqualified',
-    evidenceId: null,
-    reason: 'SCOPE_UNVERIFIED',
-  });
-  assert.deepEqual(emptyEvidence.knownScope, {
-    status: 'unqualified',
-    evidenceId: null,
-    reason: 'PROFILE_NOT_QUALIFIED',
-  });
-
-  // Version mismatch takes precedence and returns ALGORITHM_BASELINE_MISMATCH.
-  const versionMismatch = qualificationContractForReference({
-    ...baseProfile,
-    trust4Baseline: { ...baseProfile.trust4Baseline, version: 'v9.9.9' },
-    qualificationState: 'qualified',
-    qualificationEvidenceId: 'evidence-1',
-  });
-  assert.deepEqual(versionMismatch.knownScope, {
-    status: 'unqualified',
-    evidenceId: null,
-    reason: 'ALGORITHM_BASELINE_MISMATCH',
-  });
-
-  // Commit mismatch takes precedence and returns ALGORITHM_BASELINE_MISMATCH.
-  const commitMismatch = qualificationContractForReference({
-    ...baseProfile,
-    trust4Baseline: { ...baseProfile.trust4Baseline, commit: '0'.repeat(40) },
-    qualificationState: 'qualified',
-    qualificationEvidenceId: 'evidence-1',
-  });
-  assert.deepEqual(commitMismatch.knownScope, {
-    status: 'unqualified',
-    evidenceId: null,
-    reason: 'ALGORITHM_BASELINE_MISMATCH',
-  });
-
-  // Matching baseline + qualified + non-empty evidenceId produces qualified knownScope.
-  const qualified = qualificationContractForReference({
-    ...baseProfile,
-    qualificationState: 'qualified',
-    qualificationEvidenceId: 'evidence-1',
-  });
-  assert.deepEqual(qualified.knownScope, {
-    status: 'qualified',
-    evidenceId: 'evidence-1',
-    reason: null,
-  });
 });
 
 test('Review 6 M-4: readResponseBytes rejects Content-Length > Number.MAX_SAFE_INTEGER immediately and cancels stream', async () => {
@@ -3839,13 +3683,13 @@ test('Review 6 M-5 & L-4: invalid/out-of-bounds WASM pointers do not invoke cdr3
       };
       vFake.exports.cdr3po_runtime_validation_custom_json = () => vFake.writeJson(runtimeValidationFor({}));
       vFake.exports.cdr3po_runtime_validation_verified_json = () => vFake.writeJson(runtimeValidationFor({}));
-      vFake.exports.cdr3po_prepare_scoped_query_binding_json = () => badPointer;
+      vFake.exports.cdr3po_prepare_query_binding_json = () => badPointer;
       WebAssembly.instantiate = async () => ({ instance: { exports: vFake.exports } });
       const validator = await createRuntimeValidator({ kind: 'custom', bytes: fixture }, () => wasmUrl);
       vFreeCalls = 0;
       try {
         const err = caughtError(() =>
-          validator.prepareQueryBinding({ sequence: 'ATGC', scope: { kind: 'unspecified' } }),
+          validator.prepareQueryBinding({ sequence: 'ATGC' }),
         );
         assert.equal(err?.code, 'RUNTIME_TERMINATED', `validator ptr=${badPointer}`);
         assert.equal(vFreeCalls, 0, `validator must not free invalid ptr=${badPointer}`);
@@ -3955,7 +3799,7 @@ function assertDeepFrozen(value, seen = new WeakSet()) {
 
 function minimalAnnotationRecord(sequence) {
   return {
-    schema: 'cdr3po.annotation/2',
+    schema: 'cdr3po.annotation/3',
     result: {
       engine: 'trust4-port',
       queryLength: sequence.length,
@@ -3982,8 +3826,8 @@ function minimalAnnotationRecord(sequence) {
       warnings: [],
     },
     provenance: {
-      schema: 'cdr3po.annotation-provenance/1',
-      cdr3poVersion: '1.2.0',
+      schema: 'cdr3po.annotation-provenance/2',
+      cdr3poVersion: '1.3.0',
       algorithm: {
         id: 'trust4-standalone-port',
         sourceBaselineVersion: 'v1.1.10',
@@ -3998,12 +3842,11 @@ function minimalAnnotationRecord(sequence) {
         rawSha256: 'ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c',
       },
       trust4Baseline: null,
-      qualification: { status: 'unqualified', evidenceId: null, reason: 'CUSTOM_REFERENCE' },
     },
   };
 }
 
-function resultBinding(sequence, scope = { kind: 'unspecified' }) {
+function resultBinding(sequence) {
   if (sequence !== 'ATGC') throw new Error('fixture binding only supports ATGC');
   const provenance = bindingProvenance(minimalAnnotationRecord(sequence).provenance);
   return {
@@ -4013,7 +3856,6 @@ function resultBinding(sequence, scope = { kind: 'unspecified' }) {
     querySha256: '9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c',
     rawQuerySha256: '9820f5a84cc404330e6d97bde13b580fe9bf68b9ca0974624593f6324553088c',
     rawReferenceSha256: 'ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c',
-    scope,
     provenance,
   };
 }
@@ -4130,7 +3972,7 @@ function fakeRuntimeExports(returnedCodes) {
           schema: 'cdr3po.custom-reference-binding/1',
           rawSha256: 'ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c',
         }),
-      cdr3po_validate_annotation_record_json: () => writeJson({ schema: 'cdr3po.annotation/2' }),
+      cdr3po_validate_annotation_record_json: () => writeJson({ schema: 'cdr3po.annotation/3' }),
       cdr3po_runtime_annotate_json: () => {
         const code = codes[0];
         return writeJson({

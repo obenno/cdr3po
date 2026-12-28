@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import zlib from "node:zlib";
 
-import { annotationEnvelopeFor } from "./support/annotation_record_mutants.mjs";
+import { annotationEnvelopeFor, annotationRecordMutants, runtimeValidationFor } from "./support/annotation_record_mutants.mjs";
 import { runConfinedQualification } from "../qualification/candidate/confined-execution.mjs";
 import { readCandidateTarFiles } from "../qualification/candidate/pack-tar.mjs";
 import { spawnQualificationProcess } from "../qualification/candidate/subprocess.mjs";
@@ -95,14 +95,11 @@ for (const name of ["NODE_OPTIONS", "RUSTFLAGS", "SHOULD_NOT_LEAK"]) {
 }
 if (process.env.LC_ALL !== "C" || process.env.TZ !== "UTC") process.exit(92);
 fs.appendFileSync(${JSON.stringify(invocations)}, JSON.stringify(args) + "\\n");
-const value = (name) => args[args.indexOf(name) + 1];
 const sequence = args.at(-1);
-const profile = value("--profile");
-const locus = value("--locus");
 const record = {
-  provenance: { profile, locus },
+  provenance: { schema: "cdr3po.annotation-provenance/2" },
   result: { airr: { sequence }, warnings: [] },
-  schema: "cdr3po.annotation/2"
+  schema: "cdr3po.annotation/3"
 };
 process.stdout.write(JSON.stringify(record) + "\\n");
 `,
@@ -156,10 +153,6 @@ process.stdout.write(JSON.stringify(record) + "\\n");
       humanPack,
       "--manifest",
       manifest,
-      "--organism",
-      "human",
-      "--locus",
-      "IGH",
       "ACGT",
     ],
     [
@@ -170,10 +163,6 @@ process.stdout.write(JSON.stringify(record) + "\\n");
       mousePack,
       "--manifest",
       manifest,
-      "--organism",
-      "mouse",
-      "--locus",
-      "IGK",
       "TGCA",
     ],
   ]);
@@ -272,9 +261,9 @@ for (const line of input.trimEnd().split("\\n")) {
   process.stdout.write("\\x1e" + JSON.stringify({
     id,
     record: {
-      provenance: { organism, locus },
+      provenance: { schema: "cdr3po.annotation-provenance/2", organism, locus },
       result: { airr: { sequence }, warnings: [] },
-      schema: "cdr3po.annotation/2"
+      schema: "cdr3po.annotation/3"
     }
   }, null, 2) + "\\n");
 }
@@ -432,9 +421,12 @@ export async function ${surface === "direct-annotator" ? "createDirectAnnotator"
     ${surface === "direct-annotator" ? "" : "async "}annotate(request) {
       if (disposed) throw Object.assign(new Error("disposed"), { code: "ANNOTATOR_DISPOSED" });
       return {
-        provenance: { profile: options.reference.profile, scope: request.scope },
+        provenance: {
+          schema: "cdr3po.annotation-provenance/2",
+          compatibilityProfile: { id: options.reference.profile, revision: 5 },
+        },
         result: { airr: { sequence: request.sequence }, warnings: [] },
-        schema: "cdr3po.annotation/2"
+        schema: "cdr3po.annotation/3"
       };
     },
     dispose() { disposed = true; }
@@ -455,7 +447,7 @@ export async function ${surface === "direct-annotator" ? "createDirectAnnotator"
     writeCanonicalJson(stageReceipt, {
       files,
       package: {
-        name: "@obenno/cdr3po",
+        name: "@obenno/cdr3po-wasm",
         publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
         researchOnly: true,
         version: "0.1.0",
@@ -488,8 +480,12 @@ export async function ${surface === "direct-annotator" ? "createDirectAnnotator"
     assert.equal(output.surface, surface);
     assert.deepEqual(output.records.map(({ id }) => id), ["human-row", "mouse-row"]);
     assert.deepEqual(
-      output.records.map(({ record }) => record.provenance.profile),
+      output.records.map(({ record: { provenance } }) => provenance.compatibilityProfile.id),
       ["human-bcr", "mouse-bcr"],
+    );
+    assert.equal(
+      output.records.every(({ record: { provenance } }) => !("organism" in provenance) && !("locus" in provenance)),
+      true,
     );
     assert.deepEqual(output.lifecycle, {
       completed: true,
@@ -524,7 +520,7 @@ export async function ${surface === "direct-annotator" ? "createDirectAnnotator"
       `export async function ${surface === "direct-annotator" ? "createDirectAnnotator" : "createWorkerAnnotator"}() {
   return {
     ${surface === "direct-annotator" ? "" : "async "}annotate(request) {
-      return { provenance: {}, result: { airr: { sequence: request.sequence }, warnings: [] }, schema: "cdr3po.annotation/2" };
+      return { provenance: {}, result: { airr: { sequence: request.sequence }, warnings: [] }, schema: "cdr3po.annotation/3" };
     },
     dispose() {}
   };
@@ -538,7 +534,7 @@ export async function ${surface === "direct-annotator" ? "createDirectAnnotator"
     writeCanonicalJson(stageReceipt, {
       files,
       package: {
-        name: "@obenno/cdr3po",
+        name: "@obenno/cdr3po-wasm",
         publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
         researchOnly: true,
         version: "0.1.0",
@@ -608,7 +604,7 @@ export async function ${surface === "direct-annotator" ? "createDirectAnnotator"
     writeCanonicalJson(stageReceipt, {
       files,
       package: {
-        name: "@obenno/cdr3po",
+        name: "@obenno/cdr3po-wasm",
         publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
         researchOnly: true,
         version: "1.0.0",
@@ -662,9 +658,9 @@ test("package qualification distinguishes the packed inventory from staging-only
     annotate(request) {
       if (disposed) throw Object.assign(new Error("disposed"), { code: "ANNOTATOR_DISPOSED" });
       return {
-        provenance: { profile: options.reference.profile, scope: request.scope },
+        provenance: { schema: "cdr3po.annotation-provenance/2" },
         result: { airr: { sequence: request.sequence }, warnings: [] },
-        schema: "cdr3po.annotation/2"
+        schema: "cdr3po.annotation/3"
       };
     },
     dispose() { disposed = true; }
@@ -686,7 +682,7 @@ test("package qualification distinguishes the packed inventory from staging-only
   writeCanonicalJson(stageReceipt, {
     files,
     package: {
-      name: "@obenno/cdr3po",
+      name: "@obenno/cdr3po-wasm",
       publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
       researchOnly: true,
       version: "1.0.0",
@@ -806,7 +802,7 @@ export async function createWorkerAnnotator() {
       const { record, binding } = ${JSON.stringify(original)};
       assert.deepEqual(result.binding, binding);
       assert.deepEqual({ ...result.record, schema: record.schema }, record);
-      if (result.record.schema === "cdr3po.annotation/1") {
+      if (result.record.schema === "cdr3po.annotation/2") {
         reject(${JSON.stringify(protocolFailure)});
       }
       return result.record;
@@ -841,12 +837,33 @@ export async function createWorkerAnnotator() {
   ], { encoding: "utf8", timeout: 5000 });
 }
 
+test("shared mutations omit retired scope fields and change their input", () => {
+  const mutants = annotationRecordMutants();
+  assert.equal(new Set(mutants.map(({ name }) => name)).size, 146);
+  for (const mutant of mutants) {
+    const envelope = annotationEnvelopeFor(mutant);
+    const { record, binding } = envelope;
+    const validation = runtimeValidationFor(mutant);
+    assert.equal(validation.schema, "cdr3po.runtime-validation/4");
+    for (const key of ["organism", "locus", "qualification", "scope"]) {
+      assert.ok(!Object.hasOwn(validation, key));
+      assert.ok(!Object.hasOwn(record.provenance, key));
+    }
+    assert.ok(!Object.hasOwn(binding, "scope"));
+    assert.deepEqual(record.provenance, { ...validation, schema: "cdr3po.annotation-provenance/2" });
+    assert.deepEqual(binding.provenance, record.provenance);
+    const baseline = structuredClone(envelope);
+    mutant.mutate(envelope);
+    assert.notDeepEqual(envelope, baseline, mutant.name);
+  }
+});
+
 test("sealed Worker mutation runs on a genuine result at the caller seam", (t) => {
   const run = workerMutationFixture(t);
   const baseline = run();
   assert.equal(baseline.status, 0, baseline.stderr);
   assert.equal(baseline.stderr, "");
-  assert.equal(JSON.parse(baseline.stdout).records[0].record.schema, "cdr3po.annotation/2");
+  assert.equal(JSON.parse(baseline.stdout).records[0].record.schema, "cdr3po.annotation/3");
 
   const mutated = run("record wrong schema");
   assert.equal(mutated.status, 0, mutated.stderr);

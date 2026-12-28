@@ -1,8 +1,16 @@
 # Local browser example
 
-This is the tracked source template for the cdr3po localhost browser validation.
+This template validates the `@obenno/cdr3po-wasm` SDK on localhost starting
+with `1.3.0`. The root, `/direct`, and `/worker` imports use the same
+`vendor/cdr3po/` layout as before.
 It does not contain the package tarball, WebAssembly, exact Reference Packs,
 controlled queries, `node_modules`, or built output.
+
+cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
+
+For the human and mouse `IGH` cases, compare the `cdr3po.annotation/3` records
+from Direct and Worker. The page shows the selected reference identity in
+provenance. The release checks cover software behavior. You interpret the calls.
 
 Distribution Qualification (#14) runs this template against the unchanged,
 accepted #13 candidate and derives the browser contract and installed inventory
@@ -14,7 +22,13 @@ pinned browser environment and lock-pinned npm dependencies already provisioned.
 Set `$BROWSER_TOOLING_ROOT` to the approved directory of byte-identical runner
 scripts described in the [integration guide](../../docs/browser-example.md#standalone-browser-check).
 Substitute approved paths below and use a fresh workspace disjoint from the
-inputs and checkout:
+inputs and checkout.
+
+For the 1.3.0 SDK, use the [standalone browser command](../../docs/browser-example.md#standalone-browser-check)
+with the matching tarball and tools. For the `@obenno/cdr3po@1.2.0` archive,
+run this command from the repository
+root at commit `ebde0b7`. Use the runner files from that same checkout for
+`$BROWSER_TOOLING_ROOT`.
 
 ```bash
 pixi run --offline --locked --no-install browser-example-validate \
@@ -48,7 +62,7 @@ The controlled run:
    provenance, errors, FIFO/backpressure, disposal, console, network, and basic
    accessibility semantics.
 
-Do not run any preview on `0.0.0.0`, deploy `dist/`, upload the candidate,
+Do not bind the server to `0.0.0.0`, deploy `dist/`, upload the candidate,
 or copy generated `public/` assets into Git. The exact Reference Packs remain
 under the Publication Gate. A standalone pass records browser evidence only.
 

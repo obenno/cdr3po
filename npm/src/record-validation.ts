@@ -8,8 +8,6 @@ import type {
   GeneCall,
   Junction,
   ProfileId,
-  QueryScopeEvidence,
-  QualificationProvenance,
   ReferencePackId,
   ReferenceProvenance
 } from "./contracts.js";
@@ -21,7 +19,6 @@ export interface ResultBinding {
   readonly queryLength: number;
   readonly querySha256: string;
   readonly rawQuerySha256: string;
-  readonly scope: QueryScopeEvidence;
   readonly rawReferenceSha256: string;
   readonly provenance: ResultBindingProvenance;
 }
@@ -35,8 +32,20 @@ export interface PreparedQueryBinding {
 
 type ResultBindingProvenance = AnnotationProvenance;
 
-// Direct, the host validator and Worker startup all require result-aware Rust validation.
-const RUNTIME_VALIDATION_SCHEMA = "cdr3po.runtime-validation/2";
+const RECORD_SCHEMA = "cdr3po.annotation/3";
+const PROVENANCE_SCHEMA = "cdr3po.annotation-provenance/2";
+const RUNTIME_VALIDATION_SCHEMA = "cdr3po.runtime-validation/4";
+// Startup binds only the loaded runtime. Caller evidence belongs to each record and binding.
+const RUNTIME_FIELDS = [
+  "algorithm",
+  "cdr3poVersion",
+  "compatibilityProfile",
+  "queryPreparationPolicy",
+  "reference",
+  "runtimeLimitPolicy",
+  "schema",
+  "trust4Baseline"
+] as const;
 
 export interface RuntimeValidationContract {
   readonly schema: typeof RUNTIME_VALIDATION_SCHEMA;
@@ -47,12 +56,6 @@ export interface RuntimeValidationContract {
   readonly compatibilityProfile: AnnotationProvenance["compatibilityProfile"];
   readonly reference: ReferenceProvenance;
   readonly trust4Baseline: AnnotationProvenance["trust4Baseline"];
-  readonly qualification: RuntimeQualificationContract;
-}
-
-export interface RuntimeQualificationContract {
-  readonly unspecifiedScope: QualificationProvenance;
-  readonly knownScope: QualificationProvenance;
 }
 
 export interface AnnotationValidationContext {
@@ -69,7 +72,6 @@ export type AnnotationReferenceBinding =
       readonly queryPreparationPolicy: string;
       readonly runtimeLimitPolicy: string;
       readonly rawSha256: string;
-      readonly qualification: RuntimeQualificationContract;
     }
   | {
       readonly kind: "profile";
@@ -82,7 +84,6 @@ export type AnnotationReferenceBinding =
       readonly queryPreparationPolicy: string;
       readonly runtimeLimitPolicy: string;
       readonly trust4Baseline: NonNullable<AnnotationProvenance["trust4Baseline"]>;
-      readonly qualification: RuntimeQualificationContract;
     };
 
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -124,7 +125,7 @@ export function parseRecordValidationOutput(json: string): void {
   }
   if (
     !Object.prototype.hasOwnProperty.call(record, "schema") ||
-    record.schema !== "cdr3po.annotation/2"
+    record.schema !== RECORD_SCHEMA
   ) {
     throw canonicalContractViolation({ path: "record", category: "value" });
   }
@@ -140,8 +141,7 @@ export function decodeResultBinding(value: unknown): ResultBinding {
       "rawQuerySha256",
       "rawReferenceSha256",
       "provenance",
-      "schema",
-      "scope"
+      "schema"
     ],
     "binding"
   );
@@ -151,7 +151,6 @@ export function decodeResultBinding(value: unknown): ResultBinding {
   digest(binding.querySha256, "binding.querySha256");
   digest(binding.rawQuerySha256, "binding.rawQuerySha256");
   digest(binding.rawReferenceSha256, "binding.rawReferenceSha256");
-  const scope = validateScope(binding.scope, "binding.scope");
   const provenance = validateBindingProvenance(binding.provenance);
   return {
     schema: "cdr3po.result-binding/1",
@@ -159,7 +158,6 @@ export function decodeResultBinding(value: unknown): ResultBinding {
     queryLength: binding.queryLength,
     querySha256: binding.querySha256,
     rawQuerySha256: binding.rawQuerySha256,
-    scope,
     rawReferenceSha256: binding.rawReferenceSha256,
     provenance
   };
@@ -204,7 +202,6 @@ export function sameResultBinding(left: ResultBinding, right: ResultBinding): bo
     left.queryLength === right.queryLength &&
     left.querySha256 === right.querySha256 &&
     left.rawQuerySha256 === right.rawQuerySha256 &&
-    sameScope(left.scope, right.scope) &&
     left.rawReferenceSha256 === right.rawReferenceSha256 &&
     sameProvenance(left.provenance, right.provenance);
 }
@@ -220,9 +217,7 @@ export function sameRuntimeValidationContract(
     left.runtimeLimitPolicy === right.runtimeLimitPolicy &&
     sameOptionalProfile(left.compatibilityProfile, right.compatibilityProfile) &&
     sameReference(left.reference, right.reference) &&
-    sameOptionalBaseline(left.trust4Baseline, right.trust4Baseline) &&
-    sameQualification(left.qualification.unspecifiedScope, right.qualification.unspecifiedScope) &&
-    sameQualification(left.qualification.knownScope, right.qualification.knownScope);
+    sameOptionalBaseline(left.trust4Baseline, right.trust4Baseline);
 }
 
 export function decodeRuntimeValidationContract(
@@ -231,17 +226,7 @@ export function decodeRuntimeValidationContract(
 ): RuntimeValidationContract {
   const validation = exactKeys(
     objectAt(value, "runtime.validation"),
-    [
-      "algorithm",
-      "cdr3poVersion",
-      "compatibilityProfile",
-      "qualification",
-      "queryPreparationPolicy",
-      "reference",
-      "runtimeLimitPolicy",
-      "schema",
-      "trust4Baseline"
-    ],
+    RUNTIME_FIELDS,
     "runtime.validation"
   );
   literal(validation.schema, RUNTIME_VALIDATION_SCHEMA, "runtime.validation.schema");
@@ -258,7 +243,6 @@ export function decodeRuntimeValidationContract(
     validation.trust4Baseline,
     "runtime.validation.trust4Baseline"
   );
-  const qualification = validateRuntimeQualification(validation.qualification);
   const decoded: RuntimeValidationContract = {
     schema: RUNTIME_VALIDATION_SCHEMA,
     cdr3poVersion: validation.cdr3poVersion,
@@ -267,8 +251,7 @@ export function decodeRuntimeValidationContract(
     runtimeLimitPolicy: validation.runtimeLimitPolicy,
     compatibilityProfile,
     reference,
-    trust4Baseline,
-    qualification
+    trust4Baseline
   };
   validateRuntimeReferenceCombination(decoded);
   if (referenceBinding !== undefined) {
@@ -280,7 +263,7 @@ export function decodeRuntimeValidationContract(
 export function decodeAnnotationRecord(
   value: unknown,
   context: AnnotationValidationContext,
-  request?: Required<AnnotationRequest>
+  request: Required<AnnotationRequest>
 ): AnnotationRecord {
   const binding = decodeResultBinding(context.binding);
   const preparedQueryBinding = decodePreparedQueryBinding(context.preparedQueryBinding);
@@ -294,57 +277,11 @@ export function decodeAnnotationRecord(
   }
   equal(binding.rawQuerySha256, preparedQueryBinding.rawQuerySha256, "binding.rawQuerySha256");
   const record = exactKeys(objectAt(value, "record"), ["provenance", "result", "schema"], "record");
-  literal(record.schema, "cdr3po.annotation/2", "record.schema");
+  literal(record.schema, RECORD_SCHEMA, "record.schema");
   const result = validateResult(record.result, binding);
-  if (request !== undefined) validateRequestBinding(binding, request);
-  const provenance = validateProvenance(
-    record.provenance,
-    binding.provenance,
-    runtime,
-    binding.scope
-  );
-  return { schema: "cdr3po.annotation/2", result, provenance };
-}
-
-function validateRequestBinding(binding: ResultBinding, request: Required<AnnotationRequest>): void {
   equal(binding.rawQuerySha256, sha256Hex(request.sequence), "binding.rawQuerySha256");
-  const requestScope = validateScope(request.scope, "request.scope");
-  if (!sameScope(binding.scope, requestScope)) violation("binding.scope", "mismatch");
-}
-
-function validateScope(value: unknown, path: string): QueryScopeEvidence {
-  const data = exactDataProperties(objectAt(value, path), path);
-  if (data.kind === "unspecified") {
-    exactKeys(data, ["kind"], path);
-    return { kind: "unspecified" };
-  }
-  const scope = exactKeys(data, ["kind", "locus", "organism"], path);
-  literal(scope.kind, "known", `${path}.kind`);
-  if (scope.organism !== "human" && scope.organism !== "mouse") {
-    violation(`${path}.organism`, "value");
-  }
-  if (
-    scope.locus !== "IGH" &&
-    scope.locus !== "IGK" &&
-    scope.locus !== "IGL" &&
-    scope.locus !== "TRA" &&
-    scope.locus !== "TRB" &&
-    scope.locus !== "TRD" &&
-    scope.locus !== "TRG"
-  ) {
-    violation(`${path}.locus`, "value");
-  }
-  return {
-    kind: "known",
-    organism: scope.organism,
-    locus: scope.locus
-  };
-}
-
-function sameScope(left: QueryScopeEvidence, right: QueryScopeEvidence): boolean {
-  if (left.kind !== right.kind) return false;
-  if (left.kind === "unspecified" || right.kind === "unspecified") return true;
-  return left.organism === right.organism && left.locus === right.locus;
+  const provenance = validateProvenance(record.provenance, binding.provenance, runtime);
+  return { schema: RECORD_SCHEMA, result, provenance };
 }
 
 function sameProvenance(left: AnnotationProvenance, right: AnnotationProvenance): boolean {
@@ -355,8 +292,7 @@ function sameProvenance(left: AnnotationProvenance, right: AnnotationProvenance)
     left.runtimeLimitPolicy === right.runtimeLimitPolicy &&
     sameOptionalProfile(left.compatibilityProfile, right.compatibilityProfile) &&
     sameReference(left.reference, right.reference) &&
-    sameOptionalBaseline(left.trust4Baseline, right.trust4Baseline) &&
-    sameQualification(left.qualification, right.qualification);
+    sameOptionalBaseline(left.trust4Baseline, right.trust4Baseline);
 }
 
 function sameAlgorithm(
@@ -388,15 +324,6 @@ function sameOptionalBaseline(
 ): boolean {
   if (left === null || right === null) return left === right;
   return left.version === right.version && left.commit === right.commit;
-}
-
-function sameQualification(
-  left: QualificationProvenance,
-  right: QualificationProvenance
-): boolean {
-  return left.status === right.status &&
-    left.evidenceId === right.evidenceId &&
-    left.reason === right.reason;
 }
 
 function validateResult(
@@ -545,25 +472,10 @@ function nullableJunction(value: unknown, queryLength: number): Junction | null 
 function validateProvenance(
   value: unknown,
   binding: ResultBindingProvenance,
-  runtime: RuntimeValidationContract,
-  scope: QueryScopeEvidence
+  runtime: RuntimeValidationContract
 ): AnnotationProvenance {
-  const provenance = exactKeys(
-    objectAt(value, "provenance"),
-    [
-      "algorithm",
-      "cdr3poVersion",
-      "compatibilityProfile",
-      "qualification",
-      "queryPreparationPolicy",
-      "reference",
-      "runtimeLimitPolicy",
-      "schema",
-      "trust4Baseline"
-    ],
-    "provenance"
-  );
-  literal(provenance.schema, "cdr3po.annotation-provenance/1", "provenance.schema");
+  const provenance = exactKeys(objectAt(value, "provenance"), RUNTIME_FIELDS, "provenance");
+  literal(provenance.schema, PROVENANCE_SCHEMA, "provenance.schema");
   literal(binding.cdr3poVersion, runtime.cdr3poVersion, "binding.provenance.cdr3poVersion");
   literal(provenance.cdr3poVersion, runtime.cdr3poVersion, "provenance.cdr3poVersion");
   literal(binding.queryPreparationPolicy, runtime.queryPreparationPolicy, "binding.provenance.queryPreparationPolicy");
@@ -586,18 +498,6 @@ function validateProvenance(
   };
   const reference = validateReference(provenance.reference, runtime.reference);
   equalReference(reference, binding.reference);
-  const qualification = validateQualification(provenance.qualification);
-  const runtimeQualification = scope.kind === "known"
-    ? runtime.qualification.knownScope
-    : runtime.qualification.unspecifiedScope;
-  // Only Rust can determine whether a specific checked result is covered.
-  // The transport still requires the record and its private binding to agree.
-  const outsideScope = scope.kind === "known" && runtimeQualification.status === "qualified" &&
-    binding.qualification.reason === "OUTSIDE_QUALIFIED_SCOPE";
-  if (!outsideScope) {
-    equalQualification(binding.qualification, runtimeQualification, "binding.provenance.qualification");
-  }
-  equalQualification(qualification, binding.qualification, "provenance.qualification");
   const profile = validateMatchingOptionalProfile(
     provenance.compatibilityProfile,
     binding.compatibilityProfile,
@@ -609,15 +509,14 @@ function validateProvenance(
     runtime.trust4Baseline
   );
   return {
-    schema: "cdr3po.annotation-provenance/1",
+    schema: PROVENANCE_SCHEMA,
     cdr3poVersion: binding.cdr3poVersion,
     algorithm,
     queryPreparationPolicy: binding.queryPreparationPolicy,
     runtimeLimitPolicy: binding.runtimeLimitPolicy,
     compatibilityProfile: profile,
     reference,
-    trust4Baseline: baseline,
-    qualification
+    trust4Baseline: baseline
   };
 }
 
@@ -641,50 +540,9 @@ function validateReference(
   };
 }
 
-function validateQualification(
-  value: unknown
-): QualificationProvenance {
-  return validateQualificationAt(value, "provenance.qualification");
-}
-
-function validateQualificationAt(value: unknown, path: string): QualificationProvenance {
-  const qualification = exactKeys(objectAt(value, path), ["evidenceId", "reason", "status"], path);
-  if (qualification.status !== "qualified" && qualification.status !== "unqualified") {
-    violation(`${path}.status`, "value");
-  }
-  if (qualification.evidenceId !== null) nonemptyString(qualification.evidenceId, `${path}.evidenceId`);
-  if (qualification.reason !== null) nonemptyString(qualification.reason, `${path}.reason`);
-  if (qualification.status === "qualified") {
-    if (qualification.evidenceId === null || qualification.reason !== null) {
-      violation(path, "combination");
-    }
-  } else if (qualification.evidenceId !== null || qualification.reason === null) {
-    violation(path, "combination");
-  }
-  return {
-    status: qualification.status,
-    evidenceId: qualification.evidenceId,
-    reason: qualification.reason
-  };
-}
-
 function validateBindingProvenance(value: unknown): ResultBindingProvenance {
-  const provenance = exactKeys(
-    objectAt(value, "binding.provenance"),
-    [
-      "algorithm",
-      "cdr3poVersion",
-      "compatibilityProfile",
-      "qualification",
-      "queryPreparationPolicy",
-      "reference",
-      "runtimeLimitPolicy",
-      "schema",
-      "trust4Baseline"
-    ],
-    "binding.provenance"
-  );
-  literal(provenance.schema, "cdr3po.annotation-provenance/1", "binding.provenance.schema");
+  const provenance = exactKeys(objectAt(value, "binding.provenance"), RUNTIME_FIELDS, "binding.provenance");
+  literal(provenance.schema, PROVENANCE_SCHEMA, "binding.provenance.schema");
   nonemptyString(provenance.cdr3poVersion, "binding.provenance.cdr3poVersion");
   const algorithm = validateAlgorithmShape(provenance.algorithm, "binding.provenance.algorithm");
   nonemptyString(provenance.queryPreparationPolicy, "binding.provenance.queryPreparationPolicy");
@@ -698,38 +556,16 @@ function validateBindingProvenance(value: unknown): ResultBindingProvenance {
     provenance.trust4Baseline,
     "binding.provenance.trust4Baseline"
   );
-  const qualification = validateQualificationAt(
-    provenance.qualification,
-    "binding.provenance.qualification"
-  );
   return {
-    schema: "cdr3po.annotation-provenance/1",
+    schema: PROVENANCE_SCHEMA,
     cdr3poVersion: provenance.cdr3poVersion,
     algorithm,
     queryPreparationPolicy: provenance.queryPreparationPolicy,
     runtimeLimitPolicy: provenance.runtimeLimitPolicy,
     compatibilityProfile,
     reference,
-    trust4Baseline,
-    qualification
+    trust4Baseline
   };
-}
-
-function validateRuntimeQualification(value: unknown): RuntimeQualificationContract {
-  const qualification = exactKeys(
-    objectAt(value, "runtime.validation.qualification"),
-    ["knownScope", "unspecifiedScope"],
-    "runtime.validation.qualification"
-  );
-  const unspecifiedScope = validateQualificationAt(
-    qualification.unspecifiedScope,
-    "runtime.validation.qualification.unspecifiedScope"
-  );
-  const knownScope = validateQualificationAt(
-    qualification.knownScope,
-    "runtime.validation.qualification.knownScope"
-  );
-  return { unspecifiedScope, knownScope };
 }
 
 function validateAlgorithmShape(value: unknown, path: string): AnnotationProvenance["algorithm"] {
@@ -785,16 +621,6 @@ function validateRuntimeReferenceBinding(
     runtime.runtimeLimitPolicy,
     expected.runtimeLimitPolicy,
     "runtime.validation.runtimeLimitPolicy"
-  );
-  equalQualification(
-    runtime.qualification.unspecifiedScope,
-    expected.qualification.unspecifiedScope,
-    "runtime.validation.qualification.unspecifiedScope"
-  );
-  equalQualification(
-    runtime.qualification.knownScope,
-    expected.qualification.knownScope,
-    "runtime.validation.qualification.knownScope"
   );
   if (expected.kind === "custom") {
     if (runtime.reference.kind !== "custom") {
@@ -942,16 +768,6 @@ function equalReference(value: ReferenceProvenance, expected: ReferenceProvenanc
   equal(value.rawSha256, expected.rawSha256, "provenance.reference.rawSha256");
 }
 
-function equalQualification(
-  value: QualificationProvenance,
-  expected: QualificationProvenance,
-  path: string
-): void {
-  literal(value.status, expected.status, `${path}.status`);
-  equal(value.evidenceId, expected.evidenceId, `${path}.evidenceId`);
-  equal(value.reason, expected.reason, `${path}.reason`);
-}
-
 function objectAt(value: unknown, path: string): Record<string, unknown> {
   if (typeof value !== "object" || value === null) {
     violation(path, "type");
@@ -989,30 +805,6 @@ function exactKeys(
   }
   const snapshot = Object.create(null) as Record<string, unknown>;
   for (const key of actual) {
-    let descriptor: PropertyDescriptor | undefined;
-    try {
-      descriptor = Object.getOwnPropertyDescriptor(value, key);
-    } catch {
-      violation(path, "fields");
-    }
-    if (descriptor === undefined || !("value" in descriptor) || descriptor.enumerable !== true) {
-      violation(path, "fields");
-    }
-    snapshot[key] = descriptor.value;
-  }
-  return snapshot;
-}
-
-function exactDataProperties(value: object, path: string): Record<string, unknown> {
-  let ownKeys: (string | symbol)[];
-  try {
-    ownKeys = Reflect.ownKeys(value);
-  } catch {
-    violation(path, "fields");
-  }
-  const snapshot = Object.create(null) as Record<string, unknown>;
-  for (const key of ownKeys) {
-    if (typeof key !== "string") violation(path, "fields");
     let descriptor: PropertyDescriptor | undefined;
     try {
       descriptor = Object.getOwnPropertyDescriptor(value, key);

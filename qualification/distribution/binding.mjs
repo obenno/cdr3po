@@ -4,10 +4,12 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { PACKED_WASM_PATH, verifyPreparedSourceBuild } from "../candidate/source-build.mjs";
-import { browserChromeIdentity, parseActualPackOutput } from "../candidate/pack-provenance.mjs";
+import { browserChromeIdentity, parseActualPackOutput, SDK_PACKAGE } from "../candidate/pack-provenance.mjs";
 import { MAX_CANDIDATE_TAR_BYTES, readCandidateTarFiles } from "../candidate/pack-tar.mjs";
 import { readSealedPackInput, verifyApprovedPackedWasm, verifyPackProcessOutput, verifySealedPackClaim } from "../candidate/sealed-pack.mjs";
 import { QUALIFICATION_PROCESS_ENVIRONMENT } from "../candidate/subprocess.mjs";
+import { assertFrozenSuite } from "../candidate/frozen-suites.mjs";
+import { goldenEvidence } from "../candidate/golden-suites.mjs";
 import { assertWorkspacePaths, identifyWorkspace, isOutsidePath } from "./storage-control.mjs";
 import {
   assertDisjointPaths,
@@ -15,8 +17,9 @@ import {
   requireControlledReadPath,
 } from "../../scripts/browser-validation-lib.mjs";
 
-export const FINAL_PACKAGE = "@obenno/cdr3po";
-export const FINAL_VERSION = "1.2.0";
+export const FINAL_PACKAGE = SDK_PACKAGE;
+export const FINAL_VERSION = "1.3.0";
+export const FINAL_TARBALL = `${FINAL_PACKAGE.slice(1).replace("/", "-")}-${FINAL_VERSION}.tgz`;
 export const PUBLICATION_STATUS = "APPROVED_FOR_PUBLIC_NPM";
 export const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment";
 export const QUERY_PREPARATION_POLICY = "iupac-query-preparation/1";
@@ -150,6 +153,51 @@ export async function preflightControlledDirectories(inputs, mutationPaths = [])
   }
 }
 
+// Recheck the contract against the verifier checkout at every handoff. The supplied
+// reader enforces the same workspace and immutable-file policy as the SDK itself.
+export function verifyOracleHandoff(contract, report, read) {
+  const names = ['acgt-regression', 'ambiguity-conformance'];
+  assert.deepEqual(Object.keys(contract.suites ?? {}).sort(), names, 'oracle suite set drift');
+  assert.deepEqual(Object.keys(report.suites ?? {}).sort(), names, 'reported suite set drift');
+  const verify = (file, expected) => {
+    const bytes = read(file);
+    assert.deepEqual({ bytes: bytes.length, sha256: sha256(bytes) }, expected, 'oracle handoff file drift');
+    return bytes;
+  };
+  for (const name of names) {
+    const suite = contract.suites[name];
+    const summary = report.suites[name];
+    assert.ok(suite.oracle && summary.oracle, 'missing oracle binding');
+    assert.equal(suite.kind, name, 'oracle suite kind drift');
+    assertFrozenSuite(suite);
+    for (const field of ['basis', 'aggregate', 'contract', 'evidence']) {
+      assert.deepEqual(summary.oracle[field], suite.oracle[field], `reported oracle ${field} drift`);
+    }
+    const { corpus, oracle } = suite;
+    const receipt = verify(oracle.evidence_path, oracle.evidence);
+    const evidence = goldenEvidence(suite, receipt);
+    verify(oracle.aggregate_path, oracle.aggregate);
+    verify(oracle.contract_path, oracle.contract);
+    verify(corpus.manifest_path, corpus.manifest);
+    verify(corpus.identity_path, corpus.identity);
+    if (name === 'acgt-regression') verify(corpus.source_manifest_path, corpus.source_manifest);
+    for (const [file, identity] of Object.entries(corpus.files)) {
+      verify(path.join(path.dirname(corpus.manifest_path), file), identity);
+    }
+    assert.deepEqual(summary.oracle.canonical_evidence_identity, oracle.canonical_evidence_identity);
+    assert.deepEqual(summary.oracle.trust4, evidence.oracle);
+    assert.deepEqual(summary.oracle.invocation, evidence.invocation);
+    assert.deepEqual(summary.oracle.comparator, suite.comparator);
+    assert.deepEqual(summary.reverse_result_unavailability, suite.reverse_result_unavailability);
+    assert.equal(summary.determinism.oracle_runs, 2);
+    assert.equal(summary.determinism.oracle_runs_byte_identical, true);
+    for (const [key, value] of Object.entries(corpus)) {
+      if (!key.endsWith('_path') && key !== 'alphabet') assert.deepEqual(summary.corpus[key], value, `reported corpus ${key} drift`);
+    }
+  }
+  assert.deepEqual(report.oracle, report.suites['acgt-regression'].oracle, 'primary oracle drift');
+}
+
 export function verifyFinalCandidateBinding({
   candidatePath,
   candidateReceiptPath,
@@ -238,6 +286,7 @@ export function verifyFinalCandidateBinding({
   );
   assert.equal(receipt.artifact?.package, FINAL_PACKAGE, "candidate package name drift");
   assert.equal(receipt.artifact?.version, FINAL_VERSION, "candidate package version drift");
+  assert.equal(path.basename(candidate), FINAL_TARBALL, "candidate filename drift");
   assert.equal(receipt.artifact?.filename, path.basename(candidate), "candidate filename drift");
   assert.equal(receipt.artifact?.size, artifact.bytes, "candidate byte length drift");
   assert.equal(receipt.artifact?.sha1, artifact.sha1, "candidate SHA-1 drift");
@@ -367,7 +416,7 @@ export function verifyFinalCandidateBinding({
     264,
     "qualification contract ambiguity row count drift",
   );
-  assert.equal(contract.adapter_mutation_matrix?.cases, 155, "qualification contract mutation count drift");
+  assert.equal(contract.adapter_mutation_matrix?.cases, 146, "qualification contract mutation count drift");
   assert.deepEqual(
     contract.adapter_mutation_matrix?.surfaces,
     ["direct-annotator", "worker-annotator"],
@@ -578,12 +627,12 @@ export function verifyFinalCandidateBinding({
   assert.equal(report.sealed_candidate_execution?.adapter_mutation_matrix?.survivors, 0, "adapter mutants survived");
   assert.equal(
     report.sealed_candidate_execution?.adapter_mutation_matrix?.cases,
-    155,
+    146,
     "adapter mutation case count drift",
   );
   assert.equal(
     report.sealed_candidate_execution?.adapter_mutation_matrix?.total_executions,
-    310,
+    292,
     "adapter mutation execution count drift",
   );
   const adapterMutationEvidence = report.sealed_candidate_execution?.adapter_mutation_matrix?.evidence;
@@ -620,9 +669,14 @@ export function verifyFinalCandidateBinding({
     true,
     "qualification all-row/all-field parity drift",
   );
-  assert.equal(report.contract_validation?.passed, true, "qualification record validation did not pass");
-  assert.equal(report.contract_validation?.all_records_checked, true, "qualification did not validate every record");
-  assert.equal(report.contract_validation?.malformed_records, 0, "qualification accepted malformed records");
+  assert.deepEqual(report.contract_validation, {
+    passed: true,
+    all_records_checked: true,
+    malformed_records: 0,
+    record_schema: "cdr3po.annotation/3",
+    provenance_schema: "cdr3po.annotation-provenance/2",
+    query_fields_checked: [],
+  }, "qualification annotation contract drift");
   assert.equal(report.determinism?.all_surfaces_byte_identical, true, "qualification determinism drift");
   assert.equal(report.determinism?.runs_per_surface, 2, "qualification determinism run-count drift");
   assert.equal(report.distribution_qualification?.established, false, "candidate report improperly claims Distribution Qualification");
@@ -634,6 +688,10 @@ export function verifyFinalCandidateBinding({
   assert.equal(report.limitations?.research_only, true, "qualification research-only limitation drift");
   assert.equal(report.limitations?.publication_authorized, false, "qualification publication limitation drift");
   assert.equal(report.limitations?.clinical_use_validated, false, "qualification clinical limitation drift");
+  // Synthetic claim-root tests use a reduced contract without oracle files.
+  if (fixtureClaimRoot === undefined || Object.values(contract.suites).some(suite => suite.oracle)) {
+    verifyOracleHandoff(contract, report, read);
+  }
   assert.equal(report.suites?.["acgt-regression"]?.totals?.rows, 300, "ACGT suite row count drift");
   assert.equal(report.suites?.["acgt-regression"]?.totals?.strata, 6, "ACGT suite stratum count drift");
   for (const suiteName of ["acgt-regression", "ambiguity-conformance"]) {

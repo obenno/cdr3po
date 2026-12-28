@@ -9,8 +9,8 @@ cdr3po is a product-neutral Rust reimplementation of the TRUST4 standalone V(D)J
 - cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
 - The `1.0.0` compatibility-qualified scope contains two profiles: `human-bcr` and `mouse-bcr`.
 - Each profile qualifies natural nucleotide queries in their original forward orientation for IGH, IGK, and IGL only.
-- TCR, other organisms, reverse-oriented queries, synthetic or reference-derived qualification fixtures, and custom references remain unqualified.
-- A query outside a selected profile's organism or receptor scope fails with `PROFILE_SCOPE_MISMATCH`; it must not silently produce a compatibility-qualified result.
+- TCR, other organisms, reverse-oriented queries, synthetic or reference-derived qualification fixtures, and custom references remain outside the compatibility-qualified scope.
+- Selecting the right profile or custom reference for a sample is the caller's responsibility; cdr3po does not accept per-query organism or locus metadata or infer sample origin from hits.
 - First-release qualification is measured against TRUST4 `v1.1.10` at commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c` with exact reference, invocation, corpus, and compared-field identities.
 
 ## Supported Targets
@@ -32,15 +32,16 @@ On December 3, 2026, the project requester approved both pinned reference packs 
 
 - Native and WASM adapters invoke one shared Rust annotation implementation.
 - Native and WASM output must pass the same conformance corpus and contract checks.
-- JavaScript and Bun consumers receive one ESM-only package named `@obenno/cdr3po`; `1.0.0` has no CommonJS build, Bun-specific engine, crates.io publication, or distributed native binary.
-- The package root exports metadata, types, and profile/reference descriptors without loading WASM, references, networks, or workers.
-- `@obenno/cdr3po/direct` initializes asynchronously, annotates synchronously after initialization, and disposes synchronously and idempotently.
-- `@obenno/cdr3po/worker` initializes and annotates asynchronously through a FIFO queue, defaults to `maxPending=64`, and disposes synchronously and idempotently with deterministic rejection of pending and future work.
+- Through `1.2.0`, JavaScript and Bun consumers used the ESM-only SDK named `@obenno/cdr3po`. The `1.0.0` release had no CommonJS build, Bun-specific engine, crates.io publication or distributed native binary.
+- The SDK root exports metadata, types, and profile/reference descriptors without loading WASM, references, networks, or workers.
+- Starting in 1.3.0, `@obenno/cdr3po` is the native CLI launcher. The SDK moves to `@obenno/cdr3po-wasm`. The launcher depends on the exact SDK for Reference Packs and selects one of four exact optional native packages. See [ADR-0011](docs/adr/0011-npm-package-split.md).
+- `@obenno/cdr3po-wasm/direct` initializes asynchronously, annotates synchronously after initialization, and disposes synchronously and idempotently.
+- `@obenno/cdr3po-wasm/worker` initializes and annotates asynchronously through a FIFO queue, defaults to `maxPending=64`, and disposes synchronously and idempotently with deterministic rejection of pending and future work.
 - `locateAsset(asset: "wasm" | ReferencePackId)` is the public relocation seam for WASM and reference assets.
-- The package candidate includes its JavaScript loader, TypeScript declarations, `cdr3po.wasm`, exact reference sidecars, and `references/manifest.json`.
+- The SDK candidate includes its JavaScript loader, TypeScript declarations, `cdr3po.wasm`, exact reference sidecars, and `references/manifest.json`.
 - Rust owns reference decompression, compressed and decompressed limits, digest verification, FASTA parsing, profile validation, and annotation. JavaScript remains a transport and lifecycle adapter.
-- Package releases are inspected as packed artifacts and smoke-tested from clean npm, Bun, and browser consumers.
-- Cargo and npm versions remain in lockstep. A release candidate is built once with `npm pack`; qualification, controlled local retention, and eventual publication operate on that exact `.tgz` without rebuilding.
+- The packed SDK is tested from clean npm, Bun and browser consumers. The CLI is installed with npm on each native target and tested with its matching platform dependency.
+- Cargo and all npm packages remain in version lockstep. Qualification, controlled local retention and publication use one sealed SDK `.tgz`. The four platform packages reuse the executables from verified native archives. Publish the platform packages and SDK before the launcher.
 - Package consumers should not manage WASM memory pointers directly during ordinary use.
 
 ## Reference Packs and Publication Gate
@@ -55,7 +56,7 @@ The intended first-release package carries two immutable exact-TRUST4 reference 
 - Reference-pack identity is the exact raw uncompressed byte identity; compression is a transport identity only.
 - Exact TRUST4 bytes are preserved after decompression. Packaging must not rewrite headers, reorder records, deduplicate records, or normalize sequence content.
 - Any raw-byte change creates a new immutable pack identity and requires fresh qualification.
-- A caller-provided `custom` reference is hash-identified but always unqualified; it cannot inherit either bundled profile's qualification.
+- A caller-provided `custom` reference is hash-identified. It has no built-in profile or reference pack ID. The release comparison tests only the pinned packs.
 - Internal implementation, local packaging, and controlled qualification of the exact packs may proceed only on local, self-hosted, or organization-controlled systems whose authorized users, provider access, retention, backups, logs, and artifacts cannot expose the bytes beyond the approved project boundary.
 - Before clearance, the candidate and sidecars must not be uploaded to public or private npm, `npm stage publish`, public Git or Git LFS, release hosting, third-party CI artifacts, OCI registries, package mirrors, CDNs, hosted previews, static-hosting buckets, shared object-storage URLs, issue attachments, chat, email, paste, or file-transfer services accessible to unapproved recipients. A hosted private service is not presumed internal.
 - A release approver may authorize redistribution of the exact historical bytes on published licenses, provider reuse policies and documented provenance. Separate correspondence is optional. The [publication checklist](docs/reference-publication-gate.md) covers npm hosting and downstream public, private and commercial redistribution.
@@ -65,13 +66,14 @@ The intended first-release package carries two immutable exact-TRUST4 reference 
 
 ## Qualification Contract
 
+- Starting in 1.3.0, [qualification applies to the software release](docs/adr/0013-release-only-qualification.md) and caller scope metadata is removed ([ADR-0014](docs/adr/0014-remove-caller-scope-and-cli-engine.md)). Annotation records report software and reference identity only. The caller assesses input quality and interprets the result.
 - `qualification-natural-v1` contains exactly 300 unique, DOI-traceable natural BCR nucleotide queries: 50 for each human/mouse IGH, IGK, and IGL stratum.
 - Synthetic or reference-derived sequences may support ordinary tests but cannot satisfy qualification quotas.
-- The inherited TRUST4 `v1.1.9` source boundary has been reconciled with the pinned `v1.1.10` source by porting the active J-side CDR3 endpoint fix and recording reviewed evidence for every other changed path. Formal qualification still requires the complete controlled oracle contract and all declared target surfaces; source reconciliation is not a parity waiver.
+- The inherited TRUST4 `v1.1.9` source boundary has been reconciled with the pinned `v1.1.10` source by porting the active J-side CDR3 endpoint fix and recording reviewed evidence for every other changed path. Every release compares all declared surfaces with both suites of the [pinned golden oracle](docs/adr/0012-golden-oracle-qualification.md).
 - The oracle runs one query per isolated job under a locked environment with `LC_ALL=C`, `TZ=UTC`, `--fasta`, `--noImpute`, `--outputFormat 1`, and one thread.
 - Every row must match all 20 declared AIRR comparator fields. Missing or extra rows, field mismatches, crashes, nondeterminism, unknown warning text, or identity drift fail qualification; mismatches cannot be waived.
 - The same expected results must pass the Rust library, CLI, direct WASM, and worker WASM surfaces using one Rust annotation core.
-- The complete oracle is repeated in clean workspaces, and per-row outputs, canonical aggregate output, and normalized stderr must be byte-identical.
+- Generate the oracle once per TRUST4 version. When upgrading TRUST4, repeat generation in clean workspaces and require byte-identical per-row outputs, canonical aggregate output and normalized stderr. Each cdr3po release runs twice against the saved outputs without regenerating them.
 - Qualification emits immutable machine-readable and human-readable evidence tied to the exact source, toolchains, TRUST4 executable, references, corpus, package tarball, and target results.
 - Technical qualification and redistribution authorization are independent: a package may be internally qualified while its publication gate remains open.
 

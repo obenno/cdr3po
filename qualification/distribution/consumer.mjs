@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { inspectCandidateTarball } from './binding.mjs';
+import { FINAL_PACKAGE, inspectCandidateTarball } from './binding.mjs';
 import { decodeUtf8 } from '../candidate/subprocess.mjs';
 
 export function verifyNpmConsumerLock(lockInput, binding, projectRootInput) {
@@ -272,6 +272,21 @@ function installImportSideEffectGuards() {
   });
 }
 
+export function verifyInstalledProfileEvidence(profiles, runtime) {
+  const organisms = ['human', 'mouse'];
+  assert.ok(Array.isArray(profiles) && profiles.length === organisms.length, `${runtime} profile count drift`);
+  for (const [index, organism] of organisms.entries()) {
+    const { recordSha256, ...evidence } = profiles[index] ?? {};
+    assert.match(recordSha256 ?? '', /^[0-9a-f]{64}$/u, `${runtime} ${organism} record digest drift`);
+    assert.deepEqual(evidence, {
+      profile: `${organism}-bcr`,
+      pack: `${organism}-bcr@1`,
+      revision: 5,
+      directWorkerParity: true,
+    }, `${runtime} ${organism} profile provenance drift`);
+  }
+}
+
 export function installedTypeConsumerSource() {
   return `import {
   type AirrFields,
@@ -291,8 +306,6 @@ export function installedTypeConsumerSource() {
   PACKAGE_NAME,
   PUBLICATION_STATUS,
   type QualificationCorpusFileDescriptor,
-  type QualificationProvenance,
-  type QueryScopeEvidence,
   REFERENCE_PACKS,
   RESEARCH_ONLY,
   type ReferencePackDescriptor,
@@ -311,7 +324,7 @@ export function installedTypeConsumerSource() {
   USE_LIMITATION,
   VERSION,
   isCdr3poError,
-} from "@obenno/cdr3po";
+} from "${FINAL_PACKAGE}";
 import {
   type AnnotationRecord as DirectAnnotationRecord,
   type AnnotationRequest as DirectAnnotationRequest,
@@ -328,13 +341,10 @@ import {
   type DirectReferenceSource,
   isCdr3poError as directIsCdr3poError,
   type LocateAsset,
-  type Organism as DirectOrganism,
   type ProfileId as DirectProfileId,
   type ProfileReferenceSource,
-  type QueryScopeEvidence as DirectQueryScopeEvidence,
-  type ReceptorLocus as DirectReceptorLocus,
   type ReferenceEncoding,
-} from "@obenno/cdr3po/direct";
+} from "${FINAL_PACKAGE}/direct";
 import {
   type AnnotationRecord as WorkerAnnotationRecord,
   type AnnotationRequest as WorkerAnnotationRequest,
@@ -350,14 +360,11 @@ import {
   type DirectReferenceSource as WorkerDirectReferenceSource,
   isCdr3poError as workerIsCdr3poError,
   type LocateAsset as WorkerLocateAsset,
-  type Organism as WorkerOrganism,
   type ProfileId as WorkerProfileId,
   type ProfileReferenceSource as WorkerProfileReferenceSource,
-  type QueryScopeEvidence as WorkerQueryScopeEvidence,
-  type ReceptorLocus as WorkerReceptorLocus,
   type ReferenceEncoding as WorkerReferenceEncoding,
   type WorkerAnnotator,
-} from "@obenno/cdr3po/worker";
+} from "${FINAL_PACKAGE}/worker";
 
 const options: CreateDirectAnnotatorOptions = {
   reference: { kind: "custom", bytes: new Uint8Array([62, 120, 10, 65, 10]) },
@@ -376,8 +383,6 @@ const allPublicTypes: [
   Cdr3poErrorEnvelope,
   Cdr3poOperation,
   QualificationCorpusFileDescriptor,
-  QualificationProvenance,
-  QueryScopeEvidence,
   ReferencePackDescriptor,
   ReferencePackId,
   ReferenceProvenance,
@@ -402,10 +407,7 @@ const allPublicTypes: [
   DirectCdr3poErrorCode,
   DirectCdr3poErrorEnvelope,
   DirectCdr3poOperation,
-  DirectOrganism,
   DirectProfileId,
-  DirectQueryScopeEvidence,
-  DirectReceptorLocus,
   WorkerAnnotationRecord,
   WorkerAnnotationRequest,
   WorkerAssetId,
@@ -416,11 +418,8 @@ const allPublicTypes: [
   WorkerCustomReferenceSource,
   WorkerDirectReferenceSource,
   WorkerLocateAsset,
-  WorkerOrganism,
   WorkerProfileId,
   WorkerProfileReferenceSource,
-  WorkerQueryScopeEvidence,
-  WorkerReceptorLocus,
   WorkerReferenceEncoding,
 ] | undefined = undefined;
 // @ts-expect-error public error codes are readonly
@@ -437,13 +436,28 @@ RUNTIME_LIMITS.queryBytes = 0;
 PACKAGE_METADATA.version = "9.9.9";
 direct.then((annotator) => {
   const record: AnnotationRecord = annotator.annotate("ATGC");
+  const schema: "cdr3po.annotation/3" = record.schema;
+  const provenanceSchema: "cdr3po.annotation-provenance/2" = record.provenance.schema;
+  const profileSchema: "cdr3po.compatibility-profile/2" = COMPATIBILITY_PROFILES[0].schema;
+  const profileOrganism: Organism = COMPATIBILITY_PROFILES[0].organism;
+  const profileLocus: ReceptorLocus = COMPATIBILITY_PROFILES[0].loci[0];
+  // @ts-expect-error qualification belongs to release evidence
+  record.provenance.qualification;
+  // @ts-expect-error annotations do not carry caller organism
+  record.provenance.organism;
+  // @ts-expect-error annotations do not carry caller locus
+  record.provenance.locus;
+  // @ts-expect-error profiles do not carry a qualification state
+  COMPATIBILITY_PROFILES[0].qualificationState;
+  // @ts-expect-error profiles do not carry a qualification evidence ID
+  COMPATIBILITY_PROFILES[0].qualificationEvidenceId;
   console.log(
     PACKAGE_NAME,
     VERSION,
     PUBLICATION_STATUS,
     RESEARCH_ONLY,
     USE_LIMITATION,
-    record.schema,
+    schema, provenanceSchema, profileSchema, profileOrganism, profileLocus,
     Cdr3poError.name,
     DirectCdr3poError.name,
     WorkerCdr3poError.name,
@@ -470,9 +484,9 @@ export function assertInstalledTypeConsumerCoverage(source, declarations) {
     'installed type consumer declaration set drift',
   );
   const specifiers = {
-    '.': '@obenno/cdr3po',
-    './direct': '@obenno/cdr3po/direct',
-    './worker': '@obenno/cdr3po/worker',
+    '.': FINAL_PACKAGE,
+    './direct': `${FINAL_PACKAGE}/direct`,
+    './worker': `${FINAL_PACKAGE}/worker`,
   };
   const coverage = [];
   for (const [subpath, declaration] of Object.entries(declarations)) {

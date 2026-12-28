@@ -86,10 +86,6 @@ function annotate(args, row) {
     packFor(args, row.organism),
     "--manifest",
     args.manifest,
-    "--organism",
-    row.organism,
-    "--locus",
-    row.locus,
     row.sequence,
   ];
   const result = runQualificationProcess(args.binary, command, {

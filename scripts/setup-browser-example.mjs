@@ -4,6 +4,7 @@ import { dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  BROWSER_SDK_PACKAGE,
   assertDisjointPaths,
   readBrowserJson,
   requireControlledMutationPath,
@@ -26,7 +27,7 @@ export async function verifyInstalledPackageInventory(installedRootInput, invent
     'cdr3po.browser-installed-inventory/1',
     'invalid browser installed-package inventory',
   );
-  assert.equal(inventory.package, '@obenno/cdr3po', 'installed package name mismatch');
+  assert.equal(inventory.package, BROWSER_SDK_PACKAGE, 'installed package name mismatch');
   assert.ok(
     typeof expectedVersion === 'string' && expectedVersion.length > 0,
     'expected installed package version is required',
@@ -263,7 +264,7 @@ export async function setupBrowserExample({
 
     const stagingPackageJsonPath = resolve(stagingRoot, 'project/package.json');
     const packageJson = await readBrowserJson(stagingPackageJsonPath, 'browser package manifest');
-    packageJson.dependencies = { '@obenno/cdr3po': `file:${resolve(candidatePath)}` };
+    packageJson.dependencies = { [BROWSER_SDK_PACKAGE]: `file:${resolve(candidatePath)}` };
     await writeFile(stagingPackageJsonPath, `${JSON.stringify(packageJson, null, 2)}\n`, {
       mode: 0o600,
     });

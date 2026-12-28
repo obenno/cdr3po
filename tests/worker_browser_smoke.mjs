@@ -364,19 +364,18 @@ function serveHtml(response) {
       return new URL(path, location.href);
     },
   });
-  const profileRecord = await profileAnnotator.annotate({
-    sequence: profileQuery,
-    scope: { kind: 'known', organism: ${jsString(exactProfile.organism)}, locus: 'IGH' },
-  });
+  const profileRecord = await profileAnnotator.annotate({ sequence: profileQuery });
   if (profileRecord.provenance.reference.packId !== ${jsString(exactProfile.pack)}) {
     throw new Error('wrong profile pack');
   }
   if (
-    profileRecord.provenance.qualification.status !== 'qualified' ||
-    profileRecord.provenance.qualification.evidenceId !== 'cdr3po-1.2.0-bcr-qualification-2026-12-20' ||
-    profileRecord.provenance.qualification.reason !== null
+    profileRecord.schema !== 'cdr3po.annotation/3' ||
+    profileRecord.provenance.schema !== 'cdr3po.annotation-provenance/2' ||
+    'qualification' in profileRecord.provenance ||
+    'organism' in profileRecord.provenance ||
+    'locus' in profileRecord.provenance
   ) {
-    throw new Error('wrong profile qualification');
+    throw new Error('wrong profile provenance');
   }
   if (JSON.stringify(profileAssets) !== JSON.stringify(['wasm', ${jsString(exactProfile.pack)}])) {
     throw new Error('wrong profile assets');
@@ -394,7 +393,10 @@ try {
     locateAsset: () => new URL(${wasmUrlLiteral}, location.href),
   });
   const record = await annotator.annotate('ATGC');
-  if (record.schema !== 'cdr3po.annotation/2') throw new Error('wrong record schema');
+  if (record.schema !== 'cdr3po.annotation/3' || record.provenance.schema !== 'cdr3po.annotation-provenance/2' ||
+      'qualification' in record.provenance || 'organism' in record.provenance || 'locus' in record.provenance) {
+    throw new Error('wrong custom provenance');
+  }
   annotator.dispose();
   ${profileSource}
   document.documentElement.dataset.status = 'passed';

@@ -1,0 +1,30 @@
+{
+  "schema": "cdr3po.golden-oracle-reproduction/1",
+  "scope": "committed-queries-only",
+  "releaseQualified": false,
+  "trust4": "v1.1.10",
+  "commit": "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c",
+  "executableSha256": "cb4618bb6287b98731a3e20e0a8f2c277bf06a8735dea9908893dfb6fb76df10",
+  "node": "v24.22.3",
+  "recipeSha256": "967987ecaff735617d3ed30d00f548204ad1f8457d619474899409aeb63fd9b1",
+  "replaySha256": "ed74521ab95c0c5024763374e192fa124a31958e2e0b2b99b6c2e9eb0e674a95",
+  "bundleSha256": "dffc6504c12af8aa0f473c3a26ec53a39139036e08c9ac607facc0625ecbe0c7",
+  "references": {
+    "human-bcr@1": "f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2",
+    "mouse-bcr@1": "76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2"
+  },
+  "suites": {
+    "natural-v1": {
+      "rows": 300,
+      "runs": 2,
+      "aggregateSha256": "8021bedd8192affa4d8fffb51a8ef3e33d0484b39d2fee56abcca1a69d5843a7",
+      "deterministicIdentitySha256": "d7960ff3fc26672f7af8cfd87408d27a01c33b7cde3476ab20e386d3c00833c3"
+    },
+    "ambiguity-v1": {
+      "rows": 264,
+      "runs": 2,
+      "aggregateSha256": "bc3c7932bad4fee30f7739c7db47c20c1d66b2d16aafa471e4ad780cacfe0bb9",
+      "deterministicIdentitySha256": "7517717226c18557969f5d01e7f301b44392cf669d3dd10fbac8bfd11d2c186a"
+    }
+  }
+}

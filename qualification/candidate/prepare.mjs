@@ -22,8 +22,10 @@ import {
   spawnQualificationProcess,
 } from "./subprocess.mjs";
 import { createEvidenceStaging, descriptorPath, freezeDirectory, removeDirectoryContents, sameFile } from "../controlled-files.mjs";
-import { parseActualPackOutput } from "./pack-provenance.mjs";
+import { parseActualPackOutput, SDK_PACKAGE } from "./pack-provenance.mjs";
 import { assertFrozenSuite } from "./frozen-suites.mjs";
+import { stageGoldenSuites } from "./golden-suites.mjs";
+import { verifySuiteInputs } from "./qualify.mjs";
 import {
   assertWorkspacePaths, checkWorkspacePaths, isOutsidePath, recheckWorkspace,
 } from "../distribution/storage-control.mjs";
@@ -57,7 +59,7 @@ const SOURCE_BASELINE_COMMIT = "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c";
 const SOURCE_BASELINE_VERSION = "v1.1.10";
 const QUERY_PREPARATION_POLICY = "iupac-query-preparation/1";
 const RUNTIME_LIMIT_POLICY = "runtime-limits/2";
-const PROFILE_REVISION = 4;
+const PROFILE_REVISION = 5;
 const PRODUCTION_BUILDER = path.join(path.dirname(fileURLToPath(import.meta.url)), "build-native.mjs");
 const PREPARATION_RECEIPT_SCHEMA = "cdr3po.candidate-qualification-preparation/2";
 const FINAL_LINEAGE_SCHEMA = "cdr3po.final-candidate-lineage/1";
@@ -73,7 +75,7 @@ const ACCEPTED_IUPAC_SOURCE = Object.freeze({
   policy: QUERY_PREPARATION_POLICY,
 });
 const AMBIGUITY_CODES = [..."RYSWKMBDHVN"];
-const ADAPTER_MUTATION_CASES = 155;
+const ADAPTER_MUTATION_CASES = 146;
 const AMBIGUITY_RESULT_ORIENTATION_CLASSES = ["forward-result"];
 const AMBIGUITY_ORGANISM_LOCUS_STRATA = ["human-IGH"];
 const REVERSE_RESULT_UNAVAILABILITY_SCHEMA = "cdr3po.reverse-result-unavailability/1";
@@ -196,7 +198,7 @@ function writeJson(file, value) {
   fs.writeFileSync(file, canonicalJson(value), { mode: 0o600 });
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   let fixture = false;
   const values = new Map();
   for (let index = 0; index < argv.length; index += 1) {
@@ -223,7 +225,7 @@ function parseArgs(argv) {
     "--stage-receipt",
     "--tooling-root",
   ];
-  const dualSuites = [
+  const fixtureInputs = fixture ? [
     "--ambiguity-corpus-identity",
     "--ambiguity-corpus-manifest",
     "--ambiguity-oracle-aggregate",
@@ -236,14 +238,12 @@ function parseArgs(argv) {
     "--regression-oracle-aggregate",
     "--regression-oracle-contract",
     "--regression-oracle-evidence",
-  ];
-  for (const option of commonRequired) {
+  ] : [];
+  const required = [...commonRequired, ...fixtureInputs];
+  for (const option of required) {
     if (!values.has(option)) fail(`missing required argument: ${option}`);
   }
-  for (const option of dualSuites) {
-    if (!values.has(option)) fail(`missing required argument: ${option}`);
-  }
-  const allowed = new Set([...commonRequired, ...dualSuites, "--fixture-builder", "--pixi-executable"]);
+  const allowed = new Set([...required, "--fixture-builder", "--pixi-executable"]);
   for (const option of values.keys()) {
     if (!allowed.has(option)) fail(`unknown argument: ${option}`);
   }
@@ -377,7 +377,7 @@ function verifyPaths(args) {
     stage_receipt: args.stage_receipt,
     tooling_root: args.tooling_root,
   };
-  Object.assign(inputs, {
+  if (args.fixture) Object.assign(inputs, {
     ambiguity_corpus_identity: args.ambiguity_corpus_identity,
     ambiguity_corpus_manifest: args.ambiguity_corpus_manifest,
     ambiguity_oracle_aggregate: args.ambiguity_oracle_aggregate,
@@ -429,6 +429,9 @@ function verifyCandidate(args, storage) {
   }
   if (candidate.bytes !== receipt.artifact?.size || candidate.sha256 !== receipt.artifact?.sha256) {
     fail("sealed candidate identity drift");
+  }
+  if (receipt.artifact.package !== SDK_PACKAGE || stageReceipt.package?.name !== SDK_PACKAGE) {
+    fail("candidate package identity drift");
   }
   const integrity = `sha512-${crypto.createHash("sha512").update(candidateBytes).digest("base64")}`;
   const artifactIdentity = {
@@ -1680,8 +1683,8 @@ function validateReverseResultUnavailability(value, evidence) {
   return value;
 }
 
-function loadSuites(args, storage) {
-  const fixtureEvidence = args.fixture;
+function loadFixtureSuites(args) {
+  assert.equal(args.fixture, true, 'external oracle files require fixture preparation');
   const ambiguityInputs = {
     identity: args.ambiguity_corpus_identity,
     manifest: args.ambiguity_corpus_manifest,
@@ -1698,20 +1701,9 @@ function loadSuites(args, storage) {
     selection: args.regression_corpus_selection,
     sources: args.regression_corpus_sources,
   };
-  const ambiguityCorpus = loadAmbiguityCorpus(ambiguityInputs.manifest, fixtureEvidence);
+  const ambiguityCorpus = loadAmbiguityCorpus(ambiguityInputs.manifest, true);
   ambiguityCorpus.manifest_path = ambiguityInputs.manifest;
-  const regressionCorpus = loadRegressionCorpus(regressionInputs.manifest, fixtureEvidence);
-  if (storage) {
-    for (const [corpus, inputs] of [[ambiguityCorpus, ambiguityInputs], [regressionCorpus, regressionInputs]]) {
-      for (const [filename, expected] of Object.entries(corpus.files ?? {})) {
-        assert.ok(filename === path.basename(filename) && filename.endsWith('.fa'), 'corpus FASTA path is malformed');
-        const file = path.resolve(path.dirname(inputs.manifest), filename);
-        assertWorkspacePaths(storage, { 'corpus FASTA': file });
-        const bytes = readSealedPackInput(file, 'corpus FASTA', { sealed: false });
-        assert.deepEqual({ bytes: bytes.length, sha256: sha256(bytes) }, expected, 'corpus FASTA identity drift');
-      }
-    }
-  }
+  const regressionCorpus = loadRegressionCorpus(regressionInputs.manifest, true);
   verifyAmbiguityCorpusIdentity(ambiguityInputs.identity, ambiguityCorpus);
   verifyRegressionCorpusIdentities(regressionInputs, regressionCorpus);
   return {
@@ -1724,7 +1716,7 @@ function loadSuites(args, storage) {
           ambiguityInputs.oracle_evidence,
           ambiguityInputs,
           ambiguityCorpus,
-          fixtureEvidence,
+          true,
         ),
       },
       "acgt-regression": {
@@ -1767,7 +1759,7 @@ function packageReferences(packageRoot, profiles) {
     manifest.schema !== "cdr3po.reference-manifest/1" ||
     manifest.publication?.researchOnly !== true ||
     manifest.publication?.status !== PUBLICATION_STATUS ||
-    manifest.package?.name !== "@obenno/cdr3po" ||
+    manifest.package?.name !== SDK_PACKAGE ||
     !Array.isArray(manifest.packs)
   ) {
     fail("candidate reference manifest contract drift");
@@ -1888,11 +1880,9 @@ function surfaceInputs({ args, build, packageRoot, stageReceipt, stagingRoot }) 
   };
 }
 
-function suiteContract(args, suite) {
+function fixtureSuiteContract(suite) {
   const { corpus, inputs, kind, oracle } = suite;
-  const comparator = args.fixture
-    ? { fields: COMPARATOR_FIELDS, numeric_fields: ["v_identity", "j_identity"], schema: "cdr3po.trust4-oracle-comparator/1" }
-    : oracle.comparator;
+  const comparator = { fields: COMPARATOR_FIELDS, numeric_fields: ["v_identity", "j_identity"], schema: "cdr3po.trust4-oracle-comparator/1" };
   const corpusContract = {
     alphabet: kind === "ambiguity-conformance" ? "ACGTRYSWKMBDHVN" : "ACGT",
     files: corpus.files,
@@ -1901,14 +1891,12 @@ function suiteContract(args, suite) {
     manifest: measurement(inputs.manifest),
     manifest_path: inputs.manifest,
     records: corpus.summary.records,
-    ...(!args.fixture ? { identity_path: inputs.identity } : {}),
     ...(kind === "ambiguity-conformance"
       ? { coverage: corpus.coverage }
       : {
           selection_implementation: measurement(inputs.selection),
           source_manifest: measurement(inputs.sources),
           strata: corpus.summary.strata,
-          ...(!args.fixture ? { selection_implementation_path: inputs.selection, source_manifest_path: inputs.sources } : {}),
         }),
   };
   return {
@@ -1921,7 +1909,6 @@ function suiteContract(args, suite) {
       contract: measurement(inputs.oracle_contract),
       evidence: measurement(inputs.oracle_evidence),
       evidence_path: inputs.oracle_evidence,
-      ...(!args.fixture ? { contract_path: inputs.oracle_contract } : {}),
     },
     ...(kind === "ambiguity-conformance"
       ? { reverse_result_unavailability: oracle.reverse_result_unavailability }
@@ -1942,12 +1929,7 @@ function buildContract(context) {
     stagingRoot,
   } = context;
   const build = context.build;
-  const suiteContracts = Object.fromEntries(
-    Object.entries(context.suiteBundle.suites).map(([name, suite]) => [
-      name,
-      suiteContract(args, suite),
-    ]),
-  );
+  const suiteContracts = context.suites;
   const regressionSuite = suiteContracts["acgt-regression"];
   const comparator = regressionSuite.comparator;
   const { nodeExecutable, inputs } = surfaceInputs(context);
@@ -2103,8 +2085,7 @@ function buildContract(context) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const storageInputs = Object.fromEntries(Object.entries(args).filter(([key]) =>
-    key === "candidate" || key === "candidate_receipt" || key === "stage_receipt" || key === "actual_pack_json" ||
-    key.startsWith("regression_") || key.startsWith("ambiguity_")));
+    key === "candidate" || key === "candidate_receipt" || key === "stage_receipt" || key === "actual_pack_json"));
   const storageOutputs = { "preparation output": args.output_root };
   const storage = args.fixture ? undefined : await checkWorkspacePaths(storageInputs, storageOutputs);
   verifyPaths(args);
@@ -2118,10 +2099,7 @@ async function main() {
     : path.join(fs.realpathSync.native(path.join(args.tooling_root, ".pixi/envs/default")), "bin", "node");
   const runtimeLibDir = path.join(path.dirname(path.dirname(runtimeNodePath)), "lib");
   const runtimeLibraries = measureRuntimeLibraries([runtimeNodePath], runtimeLibDir, "qualification Node runtime");
-  const suiteBundle = loadSuites(args, storage);
-  if (storage) {
-    for (const suite of Object.values(suiteBundle.suites)) assertFrozenSuite(suiteContract(args, suite));
-  }
+  const fixtures = args.fixture ? loadFixtureSuites(args).suites : undefined;
   const staging = createEvidenceStaging(args.output_root, { allowEmptyDestination: true });
   const stagingRoot = staging.path;
   try {
@@ -2174,7 +2152,11 @@ async function main() {
     discardCargoTarget(staging.fd);
     const profiles = packageProfiles(packageRoot, args.fixture);
     const references = packageReferences(packageRoot, profiles);
+    const suites = args.fixture
+      ? Object.fromEntries(Object.entries(fixtures).map(([name, suite]) => [name, fixtureSuiteContract(suite)]))
+      : stageGoldenSuites(sourceRoot, stagingRoot);
     const context = {
+      suites,
       args,
       build,
       candidate,
@@ -2188,11 +2170,20 @@ async function main() {
       sourceReconciliation,
       stageReceipt: candidate.stageReceipt,
       stagingRoot,
-      suiteBundle,
       storage,
       tarIdentity,
     };
     const contract = buildContract(context);
+    if (!args.fixture) {
+      verifySuiteInputs(contract);
+      for (const { corpus, oracle } of Object.values(suites)) {
+        for (const record of [corpus, oracle]) {
+          for (const key of Object.keys(record).filter(key => key.endsWith('_path'))) {
+            record[key] = finalPath(stagingRoot, args.output_root, record[key]);
+          }
+        }
+      }
+    }
     if (storage) {
       for (const suite of Object.values(contract.suites)) assertFrozenSuite(suite);
       await recheckWorkspace(storage, { ...storageInputs, ...storageOutputs, "preparation staging": stagingRoot });

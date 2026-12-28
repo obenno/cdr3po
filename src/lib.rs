@@ -18,15 +18,14 @@ pub use runtime::{
     Cdr3poError, Cdr3poErrorCode, Cdr3poErrorDetails, Cdr3poOperation,
     CompatibilityProfileDescriptor, CompatibilityProfileProvenance, ComponentRightsDescriptor,
     CompressionDescriptor, OracleInvocationDescriptor, Organism, ProfileId, ProfileSelection,
-    QualificationCorpusDescriptor, QualificationCorpusFileDescriptor, QualificationProvenance,
-    QualificationStatus, QueryPreparationPolicyId, QueryScopeEvidence, RawReferenceDigest,
-    ReceptorLocus, ReferenceEncoding, ReferenceInput, ReferenceManifestPackageDescriptor,
-    ReferenceManifestPublicationDescriptor, ReferencePackDescriptor, ReferencePackManifest,
-    ReferencePackManifestEntry, ReferenceProvenance, ReferenceProvenanceKind, RuntimeConfig,
-    RuntimeLimitPolicy, RuntimeLimitPolicyId, SpeciesDescriptor, Trust4BaselineDescriptor,
-    Trust4BaselineProvenance, UpstreamReferenceDescriptor, COMPARED_FIELDS,
-    IUPAC_QUERY_PREPARATION_POLICY_ID, LEGACY_QUERY_PREPARATION_POLICY_ID, RUNTIME_LIMIT_POLICY_ID,
-    STRICT_CUSTOM_FASTA_POLICY_ID,
+    QualificationCorpusDescriptor, QualificationCorpusFileDescriptor, QueryPreparationPolicyId,
+    RawReferenceDigest, ReceptorLocus, ReferenceEncoding, ReferenceInput,
+    ReferenceManifestPackageDescriptor, ReferenceManifestPublicationDescriptor,
+    ReferencePackDescriptor, ReferencePackManifest, ReferencePackManifestEntry,
+    ReferenceProvenance, ReferenceProvenanceKind, RuntimeConfig, RuntimeLimitPolicy,
+    RuntimeLimitPolicyId, SpeciesDescriptor, Trust4BaselineDescriptor, Trust4BaselineProvenance,
+    UpstreamReferenceDescriptor, COMPARED_FIELDS, IUPAC_QUERY_PREPARATION_POLICY_ID,
+    LEGACY_QUERY_PREPARATION_POLICY_ID, RUNTIME_LIMIT_POLICY_ID, STRICT_CUSTOM_FASTA_POLICY_ID,
 };
 
 mod trust4;
@@ -103,6 +102,7 @@ pub(crate) struct AnnotationOptions {
     pub local_mismatch_score: i32,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SegmentAssignment {
     pub segment_idx: usize,
@@ -118,6 +118,7 @@ pub(crate) struct SegmentAssignment {
     pub alignment_length: usize,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct JunctionAnnotation {
     pub query_start: usize,
@@ -127,6 +128,7 @@ pub(crate) struct JunctionAnnotation {
     pub productive: bool,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PrototypeAnnotationResult {
     pub query_length: usize,
@@ -137,14 +139,6 @@ pub(crate) struct PrototypeAnnotationResult {
     pub c_call: Option<SegmentAssignment>,
     pub junction: Option<JunctionAnnotation>,
     pub warnings: Vec<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct AnnotationDiagnostics {
-    pub result: PrototypeAnnotationResult,
-    pub v_candidates: Vec<SegmentAssignment>,
-    pub d_candidates: Vec<SegmentAssignment>,
-    pub j_candidates: Vec<SegmentAssignment>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -276,12 +270,14 @@ impl GermlineDatabase {
         })
     }
 
+    #[allow(dead_code)]
     fn segment_for_assignment(&self, assignment: &SegmentAssignment) -> Option<&GermlineSegment> {
         self.segments
             .get(assignment.segment_idx)
             .filter(|segment| segment.id == assignment.id && segment.kind == assignment.kind)
     }
 
+    #[allow(dead_code)]
     fn reference_annotation_for_assignment(
         &self,
         assignment: &SegmentAssignment,
@@ -292,6 +288,7 @@ impl GermlineDatabase {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn annotate_sequence(
     query: &str,
     database: &GermlineDatabase,
@@ -309,51 +306,7 @@ pub(crate) fn annotate_sequence(
     }
 }
 
-pub(crate) fn diagnose_sequence(
-    query: &str,
-    database: &GermlineDatabase,
-    options: &AnnotationOptions,
-) -> Result<AnnotationDiagnostics, Cdr3poError> {
-    let forward = diagnose_oriented_sequence(query, database, options, false)?;
-    let reverse_complemented_query = reverse_complement_checked(query)?;
-    let reverse = diagnose_oriented_sequence(&reverse_complemented_query, database, options, true)?;
-
-    if orientation_score(&reverse.result) > orientation_score(&forward.result) {
-        Ok(reverse)
-    } else {
-        Ok(forward)
-    }
-}
-
-fn diagnose_oriented_sequence(
-    normalized_query: &str,
-    database: &GermlineDatabase,
-    options: &AnnotationOptions,
-    rev_comp: bool,
-) -> Result<AnnotationDiagnostics, Cdr3poError> {
-    let assignments = collect_non_d_assignments(normalized_query, database, options)?;
-    let result =
-        annotate_from_assignments(normalized_query, database, options, rev_comp, &assignments)?;
-    let v_candidates = ranked_candidates_for_kind(&assignments, GeneSegmentKind::V, 5)?;
-    let j_candidates = ranked_candidates_for_kind(&assignments, GeneSegmentKind::J, 5)?;
-    let d_candidates = ranked_d_candidates(
-        normalized_query,
-        database,
-        result.v_call.as_ref(),
-        result.j_call.as_ref(),
-        result.junction.as_ref(),
-        options,
-        5,
-    )?;
-
-    Ok(AnnotationDiagnostics {
-        result,
-        v_candidates,
-        d_candidates,
-        j_candidates,
-    })
-}
-
+#[allow(dead_code)]
 fn annotate_oriented_sequence(
     normalized_query: &str,
     database: &GermlineDatabase,
@@ -2238,33 +2191,6 @@ fn best_for_kind(
         .transpose()
 }
 
-fn ranked_candidates_for_kind(
-    assignments: &[SegmentAssignment],
-    kind: GeneSegmentKind,
-    limit: usize,
-) -> Result<Vec<SegmentAssignment>, Cdr3poError> {
-    let mut candidates = checked::try_vec_with_capacity(
-        assignments.len().min(limit),
-        "prototype_diagnostic_candidate_bytes",
-        Cdr3poOperation::Annotation,
-    )?;
-    for assignment in assignments
-        .iter()
-        .filter(|assignment| assignment.kind == kind)
-    {
-        checked::try_push(
-            &mut candidates,
-            clone_segment_assignment(assignment)?,
-            "prototype_diagnostic_candidate_bytes",
-            Cdr3poOperation::Annotation,
-        )?;
-    }
-
-    candidates.sort_by(|left, right| compare_gene_assignments(left, right, &kind));
-    candidates.truncate(limit);
-    Ok(candidates)
-}
-
 fn clone_segment_assignment(
     assignment: &SegmentAssignment,
 ) -> Result<SegmentAssignment, Cdr3poError> {
@@ -2287,6 +2213,7 @@ fn clone_segment_assignment(
     })
 }
 
+#[cfg(test)]
 fn compare_gene_assignments(
     left: &SegmentAssignment,
     right: &SegmentAssignment,

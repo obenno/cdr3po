@@ -4,13 +4,13 @@ Use the [documentation site](https://obenno.github.io/cdr3po/) to run cdr3po. Us
 
 ## Run or integrate cdr3po
 
-Choose the guide for your task. The [installation guide](../website/src/content/docs/getting-started/installation.mdx) distinguishes a source build from the npm package, which also includes the two reference packs.
+In the [1.3.0 preview](../website/src/content/docs/getting-started/installation.mdx), `@obenno/cdr3po` launches the native commands, prebuilt standalone `cdr3po` binaries embed both BCR reference packs, and `@obenno/cdr3po-wasm` supplies the SDK and packs. Source builds without `CDR3PO_EMBED_REFERENCES_DIR` need a separate pack installation for built-in profiles.
 
 | Task | Start here |
 |---|---|
 | Check one result with a known input | [Quick start](../website/src/content/docs/getting-started/quickstart.mdx) |
 | Run a pipeline or embed the native library | [CLI syntax and streams](../website/src/content/docs/guides/rust-and-cli.md) · [Rust library](../website/src/content/docs/guides/rust-library.md) |
-| Use the npm package | [Direct Annotator](direct-annotator.md) · [Worker Annotator](worker-annotator.md) · [Browser hosting](../website/src/content/docs/guides/browser-integration.md) |
+| Use the JavaScript or TypeScript SDK | [Direct Annotator](direct-annotator.md) · [Worker Annotator](worker-annotator.md) · [Browser hosting](../website/src/content/docs/guides/browser-integration.md) |
 | Interpret results or export TSV | [Output fields](../website/src/content/docs/reference/output-format.md) · [Compatibility Profiles](compatibility-profiles.md) |
 | Investigate a failure | [Troubleshooting](../website/src/content/docs/troubleshooting/index.md) · [Limits and error codes](../website/src/content/docs/reference/contracts-and-limits.md) |
 
@@ -35,6 +35,8 @@ npm run preview
 ```
 
 Open `/cdr3po/` on the local origin printed by the preview server. Check the edited page, its **View .md** link and the `/cdr3po/llms.txt` index. Stop preview with Ctrl+C.
+
+For a shared preview, set `CDR3PO_DOCS_ORIGIN` to the server's HTTP or HTTPS origin when building, without `/cdr3po/`. For example, `CDR3PO_DOCS_ORIGIN=http://localhost:4321 npm run build` keeps Markdown and text download links on that preview. A version query string alone cannot retrieve unpublished pages from GitHub Pages. Leave the variable unset for public builds.
 
 Edit [Starlight content](../website/src/content/docs/) and register new pages in the [sidebar and machine-readable collections](../website/astro.config.mjs). The build generates HTML, Markdown mirrors and text bundles in `website/dist/`.
 

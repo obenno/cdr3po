@@ -3,7 +3,7 @@
 > **Research-only notice:** cdr3po is a research-only project and is not validated for clinical diagnosis or treatment.
 
 This document separates software licenses from biological reference data rights
-for the mixed `@obenno/cdr3po` distribution. **The MIT software license applies
+for the mixed `@obenno/cdr3po-wasm` distribution. **The MIT software license applies
 strictly to code and does not relicense biological reference records.**
 
 ## Component Summary
@@ -20,7 +20,16 @@ strictly to code and does not relicense biological reference records.**
 
 ## Package Contents Boundary
 
-The published `@obenno/cdr3po` npm package contains only software, TypeScript
+From v1.3.0, the `@obenno/cdr3po` launcher contains software and notices only
+and defaults `CDR3PO_REFERENCES_DIR` to its `@obenno/cdr3po-wasm` dependency.
+Prebuilt native `cdr3po` executables distributed in GitHub Release archives and
+the `@obenno/cdr3po-{linux,darwin,win32}-*` platform packages embed the same
+deterministic gzip-compressed `human-bcr@1` and `mouse-bcr@1` reference packs
+and manifest, and travel with `LICENSE`, `LICENSES.md`, and `NOTICE`. The MIT
+software license remains strictly limited to code; embedded biological reference
+bytes retain the component terms above.
+
+The `@obenno/cdr3po-wasm` SDK contains only software, TypeScript
 declarations, compiled WebAssembly (`cdr3po.wasm`), package documentation,
 notices (`LICENSE`, `LICENSES.md`, `NOTICE`, `README.md`), the canonical
 reference manifest (`references/manifest.json`), and the two checksum-pinned

@@ -1,18 +1,27 @@
 # Worker Annotator
 
-`@obenno/cdr3po/worker` is the browser module-worker adapter for asynchronous
+`@obenno/cdr3po-wasm/worker` is the browser module-worker adapter for asynchronous
 Singleton Annotation. It owns exactly one Direct Annotator inside one worker,
 so reference loading, query preparation, Annotation Records, provenance, and
 typed failures still come from the shared Rust/WASM Annotation Runtime.
 
-This package is for research use only and is not validated for clinical
-diagnosis or treatment.
+This package is for research use only and is not validated for clinical diagnosis or treatment.
 
 ## Create, annotate, and dispose
 
+Install `@obenno/cdr3po-wasm@1.3.0` for the SDK.
+Version 1.3.0 of `@obenno/cdr3po` launches the native CLI.
+For upgrades, change the package name in runtime imports, type imports,
+browser import maps and asset copy paths. See
+[SDK installation and the 1.2.0 pin](direct-annotator.md#install-and-import).
+
+The browser example assumes your bundler or import map resolves the SDK
+imports and your server provides a combined custom FASTA at
+`/authorized-reference.fa` and the SDK's WASM file at `/assets/cdr3po.wasm`.
+
 ```js
-import { Cdr3poError } from "@obenno/cdr3po";
-import { createWorkerAnnotator } from "@obenno/cdr3po/worker";
+import { Cdr3poError } from "@obenno/cdr3po-wasm";
+import { createWorkerAnnotator } from "@obenno/cdr3po-wasm/worker";
 
 const referenceBytes = await fetch("/authorized-reference.fa").then((response) => {
   if (!response.ok) throw new Error("reference fetch failed");
@@ -29,10 +38,7 @@ const annotator = await createWorkerAnnotator({
 });
 
 try {
-  const record = await annotator.annotate({
-    sequence: "ATGC...",
-    scope: { kind: "unspecified" },
-  });
+  const record = await annotator.annotate({ sequence: "ATGC" });
   console.log(record.result, record.provenance);
 } catch (error) {
   if (error instanceof Cdr3poError) console.error(error.code, error.details);
@@ -43,21 +49,25 @@ try {
 ```
 
 Creation and every `annotate()` call are asynchronous. Accepted requests execute
-strictly FIFO and return complete `cdr3po.annotation/2` records equivalent to
-the Direct Annotator. Custom-reference provenance remains unqualified with
-reason `CUSTOM_REFERENCE`.
+strictly FIFO and return the same `cdr3po.annotation/3` records as the
+[Direct Annotator](direct-annotator.md). In this example,
+`provenance.reference.kind` is `"custom"`, `provenance.reference.packId` is
+`null` and `provenance.reference.rawSha256` identifies the FASTA bytes.
 
-The controlled package candidate also supports built-in `human-bcr` and
-`mouse-bcr` profiles. The Worker host resolves both `wasm` and the selected
+## Reference and runtime provenance
+
+The `cdr3po.annotation-provenance/2` object records the runtime version,
+algorithm, policies, profile, TRUST4 baseline, and reference identity. Release
+qualification checks software agreement with TRUST4. You choose the reference
+and interpret the calls.
+
+For `human-bcr` and `mouse-bcr` (`cdr3po.compatibility-profile/2` revision 5),
+the Worker host resolves both `wasm` and the selected
 Reference Pack location exactly once through the caller's `locateAsset`. The
 worker-owned runtime constructs the sole retained annotation context. A
 validation-only host WASM instance independently verifies the same fixed bytes
 and emits identity/semantic attestations without retaining another annotation
-runtime. The worker returns the same profile provenance as Direct
-(`qualified` with evidence ID `cdr3po-1.2.0-bcr-qualification-2026-12-20` for a
-covered result with matching BCR scope, or `SCOPE_UNVERIFIED` for unspecified scope).
-Version 1.2.0 reports `OUTSIDE_QUALIFIED_SCOPE` for reverse results
-and ambiguous inputs without a forward human IGH result, with no evidence ID.
+runtime.
 For custom references, the host validator obtains the Rust-decoded raw-reference
 digest through a separate validation-only binding export before accepting the
 runtime identity contract.
@@ -80,19 +90,15 @@ runtime identity contract.
   is removed, `ACGTRYSWKMBDHVN` is uppercased/preserved, and each unsupported
   non-whitespace scalar maps to one `N`. The worker does not implement or infer
   ambiguity semantics.
-- The host posts only the normalized `{ sequence, scope }` request projection,
-  including only validated primitive scope discriminant fields; undeclared or
-  invalid caller properties cannot cross the Worker boundary.
+- The host posts only the normalized `{ sequence }` request projection;
+  undeclared or invalid caller properties cannot cross the Worker boundary.
 - The host retains the prepared-query attestation and normalized request by
   Worker ID, then applies the same deep Annotation Record validator and Rust
-  semantic revalidation as Direct before resolving it. Rust revalidation
-  receives the worker runtime's exact initialization contract and result scope,
-  so custom-reference digests, profile/reference/baseline identity, and the
-  selected qualification branch cannot be inferred from or substituted by the
-  returned record. Startup also compares
-  independently initialized
-  package, algorithm, policy, profile, reference, and TRUST4-baseline identity;
-  qualification remains the Worker runtime's Rust-authored value. A malformed,
+  semantic revalidation as Direct before resolving it. The private
+  `cdr3po.runtime-validation/4` protocol checks the returned record against
+  the initialized runtime and the original request. At startup the host and worker
+  compare package, algorithm, policy, profile, reference and TRUST4 baseline
+  identities. A malformed,
   inconsistent, or incorrectly correlated result rejects its triggering call
   with `WORKER_PROTOCOL_ERROR`, rejects remaining accepted work, terminates the
   worker and host validator, and makes future calls fail with the same terminal
@@ -126,8 +132,8 @@ startup. Both the worker-owned runtime and its validation-only host WASM
 instance consume those fixed absolute locations; neither calls host policy or
 creates a second resolution path.
 
-Default assets are package-relative: `cdr3po.wasm` is emitted beside the module
-graph and exact Reference Packs are under package-root `references/`. A browser
+Default assets are relative to `node_modules/@obenno/cdr3po-wasm/`: keep
+`npm/dist/cdr3po.wasm` beside the modules and the packs in `references/`. A browser
 build or static host must:
 
 1. preserve or bundle the emitted ESM worker module graph;
@@ -149,6 +155,6 @@ preserves Direct `code`, `operation`, `message`, and safe structured `details`.
 Additional transport codes are `WORKER_START_FAILED`, `WORKER_PROTOCOL_ERROR`,
 `WORKER_TERMINATED`, and `WORKER_CAPACITY_EXCEEDED`.
 
-Exact `human-bcr@1` and `mouse-bcr@1` sidecars are distributed with `@obenno/cdr3po`
+Exact `human-bcr@1` and `mouse-bcr@1` sidecars are part of `@obenno/cdr3po-wasm`
 under the reviewed notices (`NOTICE` and `LICENSES.md`) and remain for research
 use only; cdr3po is not validated for clinical diagnosis or treatment.

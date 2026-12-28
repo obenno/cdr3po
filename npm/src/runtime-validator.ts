@@ -22,8 +22,7 @@ import {
   PACKAGE_METADATA,
   RUNTIME_LIMITS,
   manifestEntryForProfile,
-  profileDescriptor,
-  qualificationContractForReference
+  profileDescriptor
 } from "./metadata.js";
 import {
   decodeAnnotationRecord,
@@ -35,19 +34,15 @@ import {
   type ResultBinding,
   type RuntimeValidationContract
 } from "./record-validation.js";
-import { encodeScope } from "./request.js";
 
 interface ValidatorExports extends WebAssembly.Exports {
   readonly memory: WebAssembly.Memory;
   readonly cdr3po_alloc: (length: number) => number;
   readonly cdr3po_dealloc: (pointer: number, length: number) => void;
   readonly cdr3po_free_string: (pointer: number) => void;
-  readonly cdr3po_prepare_scoped_query_binding_json: (
+  readonly cdr3po_prepare_query_binding_json: (
     queryPointer: number,
-    queryLength: number,
-    profile: number,
-    organism: number,
-    locus: number
+    queryLength: number
   ) => number;
   readonly cdr3po_runtime_validation_custom_json: (
     referencePointer: number,
@@ -138,7 +133,6 @@ export async function createRuntimeValidator(
     throw initializationError("annotation runtime validation could not be initialized");
   }
 
-  const profile = reference.kind === "custom" ? 0 : profileCode(reference.profile);
   let state: "ready" | "terminated" | "disposed" = "ready";
   return Object.freeze({
     runtimeValidation,
@@ -146,14 +140,11 @@ export async function createRuntimeValidator(
       const exports = requireReady(state, liveExports);
       try {
         const query = encoder.encode(request.sequence);
-        const { organism, locus } = encodeScope(request.scope);
         const output = callWithAllocation(
           exports,
           query,
           (allocation) =>
-            exports.cdr3po_prepare_scoped_query_binding_json(
-              allocation.pointer, allocation.length, profile, organism, locus
-            ),
+            exports.cdr3po_prepare_query_binding_json(allocation.pointer, allocation.length),
           annotationAllocationFailure
         );
         return decodePreparedQueryBinding(parseOutput(output));
@@ -202,8 +193,7 @@ export async function createRuntimeValidator(
         const input = encoder.encode(JSON.stringify({
           record: decoded,
           preparedQueryBinding,
-          runtimeValidation: validation,
-          scope: request.scope
+          runtimeValidation: validation
         }));
         const output = callWithAllocation(
           exports,
@@ -275,8 +265,7 @@ async function validateReference(
       cdr3poVersion: PACKAGE_METADATA.version,
       algorithm: INTERNAL_RUNTIME_ALGORITHM,
       queryPreparationPolicy: INTERNAL_QUERY_PREPARATION_POLICY_ID,
-      runtimeLimitPolicy: INTERNAL_RUNTIME_LIMIT_POLICY_ID,
-      qualification: qualificationContractForReference()
+      runtimeLimitPolicy: INTERNAL_RUNTIME_LIMIT_POLICY_ID
     });
   }
 
@@ -315,8 +304,7 @@ async function validateReference(
     algorithm: INTERNAL_RUNTIME_ALGORITHM,
     queryPreparationPolicy: descriptor.queryPreparationPolicy,
     runtimeLimitPolicy: descriptor.runtimeLimitPolicy,
-    trust4Baseline: descriptor.trust4Baseline,
-    qualification: qualificationContractForReference(descriptor)
+    trust4Baseline: descriptor.trust4Baseline
   });
 }
 
@@ -341,7 +329,7 @@ function requireValidatorExports(value: WebAssembly.Exports): ValidatorExports {
     "cdr3po_alloc",
     "cdr3po_dealloc",
     "cdr3po_free_string",
-    "cdr3po_prepare_scoped_query_binding_json",
+    "cdr3po_prepare_query_binding_json",
     "cdr3po_runtime_validation_custom_json",
     "cdr3po_runtime_validation_verified_json",
     "cdr3po_custom_reference_binding_json",

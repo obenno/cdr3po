@@ -2,7 +2,11 @@
 
 This file tracks one-to-one Rust ports of TRUST4 functions used by the standalone annotation path. Keep the Rust module names aligned with upstream source boundaries and only wire a port into the active annotator after source-bound regression evidence and oracle comparison.
 
-The current source-alignment baseline is TRUST4 `v1.1.10`, commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`. The initial Rust port started from an earlier `v1.1.9`-aligned standalone implementation (TRUST4 commit `40373e451152750c8bd4371bc6458685223f1800`). cdr3po reviewed the complete upstream delta between those exact TRUST4 commits and ported the one active default-invocation annotation behavior described below. Controlled oracle evidence remains separate from repository-safe tests; no broad oracle parity or qualification pass is claimed by this source reconciliation alone.
+The current source-alignment baseline is TRUST4 `v1.1.10`, commit `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`. The initial Rust port started from an earlier `v1.1.9`-aligned standalone implementation (TRUST4 commit `40373e451152750c8bd4371bc6458685223f1800`). cdr3po reviewed the complete upstream delta between those exact TRUST4 commits and ported the one active default-invocation annotation behavior described below.
+
+[Release qualification](qualification/oracle/README.md) compares 20 fields for 564 pinned TRUST4 cases twice on the Rust library, CLI, Direct WASM and Worker WASM. The comparison tests software agreement on those inputs. It never assigns biological validity to an annotation.
+
+The `cdr3po.annotation/3` record preserves the legacy `cdr3po.annotation/1` result. `cdr3po.annotation-provenance/2` identifies the implementation (`cdr3poVersion` and `algorithm`), policies, profile, `trust4Baseline` and reference (`packId` and `rawSha256`). Matching sample origin to the chosen profile or custom reference is the caller's responsibility.
 
 ## Ambiguity-sensitive source mapping
 
@@ -37,7 +41,7 @@ The complete diff changes seven files. `Annotator.cpp`, `AlignAlgo.hpp`, and the
 | Upstream change | Standalone-annotation reachability | Classification and reviewed evidence |
 | --- | --- | --- |
 | `SeqSet.hpp`: J-side CDR3 endpoint alignment starts at the last real edit (`--k`) and narrows the nearby-indel ambiguity window from six operations to two | Active in default `AnnotateRead` for any J overlap with an inferred J CDR3 anchor; no optional flag is required | **Ported.** `map_j_cdr3_end_anchor` now applies both `v1.1.10` changes. `tests/annotation_contract.rs` exercises the public retained `AnnotationRuntime` with a synthetic fixture for which pinned `v1.1.9` omits the junction and pinned `v1.1.10` returns the asserted coordinates, translation, productivity, and complete-VDJ value. |
-| `SeqSet.hpp`: chain-specific CDR1/CDR2/CDR3 coordinates, additional-gap descriptor parsing, multiple-descriptor handling, position-zero handling, strange-chain safety, shifted-Y guard, and fallback metadata fixes | Descriptor parsing and coordinate relocation require non-null `imgtAdditionalGap`, which the approved standalone oracle invocation omits. The shifted-Y guard and motif-shift fallback can run without the option, so they were checked against the exact approved BCR pack bytes rather than assumed gated. | **Already equivalent for the approved human/mouse BCR profiles.** Loading exact `human-bcr@1` (`f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2`) through pinned `v1.1.9` and `v1.1.10` produced identical meaningful V CDR1/CDR2/CDR3 and J-anchor metadata. Exact `mouse-bcr@1` (`76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2`) differed only for `IGHV6S4*01`: `v1.1.10` recovers CDR1/CDR2 while both revisions leave its CDR3 anchor absent, so that record cannot affect the qualified CDR3/junction path. Rust already uses the same default coordinates and safely handles unknown chain names. Explicit `--imgtAdditionalGap` remains unsupported and unqualified. |
+| `SeqSet.hpp`: chain-specific CDR1/CDR2/CDR3 coordinates, additional-gap descriptor parsing, multiple-descriptor handling, position-zero handling, strange-chain safety, shifted-Y guard, and fallback metadata fixes | Descriptor parsing and coordinate relocation require non-null `imgtAdditionalGap`, which the approved standalone oracle invocation omits. The shifted-Y guard and motif-shift fallback can run without the option, so they were checked against the exact approved BCR pack bytes rather than assumed gated. | **Already equivalent for the approved human/mouse BCR profiles.** Loading exact `human-bcr@1` (`f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2`) through pinned `v1.1.9` and `v1.1.10` produced identical meaningful V CDR1/CDR2/CDR3 and J-anchor metadata. Exact `mouse-bcr@1` (`76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2`) differed only for `IGHV6S4*01`: `v1.1.10` recovers CDR1/CDR2 while both revisions leave its CDR3 anchor absent, so that record cannot affect the tested CDR3/junction path. Rust already uses the same default coordinates and safely handles unknown chain names. Explicit `--imgtAdditionalGap` remains unsupported. |
 | `ReadFormatter.hpp`: initialize `ns.inComment` in `AddSegment` | Reachable through TRUST4 read extraction/assembly formatting options such as barcode segments, before standalone annotation input exists; cdr3po accepts an already assembled singleton query and has no `ReadFormatter` path | **Behaviorally irrelevant to cdr3po's standalone annotation runtime.** No corresponding helper or configuration exists in the Rust engine or adapters. |
 | `run-trust4`: wrapper version `v1.1.9-r619` to `v1.1.10-r639` | Shell-wrapper identity only; cdr3po does not invoke `run-trust4` | **Behaviorally irrelevant.** The implementation provenance is recorded directly by exact commit. |
 | `trust-airr.pl`, `trust-barcoderep.pl`, `trust-simplerep.pl`: unconventional/non-mammal `IG*`/`TR*` report-name classification | Post-annotation report scripts, outside `annotator` and outside cdr3po's Rust result/AIRR renderer | **Behaviorally irrelevant to the standalone annotation/runtime/output call stack.** These scripts are neither ported nor executed. |
@@ -66,30 +70,14 @@ Annotator.cpp::main
 -> SeqSet::AnnotationToAirrAlign
 ```
 
-The historical assignment-first prototype used this call stack and now remains
-crate-private inside the Annotation Runtime implementation. It is reachable only
-through `compare-trust4 --engine prototype` diagnostics while the TRUST4
-historical comparison evidence remains useful after the `v1.1.10` reconciliation:
-
-```text
-compare_trust4::prototype_comparable_result / print_prototype_diagnostics
--> AnnotationRuntime::load -> runtime::reference_fasta::parse_combined
--> records_to_segments
--> GermlineDatabase::new_with_reference_annotations
--> annotate_sequence / diagnose_sequence
--> annotate_oriented_sequence for forward and reverse-complement
--> annotate_from_assignments
--> annotate_junction
--> best_d_call
-```
-
-The typed Rust library, active CLI, low-level WASM adapter, ESM `@obenno/cdr3po`
+The typed Rust library, active CLI, low-level WASM adapter, ESM `@obenno/cdr3po-wasm`
 Direct and Worker Annotator package adapters (with the tracked localhost browser
 example in `examples/browser/`), strict singleton comparator, and default
-diagnostic comparison path now enter the overlap-first TRUST4 annotation-step
+diagnostic comparison path all enter the overlap-first TRUST4 annotation-step
 port through the retained Annotation Runtime. Diagnostic batch tie-breaking
 remains private comparator evidence behavior rather than a consumer annotation
-mode.
+mode. The historical assignment-first prototype is no longer exposed through the
+CLI or comparator.
 
 | Step | TRUST4 functions | Active Rust functions | Port status |
 | --- | --- | --- | --- |
@@ -103,14 +91,13 @@ mode.
 | D assignment | `SeqSet::AnnotateReadDGene`, `AlignAlgo::LocalAlignment`, `IsBetterGeneMatch` | `trust4::seq_set::annotate_read_d_gene` | Active through the default TRUST4-port path. |
 | AIRR output | `AnnotationToAirrString`, `AnnotationToAirrAlign`, `GetGeneOverlapAlignment`, `GetGeneAlignmentAirrCigar`, `DnaToAa` | `annotation_to_airr_string`, `annotation_to_airr_align`, `get_gene_overlap_alignment`, `get_gene_alignment_airr_cigar`, `dna_to_aa` | Ported and exposed through the default `trust4-port` CLI/WASM path. |
 
-Direct oracle mode is available through `compare-trust4`, which defaults to
-`trust4-port`. Its strict singleton mode calls the public retained Annotation
-Runtime once per expected query and compares the checked result contract. The
-diagnostic mode may additionally ask the runtime's crate-private evidence seam
-for source-aligned batch `AnnotationTieBreak` output and raw overlap details; it
-does not expose an alternate consumer engine. Single-query CLI mode is available
-through `cdr3po`, which also defaults to `trust4-port` and delegates to the same
-runtime.
+Direct oracle mode is available through `compare-trust4`, which runs the
+`trust4-port` engine. Its strict singleton mode calls the public retained
+Annotation Runtime once per expected query and compares the checked result
+contract. The diagnostic mode may additionally ask the runtime's crate-private
+evidence seam for source-aligned batch `AnnotationTieBreak` output and raw
+overlap details; it does not expose an alternate consumer engine. Single-query
+CLI mode is available through `cdr3po`, which delegates to the same runtime.
 
 ## Ported Functions
 
@@ -169,7 +156,7 @@ runtime.
 
 | TRUST4 function/phase | Notes |
 | --- | --- |
-| `SeqSet::InputRefFa` | Current Rust has partial preprocessing and default IMGT CDR1/CDR2/CDR3 anchor extraction. Explicit `--imgtAdditionalGap` handling is not exposed by the runtime and was reviewed as outside the approved/default invocation; it remains unsupported, not qualified. |
+| `SeqSet::InputRefFa` | Current Rust has partial preprocessing and default IMGT CDR1/CDR2/CDR3 anchor extraction. Explicit `--imgtAdditionalGap` handling remains unsupported and falls outside the tested invocation. |
 | `SeqSet::AnnotateRead` | Ported through per-contig overlap collection, cross-contig same-reference extension, preliminary non-D overlap filtering, initial overlap selection, gap marking, one-end extension, gap-boundary exact-match repair, final non-D gene selection, V-coordinate correction, CDR1/CDR2 projection, CDR3 search-window setup, CDR3 start/end-anchor location, partial CDR3 endpoint inference, short-anchor V/J rescue, endpoint validation, motif scoring guards, cross-contig CDR3 score guards, one-sided partial CDR3 creation, secondary non-D overlap reporting, `AnnotateReadDGene`, `AnnotationTieBreak`, AIRR rendering, and an orchestrator over those slices. The ported orchestrator is the default CLI/WASM annotation behavior. Historical oracle counts are intentionally omitted until cdr3po has a complete, redistributable evidence record with exact reference identity, corpus identity, invocation, and compared fields. |
 | `SeqSet::ImputeCDR3` / anchor imputation helpers | Not ported. Keep disabled until annotation parity is stable. |
 

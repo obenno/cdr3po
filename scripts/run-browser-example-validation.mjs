@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import { verifyBrowserBuild } from './browser-build-contract.mjs';
 import {
+  BROWSER_SDK_PACKAGE,
   assertDisjointPaths,
   decodeUtf8,
   readBrowserJson,
@@ -255,7 +256,7 @@ export async function runBrowserValidation(options = {}) {
     );
     await verifyCandidateBinding({ candidatePath, receiptPath, contract });
 
-    const installedRoot = resolve(projectRoot, 'node_modules/@obenno/cdr3po');
+    const installedRoot = resolve(projectRoot, 'node_modules', BROWSER_SDK_PACKAGE);
     await verifyInstalledPackageInventory(
       installedRoot,
       expectedInventory,
@@ -418,37 +419,6 @@ export async function runBrowserValidation(options = {}) {
       browserReport.report?.errors?.workerProtocol?.code,
       'WORKER_PROTOCOL_ERROR',
       'browser Worker protocol evidence drift',
-    );
-    assert.deepEqual(
-      browserReport.report?.errors?.scopeOrganism,
-      {
-        schema: 'cdr3po.error/1',
-        code: 'PROFILE_SCOPE_MISMATCH',
-        operation: 'annotation.annotate',
-        message: 'query organism is outside the selected compatibility profile',
-        details: {
-          profile: 'human-bcr',
-          expectedOrganism: 'human',
-          actualOrganism: 'mouse',
-          locus: 'IGH',
-        },
-      },
-      'browser organism-scope evidence drift',
-    );
-    assert.deepEqual(
-      browserReport.report?.errors?.scopeLocus,
-      {
-        schema: 'cdr3po.error/1',
-        code: 'PROFILE_SCOPE_MISMATCH',
-        operation: 'annotation.annotate',
-        message: 'query receptor locus is outside the selected compatibility profile',
-        details: {
-          profile: 'human-bcr',
-          organism: 'human',
-          locus: 'TRA',
-        },
-      },
-      'browser locus-scope evidence drift',
     );
     assert.equal(
       browserReport.report?.workerProtocol?.pendingShared,
@@ -728,25 +698,26 @@ export async function prepareBrowserProjectLock({
   assert.match(candidateIntegrity, /^sha512-[A-Za-z0-9+/]+={0,2}$/u, 'candidate integrity is invalid');
   assert.match(candidateVersion, /^\d+\.\d+\.\d+$/u, 'candidate version is invalid');
   assert.equal(lock?.lockfileVersion, 3, 'browser package lock must use lockfileVersion 3');
+  const candidateEntry = lock.packages?.[`node_modules/${BROWSER_SDK_PACKAGE}`];
   assert.equal(
-    lock.packages?.['']?.dependencies?.['@obenno/cdr3po'],
+    lock.packages?.['']?.dependencies?.[BROWSER_SDK_PACKAGE],
     'file:__CDR3PO_CANDIDATE__',
     'browser package lock candidate placeholder mismatch',
   );
   assert.equal(
-    lock.packages?.['node_modules/@obenno/cdr3po']?.resolved,
+    candidateEntry?.resolved,
     'file:__CDR3PO_CANDIDATE__',
     'browser package lock candidate resolution placeholder mismatch',
   );
   assert.equal(
-    lock.packages?.['node_modules/@obenno/cdr3po']?.integrity,
+    candidateEntry?.integrity,
     '__CDR3PO_CANDIDATE_INTEGRITY__',
     'browser package lock candidate integrity placeholder mismatch',
   );
-  lock.packages[''].dependencies['@obenno/cdr3po'] = candidateSpecifier;
-  lock.packages['node_modules/@obenno/cdr3po'].version = candidateVersion;
-  lock.packages['node_modules/@obenno/cdr3po'].resolved = candidateSpecifier;
-  lock.packages['node_modules/@obenno/cdr3po'].integrity = candidateIntegrity;
+  lock.packages[''].dependencies[BROWSER_SDK_PACKAGE] = candidateSpecifier;
+  candidateEntry.version = candidateVersion;
+  candidateEntry.resolved = candidateSpecifier;
+  candidateEntry.integrity = candidateIntegrity;
   await writeFile(lockPath, `${JSON.stringify(lock, null, 2)}\n`, { mode: 0o600 });
   return Object.freeze({ candidateSpecifier, candidateIntegrity });
 }

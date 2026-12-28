@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use std::{
 };
 
 use cdr3po::{AnnotationEngine, AnnotationResult};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 #[path = "support/query_preparation_cases.rs"]
@@ -89,11 +89,15 @@ fn run_annotator_output_with_timeout(args: &[&str], timeout: Duration) -> Result
 }
 
 fn temporary_directory(label: &str) -> PathBuf {
+    temporary_directory_in(&std::env::temp_dir(), label)
+}
+
+fn temporary_directory_in(parent: &Path, label: &str) -> PathBuf {
     let suffix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock should be after epoch")
         .as_nanos();
-    let directory = std::env::temp_dir().join(format!("cdr3po-{label}-{suffix}"));
+    let directory = parent.join(format!("cdr3po-{label}-{suffix}"));
     fs::create_dir_all(&directory).expect("temporary directory should be created");
     directory
 }
@@ -167,7 +171,7 @@ fn manifest_json_at_input_limit() -> String {
     manifest
 }
 
-fn assert_annotation_record(output: &Output) {
+fn assert_annotation_record(output: &Output) -> Value {
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -175,8 +179,14 @@ fn assert_annotation_record(output: &Output) {
     );
     assert!(output.stderr.is_empty());
     let record: Value = serde_json::from_slice(&output.stdout).expect("record should be JSON");
-    assert_eq!(record["schema"], "cdr3po.annotation/2");
+    assert_eq!(record["schema"], "cdr3po.annotation/3");
+    assert_eq!(
+        record["provenance"]["schema"],
+        "cdr3po.annotation-provenance/2"
+    );
+    assert!(record["provenance"].get("qualification").is_none());
     assert_eq!(record["result"]["airr"]["sequence"], QUERY);
+    record
 }
 
 #[cfg(unix)]
@@ -230,7 +240,7 @@ fn cli_combined_reference_rejects_the_shared_malformed_fasta_matrix() {
 fn fixture_manifest_json() -> String {
     r#"{
   "schema": "cdr3po.reference-manifest/1",
-  "package": {"name":"@obenno/cdr3po","version":"0.1.0"},
+  "package": {"name":"@obenno/cdr3po-wasm","version":"0.1.0"},
   "packageVersion": "0.1.0",
   "publication": {"status":"PUBLICATION_BLOCKED_PENDING_QUALIFICATION","researchOnly":true},
   "notices": ["LICENSE","LICENSES.md","NOTICE","README.md"],
@@ -818,17 +828,20 @@ fn cli_defaults_to_trust4_port_engine() {
 }
 
 #[test]
-fn cli_still_accepts_explicit_trust4_port_engine() {
+fn cli_rejects_removed_engine_organism_and_locus_options() {
     let reference_path = fixture_path("trust4_port_toy.fa");
-    let result = run_annotator(&[
-        "--engine",
-        "trust4-port",
-        QUERY,
-        reference_path.to_str().expect("UTF-8 fixture path"),
-    ]);
-
-    assert_eq!(result["engine"], "trust4-port");
-    assert_eq!(result["vCall"]["id"], "IGHV-port*01");
+    let reference = reference_path.to_str().expect("UTF-8 fixture path");
+    for args in [
+        &["--engine", "trust4-port", QUERY, reference][..],
+        &["--engine=trust4-port", QUERY, reference][..],
+        &["--organism", "human", QUERY, reference][..],
+        &["--locus", "IGH", QUERY, reference][..],
+    ] {
+        let output = run_annotator_output(args);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("unknown option"));
+    }
 }
 
 #[test]
@@ -863,20 +876,11 @@ fn cli_rejects_a_query_empty_after_public_normalization() {
 #[test]
 fn record_and_verified_modes_render_argument_failures_as_json() {
     for args in [
-        &["--record", "--engine", "prototype"][..],
+        &["--record", "--engine", "trust4-port"][..],
         &["--engine=prototype", "--record"],
         &["--profile=unknown"],
-        &[
-            "--reference-pack",
-            "pack",
-            "--manifest",
-            "manifest",
-            "--profile",
-            "human-bcr",
-            "--organism",
-            "human",
-            QUERY,
-        ],
+        &["--record", "--organism", "human", QUERY, "ref.fa"],
+        &["--record", "--locus", "IGH", QUERY, "ref.fa"],
         &["--record", "--manifest"],
     ] {
         let output = run_annotator_output(args);
@@ -887,21 +891,6 @@ fn record_and_verified_modes_render_argument_failures_as_json() {
     }
     let legacy = run_annotator_output(&["--", "--record"]);
     assert!(legacy.stderr.starts_with(b"usage:"));
-}
-
-#[test]
-fn cli_rejects_unknown_engines_without_emitting_a_result() {
-    let reference_path = fixture_path("trust4_port_toy.fa");
-    let output = run_annotator_output(&[
-        "--engine",
-        "prototype",
-        QUERY,
-        reference_path.to_str().expect("UTF-8 fixture path"),
-    ]);
-
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("expected trust4-port"));
 }
 
 #[test]
@@ -1078,7 +1067,7 @@ fn cli_split_reference_path_is_strict_while_preserving_explicit_segment_kinds() 
 }
 
 #[test]
-fn cli_record_mode_emits_annotation_2_for_strict_custom_references() {
+fn cli_record_mode_emits_annotation_3_for_strict_custom_references() {
     let reference_path = fixture_path("trust4_port_toy.fa");
     let record = run_annotator(&[
         "--record",
@@ -1086,13 +1075,396 @@ fn cli_record_mode_emits_annotation_2_for_strict_custom_references() {
         reference_path.to_str().expect("UTF-8 fixture path"),
     ]);
 
-    assert_eq!(record["schema"], "cdr3po.annotation/2");
+    assert_eq!(record["schema"], "cdr3po.annotation/3");
     assert_eq!(record["result"]["airr"]["sequence"], QUERY);
     assert_eq!(record["provenance"]["reference"]["kind"], "custom");
+    for field in ["organism", "locus", "qualification"] {
+        assert!(record["provenance"].get(field).is_none());
+    }
+}
+
+#[test]
+fn cli_help_and_version_work_without_references() {
+    for option in ["--help", "-h"] {
+        let output = run_annotator_output(&[option]);
+        assert!(output.status.success() && output.stderr.is_empty());
+        let help = String::from_utf8(output.stdout).expect("UTF-8 usage");
+        for flag in [
+            "--profile ",
+            "--reference ",
+            "--references-dir ",
+            "--pack-id ",
+        ] {
+            assert!(help.contains(flag), "missing {flag} in {option}");
+        }
+        for removed in ["--engine", "--organism", "--locus"] {
+            assert!(!help.contains(removed), "unexpected {removed} in {option}");
+        }
+    }
+    for option in ["--version", "-V"] {
+        let output = run_annotator_output(&[option]);
+        assert!(output.status.success() && output.stderr.is_empty());
+        assert_eq!(
+            output.stdout,
+            concat!("cdr3po ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+        );
+    }
+}
+
+#[test]
+fn cli_named_reference_matches_the_custom_record_without_a_record_flag() {
+    let reference = fixture_path("trust4_port_toy.fa");
+    let reference = reference.to_str().expect("UTF-8 fixture path");
+    let record = run_annotator(&["--reference", reference, QUERY]);
+    assert_eq!(record, run_annotator(&["--record", QUERY, reference]));
+    let provenance = &record["provenance"];
+    assert_eq!(provenance.get("trust4Baseline"), Some(&Value::Null));
+    assert_eq!(provenance.get("compatibilityProfile"), Some(&Value::Null));
+    assert_eq!(provenance["reference"].get("packId"), Some(&Value::Null));
+}
+
+#[test]
+fn cli_named_modes_reject_conflicting_or_repeated_options_before_loading() {
+    let profile = "--profile=repository-test-bcr";
+    let file = "--reference=toy.fa";
+    let directory = "--references-dir=refs";
+    let pack = "--reference-pack=toy.gz";
+    let manifest = "--manifest=manifest.json";
+    for args in [
+        &[file, directory][..],
+        &[profile, file],
+        &[directory, profile],
+        &[file, "extra.fa"],
+        &[file, "--organism=human"],
+        &[directory, "--locus", "IGH"],
+        &["--pack-id=toy", "toy.fa"],
+        &[profile, "--pack-id=toy"],
+        &[profile, pack],
+        &[profile, manifest],
+        &[directory, pack, manifest],
+        &[file, "--reference", "other.fa"],
+        &["--references-dir", "refs", directory],
+        &[directory, "--pack-id=toy", "--pack-id", "other"],
+        &[profile, "--profile", "repository-test-bcr"],
+        &[profile, pack, "--reference-pack", "other.gz", manifest],
+        &[profile, pack, "--manifest", "other.json", manifest],
+        &[profile, "--organism=human"],
+        &[profile, "--locus=IGH"],
+        &[file, "--engine=trust4-port"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_cdr3po"))
+            .args(args)
+            .arg(QUERY)
+            .env_remove("CDR3PO_REFERENCES_DIR")
+            .output()
+            .expect("CLI should run");
+        let error = typed_error(&output);
+        assert_eq!(error["schema"], "cdr3po.error/1", "{args:?}");
+        assert_eq!(error["details"]["field"], "arguments", "{args:?}: {error}");
+    }
+}
+
+const TOY_PACK: &str = "trust4_port_toy.fa.gz";
+
+fn install_toy_profile(directory: &Path) {
+    fs::create_dir_all(directory).expect("references directory should be created");
+    fs::write(directory.join("manifest.json"), fixture_manifest_json()).expect("write manifest");
+    fs::copy(fixture_path(TOY_PACK), directory.join(TOY_PACK)).expect("copy toy pack");
+}
+
+#[test]
+fn cli_named_profile_prefers_explicit_paths_then_environment_then_sibling_then_project() {
+    // Stay on the build filesystem and never open the executable for writing:
+    // a parallel fork during a copy can otherwise make exec fail with ETXTBSY.
+    let built = Path::new(env!("CARGO_BIN_EXE_cdr3po"));
+    let root = temporary_directory_in(built.parent().unwrap(), "cli-installed-profile");
+    let executable = root.join(built.file_name().unwrap());
+    fs::hard_link(built, &executable).expect("link CLI for sibling discovery");
+    let project = root.join("project");
+    let package = project.join("node_modules/@obenno/cdr3po-wasm/references");
+    let sibling = root.join("references");
+    let configured = root.join("configured");
+    let run = |directory: Option<&Path>, extra: &[&str]| {
+        let mut command = Command::new(&executable);
+        command
+            .current_dir(&project)
+            .env_remove("CDR3PO_REFERENCES_DIR");
+        if let Some(path) = directory {
+            command.env("CDR3PO_REFERENCES_DIR", path);
+        }
+        command
+            .args(["--profile", "repository-test-bcr"])
+            .args(extra)
+            .arg(QUERY)
+            .output()
+            .expect("installed CLI should run")
+    };
+
+    install_toy_profile(&package);
+    let expected = assert_annotation_record(&run(None, &[]));
     assert_eq!(
-        record["provenance"]["qualification"]["reason"],
-        "CUSTOM_REFERENCE"
+        expected["provenance"]["reference"]["packId"],
+        "repository-test-bcr@1"
     );
+
+    // A broken higher-priority installation must surface its own error.
+    install_toy_profile(&sibling);
+    fs::write(sibling.join(TOY_PACK), b"corrupt").expect("damage sibling pack");
+    assert_eq!(
+        typed_error(&run(None, &[]))["code"],
+        "REFERENCE_INTEGRITY_MISMATCH"
+    );
+    install_toy_profile(&sibling);
+    assert_eq!(assert_annotation_record(&run(None, &[])), expected);
+
+    install_toy_profile(&configured);
+    let manifest = configured.join("manifest.json");
+    for (field, value, code) in [
+        ("asset", "absent.fa.gz", "REFERENCE_MANIFEST_INVALID"),
+        ("id", "repository-test-bcr@2", "REFERENCE_PROFILE_MISMATCH"),
+    ] {
+        let mut altered: Value = serde_json::from_str(&fixture_manifest_json()).expect("manifest");
+        altered["packs"][0][field] = json!(value);
+        write_manifest(&configured, &altered);
+        assert_eq!(typed_error(&run(Some(&configured), &[]))["code"], code);
+    }
+    fs::write(&manifest, fixture_manifest_json()).expect("restore manifest");
+    assert_eq!(
+        assert_annotation_record(&run(Some(&configured), &[])),
+        expected
+    );
+
+    let missing = root.join("missing");
+    let error = typed_error(&run(Some(&missing), &[]));
+    assert_eq!(error["code"], "REFERENCE_MANIFEST_INVALID");
+    let explicit = run(
+        Some(&missing),
+        &[
+            "--reference-pack",
+            fixture_path(TOY_PACK).to_str().expect("UTF-8 path"),
+            "--manifest",
+            manifest.to_str().expect("UTF-8 path"),
+        ],
+    );
+    assert_eq!(assert_annotation_record(&explicit), expected);
+    fs::remove_dir_all(root).expect("remove isolated CLI installation");
+}
+
+fn toy_manifests() -> [Value; 2] {
+    let mut package: Value = serde_json::from_str(&fixture_manifest_json()).expect("toy manifest");
+    let pack = &mut package["packs"][0];
+    pack["asset"] = json!(format!("references/{TOY_PACK}"));
+    let custom = json!({
+        "schema": "cdr3po.custom-reference-manifest/1",
+        "packs": [{
+            "id": "toy@1", "asset": TOY_PACK,
+            "compressed": pack["compressed"], "raw": pack["raw"]
+        }]
+    });
+    [custom, package]
+}
+
+fn write_manifest(directory: &Path, manifest: &Value) {
+    fs::write(directory.join("manifest.json"), manifest.to_string()).expect("write manifest");
+}
+
+fn directory_args(directory: &Path) -> [&str; 3] {
+    [
+        "--references-dir",
+        directory.to_str().expect("UTF-8 path"),
+        QUERY,
+    ]
+}
+
+fn reference_load_error(args: &[&str], code: &str) -> Value {
+    let error = typed_error(&run_annotator_output(args));
+    assert_eq!(error["schema"], "cdr3po.error/1");
+    assert_eq!(error["operation"], "reference.load");
+    assert_eq!(error["code"], code, "{args:?}: {error}");
+    error
+}
+
+#[test]
+fn cli_named_directory_selects_only_an_exact_id_and_keeps_package_packs_custom() {
+    let directory = temporary_directory("cli-select-pack");
+    let dir = directory.to_str().expect("UTF-8 path");
+    fs::copy(fixture_path(TOY_PACK), directory.join(TOY_PACK)).expect("copy toy pack");
+    let reference = fixture_path("trust4_port_toy.fa");
+    let expected = run_annotator(&["--record", QUERY, reference.to_str().expect("UTF-8 path")]);
+    let implicit = ["--references-dir", dir, QUERY];
+    let selected = ["--references-dir", dir, "--pack-id", "toy@1", QUERY];
+    let [mut custom, package] = toy_manifests();
+    for manifest in [&package, &custom] {
+        write_manifest(&directory, manifest);
+        assert_eq!(run_annotator(&implicit), expected);
+    }
+    assert_eq!(run_annotator(&selected), expected);
+    reference_load_error(
+        &["--references-dir", dir, "--pack-id=Toy@1", QUERY],
+        "REFERENCE_MANIFEST_INVALID",
+    );
+
+    // Leave the first asset absent so loading it instead of the requested one fails.
+    let mut other = custom["packs"][0].clone();
+    other["id"] = json!("other@1");
+    other["asset"] = json!("absent.gz");
+    custom["packs"] = json!([other, custom["packs"][0]]);
+    write_manifest(&directory, &custom);
+    reference_load_error(&implicit, "REFERENCE_MANIFEST_INVALID");
+    assert_eq!(run_annotator(&selected), expected);
+    custom["packs"][0]["id"] = json!("toy@1");
+    write_manifest(&directory, &custom);
+    reference_load_error(&selected, "REFERENCE_MANIFEST_INVALID");
+    fs::remove_dir_all(directory).expect("remove pack directory");
+}
+
+#[test]
+fn cli_named_directory_rejects_malformed_metadata_before_loading_a_pack() {
+    let directory = temporary_directory("cli-pack-metadata");
+    let args = directory_args(&directory);
+    let [mut custom, mut package] = toy_manifests();
+    let mut unsupported = custom.clone();
+    unsupported["schema"] = json!("cdr3po.custom-reference-manifest/2");
+    custom["packs"][0]["raw"]["sha256"] = json!("invalid");
+    package["packs"][0]["compression"]["format"] = json!("fasta");
+    for manifest in [unsupported, custom, package] {
+        write_manifest(&directory, &manifest);
+        reference_load_error(&args, "REFERENCE_MANIFEST_INVALID");
+    }
+    fs::remove_dir_all(directory).expect("remove pack directory");
+}
+
+#[test]
+fn cli_named_directory_rejects_unsafe_assets_before_opening_them() {
+    let root = temporary_directory("cli-pack-paths");
+    let directory = root.join("references");
+    fs::create_dir_all(&directory).expect("create references directory");
+    // Opening the parent FIFO would block indefinitely without a writer.
+    #[cfg(unix)]
+    assert!(Command::new("mkfifo")
+        .arg(root.join("outside.gz"))
+        .status()
+        .expect("mkfifo")
+        .success());
+    let args = directory_args(&directory);
+    let [mut manifest, _] = toy_manifests();
+    for asset in [
+        "../outside.gz",
+        "references/../outside.gz",
+        r"..\outside.gz",
+        "sub/pack.gz",
+        "/pack.gz",
+    ] {
+        manifest["packs"][0]["asset"] = json!(asset);
+        write_manifest(&directory, &manifest);
+        let output = run_annotator_output_with_timeout(&args, Duration::from_secs(5))
+            .expect("reject an unsafe path without waiting for input");
+        assert_eq!(
+            typed_error(&output)["code"],
+            "REFERENCE_MANIFEST_INVALID",
+            "{asset}"
+        );
+    }
+    fs::remove_dir_all(root).expect("remove pack directory");
+}
+
+#[test]
+fn cli_named_directory_checks_every_declared_integrity_field() {
+    let directory = temporary_directory("cli-pack-integrity");
+    fs::copy(fixture_path(TOY_PACK), directory.join(TOY_PACK)).expect("copy toy pack");
+    let args = directory_args(&directory);
+    let [custom, _] = toy_manifests();
+    let digest = json!("0".repeat(64));
+    for (section, field, value, resource) in [
+        ("compressed", "bytes", json!(101), "compressed_bytes"),
+        ("compressed", "sha256", digest.clone(), "compressed_sha256"),
+        ("raw", "bytes", json!(128), "raw_bytes"),
+        ("raw", "sha256", digest, "raw_sha256"),
+        ("raw", "records", json!(4), "record_count"),
+    ] {
+        let mut mutated = custom.clone();
+        mutated["packs"][0][section][field] = value;
+        write_manifest(&directory, &mutated);
+        let error = reference_load_error(&args, "REFERENCE_INTEGRITY_MISMATCH");
+        assert_eq!(error["details"]["resource"], resource);
+    }
+    fs::remove_dir_all(directory).expect("remove pack directory");
+}
+
+fn byte_digest(bytes: &[u8]) -> Value {
+    json!({"bytes": bytes.len(), "sha256": format!("{:x}", Sha256::digest(bytes))})
+}
+
+#[test]
+fn cli_named_inputs_require_plain_strict_fasta_or_a_gzipped_strict_pack() {
+    let directory = temporary_directory("cli-custom-fasta");
+    let file = directory.join("toy.fa");
+    let pack = directory.join(TOY_PACK);
+    let args = directory_args(&directory);
+    let case = strict_fasta_cases::strict_fasta_cases()
+        .into_iter()
+        .find(|case| case.id == "lowercase-symbol")
+        .expect("lowercase case");
+    fs::write(&file, &case.bytes).expect("write malformed FASTA");
+    let plain = ["--reference", file.to_str().expect("UTF-8 path"), QUERY];
+    assert_eq!(typed_error(&run_annotator_output(&plain)), case.expected);
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder
+        .write_all(&case.bytes)
+        .expect("compress malformed FASTA");
+    let gzip = encoder.finish().expect("finish gzip");
+    fs::write(&pack, &gzip).expect("write gzip");
+    for mut manifest in toy_manifests() {
+        let entry = &mut manifest["packs"][0];
+        entry["compressed"] = byte_digest(&gzip);
+        entry["raw"] = byte_digest(&case.bytes);
+        entry["raw"]["records"] = json!(1);
+        write_manifest(&directory, &manifest);
+        assert_eq!(typed_error(&run_annotator_output(&args)), case.expected);
+    }
+    let raw = fs::read(fixture_path("trust4_port_toy.fa")).expect("read plain FASTA");
+    let [mut manifest, _] = toy_manifests();
+    manifest["packs"][0]["compressed"] = byte_digest(&raw);
+    write_manifest(&directory, &manifest);
+    fs::write(&pack, raw).expect("write uncompressed pack");
+    reference_load_error(&args, "REFERENCE_DECOMPRESSION_FAILED");
+    fs::remove_dir_all(directory).expect("remove pack directory");
+}
+
+#[test]
+fn cli_named_inputs_enforce_manifest_compressed_and_expanded_limits() {
+    let directory = temporary_directory("cli-named-limits");
+    let file = directory.join("toy.fa");
+    let pack = directory.join(TOY_PACK);
+    let manifest = directory.join("manifest.json");
+    let plain = ["--reference", file.to_str().expect("UTF-8 path"), QUERY];
+    let packed = directory_args(&directory);
+    let fixture = runtime_limit_cases::runtime_limit_fixture();
+    for (id, path, args) in [
+        ("decompressed-reference-bytes-over-limit", &file, &plain),
+        ("reference-manifest-bytes-over-limit", &manifest, &packed),
+        ("compressed-reference-bytes-over-limit", &pack, &packed),
+        (
+            "gzip-decompressed-reference-bytes-over-limit",
+            &pack,
+            &packed,
+        ),
+    ] {
+        let case = runtime_limit_cases::case(&fixture, id);
+        let bytes = runtime_limit_cases::materialize(case);
+        if path == &pack {
+            let [mut custom, _] = toy_manifests();
+            custom["packs"][0]["compressed"] = byte_digest(&bytes);
+            write_manifest(&directory, &custom);
+        }
+        fs::write(path, bytes).expect("write oversized input");
+        assert_eq!(
+            typed_error(&run_annotator_output(args)),
+            runtime_limit_cases::expected_error(case),
+            "{id}"
+        );
+    }
+    fs::remove_dir_all(directory).expect("remove pack directory");
 }
 
 #[test]
@@ -1162,47 +1534,6 @@ fn cli_shared_matrix_matches_complete_records_and_typed_errors() {
 }
 
 #[test]
-fn cli_profile_path_emits_typed_scope_errors_before_annotation() {
-    let suffix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock should be after epoch")
-        .as_nanos();
-    let directory = std::env::temp_dir().join(format!("cdr3po-cli-profile-{suffix}"));
-    fs::create_dir_all(&directory).expect("temporary directory should be created");
-    let manifest = directory.join("manifest.json");
-    fs::write(&manifest, fixture_manifest_json()).expect("manifest should be written");
-    let pack = fixture_path("trust4_port_toy.fa.gz");
-
-    let output = run_annotator_output(&[
-        "--profile",
-        "repository-test-bcr",
-        "--reference-pack",
-        pack.to_str().expect("UTF-8 pack path"),
-        "--manifest",
-        manifest.to_str().expect("UTF-8 manifest path"),
-        "--organism",
-        "mouse",
-        "--locus",
-        "IGH",
-        QUERY,
-    ]);
-    fs::remove_dir_all(&directory).expect("temporary directory should be removed");
-
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(output.stderr.ends_with(b"\n"));
-    let error: Value = serde_json::from_slice(&output.stderr).expect("typed error should be JSON");
-    assert!(!output.stderr.ends_with(b"\n\n"));
-    assert_eq!(error["schema"], "cdr3po.error/1");
-    assert_eq!(error["code"], "PROFILE_SCOPE_MISMATCH");
-    assert_eq!(error["operation"], "annotation.annotate");
-    assert_eq!(error["details"]["profile"], "repository-test-bcr");
-    assert_eq!(error["details"]["expectedOrganism"], "human");
-    assert_eq!(error["details"]["actualOrganism"], "mouse");
-    assert_eq!(error["details"]["locus"], "IGH");
-}
-
-#[test]
 fn cli_profile_path_loads_a_verified_pack_and_emits_provenance() {
     let suffix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1214,22 +1545,23 @@ fn cli_profile_path_loads_a_verified_pack_and_emits_provenance() {
     fs::write(&manifest, fixture_manifest_json()).expect("manifest should be written");
     let pack = fixture_path("trust4_port_toy.fa.gz");
 
+    let pack_str = pack.to_str().expect("UTF-8 pack path");
+    let manifest_str = manifest.to_str().expect("UTF-8 manifest path");
     let record = run_annotator(&[
         "--profile",
         "repository-test-bcr",
         "--reference-pack",
-        pack.to_str().expect("UTF-8 pack path"),
+        pack_str,
         "--manifest",
-        manifest.to_str().expect("UTF-8 manifest path"),
-        "--organism",
-        "human",
-        "--locus",
-        "IGH",
+        manifest_str,
         QUERY,
     ]);
     fs::remove_dir_all(&directory).expect("temporary directory should be removed");
 
-    assert_eq!(record["schema"], "cdr3po.annotation/2");
+    for field in ["organism", "locus", "qualification"] {
+        assert!(record["provenance"].get(field).is_none());
+    }
+    assert_eq!(record["schema"], "cdr3po.annotation/3");
     assert_eq!(record["result"]["airr"]["sequence"], QUERY);
     assert_eq!(
         record["provenance"]["reference"]["packId"],
@@ -1239,10 +1571,7 @@ fn cli_profile_path_loads_a_verified_pack_and_emits_provenance() {
         record["provenance"]["compatibilityProfile"]["id"],
         "repository-test-bcr"
     );
-    assert_eq!(
-        record["provenance"]["qualification"]["reason"],
-        "PROFILE_NOT_QUALIFIED"
-    );
+    assert_eq!(record["provenance"]["trust4Baseline"]["version"], "v1.1.10");
 }
 
 #[test]
@@ -1407,7 +1736,7 @@ fn cli_verified_missing_reference_pack_emits_typed_error_and_double_dash_works()
         "-ACGT",
         hyphen_ref.to_str().expect("UTF-8 path"),
     ]);
-    assert_eq!(record["schema"], "cdr3po.annotation/2");
+    assert_eq!(record["schema"], "cdr3po.annotation/3");
     assert_eq!(record["result"]["airr"]["sequence"], "NACGT");
 
     fs::remove_dir_all(&directory).expect("temporary directory should be removed");
@@ -1435,6 +1764,18 @@ fn cli_handles_non_utf8_paths_and_exits_1_on_non_utf8_flags_and_queries() {
         .output()
         .expect("cdr3po should run with a non-UTF-8 file path");
     assert_annotation_record(&ok_output);
+
+    let mut inline = OsString::from("--reference=");
+    inline.push(&non_utf8_ref);
+    let named = Command::new(env!("CARGO_BIN_EXE_cdr3po"))
+        .arg(inline)
+        .args(["--", QUERY])
+        .output()
+        .expect("inline named paths should preserve native bytes");
+    assert_eq!(
+        assert_annotation_record(&named),
+        assert_annotation_record(&ok_output)
+    );
 
     let bad_flag_output = Command::new(env!("CARGO_BIN_EXE_cdr3po"))
         .arg(OsString::from_vec(b"--bad-\xff".to_vec()))

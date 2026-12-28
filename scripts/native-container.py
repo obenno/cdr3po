@@ -28,7 +28,11 @@ def extract(destination, name, commands, documents):
     windows = commands[0].endswith('.exe')
     expected = {f'{name}/{file}': 0o755 for file in commands}
     expected.update({f'{name}/{file}': 0o644 for file in documents})
-    directories = {f'{name}/references'}
+    directories = {
+        f'{name}/{Path(file).parent.as_posix()}'
+        for file in documents
+        if Path(file).parent != Path('.')
+    }
     if not windows:
         directories.add(name)
     files = {}
@@ -53,9 +57,10 @@ def extract(destination, name, commands, documents):
     if directories or files.keys() != expected.keys():
         raise ValueError('missing archive members')
     destination.mkdir()
-    (destination / name / 'references').mkdir(parents=True)
+    (destination / name).mkdir(parents=True)
     for path, content in files.items():
         file = destination / path
+        file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(content)
         file.chmod(expected[path])
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -73,7 +73,7 @@ function fixture(t) {
   return { dir, bin };
 }
 
-test('archive includes only the two commands, native instructions, manifest and notices', (t) => {
+test('archive includes only the two commands, native instructions and notices', (t) => {
   const { dir, bin } = fixture(t);
   fs.writeFileSync(path.join(bin, 'human-bcr@1.fa.gz'), 'excluded');
   const archive = createArchive(bin, dir);
@@ -85,15 +85,14 @@ test('archive includes only the two commands, native instructions, manifest and 
   const folder = path.join(unpack, name);
   assert.deepEqual(fs.readdirSync(folder, { recursive: true }).sort(), [
     'LICENSE', 'LICENSES.md', 'NOTICE', 'README.md', 'cdr3po', 'compare-trust4',
-    'references', 'references/manifest.json',
   ]);
-  for (const file of ['LICENSE', 'LICENSES.md', 'NOTICE', 'references/manifest.json']) {
+  for (const file of ['LICENSE', 'LICENSES.md', 'NOTICE']) {
     assert.deepEqual(fs.readFileSync(path.join(folder, file)), fs.readFileSync(path.join(root, file)));
   }
   for (const exe of ['cdr3po', 'compare-trust4']) {
     assert.equal(fs.statSync(path.join(folder, exe)).mode & 0o777, 0o755);
   }
-  assert.match(fs.readFileSync(path.join(folder, 'README.md'), 'utf8'), /\.\/cdr3po --record/);
+  assert.match(fs.readFileSync(path.join(folder, 'README.md'), 'utf8'), /\bcdr3po --record/);
 });
 
 const checksum = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -113,6 +112,7 @@ test('verification stops before extraction on missing or changed archive bytes',
 test('an unexpected reference is rejected even with a fresh checksum', (t) => {
   const { dir, bin } = fixture(t);
   const archive = createArchive(bin, dir);
+  fs.mkdirSync(path.join(dir, name, 'references'), { recursive: true });
   fs.writeFileSync(path.join(dir, name, 'references', 'mouse-bcr@1.fa.gz'), 'excluded');
   execFileSync('tar', ['-czf', archive, '-C', dir, name]);
   assert.throws(() => extractArchive(archive, checksum(archive), path.join(dir, 'clean install')), /inventory/);
@@ -165,6 +165,58 @@ test('a zero exit without an annotation cannot pass the extracted CLI smoke', (t
   const archive = createArchive(bin, dir);
   const folder = extractArchive(archive, checksum(archive), path.join(dir, 'clean install'));
   assert.throws(() => smokeCommands(folder), /empty cdr3po output/);
+});
+
+function cliOracleFixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli oracle '));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const script = 'scripts/verify-golden-oracle.mjs';
+  const metadata = 'npm/src/metadata.ts';
+  for (const file of [script, metadata, 'package.json']) {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.copyFileSync(path.join(root, file), path.join(dir, file));
+  }
+  fs.symlinkSync(path.join(root, 'qualification'), path.join(dir, 'qualification'), 'dir');
+  return {
+    dir,
+    run() {
+      const result = spawnSync(process.execPath, [script, '--surfaces', 'cli', '--references-dir', dir], {
+        cwd: dir, encoding: 'utf8',
+      });
+      assert.equal(result.status, 1);
+      return result.stderr;
+    },
+  };
+}
+
+test('CLI golden oracle reaches reference checks with absent or stale npm/dist', (t) => {
+  const { dir, run } = cliOracleFixture(t);
+  assert.match(run(), /Missing reference for human-bcr@1/);
+  fs.mkdirSync(path.join(dir, 'npm/dist'));
+  fs.writeFileSync(path.join(dir, 'npm/dist/index.js'), 'throw new Error("stale dist loaded");');
+  assert.match(run(), /Missing reference for human-bcr@1/);
+});
+
+test('CLI golden oracle requires one revision 5 descriptor per profile before checking references', (t) => {
+  const { dir, run } = cliOracleFixture(t);
+  const metadata = path.join(dir, 'npm/src/metadata.ts');
+  const schema = 'cdr3po.compatibility-profile/2';
+  const mouse = { schema, id: 'mouse-bcr', revision: 5 };
+  const human = { schema, id: 'human-bcr', revision: 5 };
+  const writeProfiles = profiles => fs.writeFileSync(metadata,
+    `export const COMPATIBILITY_PROFILES = ${JSON.stringify(profiles)};`);
+  writeProfiles([human, mouse]);
+  assert.match(run(), /Missing reference for human-bcr@1/);
+  for (const profiles of [
+    [mouse],
+    [human, human, mouse],
+    [{ schema, id: human.id }, mouse],
+    [{ ...human, revision: 4 }, mouse],
+    [{ ...human, revision: '5' }, mouse],
+  ]) {
+    writeProfiles(profiles);
+    assert.match(run(), /Invalid .*human-bcr/);
+  }
 });
 
 test('native evidence requires the ordered CLI fields, full comparison count and zero mismatches', () => {

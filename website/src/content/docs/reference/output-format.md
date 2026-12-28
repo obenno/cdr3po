@@ -1,23 +1,23 @@
 ---
 title: Output Format & Field Reference
-description: Complete cdr3po.annotation/2 JSON output examples, field definitions, 20-column TRUST4 AIRR TSV mapping, and upstream format citations.
+description: Read two complete cdr3po 1.3.0 records, check provenance and missing fields, and export the 20 TRUST4 AIRR TSV columns.
 ---
 
-`cdr3po.annotation/2` pairs gene calls and junctions in `result` with the reference identity and qualification in `provenance`. Rust, Direct, Worker and verified CLI calls return this record.
+`cdr3po.annotation/3` pairs gene calls and junctions in `result` with the software version and reference identity in `provenance`. Rust, Direct, Worker and [CLI calls with a named reference](/cdr3po/guides/rust-and-cli/) return this record.
 
-For a custom CLI reference, add `--record` or you get only the inner `result`.
+The CLI includes provenance with `--profile`, `--reference` and `--references-dir`. For positional FASTA paths, add `--record` or you get only the inner `result`.
 
 ## Complete example output
 
-Both examples come from the [quick start](/cdr3po/getting-started/quickstart/). The first has no junction despite a `qualified` status. The second has a junction but uses a custom reference.
+Both records use the [1.3.0 quick start inputs](/cdr3po/getting-started/quickstart/#1-run-an-annotation). Compare `provenance.reference` to identify the reference behind each call.
 
 ### Human profile with a short query
 
-The 24-base human IGH example uses `human-bcr@1`. The `qualified` status describes [compatibility within the tested scope](/cdr3po/reference/compatibility-profiles/). It cannot establish the accuracy of a specific call.
+The CLI (`--profile human-bcr`) and JavaScript SDK use `human-bcr@1`. The 24-base fragment has a V call and no junction.
 
 ```json
 {
-  "schema": "cdr3po.annotation/2",
+  "schema": "cdr3po.annotation/3",
   "result": {
     "engine": "trust4-port",
     "queryLength": 24,
@@ -56,8 +56,8 @@ The 24-base human IGH example uses `human-bcr@1`. The `qualified` status describ
     "warnings": []
   },
   "provenance": {
-    "schema": "cdr3po.annotation-provenance/1",
-    "cdr3poVersion": "1.2.0",
+    "schema": "cdr3po.annotation-provenance/2",
+    "cdr3poVersion": "1.3.0",
     "algorithm": {
       "id": "trust4-standalone-port",
       "sourceBaselineVersion": "v1.1.10",
@@ -67,7 +67,7 @@ The 24-base human IGH example uses `human-bcr@1`. The `qualified` status describ
     "runtimeLimitPolicy": "runtime-limits/2",
     "compatibilityProfile": {
       "id": "human-bcr",
-      "revision": 4
+      "revision": 5
     },
     "reference": {
       "kind": "pack",
@@ -77,11 +77,6 @@ The 24-base human IGH example uses `human-bcr@1`. The `qualified` status describ
     "trust4Baseline": {
       "version": "v1.1.10",
       "commit": "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c"
-    },
-    "qualification": {
-      "status": "qualified",
-      "evidenceId": "cdr3po-1.2.0-bcr-qualification-2026-12-20",
-      "reason": null
     }
   }
 }
@@ -89,11 +84,11 @@ The 24-base human IGH example uses `human-bcr@1`. The `qualified` status describ
 
 ### Custom reference with a called junction
 
-The synthetic CLI example uses the three records in `tests/fixtures/trust4_port_toy.fa`. Coordinates 9–50 span 42 bases, including both endpoints.
+The toy-reference CLI example passes [the synthetic `toy.fa`](/cdr3po/getting-started/quickstart/#cli-with-a-toy-reference) with `--reference`. Coordinates 9–50 span 42 bases, including both endpoints. The reference checksum identifies the custom FASTA.
 
 ```json
 {
-  "schema": "cdr3po.annotation/2",
+  "schema": "cdr3po.annotation/3",
   "result": {
     "engine": "trust4-port",
     "queryLength": 81,
@@ -126,8 +121,8 @@ The synthetic CLI example uses the three records in `tests/fixtures/trust4_port_
     "warnings": []
   },
   "provenance": {
-    "schema": "cdr3po.annotation-provenance/1",
-    "cdr3poVersion": "1.2.0",
+    "schema": "cdr3po.annotation-provenance/2",
+    "cdr3poVersion": "1.3.0",
     "algorithm": {
       "id": "trust4-standalone-port",
       "sourceBaselineVersion": "v1.1.10",
@@ -137,8 +132,7 @@ The synthetic CLI example uses the three records in `tests/fixtures/trust4_port_
     "runtimeLimitPolicy": "runtime-limits/2",
     "compatibilityProfile": null,
     "reference": { "kind": "custom", "packId": null, "rawSha256": "ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c" },
-    "trust4Baseline": null,
-    "qualification": { "status": "unqualified", "evidenceId": null, "reason": "CUSTOM_REFERENCE" }
+    "trust4Baseline": null
   }
 }
 ```
@@ -226,10 +220,10 @@ The standalone TRUST4 TSV has a leading `sequence_id` followed by the **20 order
 
 ### Example: Exporting `AnnotationRecord` to TRUST4 AIRR TSV
 
-Use this TypeScript helper with the installed package. `toTrust4AirrTsvRow` returns the comparison fields only. `toTrust4AirrTsv` adds the ID and header required by [the comparator CLI](/cdr3po/guides/rust-and-cli/). Supply unique, nonempty IDs in the same order as your query FASTA.
+Use this TypeScript helper with the 1.3.0 SDK. `toTrust4AirrTsvRow` returns the comparison fields only. `toTrust4AirrTsv` adds the ID and header required by [the comparator CLI](/cdr3po/guides/rust-and-cli/). Supply unique, nonempty IDs in the same order as your query FASTA.
 
 ```ts
-import { COMPARED_FIELDS, type AnnotationRecord } from "@obenno/cdr3po";
+import { COMPARED_FIELDS, type AnnotationRecord } from "@obenno/cdr3po-wasm";
 
 export function toTrust4AirrTsvRow(record: AnnotationRecord): string {
   const { result } = record;
@@ -278,27 +272,26 @@ export function toTrust4AirrTsv(rows: { id: string; record: AnnotationRecord }[]
 
 ## Provenance Output (`record.provenance`)
 
-`record.provenance` identifies the algorithm, reference and qualification. Keep the original record alongside an export. The TSV projection omits these fields:
+`record.provenance` identifies the software and reference. Keep the original record alongside an export. The TSV projection omits these fields:
 
 | Field | Value / Meaning |
 |---|---|
-| `schema` | `"cdr3po.annotation-provenance/1"` |
-| `cdr3poVersion` | Lockstep package/crate version (`"1.2.0"`) |
+| `schema` | `"cdr3po.annotation-provenance/2"` |
+| `cdr3poVersion` | Version of the runtime that produced the record (`"1.3.0"` in both examples) |
 | `algorithm` | `{ id: "trust4-standalone-port", sourceBaselineVersion: "v1.1.10", sourceBaselineCommit: "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c" }` |
 | `queryPreparationPolicy` | `"iupac-query-preparation/1"` |
 | `runtimeLimitPolicy` | `"runtime-limits/2"` |
-| `compatibilityProfile` | `{ id: "human-bcr" \| "mouse-bcr", revision: 4 }` or `null` (custom reference) |
+| `compatibilityProfile` | `{ id: "human-bcr" \| "mouse-bcr", revision: 5 }` in 1.3.0 or `null` for a custom reference |
 | `reference` | `{ kind: "pack" \| "custom", packId: "human-bcr@1" \| "mouse-bcr@1" \| null, rawSha256 }` |
 | `trust4Baseline` | Profile baseline version and full commit, or `null` for a custom reference |
-| `qualification` | `qualified` with an evidence ID and `reason: null`, or `unqualified` with `evidenceId: null` and a reason. See [qualification rules and exclusions](/cdr3po/reference/compatibility-profiles/) |
 
-For numeric ceilings, query preparation rules, and all 21 `cdr3po.error/1` error codes, see [Contracts, Limits & Errors](/cdr3po/reference/contracts-and-limits/).
+For numeric ceilings, query preparation rules, and all 20 `cdr3po.error/1` error codes, see [Contracts, Limits & Errors](/cdr3po/reference/contracts-and-limits/).
 
 ---
 
 ## Citations & Format Specifications
 
-When reporting results, identify cdr3po by version and build, retain the reference digest and scope, and cite the upstream method, format and reference resources that apply.
+When reporting results, identify cdr3po by version and build, retain the reference digest, and cite the upstream method, format and reference resources that apply.
 
 ### TRUST4 (Upstream Algorithm & `--outputFormat 1` Output)
 - **Method:** [Song et al., *Nature Methods* (2021)](https://doi.org/10.1038/s41592-021-01142-2). See the [full TRUST4 citation](/cdr3po/getting-started/overview/#trust4-acknowledgment-and-citation) and [comparison data credits](/cdr3po/reference/compatibility-profiles/#attribution-and-citation).

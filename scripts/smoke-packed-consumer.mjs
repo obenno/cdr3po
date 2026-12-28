@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, readFile, readlink, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readFile, readlink, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -42,6 +42,7 @@ try {
     'utf8',
   );
   await writeFile(resolve(workspace, 'fixture.fa'), await readFile(resolve(root, 'tests/fixtures/trust4_port_toy.fa')));
+  await copyFile(resolve(root, 'scripts/smoke-provenance.mjs'), resolve(workspace, 'smoke-provenance.mjs'));
   await writeFile(resolve(workspace, 'consumer.mjs'), consumerSource(), 'utf8');
   await writeFile(resolve(workspace, 'worker-harness.mjs'), workerHarnessSource(), 'utf8');
 
@@ -163,13 +164,14 @@ import { Worker as NodeWorker } from 'node:worker_threads';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { assertAnnotation, assertProfileDescriptors } from './smoke-provenance.mjs';
 
 const exactQuerySha256 = Object.freeze({
   'human-igh.fa': '2bee3e236d1a01f66b55b644a94c5da4ef37b4699896d34b17ae18973ddf56d1',
   'mouse-igh.fa': '95b5811017138235ccf64cc116bd2eed573fdb026a7fca538b1fe29c4c1e00d7',
 });
 
-const installedPkg = JSON.parse(await readFile(resolve('node_modules/@obenno/cdr3po/package.json'), 'utf8'));
+const installedPkg = JSON.parse(await readFile(resolve('node_modules/@obenno/cdr3po-wasm/package.json'), 'utf8'));
 assert.equal(installedPkg.version, ${JSON.stringify(expectedVersion)}, 'installed package version mismatch');
 
 const originalInstantiate = WebAssembly.instantiate;
@@ -184,18 +186,19 @@ globalThis.fetch = async (...args) => {
   rootFetches += 1;
   return originalFetch(...args);
 };
-const root = await import('@obenno/cdr3po');
+const root = await import('@obenno/cdr3po-wasm');
 WebAssembly.instantiate = originalInstantiate;
 globalThis.fetch = originalFetch;
-assert.equal(root.PACKAGE_NAME, '@obenno/cdr3po');
+assert.equal(root.PACKAGE_NAME, '@obenno/cdr3po-wasm');
 assert.equal(root.VERSION, installedPkg.version, 'exported package version mismatch');
 assert.equal(root.COMPATIBILITY_PROFILES.length, 2);
 assert.equal(root.REFERENCE_PACKS.length, 2);
 assert.equal(rootInstantiations, 0);
 assert.equal(rootFetches, 0);
 
-const { createDirectAnnotator } = await import('@obenno/cdr3po/direct');
-const { createWorkerAnnotator } = await import('@obenno/cdr3po/worker');
+const { createDirectAnnotator } = await import('@obenno/cdr3po-wasm/direct');
+const { createWorkerAnnotator } = await import('@obenno/cdr3po-wasm/worker');
+assertProfileDescriptors(root.COMPATIBILITY_PROFILES);
 const fixture = await readFile(new URL('./fixture.fa', import.meta.url));
 const query = 'ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG';
 const relocated = [];
@@ -208,9 +211,8 @@ const annotator = await createDirectAnnotator({
 });
 assert.deepEqual(relocated, ['wasm']);
 const first = annotator.annotate(query);
-assert.equal(first.schema, 'cdr3po.annotation/2');
+assertAnnotation(first);
 assert.equal(first.result.airr.sequence, query);
-assert.equal(first.provenance.qualification.reason, 'CUSTOM_REFERENCE');
 assert.deepEqual(annotator.annotate(query), first);
 assert.throws(() => annotator.annotate('\\uFEFF \\n\\t'), (error) => error?.code === 'QUERY_REQUIRED');
 annotator.dispose();
@@ -218,7 +220,7 @@ annotator.dispose();
 assert.throws(() => annotator.annotate(query), (error) => error?.code === 'ANNOTATOR_DISPOSED');
 
 const defaults = await createDirectAnnotator({ reference: { kind: 'custom', bytes: fixture } });
-assert.equal(defaults.annotate('ATGC').schema, 'cdr3po.annotation/2');
+assertAnnotation(defaults.annotate('ATGC'));
 defaults.dispose();
 
 await assert.rejects(
@@ -384,7 +386,7 @@ if (process.env.CDR3PO_EXACT_QUERY_ROOT !== undefined) {
       rawSha256: '76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2',
     },
   ];
-  const installed = resolve('node_modules/@obenno/cdr3po');
+  const installed = resolve('node_modules/@obenno/cdr3po-wasm');
   const relocated = resolve('relocated');
   await mkdir(relocated, { recursive: true, mode: 0o700 });
   await copyFile(resolve(installed, 'npm/dist/cdr3po.wasm'), resolve(relocated, 'cdr3po.wasm'));
@@ -427,10 +429,7 @@ if (process.env.CDR3PO_EXACT_QUERY_ROOT !== undefined) {
             return pathToFileURL(resolve(relocated, filename));
           },
         });
-        const request = {
-          sequence: query,
-          scope: { kind: 'known', organism: profile.organism, locus: 'IGH' },
-        };
+        const request = { sequence: query };
         const directRecord = direct.annotate(request);
         assert.ok(
           isDeepStrictEqual(await defaultWorker.annotate(request), directRecord),
@@ -616,21 +615,11 @@ async function exerciseProfile(profile, query, locateAsset) {
     ...(locateAsset === undefined ? {} : { locateAsset }),
   });
   try {
-    const record = exact.annotate({
-      sequence: query,
-      scope: { kind: 'known', organism: profile.organism, locus: 'IGH' },
-    });
-    assert.equal(record.schema, 'cdr3po.annotation/2');
+    const record = exact.annotate({ sequence: query });
+    assertAnnotation(record, profile.profile);
     assert.ok(record.result.airr.sequence === query, profile.profile + ' annotated sequence differed from input query');
-    assert.equal(record.provenance.compatibilityProfile.id, profile.profile);
     assert.equal(record.provenance.reference.packId, profile.pack);
     assert.equal(record.provenance.reference.rawSha256, profile.rawSha256);
-    assert.equal(record.provenance.qualification.status, 'qualified');
-    assert.equal(
-      record.provenance.qualification.evidenceId,
-      'cdr3po-1.2.0-bcr-qualification-2026-12-20',
-    );
-    assert.equal(record.provenance.qualification.reason, null);
   } finally {
     exact.dispose();
   }
