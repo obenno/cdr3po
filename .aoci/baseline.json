@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-22T15:59:47Z",
-  "updated_at": "2026-12-28T11:52:49Z",
+  "updated_at": "2026-12-28T13:12:46Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -29,9 +29,9 @@
     },
     ".github/workflows/release.yml": {
       "role": "index",
-      "sha256": "8173966ba0de9013063b5438950d55719f9b04e0a68aef55bd891fd8ae175ea1",
+      "sha256": "575a0dc56f2745f82c06ac15c3938ba199414cc12276dd41842e7c1fc1c291cb",
       "size": 20714,
-      "normalized_sha256": "8173966ba0de9013063b5438950d55719f9b04e0a68aef55bd891fd8ae175ea1"
+      "normalized_sha256": "575a0dc56f2745f82c06ac15c3938ba199414cc12276dd41842e7c1fc1c291cb"
     },
     ".gitignore": {
       "role": "index",
@@ -59,9 +59,9 @@
     },
     "DEVELOPMENT.md": {
       "role": "index",
-      "sha256": "971259ec4c736cb93de168bb56c894c99365b149ee9dc84e354288de0735bde4",
-      "size": 30260,
-      "normalized_sha256": "971259ec4c736cb93de168bb56c894c99365b149ee9dc84e354288de0735bde4"
+      "sha256": "c7930bf540f42fec1ddde88ba620560c3a823241a7ccb09d31c5e73557966cc1",
+      "size": 30920,
+      "normalized_sha256": "c7930bf540f42fec1ddde88ba620560c3a823241a7ccb09d31c5e73557966cc1"
     },
     "GLOSSARY.md": {
       "role": "index",
@@ -107,9 +107,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "cb5169bb97e11c992f56c71468c60dd5e26c48d6fe5c3fed8f3c2c052f2f927d",
-      "size": 137318,
-      "normalized_sha256": "cb5169bb97e11c992f56c71468c60dd5e26c48d6fe5c3fed8f3c2c052f2f927d"
+      "sha256": "5c335a694ca33788fae84140701707fb8fde7f3df3fd0d545fad80e474f6946a",
+      "size": 137296,
+      "normalized_sha256": "5c335a694ca33788fae84140701707fb8fde7f3df3fd0d545fad80e474f6946a"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -251,9 +251,9 @@
     },
     "docs/browser-example.md": {
       "role": "index",
-      "sha256": "2d1b87452a0e3a3d91aea9e333aa6dfe401b54b065f5de094648eeb0ba78e3b4",
-      "size": 15736,
-      "normalized_sha256": "2d1b87452a0e3a3d91aea9e333aa6dfe401b54b065f5de094648eeb0ba78e3b4"
+      "sha256": "ca0ea037b062b89e675bde36528264f098667130ff7c6355e2b2c6a740e4467a",
+      "size": 16286,
+      "normalized_sha256": "ca0ea037b062b89e675bde36528264f098667130ff7c6355e2b2c6a740e4467a"
     },
     "docs/compatibility-profiles.md": {
       "role": "index",
@@ -311,9 +311,9 @@
     },
     "docs/reference-publication-gate.md": {
       "role": "index",
-      "sha256": "7931e7335eb8d9fc0199f35cb869558a7137d304b38cd848440bdd7b04bca995",
-      "size": 20785,
-      "normalized_sha256": "7931e7335eb8d9fc0199f35cb869558a7137d304b38cd848440bdd7b04bca995"
+      "sha256": "86afa1c111a163d5131f9b712092c7c1dc0df3f659cb90c2f17b07992f2a7883",
+      "size": 23339,
+      "normalized_sha256": "86afa1c111a163d5131f9b712092c7c1dc0df3f659cb90c2f17b07992f2a7883"
     },
     "docs/release-notes/v1.3.0.md": {
       "role": "index",
@@ -1211,9 +1211,9 @@
     },
     "tests/package_inventory.test.mjs": {
       "role": "observe",
-      "sha256": "9a6f00c5593564f71986bd602720f3050dbb50da6eca8b20f4eda56a284928fd",
-      "size": 198614,
-      "normalized_sha256": "9a6f00c5593564f71986bd602720f3050dbb50da6eca8b20f4eda56a284928fd"
+      "sha256": "21ecd8f267e8e9317516fff6ee9444b959ae9ae4e5f634ef908c792a58c37a23",
+      "size": 198623,
+      "normalized_sha256": "21ecd8f267e8e9317516fff6ee9444b959ae9ae4e5f634ef908c792a58c37a23"
     },
     "tests/qualification_ambiguity_oracle.test.mjs": {
       "role": "observe",
