@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { readCandidateTarFiles } from '../qualification/candidate/pack-tar.mjs';
 import { packNativeNpm, verifyNativeNpm } from '../scripts/pack-native-npm.mjs';
-import { publishPackages, releasePlan } from '../scripts/npm-release.mjs';
+import { NPM_VISIBILITY_DELAYS_MS, publishPackages, releasePlan } from '../scripts/npm-release.mjs';
 import pkg from '../package.json' with { type: 'json' };
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -136,4 +136,30 @@ test('a conflicting existing SDK blocks all uploads before touching a platform p
   write({ ...plan[4], integrity: 'other' });
   await assert.rejects(publishPackages(plan, lookup, write), /published bytes differ/);
   assert.deepEqual(written, [sdk]);
+});
+
+test('polling waits for async npm registry visibility without hiding integrity conflicts', async () => {
+  const { plan, lookup, write, written } = registry();
+  const pending = new Map();
+  const delays = [];
+  const delayedLookup = name => {
+    const entry = pending.get(name);
+    if (entry && --entry.misses === 0) {
+      pending.delete(name);
+      write(entry.pkg);
+    }
+    return lookup(name);
+  };
+  await publishPackages(plan, delayedLookup, pkg => {
+    pending.set(pkg.name, { pkg, misses: 3 });
+  }, { pollDelaysMs: NPM_VISIBILITY_DELAYS_MS, sleep: ms => delays.push(ms) });
+  assert.deepEqual(written, plan.map(p => p.name));
+  assert.equal(delays.length, plan.length * 2);
+
+  const conflict = registry();
+  const conflictDelays = [];
+  await assert.rejects(publishPackages(conflict.plan, conflict.lookup, pkg => {
+    conflict.write({ ...pkg, integrity: 'sha512-wrong' });
+  }, { pollDelaysMs: [100, 200], sleep: ms => conflictDelays.push(ms) }), /published bytes differ/);
+  assert.deepEqual(conflictDelays, []);
 });

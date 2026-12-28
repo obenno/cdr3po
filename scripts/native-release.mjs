@@ -80,9 +80,18 @@ export function stageNative({ input, output, receipts, version, source, tag }) {
   return sha256(sums);
 }
 
+export const RELEASE_VISIBILITY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
+const defaultSleepSync = ms => {
+  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
+
 // Resume a partial draft without replacing any existing byte. A published
 // release can only be verified, never overwritten by a retry.
-export function publishNative({ dir, version, source, ref, sums }, gh) {
+export function publishNative(
+  { dir, version, source, ref, sums },
+  gh,
+  { pollDelaysMs = [], sleep = defaultSleepSync } = {},
+) {
   verifyAssets(dir, version, sums);
   const tag = `v${version}`;
   assert.equal(ref, `refs/tags/${tag}`);
@@ -100,11 +109,21 @@ export function publishNative({ dir, version, source, ref, sums }, gh) {
     assert.equal(new Set(release.files).size, release.files.length);
     return release;
   }
+  function waitForRelease(ready) {
+    let current = inspect();
+    if (ready(current)) return current;
+    for (const delay of pollDelaysMs) {
+      sleep(delay);
+      current = inspect();
+      if (ready(current)) return current;
+    }
+    return current;
+  }
   checkTag();
   let release = inspect();
   if (!release) {
     gh('release', 'create', tag, '--verify-tag', '--draft', '--title', tag, '--notes-file', 'release-notes.md');
-    release = inspect();
+    release = waitForRelease(current => Boolean(current?.draft));
     assert.ok(release?.draft, 'Expected a draft release');
   }
   const missing = expected.filter(name => !release.files.includes(name));
@@ -123,7 +142,7 @@ export function publishNative({ dir, version, source, ref, sums }, gh) {
     checkTag();
     gh('release', 'edit', tag, '--verify-tag', '--draft=false', '--latest', '--notes-file', 'release-notes.md');
   }
-  const published = inspect();
+  const published = waitForRelease(current => current?.draft === false);
   assert.equal(published?.draft, false);
   assert.deepEqual(published.files.sort(), expected);
 }
@@ -145,8 +164,11 @@ if (import.meta.main) {
   } else if (mode === 'publish') {
     assert.equal(env.ACCEPTED_VERSION, pkg.version);
     assert.ok(env.GITHUB_ACTIONS === 'true' && env.GH_TOKEN && env.GH_REPO === env.GITHUB_REPOSITORY);
-    publishNative({ dir: 'native-assets', version, source, ref: env.GITHUB_REF, sums: env.EXPECTED_SUMS },
-      (...args) => execFileSync('gh', args, { encoding: 'utf8' }).trim());
+    publishNative(
+      { dir: 'native-assets', version, source, ref: env.GITHUB_REF, sums: env.EXPECTED_SUMS },
+      (...args) => execFileSync('gh', args, { encoding: 'utf8' }).trim(),
+      { pollDelaysMs: RELEASE_VISIBILITY_DELAYS_MS },
+    );
   } else {
     throw new Error('Expected ids, stage, verify or publish');
   }

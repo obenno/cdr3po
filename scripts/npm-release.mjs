@@ -11,6 +11,8 @@ import cli from '../npm/cli/package.json' with { type: 'json' };
 
 const stable = /^(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}$/;
 const registry = 'https://registry.npmjs.org/';
+export const NPM_VISIBILITY_DELAYS_MS = [5000, 10000, 15000, 20000, 30000, 30000, 30000, 30000, 30000, 30000];
+const defaultSleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 export function releasePlan(env, cwd = process.cwd()) {
   const version = env.ACCEPTED_VERSION;
@@ -57,12 +59,23 @@ export function published(pkg, metadata) {
   return true;
 }
 
-export async function publishPackages(plan, lookup, upload) {
+export async function publishPackages(
+  plan,
+  lookup,
+  upload,
+  { pollDelaysMs = [], sleep = defaultSleep } = {},
+) {
   // Detect conflicts anywhere in the set before creating a partial release.
   const present = await Promise.all(plan.map(async pkg => published(pkg, await lookup(pkg.name))));
   for (const [i, pkg] of plan.entries()) {
     if (!present[i]) await upload(pkg);
-    assert.ok(published(pkg, await lookup(pkg.name)), `${pkg.name} is not visible yet; retry the failed job`);
+    let visible = published(pkg, await lookup(pkg.name));
+    for (const delay of pollDelaysMs) {
+      if (visible) break;
+      await sleep(delay);
+      visible = published(pkg, await lookup(pkg.name));
+    }
+    assert.ok(visible, `${pkg.name} is not visible yet; retry the failed job`);
   }
 }
 
@@ -82,6 +95,6 @@ if (import.meta.main) {
       const args = ['publish', pkg.file, '--access', 'public', '--tag', 'latest', '--ignore-scripts', `--registry=${registry}`];
       if (!env.NODE_AUTH_TOKEN && env.IS_PRIVATE === 'false') args.push('--provenance');
       execFileSync('npm', args, { stdio: 'inherit' });
-    });
+    }, { pollDelaysMs: NPM_VISIBILITY_DELAYS_MS });
   }
 }
