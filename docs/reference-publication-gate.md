@@ -4,11 +4,13 @@ The release approver may approve redistribution of the exact `human-bcr@1` and `
 
 ## Current decision
 
-**Approved for public npm publication:** the [exact 1.2.0 archive](#release-acceptance)
-with both unchanged reference packs and the revised notices. The approval also
-covers retention of that archive in this repository's GitHub Actions release
-workflow. Keep the qualification evidence and individual reference assets out
-of the handoff. Prior approvals remain specific to their recorded archives.
+**Approved for public npm and native release publication:** the [exact 1.3.0 archive](#release-acceptance)
+(`@obenno/cdr3po-wasm@1.3.0`, `@obenno/cdr3po@1.3.0`, the four platform packages,
+and embedded prebuilt native `cdr3po` binaries) with both unchanged reference packs
+and the revised notices. The approval also covers retention of the sealed SDK archive
+in this repository's GitHub Actions release workflow. Keep the qualification evidence
+and individual reference assets out of the handoff. Prior approvals remain specific
+to their recorded archives.
 
 ## Scope before acceptance
 
@@ -72,6 +74,36 @@ Recorded in `trust4-npm-rights-review-2026-12-03` ([accepted review](research/tr
 - [x] OAS qualification data are separately attributed and remain outside the npm inventory unless separately approved.
 
 ## Release acceptance
+
+### 1.3.0
+
+On December 28, 2026, the project maintainer explicitly approved the revised
+`NOTICE` and `LICENSES.md`, accepted the following frozen SDK archive for public
+npm distribution (`@obenno/cdr3po-wasm@1.3.0`, `@obenno/cdr3po@1.3.0`, and the
+four `@obenno/cdr3po-*` platform packages), extended channel-agnostic rights
+coverage to the embedded prebuilt native `cdr3po` binaries in GitHub Release
+archives and npm platform packages, and authorized the Actions handoff and
+publication after release checks. The decision covers `1.3.0` from
+`fa2bcc3dc8e984fbbe6f2ccf6785d867dd2d7f5a`.
+
+The [four component decisions](research/trust4-reference-redistribution.md#component-review-for-public-npm--december-3-2026)
+under `trust4-npm-rights-review-2026-12-03` apply to the same raw and compressed
+bytes. The revised notices preserve the TRUST4 MIT text and attribution,
+document modifications, embedded native binary distribution, and
+component-specific terms. The corpus and oracle outputs remain excluded.
+
+| Accepted item | SHA-256 |
+|---|---|
+| `obenno-cdr3po-wasm-1.3.0.tgz` (404,298 bytes, 41 files) | `b09515ab74c11abc3b44213684654357e74d9a82ceb081d032ee13d066a86a2b` |
+| `qualification/reference-packs/wasm-packed-inventory.json` | `e5c3ccd2d2e37f4589c5a76f04daeea329b7e7fa087da780227be849a9d3217f` |
+| `references/manifest.json` | `01852d603f2e47c9efe1d7e05483b59fe138976324993267cf7d79053cfb0b20` |
+| `NOTICE` | `925d0132987a6cdb2ae116f6c3522d9526fc59aaee6ae21d94b9b57791008f2d` |
+| `LICENSES.md` | `d9eb99b020c191332e19fb79ad796779300d60929e3bc8dd2c0442f16476c708` |
+| Candidate qualification report (#13) | `878cc150d97ab8c33e5134d9e5c61dde1794d6374937f9aebefff3684c210123` |
+| Verified distribution terminal envelope (#14) | `7fc52c74e7b2be0e3742a639b9f4adc8693d2c0ba7d562eaeb92a91089d5dfd9` |
+
+- npm integrity: `sha512-vtqFapIW73SBJTKZ9wIbhFHROor6sk7hbkvPWiVXk7FG5G1QhlfvQQENh3ZlCzap0HUOauvovhUr0yoxMYAh/w==`.
+- Revision 5 evidence (ADR-0013 / ADR-0014): With TRUST4 `v1.1.10` (`4032f90b`), `human-bcr@1` and `mouse-bcr@1`, all 90,240 comparisons matched (564 rows × 20 fields × four interfaces × two runs). All 292 altered adapter responses (146 cases × Direct/Worker) were rejected. All distribution qualification checks (clean offline npm, Bun, Chrome `156.0.8078.47` browser validation, leak audits, immutable freeze) passed on the same archive.
 
 ### 1.2.0
 

@@ -2718,7 +2718,7 @@ test('release workflow pins the version and archive recorded in the latest accep
   const [workflow, gate, inventory] = await Promise.all([
     readFile(resolve(root, '.github/workflows/release.yml'), 'utf8'),
     readFile(resolve(root, 'docs/reference-publication-gate.md'), 'utf8'),
-    readFile(resolve(root, 'qualification/reference-packs/packed-inventory.json')),
+    readFile(resolve(root, 'qualification/reference-packs/wasm-packed-inventory.json')),
   ]);
   const version = JSON.parse(inventory).package.version;
   const acceptance = gate.split('## Release acceptance\n')[1].split('\n### ')[1];
