@@ -71,7 +71,7 @@ jobs:
             baseline: docker.io/library/rockylinux@sha256:cbd7706894ee8a1cdb41f5892b40d80d30df776e8b381b766662d98e7ef87b4d
           - target: aarch64-apple-darwin
             key: macos_arm64
-            runner: macos-15
+            runner: macos-latest
           - target: x86_64-pc-windows-msvc
             key: windows_x86_64
             runner: windows-2025

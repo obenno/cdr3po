@@ -168,7 +168,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-latest]
+        os: [macos-latest, windows-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -226,7 +226,7 @@ jobs:
         include:
           - { host: linux-x64, runner: ubuntu-24.04 }
           - { host: linux-arm64, runner: ubuntu-24.04-arm }
-          - { host: darwin-arm64, runner: macos-15 }
+          - { host: darwin-arm64, runner: macos-latest }
           - { host: win32-x64, runner: windows-2025 }
     env:
       EXPECTED_HOST: ${{ matrix.host }}
