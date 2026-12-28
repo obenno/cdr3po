@@ -171,7 +171,7 @@ const exactQuerySha256 = Object.freeze({
   'mouse-igh.fa': '95b5811017138235ccf64cc116bd2eed573fdb026a7fca538b1fe29c4c1e00d7',
 });
 
-const installedPkg = JSON.parse(await readFile(resolve('node_modules/@obenno/cdr3po-wasm/package.json'), 'utf8'));
+const installedPkg = JSON.parse(await readFile(resolve('node_modules/@axonflux/cdr3po-wasm/package.json'), 'utf8'));
 assert.equal(installedPkg.version, ${JSON.stringify(expectedVersion)}, 'installed package version mismatch');
 
 const originalInstantiate = WebAssembly.instantiate;
@@ -186,18 +186,18 @@ globalThis.fetch = async (...args) => {
   rootFetches += 1;
   return originalFetch(...args);
 };
-const root = await import('@obenno/cdr3po-wasm');
+const root = await import('@axonflux/cdr3po-wasm');
 WebAssembly.instantiate = originalInstantiate;
 globalThis.fetch = originalFetch;
-assert.equal(root.PACKAGE_NAME, '@obenno/cdr3po-wasm');
+assert.equal(root.PACKAGE_NAME, '@axonflux/cdr3po-wasm');
 assert.equal(root.VERSION, installedPkg.version, 'exported package version mismatch');
 assert.equal(root.COMPATIBILITY_PROFILES.length, 2);
 assert.equal(root.REFERENCE_PACKS.length, 2);
 assert.equal(rootInstantiations, 0);
 assert.equal(rootFetches, 0);
 
-const { createDirectAnnotator } = await import('@obenno/cdr3po-wasm/direct');
-const { createWorkerAnnotator } = await import('@obenno/cdr3po-wasm/worker');
+const { createDirectAnnotator } = await import('@axonflux/cdr3po-wasm/direct');
+const { createWorkerAnnotator } = await import('@axonflux/cdr3po-wasm/worker');
 assertProfileDescriptors(root.COMPATIBILITY_PROFILES);
 const fixture = await readFile(new URL('./fixture.fa', import.meta.url));
 const query = 'ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG';
@@ -386,7 +386,7 @@ if (process.env.CDR3PO_EXACT_QUERY_ROOT !== undefined) {
       rawSha256: '76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2',
     },
   ];
-  const installed = resolve('node_modules/@obenno/cdr3po-wasm');
+  const installed = resolve('node_modules/@axonflux/cdr3po-wasm');
   const relocated = resolve('relocated');
   await mkdir(relocated, { recursive: true, mode: 0o700 });
   await copyFile(resolve(installed, 'npm/dist/cdr3po.wasm'), resolve(relocated, 'cdr3po.wasm'));

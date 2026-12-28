@@ -74,9 +74,9 @@ cdr3po --profile human-bcr CAGGTGCAGCTGGTGGAGTCTGGG
 When overriding the reference location (or running a source build compiled without `CDR3PO_EMBED_REFERENCES_DIR`), `cdr3po` resolves verified packs in this order:
 
 1. Explicit `--reference-pack` and `--manifest` pair (overrides all other settings).
-2. `CDR3PO_REFERENCES_DIR` environment variable (the npm launcher defaults this to its exact `@obenno/cdr3po-wasm` dependency).
+2. `CDR3PO_REFERENCES_DIR` environment variable (the npm launcher defaults this to its exact `@axonflux/cdr3po-wasm` dependency).
 3. `references/` beside the canonicalized executable path, if `references/manifest.json` exists there.
-4. Embedded `human-bcr@1` and `mouse-bcr@1` packs (in prebuilt release binaries), or `$PWD/node_modules/@obenno/cdr3po-wasm/references/` (in source builds without embedded packs).
+4. Embedded `human-bcr@1` and `mouse-bcr@1` packs (in prebuilt release binaries), or `$PWD/node_modules/@axonflux/cdr3po-wasm/references/` (in source builds without embedded packs).
 
 The first selected directory must contain a valid manifest and the matching `human-bcr@1.fa.gz` or `mouse-bcr@1.fa.gz`. A missing pack or failed check stops the command without falling back. The compressed pack and manifest each have a 65,536-byte limit.
 

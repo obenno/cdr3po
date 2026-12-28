@@ -6,10 +6,10 @@
     "README.md"
   ],
   "package": {
-    "name": "@obenno/cdr3po-wasm",
-    "version": "1.3.0"
+    "name": "@axonflux/cdr3po-wasm",
+    "version": "1.4.0"
   },
-  "packageVersion": "1.3.0",
+  "packageVersion": "1.4.0",
   "packs": [
     {
       "asset": "references/human-bcr@1.fa.gz",

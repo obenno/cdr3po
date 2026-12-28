@@ -12,7 +12,7 @@ import pkg from '../package.json' with { type: 'json' };
 
 const root = path.resolve(import.meta.dirname, '..');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-const cli = '@obenno/cdr3po';
+const cli = '@axonflux/cdr3po';
 const sdk = `${cli}-wasm`;
 const targets = [
   ['linux-x64', 'linux-x86_64', '7f454c460201', 62],
@@ -71,7 +71,7 @@ test('pack exactly four native targets and a launcher; publish only the pinned t
   const deps = {};
   for (const [host] of targets) {
     const [osName, cpu] = host.split('-');
-    const files = readCandidateTarFiles(fs.readFileSync(path.join(dest, `obenno-cdr3po-${host}-${pkg.version}.tgz`)));
+    const files = readCandidateTarFiles(fs.readFileSync(path.join(dest, `axonflux-cdr3po-${host}-${pkg.version}.tgz`)));
     const manifest = JSON.parse(files.get('package.json').bytes);
     assert.equal(manifest.name, `${cli}-${host}`);
     assert.equal(manifest.version, pkg.version);
@@ -86,7 +86,7 @@ test('pack exactly four native targets and a launcher; publish only the pinned t
     }
     deps[manifest.name] = pkg.version;
   }
-  const launcher = path.join(dest, `obenno-cdr3po-${pkg.version}.tgz`);
+  const launcher = path.join(dest, `axonflux-cdr3po-${pkg.version}.tgz`);
   const files = readCandidateTarFiles(fs.readFileSync(launcher));
   const manifest = JSON.parse(files.get('package.json').bytes);
   assert.deepEqual(manifest.optionalDependencies, deps);
@@ -95,7 +95,7 @@ test('pack exactly four native targets and a launcher; publish only the pinned t
     'bin/cdr3po.mjs', 'bin/compare-trust4.mjs', 'bin/launch.mjs', 'package.json']);
   fs.mkdirSync(path.join(tmp, 'release-artifact'));
   const env = { ACCEPTED_VERSION: pkg.version, EXPECTED_NPM_SUMS: expected,
-    ACCEPTED_TARBALL_SHA256: sha('sdk'), TARBALL: `./release-artifact/obenno-cdr3po-wasm-${pkg.version}.tgz` };
+    ACCEPTED_TARBALL_SHA256: sha('sdk'), TARBALL: `./release-artifact/axonflux-cdr3po-wasm-${pkg.version}.tgz` };
   fs.writeFileSync(path.join(tmp, env.TARBALL), 'sdk');
   const plan = releasePlan(env, tmp);
   assert.deepEqual(plan.map(p => p.name), [...Object.keys(deps), sdk, cli]);
@@ -106,11 +106,11 @@ test('pack exactly four native targets and a launcher; publish only the pinned t
   assert.throws(() => verifyNativeNpm(dest, expected), /checksum mismatch/);
 });
 
-function registry() {
+function registry(seeded = true) {
   const plan = [...targets.map(([host]) => `${cli}-${host}`), sdk, cli].map(name => ({
     name, version: pkg.version, integrity: `sha512-${name}`,
   }));
-  const metadata = new Map([[cli, { name: cli, versions: { '1.2.0': {} } }]]);
+  const metadata = new Map(seeded ? [[cli, { name: cli, versions: { '1.3.0': {} } }]] : []);
   const written = [];
   const lookup = name => metadata.get(name) ?? null;
   const write = ({ name, version, integrity }) => {
@@ -119,6 +119,12 @@ function registry() {
   };
   return { plan, lookup, write, written };
 }
+
+test('initial publish of brand-new scoped packages succeeds when all six return 404', async () => {
+  const { plan, lookup, write, written } = registry(false);
+  await publishPackages(plan, lookup, write);
+  assert.deepEqual(written, plan.map(p => p.name));
+});
 
 test('a retry only publishes missing packages, and confirms each dependency before the CLI', async () => {
   const { plan, lookup, write, written } = registry();

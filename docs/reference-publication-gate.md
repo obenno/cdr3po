@@ -161,7 +161,25 @@ TRUST4’s distribution and an archive sequence match help identify the material
 
 ## Release workflow handoff
 
-**v1.3.0 package split:** Before approval, verify the CLI and all three SDK
+**v1.4.0 `@axonflux` scope move:** Starting in `1.4.0`, all six npm packages
+publish under the `@axonflux` organization scope (`@axonflux/cdr3po-wasm`,
+`@axonflux/cdr3po`, and four `@axonflux/cdr3po-*` platform packages; see
+[ADR-0015](adr/0015-axonflux-npm-scope.md) and
+[v1.4.0 release notes](release-notes/v1.4.0.md)). Keep `1.2.0`
+(`packed-inventory.json`, `package-inventory.json`) and `1.3.0`
+(`wasm-packed-inventory.json`, `wasm-package-inventory.json`) frozen as
+historical evidence. The `1.4.0` SDK candidate uses
+`axonflux-wasm-packed-inventory.json` (41 packed paths) and
+`axonflux-wasm-package-inventory.json` (controlled staging); it requires fresh
+local `#13`/`#14` qualification and maintainer acceptance before updating the
+`release.yml` pins. First publication under `@axonflux` requires npm
+organization publish authorization (initial publish with a granular org token,
+then per-package Trusted Publishing OIDC bound to `release.yml` and
+`npm-publish`). After `@axonflux/*@1.4.0` is live, deprecate the six historical
+`@obenno/*` packages via `npm deprecate` pointing users to `@axonflux/*`
+without unpublishing them.
+
+**v1.3.0 package split (historical):** Before approval, verify the CLI and all three SDK
 imports in the [breaking-change notice](release-notes/v1.3.0.md) against
 the final packages. Publish the pinning warning before uploading the 1.3.0 CLI to npm.
 Put the verified notice first in the GitHub release notes and update the
@@ -177,7 +195,7 @@ the renamed SDK's reference rights and each software-only package before release
 After acceptance, the release maintainer verifies the retained SDK `.tgz`
 against its signed-off digest. Where Actions artifact storage is authorized,
 use the approved handoff run in this repository to upload only that file as
-`approved-npm-candidate`, with `obenno-cdr3po-wasm-<version>.tgz` at the artifact
+`approved-npm-candidate`, with `axonflux-cdr3po-wasm-<version>.tgz` at the artifact
 root. Set the repository variable `CDR3PO_ACCEPTED_RUN_ID` to that run's numeric
 ID. The input comes from controlled storage; regular CI builds are not a source
 of accepted tarballs. If the authorized handoff is unavailable, release stays
@@ -211,8 +229,8 @@ before approving the final bytes.
    site and native archives at the tagged commit and stages them for seven
    days. Any missing target, failed download check or failed site build blocks
    npm publication. Confirm the release policy covers unsigned CLI binaries.
-3. Publish the four platform packages, then `@obenno/cdr3po-wasm`, then
-   `@obenno/cdr3po`. Each dependency must be visible at the expected version
+3. Publish the four platform packages, then `@axonflux/cdr3po-wasm`, then
+   `@axonflux/cdr3po`. Each dependency must be visible at the expected version
    and integrity before advancing. Retry a partial upload only with the same
    staged artifacts. The workflow skips byte-identical published versions
    and stops on conflicting versions or digests.

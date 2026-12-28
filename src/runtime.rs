@@ -3214,8 +3214,8 @@ mod checked_retained_context_tests {
     fn manifest_duplicate_id_set_allocation_failure_is_typed() {
         let manifest = br#"{
   "schema": "cdr3po.reference-manifest/1",
-  "package": { "name": "@obenno/cdr3po-wasm", "version": "1.3.0" },
-  "packageVersion": "1.3.0",
+  "package": { "name": "@axonflux/cdr3po-wasm", "version": "1.4.0" },
+  "packageVersion": "1.4.0",
   "publication": { "status": "APPROVED_FOR_PUBLIC_NPM", "researchOnly": true },
   "notices": ["LICENSE", "NOTICE", "README.md"],
   "packs": [

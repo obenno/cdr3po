@@ -1,6 +1,6 @@
 # cdr3po
 
-> **Breaking change in v1.3.0:** `@obenno/cdr3po` launches the native CLI. For JavaScript or TypeScript, switch to `@obenno/cdr3po-wasm` and update `/direct` and `/worker` imports. To keep the old imports, pin `@obenno/cdr3po` to exactly `1.2.0`. See the [migration guide](https://github.com/obenno/cdr3po/blob/dev/docs/release-notes/v1.3.0.md).
+> **Scope change in v1.4.0:** All six npm packages move from `@obenno/*` to `@axonflux/*` (`@axonflux/cdr3po` for the native CLI and `@axonflux/cdr3po-wasm` for the JavaScript/TypeScript SDK). Runtime contracts and reference packs are unchanged from `1.3.0`. See the [v1.4.0 migration guide](https://github.com/obenno/cdr3po/blob/dev/docs/release-notes/v1.4.0.md).
 
 cdr3po annotates one immune receptor nucleotide sequence at a time. The Rust library, CLI, and JavaScript package use the same Rust implementation of the [TRUST4 v1.1.10 standalone annotation path](https://github.com/liulab-dfci/TRUST4/commit/4032f90b82b3cca6d56aaa7645cc7ee51dd3889c) to report gene calls, junctions, and reference provenance.
 
@@ -26,13 +26,13 @@ The sequence and reference are enough. Match the profile or custom reference to 
 
 ## Choose an interface
 
-Use `@obenno/cdr3po` for native commands and `@obenno/cdr3po-wasm` for the ESM-only SDK. The SDK root lets you inspect metadata without starting WebAssembly or a Worker.
+Use `@axonflux/cdr3po` for native commands and `@axonflux/cdr3po-wasm` for the ESM-only SDK. The SDK root lets you inspect metadata without starting WebAssembly or a Worker.
 
 | Task | Entry point | How it runs |
 |---|---|---|
-| Check types, profiles, limits or errors | `@obenno/cdr3po-wasm` | No file access, network requests or engine startup on import |
-| Annotate in Node.js ≥22 or a Bun ≥1.4 script | `@obenno/cdr3po-wasm/direct` | Async setup, synchronous `annotate()` on the calling thread |
-| Keep a browser UI responsive or queue work in Bun ≥1.4 | `@obenno/cdr3po-wasm/worker` | Async setup and calls; one module Worker, FIFO, 64 pending by default |
+| Check types, profiles, limits or errors | `@axonflux/cdr3po-wasm` | No file access, network requests or engine startup on import |
+| Annotate in Node.js ≥22 or a Bun ≥1.4 script | `@axonflux/cdr3po-wasm/direct` | Async setup, synchronous `annotate()` on the calling thread |
+| Keep a browser UI responsive or queue work in Bun ≥1.4 | `@axonflux/cdr3po-wasm/worker` | Async setup and calls; one module Worker, FIFO, 64 pending by default |
 | Inspect one query in a shell | `cdr3po` | Choose an installed profile, a FASTA or a custom pack directory |
 | Reuse a reference in native code | Rust `AnnotationRuntime` | Build from source; call `annotate()` once per query |
 
@@ -48,7 +48,7 @@ flowchart TD
 
 ## Run the CLI with a toy reference
 
-For the npm CLI, use Node.js ≥22 and npm with a writable global directory. Run `npm install -g @obenno/cdr3po@1.3.0` and check `cdr3po --version`. The launcher uses the matching native package and resolves the reference packs from its SDK dependency. Keep npm optional dependencies enabled. Supported targets are Linux x64 and ARM64 (glibc 2.27+), macOS ARM64 and Windows x64.
+For the npm CLI, use Node.js ≥22 and npm with a writable global directory. Run `npm install -g @axonflux/cdr3po@1.4.0` and check `cdr3po --version`. The launcher uses the matching native package and resolves the reference packs from its SDK dependency. Keep npm optional dependencies enabled. Supported targets are Linux x64 and ARM64 (glibc 2.27+), macOS ARM64 and Windows x64.
 
 For Linux x86-64 or ARM64 (glibc 2.27+), macOS ARM64 or Windows x64, [download and verify the prebuilt CLI](https://obenno.github.io/cdr3po/getting-started/installation/#native-cli-downloads) and place `cdr3po` and `compare-trust4` on your `PATH`. Prebuilt `cdr3po` binaries embed both `human-bcr@1` and `mouse-bcr@1`, so `cdr3po --profile human-bcr CAGGTGCAGCTGGTGGAGTCTGGG` works immediately from any directory. No Pixi, Rust, Node.js or npm installation is required.
 
@@ -72,18 +72,18 @@ For your own gzip pack and manifest, use `--references-dir DIR`. Add `--pack-id 
 In a JavaScript project with npm registry access or a populated cache, choose one install command. Use Node.js ≥22 with npm or Bun ≥1.4:
 
 ```bash
-npm install --save-exact @obenno/cdr3po-wasm@1.3.0
+npm install --save-exact @axonflux/cdr3po-wasm@1.4.0
 ```
 
 ```bash
-bun add --exact @obenno/cdr3po-wasm@1.3.0
+bun add --exact @axonflux/cdr3po-wasm@1.4.0
 ```
 
 Save the example as `annotate.mjs` and run `node annotate.mjs` or `bun annotate.mjs`. The package includes both reference packs. Load a pack once and reuse the annotator for subsequent queries.
 
 ```js
-import { isCdr3poError } from "@obenno/cdr3po-wasm";
-import { createDirectAnnotator } from "@obenno/cdr3po-wasm/direct";
+import { isCdr3poError } from "@axonflux/cdr3po-wasm";
+import { createDirectAnnotator } from "@axonflux/cdr3po-wasm/direct";
 
 let annotator;
 try {
@@ -134,15 +134,15 @@ flowchart TB
 
 ## Use cdr3po with an AI agent
 
-Use an agent with Node.js ≥22, npm and a writable temporary directory. The [SDK package](https://www.npmjs.com/package/@obenno/cdr3po-wasm) includes WASM and both reference packs. This prompt authorizes a temporary install if needed. For application changes, use the [developer integration prompt](https://obenno.github.io/cdr3po/agents/developer-integration/).
+Use an agent with Node.js ≥22, npm and a writable temporary directory. The [SDK package](https://www.npmjs.com/package/@axonflux/cdr3po-wasm) includes WASM and both reference packs. This prompt authorizes a temporary install if needed. For application changes, use the [developer integration prompt](https://obenno.github.io/cdr3po/agents/developer-integration/).
 
 ```text
-Use Node.js ≥22 and @obenno/cdr3po-wasm@1.3.0 to annotate my sequence.
+Use Node.js ≥22 and @axonflux/cdr3po-wasm@1.4.0 to annotate my sequence.
 If missing locally, install it with npm in a fresh temporary directory.
 Leave my project unchanged. If unavailable, stop and report the error.
 Use the installed SDK README.md and docs/direct-annotator.md for guidance.
 Report the installed version and path. Before asking for input, use
-@obenno/cdr3po-wasm/direct to annotate CAGGTGCAGCTGGTGGAGTCTGGG
+@axonflux/cdr3po-wasm/direct to annotate CAGGTGCAGCTGGTGGAGTCTGGG
 with human-bcr.
 Report the V call. Say “Ready” only for IGHV3-11*01; otherwise explain and stop.
 

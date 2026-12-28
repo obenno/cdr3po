@@ -194,9 +194,9 @@ test('final-candidate binding accepts exact final #13 evidence and derives brows
     assert.equal(binding.schema, 'cdr3po.final-candidate-binding/1');
     assert.equal(binding.status, 'FINAL_13_QUALIFIED_LOCAL_BYTES_PUBLICATION_BLOCKED');
     assert.deepEqual(binding.workspace, identifyWorkspace(fixture.root));
-    assert.equal(binding.candidate.package, '@obenno/cdr3po-wasm');
-    assert.equal(binding.candidate.filename, 'obenno-cdr3po-wasm-1.3.0.tgz');
-    assert.equal(binding.candidate.version, '1.3.0');
+    assert.equal(binding.candidate.package, '@axonflux/cdr3po-wasm');
+    assert.equal(binding.candidate.filename, 'axonflux-cdr3po-wasm-1.4.0.tgz');
+    assert.equal(binding.candidate.version, '1.4.0');
     assert.equal(binding.candidate.entryCount, 15);
     assert.equal(binding.policy.queryPreparationPolicy, QUERY_PREPARATION_POLICY);
     assert.equal(binding.policy.runtimeLimitPolicy, RUNTIME_LIMIT_POLICY);
@@ -599,7 +599,7 @@ test('distribution audits accept the exact candidate and reject leak, rights, an
   try {
     const binding = verifyFinalCandidateBinding(fixture);
     const cargoManifestPath = path.join(fixture.root, 'Cargo.toml');
-    fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.3.0"\n');
+    fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.4.0"\n');
     const digestIndexPath = path.join(fixture.root, 'controlled-digests.json');
     writeCanonicalJson(digestIndexPath, {
       entries: [],
@@ -840,10 +840,10 @@ test('package-manager-generated npm and Bun locks bind the exact candidate', () 
     fs.writeFileSync(
       path.join(projectRoot, 'package.json'),
       canonicalJson({
-        dependencies: { '@obenno/cdr3po-wasm': `file:${fixture.candidatePath}` },
+        dependencies: { '@axonflux/cdr3po-wasm': `file:${fixture.candidatePath}` },
         name: 'cdr3po-generated-lock-consumer',
         private: true,
-        version: '1.3.0',
+        version: '1.4.0',
       }),
     );
     const binding = verifyFinalCandidateBinding(fixture);
@@ -865,8 +865,8 @@ test('package-manager-generated npm and Bun locks bind the exact candidate', () 
     const npmLock = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package-lock.json'), 'utf8'));
     assert.equal(verifyNpmConsumerLock(npmLock, binding, projectRoot).status, 'passed');
     const cliLock = structuredClone(npmLock);
-    cliLock.packages['node_modules/@obenno/cdr3po'] = cliLock.packages['node_modules/@obenno/cdr3po-wasm'];
-    delete cliLock.packages['node_modules/@obenno/cdr3po-wasm'];
+    cliLock.packages['node_modules/@axonflux/cdr3po'] = cliLock.packages['node_modules/@axonflux/cdr3po-wasm'];
+    delete cliLock.packages['node_modules/@axonflux/cdr3po-wasm'];
     assert.throws(() => verifyNpmConsumerLock(cliLock, binding, projectRoot), /npm consumer lock package set drift/);
     fs.rmSync(path.join(projectRoot, 'package-lock.json'));
 
@@ -879,10 +879,10 @@ test('package-manager-generated npm and Bun locks bind the exact candidate', () 
     const bunLock = parseBunConsumerLock(fs.readFileSync(path.join(projectRoot, 'bun.lock')));
     assert.equal(verifyBunConsumerLock(bunLock, binding, projectRoot).status, 'passed');
     const cliResolution = structuredClone(bunLock);
-    cliResolution.packages['@obenno/cdr3po-wasm'][0] = `@obenno/cdr3po@${fixture.candidatePath}`;
+    cliResolution.packages['@axonflux/cdr3po-wasm'][0] = `@axonflux/cdr3po@${fixture.candidatePath}`;
     assert.throws(() => verifyBunConsumerLock(cliResolution, binding, projectRoot), /Bun consumer lock candidate resolution drift/);
     const drifted = structuredClone(bunLock);
-    drifted.packages['@obenno/cdr3po-wasm'][2] = 'sha512-invalid';
+    drifted.packages['@axonflux/cdr3po-wasm'][2] = 'sha512-invalid';
     assert.throws(
       () => verifyBunConsumerLock(drifted, binding, projectRoot),
       /Bun consumer lock candidate integrity drift/,
@@ -914,7 +914,7 @@ test('strict installed consumer imports every public value and type export', () 
   const coverage = assertInstalledTypeConsumerCoverage(installedTypeConsumerSource(), declarations);
   assert.equal(coverage.status, 'passed');
   assert.deepEqual(coverage.imports.map(({ specifier }) => specifier), [
-    '@obenno/cdr3po-wasm', '@obenno/cdr3po-wasm/direct', '@obenno/cdr3po-wasm/worker',
+    '@axonflux/cdr3po-wasm', '@axonflux/cdr3po-wasm/direct', '@axonflux/cdr3po-wasm/worker',
   ]);
 
   const missing = installedTypeConsumerSource().replace('  type AssetId,\n', '');
@@ -1618,9 +1618,9 @@ test('network confinement runs package-manager-generated locked npm and Bun inst
       engines: { bun: '>=1.4', node: '>=22' },
       exports: { '.': './index.js' },
       license: 'MIT',
-      name: '@obenno/cdr3po-wasm',
+      name: '@axonflux/cdr3po-wasm',
       type: 'module',
-      version: '1.3.0',
+      version: '1.4.0',
     };
     fs.writeFileSync(path.join(packageRoot, 'package.json'), canonicalJson(packageJson));
     fs.writeFileSync(path.join(packageRoot, 'index.js'), 'export const confinedInstallProbe = true;\n');
@@ -1645,7 +1645,7 @@ test('network confinement runs package-manager-generated locked npm and Bun inst
           dependencies: { [packageJson.name]: `file:${candidatePath}` },
           name: `cdr3po-${runtime}-confinement-probe`,
           private: true,
-          version: '1.3.0',
+          version: '1.4.0',
         }),
       );
       const lockBootstrapCommand = runtime === 'npm' ? executables.node : executables.bun;
@@ -1722,7 +1722,7 @@ test('network confinement runs package-manager-generated locked npm and Bun inst
           );
           assert.equal(result.status, 0, `${runtime}: ${Buffer.from(result.stderr ?? []).toString('utf8')}`);
           assert.equal(
-            fs.existsSync(path.join(work, 'node_modules/@obenno/cdr3po-wasm/package.json')),
+            fs.existsSync(path.join(work, 'node_modules/@axonflux/cdr3po-wasm/package.json')),
             true,
             `${runtime} did not install the package`,
           );
@@ -1840,7 +1840,7 @@ test('retained trace identities can target final evidence paths before promotion
 test('root import permission audit rejects reference reads outside the installed package', async () => {
   const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-root-import-'));
   try {
-    const installedRoot = path.join(root, 'node_modules/@obenno/cdr3po-wasm');
+    const installedRoot = path.join(root, 'node_modules/@axonflux/cdr3po-wasm');
     const referencePath = path.join(root, 'controlled-reference.fa');
     fs.mkdirSync(path.join(installedRoot, 'npm/dist'), { recursive: true });
     fs.writeFileSync(referencePath, '>controlled\nACGT\n');
@@ -1849,15 +1849,15 @@ test('root import permission audit rejects reference reads outside the installed
       [
         'import fs from "node:fs";',
         `fs.readFileSync(${JSON.stringify(referencePath)});`,
-        'export const PACKAGE_NAME = "@obenno/cdr3po-wasm";',
-        'export const VERSION = "1.3.0";',
+        'export const PACKAGE_NAME = "@axonflux/cdr3po-wasm";',
+        'export const VERSION = "1.4.0";',
         `export const PACKAGE_METADATA = Object.freeze({ publicationStatus: "${PUBLICATION_STATUS}" });`,
         'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/2" })]);',
         '',
       ].join('\n'),
     );
     const binding = {
-      candidate: { package: '@obenno/cdr3po-wasm', version: '1.3.0' },
+      candidate: { package: '@axonflux/cdr3po-wasm', version: '1.4.0' },
       inventory: { paths: ['npm/dist/index.js', 'package.json'] },
       policy: {
         publicationStatus: PUBLICATION_STATUS,
@@ -1885,7 +1885,7 @@ test('root import permission audit rejects reference reads outside the installed
 test('root import permission audit rejects packaged reference reads', async () => {
   const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-root-import-packaged-'));
   try {
-    const installedRoot = path.join(root, 'node_modules/@obenno/cdr3po-wasm');
+    const installedRoot = path.join(root, 'node_modules/@axonflux/cdr3po-wasm');
     fs.mkdirSync(path.join(installedRoot, 'npm/dist'), { recursive: true });
     fs.mkdirSync(path.join(installedRoot, 'references'), { recursive: true });
     fs.writeFileSync(path.join(installedRoot, 'references/human-bcr@1.fa.gz'), 'controlled-reference');
@@ -1896,15 +1896,15 @@ test('root import permission audit rejects packaged reference reads', async () =
         'import fs from "node:fs";',
         'import { fileURLToPath } from "node:url";',
         'fs.readFileSync(fileURLToPath(new URL("../../references/human-bcr@1.fa.gz", import.meta.url)));',
-        'export const PACKAGE_NAME = "@obenno/cdr3po-wasm";',
-        'export const VERSION = "1.3.0";',
+        'export const PACKAGE_NAME = "@axonflux/cdr3po-wasm";',
+        'export const VERSION = "1.4.0";',
         `export const PACKAGE_METADATA = Object.freeze({ publicationStatus: "${PUBLICATION_STATUS}" });`,
         'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/2" })]);',
         '',
       ].join('\n'),
     );
     const binding = {
-      candidate: { package: '@obenno/cdr3po-wasm', version: '1.3.0' },
+      candidate: { package: '@axonflux/cdr3po-wasm', version: '1.4.0' },
       inventory: {
         paths: [
           'npm/dist/index.js',
@@ -1936,21 +1936,21 @@ test('root import permission audit rejects packaged reference reads', async () =
 test('Bun root import audit uses Bun with auto-install disabled', async () => {
   const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-root-import-bun-'));
   try {
-    const installedRoot = path.join(root, 'node_modules/@obenno/cdr3po-wasm');
+    const installedRoot = path.join(root, 'node_modules/@axonflux/cdr3po-wasm');
     fs.mkdirSync(path.join(installedRoot, 'npm/dist'), { recursive: true });
     fs.writeFileSync(path.join(installedRoot, 'package.json'), canonicalJson({ type: 'module' }));
     fs.writeFileSync(
       path.join(installedRoot, 'npm/dist/index.js'),
       [
-        'export const PACKAGE_NAME = "@obenno/cdr3po-wasm";',
-        'export const VERSION = "1.3.0";',
+        'export const PACKAGE_NAME = "@axonflux/cdr3po-wasm";',
+        'export const VERSION = "1.4.0";',
         `export const PACKAGE_METADATA = Object.freeze({ publicationStatus: "${PUBLICATION_STATUS}" });`,
         'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/2" })]);',
         '',
       ].join('\n'),
     );
     const binding = {
-      candidate: { package: '@obenno/cdr3po-wasm', version: '1.3.0' },
+      candidate: { package: '@axonflux/cdr3po-wasm', version: '1.4.0' },
       inventory: { paths: ['npm/dist/index.js', 'package.json'] },
       policy: {
         publicationStatus: PUBLICATION_STATUS,
@@ -1981,7 +1981,7 @@ test('Bun root import audit uses Bun with auto-install disabled', async () => {
 test('Bun root import audit rejects trace-observed packaged reference reads', async () => {
   const root = fs.mkdtempSync(path.join(CONTROLLED_ROOT, 'cdr3po-root-import-bun-reference-'));
   try {
-    const installedRoot = path.join(root, 'node_modules/@obenno/cdr3po-wasm');
+    const installedRoot = path.join(root, 'node_modules/@axonflux/cdr3po-wasm');
     fs.mkdirSync(path.join(installedRoot, 'npm/dist'), { recursive: true });
     fs.mkdirSync(path.join(installedRoot, 'references'), { recursive: true });
     fs.writeFileSync(path.join(installedRoot, 'package.json'), canonicalJson({ type: 'module' }));
@@ -1989,15 +1989,15 @@ test('Bun root import audit rejects trace-observed packaged reference reads', as
     fs.writeFileSync(
       path.join(installedRoot, 'npm/dist/index.js'),
       [
-        'export const PACKAGE_NAME = "@obenno/cdr3po-wasm";',
-        'export const VERSION = "1.3.0";',
+        'export const PACKAGE_NAME = "@axonflux/cdr3po-wasm";',
+        'export const VERSION = "1.4.0";',
         `export const PACKAGE_METADATA = Object.freeze({ publicationStatus: "${PUBLICATION_STATUS}" });`,
         'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/2" })]);',
         '',
       ].join('\n'),
     );
     const binding = {
-      candidate: { package: '@obenno/cdr3po-wasm', version: '1.3.0' },
+      candidate: { package: '@axonflux/cdr3po-wasm', version: '1.4.0' },
       inventory: {
         paths: ['npm/dist/index.js', 'package.json', 'references/human-bcr@1.fa.gz'],
       },
@@ -2064,7 +2064,7 @@ test('distribution report, summary, evidence inventory, and freeze contracts rej
     const storageRoot = fixture.root;
     const workspace = identifyWorkspace(storageRoot);
     const cargoManifestPath = path.join(fixture.root, 'Cargo.toml');
-    fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.3.0"\n');
+    fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.4.0"\n');
     const metadataAndRightsAudit = auditMetadataAndRights(binding, cargoManifestPath);
     const evidenceRoot = path.join(storageRoot, 'evidence');
     fs.mkdirSync(evidenceRoot);
@@ -2151,10 +2151,10 @@ test('distribution report, summary, evidence inventory, and freeze contracts rej
       }
     }
     const cliCandidate = structuredClone(report);
-    cliCandidate.candidate.package = '@obenno/cdr3po';
+    cliCandidate.candidate.package = '@axonflux/cdr3po';
     assert.throws(() => validateDistributionReport(cliCandidate), /distribution candidate package drift/);
     const cliTarball = structuredClone(report);
-    cliTarball.candidate.filename = 'obenno-cdr3po-1.3.0.tgz';
+    cliTarball.candidate.filename = 'axonflux-cdr3po-1.4.0.tgz';
     assert.throws(() => validateDistributionReport(cliTarball), /distribution candidate filename drift/);
     assert.deepEqual(report.workspace, workspace);
     assert.deepEqual(report.storageFreeze.workspace, workspace);
@@ -2811,7 +2811,7 @@ test('installed consumer failure emits only its phase, never package exception t
   try {
     const harness = path.join(root, 'smoke-installed-consumer.mjs');
     fs.copyFileSync(path.resolve('scripts/smoke-installed-consumer.mjs'), harness);
-    const installed = path.join(root, 'node_modules/@obenno/cdr3po-wasm');
+    const installed = path.join(root, 'node_modules/@axonflux/cdr3po-wasm');
     fs.mkdirSync(installed, { recursive: true });
     fs.writeFileSync(path.join(installed, 'package.json'), '{"type":"module","exports":"./index.js"}');
     fs.writeFileSync(path.join(installed, 'index.js'), 'throw new Error("fixture-private-payload");\n');
@@ -2830,7 +2830,7 @@ test('installed consumer passes custom Direct and Worker smoke before requiring 
   const root = fs.mkdtempSync(path.join(tmpdir(), 'cdr3po-smoke-custom-'));
   try {
     const harness = path.join(root, 'smoke-installed-consumer.mjs');
-    const installed = path.join(root, 'node_modules/@obenno/cdr3po-wasm');
+    const installed = path.join(root, 'node_modules/@axonflux/cdr3po-wasm');
     const inputs = path.join(root, 'inputs');
     fs.mkdirSync(installed, { recursive: true });
     fs.mkdirSync(path.join(inputs, 'queries'), { recursive: true });
@@ -2869,7 +2869,7 @@ test('installed consumer stdout retains typed Worker query failures', () => {
   const root = fs.mkdtempSync(path.join(tmpdir(), 'cdr3po-smoke-output-'));
   try {
     const harness = path.join(root, 'smoke-installed-consumer.mjs');
-    const installed = path.join(root, 'node_modules/@obenno/cdr3po-wasm');
+    const installed = path.join(root, 'node_modules/@axonflux/cdr3po-wasm');
     const inputs = path.join(root, 'inputs');
     fs.mkdirSync(path.join(installed, 'references'), { recursive: true });
     fs.mkdirSync(path.join(inputs, 'queries'), { recursive: true });
@@ -3606,7 +3606,7 @@ function successfulProcessStub(command, args, options) {
 
 function writeFixtureConsumerLock(projectRoot, runtime) {
   const packageJson = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
-  const specifier = packageJson.dependencies['@obenno/cdr3po-wasm'];
+  const specifier = packageJson.dependencies['@axonflux/cdr3po-wasm'];
   const candidatePath = specifier.slice('file:'.length);
   const candidate = inspectCandidateTarball(fs.readFileSync(candidatePath));
   const candidatePackage = JSON.parse(candidate.contents.get('package.json').toString('utf8'));
@@ -3623,7 +3623,7 @@ function writeFixtureConsumerLock(projectRoot, runtime) {
             name: packageJson.name,
             version: packageJson.version,
           },
-          'node_modules/@obenno/cdr3po-wasm': {
+          'node_modules/@axonflux/cdr3po-wasm': {
             engines: candidatePackage.engines,
             integrity,
             license: candidatePackage.license,
@@ -3647,12 +3647,12 @@ function writeFixtureConsumerLock(projectRoot, runtime) {
       '    "": {',
       `      "name": ${JSON.stringify(packageJson.name)},`,
       '      "dependencies": {',
-      `        "@obenno/cdr3po-wasm": ${JSON.stringify(specifier)},`,
+      `        "@axonflux/cdr3po-wasm": ${JSON.stringify(specifier)},`,
       '      },',
       '    },',
       '  },',
       '  "packages": {',
-      `    "@obenno/cdr3po-wasm": [${JSON.stringify(`@obenno/cdr3po-wasm@${candidatePath}`)}, {}, ${JSON.stringify(integrity)}],`,
+      `    "@axonflux/cdr3po-wasm": [${JSON.stringify(`@axonflux/cdr3po-wasm@${candidatePath}`)}, {}, ${JSON.stringify(integrity)}],`,
       '  },',
       '}',
       '',
@@ -3923,11 +3923,11 @@ async function successfulBrowserStub({
 
 function installFixturePackage(projectRoot) {
   const packageJson = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
-  const specifier = packageJson.dependencies['@obenno/cdr3po-wasm'];
+  const specifier = packageJson.dependencies['@axonflux/cdr3po-wasm'];
   assert.ok(specifier.startsWith('file:'));
   const candidatePath = specifier.slice('file:'.length);
   const inventory = inspectCandidateTarball(fs.readFileSync(candidatePath));
-  const installedRoot = path.join(projectRoot, 'node_modules/@obenno/cdr3po-wasm');
+  const installedRoot = path.join(projectRoot, 'node_modules/@axonflux/cdr3po-wasm');
   for (const relative of inventory.paths) {
     const destination = path.join(installedRoot, relative);
     fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
@@ -4047,7 +4047,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
   const controlledDigestIndex = writeDistributionDigestIndex(root);
   const workspace = identifyWorkspace(root);
   const packageRoot = path.join(root, 'package');
-  const candidatePath = path.join(root, 'obenno-cdr3po-wasm-1.3.0.tgz');
+  const candidatePath = path.join(root, 'axonflux-cdr3po-wasm-1.4.0.tgz');
   const candidateReceiptPath = path.join(root, 'candidate-receipt.json');
   const stageReceiptPath = path.join(root, 'stage-receipt.json');
   const actualPackJsonPath = path.join(root, 'actual-pack.json');
@@ -4078,7 +4078,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
     'README.md': 'Research-only fixture package. Not validated for clinical diagnosis or treatment.\n',
     ...documents,
     'npm/dist/build-info.json': canonicalJson({
-      packageVersion: '1.3.0',
+      packageVersion: '1.4.0',
       schema: 'cdr3po.package-build/1',
     }),
     'npm/dist/cdr3po.wasm': Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]),
@@ -4087,8 +4087,8 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
       'export declare const Cdr3poError: new (...args: unknown[]) => Error;',
       'export declare function isCdr3poError(value: unknown): boolean;',
       'export declare const COMPARED_FIELDS: readonly string[];',
-      'export declare const PACKAGE_NAME: "@obenno/cdr3po-wasm";',
-      'export declare const VERSION: "1.3.0";',
+      'export declare const PACKAGE_NAME: "@axonflux/cdr3po-wasm";',
+      'export declare const VERSION: "1.4.0";',
       'export declare const PACKAGE_METADATA: Readonly<{ publicationStatus: string }>;',
       'export declare const COMPATIBILITY_PROFILES: readonly Readonly<{ queryPreparationPolicy: string; runtimeLimitPolicy: string }>[];',
       'export declare const PUBLICATION_STATUS: string;',
@@ -4103,8 +4103,8 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
       'export class Cdr3poError extends Error {}',
       'export function isCdr3poError(value) { return value instanceof Cdr3poError; }',
       'export const COMPARED_FIELDS = Object.freeze([]);',
-      'export const PACKAGE_NAME = "@obenno/cdr3po-wasm";',
-      'export const VERSION = "1.3.0";',
+      'export const PACKAGE_NAME = "@axonflux/cdr3po-wasm";',
+      'export const VERSION = "1.4.0";',
       `export const PACKAGE_METADATA = Object.freeze({ publicationStatus: "${PUBLICATION_STATUS}" });`,
       'export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: "iupac-query-preparation/1", runtimeLimitPolicy: "runtime-limits/2" })]);',
       `export const PUBLICATION_STATUS = "${PUBLICATION_STATUS}";`,
@@ -4114,14 +4114,14 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
       'export const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment";',
       '',
     ].join('\n'),
-    'npm/dist/metadata.js': `export const VERSION = "1.3.0";\nexport const PUBLICATION_STATUS = "${PUBLICATION_STATUS}";\nexport const QUERY_PREPARATION_POLICY = "iupac-query-preparation/1";\nexport const RUNTIME_LIMIT_POLICY = "runtime-limits/2";\n`,
+    'npm/dist/metadata.js': `export const VERSION = "1.4.0";\nexport const PUBLICATION_STATUS = "${PUBLICATION_STATUS}";\nexport const QUERY_PREPARATION_POLICY = "iupac-query-preparation/1";\nexport const RUNTIME_LIMIT_POLICY = "runtime-limits/2";\n`,
     'npm/dist/direct.d.ts': 'export declare function createDirectAnnotator(): Promise<unknown>;\n',
     'npm/dist/direct.js': 'export async function createDirectAnnotator() {}\n',
     'npm/dist/worker.d.ts': 'export declare function createWorkerAnnotator(): Promise<unknown>;\n',
     'npm/dist/worker.js': 'export async function createWorkerAnnotator() {}\n',
     'package.json': canonicalJson({
-      name: '@obenno/cdr3po-wasm',
-      version: '1.3.0',
+      name: '@axonflux/cdr3po-wasm',
+      version: '1.4.0',
       type: 'module',
       license: 'SEE LICENSE IN LICENSES.md',
       cdr3po: {
@@ -4155,11 +4155,11 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
     files: stageFiles,
     package: {
       license: 'SEE LICENSE IN LICENSES.md',
-      name: '@obenno/cdr3po-wasm',
+      name: '@axonflux/cdr3po-wasm',
       publicationStatus: PUBLICATION_STATUS,
       researchOnly: true,
       useLimitation: 'not-validated-for-clinical-diagnosis-or-treatment',
-      version: '1.3.0',
+      version: '1.4.0',
     },
     paths: stageFiles.map((entry) => entry.path),
     schema: 'cdr3po.controlled-package-stage/1',
@@ -4250,13 +4250,13 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
       entryCount: stageFiles.length,
       filename: path.basename(candidatePath),
       files: stageFiles.map((entry) => ({ mode: 0o644, path: entry.path, size: entry.bytes })),
-      id: '@obenno/cdr3po-wasm@1.3.0',
+      id: '@axonflux/cdr3po-wasm@1.4.0',
       integrity: artifact.integrity,
-      name: '@obenno/cdr3po-wasm',
+      name: '@axonflux/cdr3po-wasm',
       shasum: artifact.sha1,
       size: artifact.bytes,
       unpackedSize,
-      version: '1.3.0',
+      version: '1.4.0',
     },
   ]);
   writeCanonicalJson(candidateReceiptPath, {
@@ -4264,12 +4264,12 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
     artifact: {
       entryCount: stageFiles.length,
       filename: path.basename(candidatePath),
-      package: '@obenno/cdr3po-wasm',
+      package: '@axonflux/cdr3po-wasm',
       path: candidatePath,
       size: artifact.bytes,
       successfulRealPackInvocations: 1,
       unpackedSize,
-      version: '1.3.0',
+      version: '1.4.0',
       integrity: artifact.integrity,
       sha1: artifact.sha1,
       sha256: artifact.sha256,
@@ -4502,7 +4502,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
       use_limitation: 'not-validated-for-clinical-diagnosis-or-treatment',
     },
     runtime: {
-      cdr3po_version: '1.3.0',
+      cdr3po_version: '1.4.0',
       query_preparation_policy: QUERY_PREPARATION_POLICY,
       runtime_limit_policy: RUNTIME_LIMIT_POLICY,
     },
@@ -4570,8 +4570,8 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
         path: path.join(packageRoot, 'references/manifest.json'),
         ...measurement(path.join(packageRoot, 'references/manifest.json')),
       },
-      name: '@obenno/cdr3po-wasm',
-      version: '1.3.0',
+      name: '@axonflux/cdr3po-wasm',
+      version: '1.4.0',
       wasm: {
         path: path.join(packageRoot, 'npm/dist/cdr3po.wasm'),
         ...measurement(path.join(packageRoot, 'npm/dist/cdr3po.wasm')),
@@ -4609,12 +4609,12 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
         bytes: artifact.bytes,
         entry_count: stageFiles.length,
         integrity: artifact.integrity,
-        package: '@obenno/cdr3po-wasm',
+        package: '@axonflux/cdr3po-wasm',
         sha1: artifact.sha1,
         sha256: artifact.sha256,
         sha512: artifact.sha512,
         unpacked_size: unpackedSize,
-        version: '1.3.0',
+        version: '1.4.0',
       },
       receipt: measurement(candidateReceiptPath),
       stage_receipt: measurement(stageReceiptPath),
@@ -4625,7 +4625,7 @@ function createFinalCandidateFixture({ relocatedPixi = false, documents = {} } =
     lineage,
     preparation_receipt: measurement(preparationReceiptPath),
     runtime: {
-      cdr3po_version: '1.3.0',
+      cdr3po_version: '1.4.0',
       query_preparation_policy: QUERY_PREPARATION_POLICY,
       runtime_limit_policy: RUNTIME_LIMIT_POLICY,
     },
@@ -4932,8 +4932,8 @@ function executableIdentityFixture(file) {
 function referenceManifest() {
   return {
     notices: ['LICENSE', 'LICENSES.md', 'NOTICE', 'README.md'],
-    package: { name: '@obenno/cdr3po-wasm', version: '1.3.0' },
-    packageVersion: '1.3.0',
+    package: { name: '@axonflux/cdr3po-wasm', version: '1.4.0' },
+    packageVersion: '1.4.0',
     packs: [
       {
         componentRights: [
@@ -5770,15 +5770,15 @@ test('M1/M2/M3/M4: scannedFileCache, BigInt sameFile/staging cleanup, aliased co
       './worker': 'export declare function createWorker(): void;\n',
     };
     const aliasedSource = [
-      'import { Foo as LocalFoo, type Bar as LocalBar } from "@obenno/cdr3po-wasm";',
-      'import { createDirect as makeDirect } from "@obenno/cdr3po-wasm/direct";',
-      'import { createWorker as makeWorker } from "@obenno/cdr3po-wasm/worker";',
+      'import { Foo as LocalFoo, type Bar as LocalBar } from "@axonflux/cdr3po-wasm";',
+      'import { createDirect as makeDirect } from "@axonflux/cdr3po-wasm/direct";',
+      'import { createWorker as makeWorker } from "@axonflux/cdr3po-wasm/worker";',
     ].join('\n');
     assert.equal(assertInstalledTypeConsumerCoverage(aliasedSource, declarations).status, 'passed');
     const wrongExportAlias = [
-      'import { Other as Foo, type Bar as LocalBar } from "@obenno/cdr3po-wasm";',
-      'import { createDirect } from "@obenno/cdr3po-wasm/direct";',
-      'import { createWorker } from "@obenno/cdr3po-wasm/worker";',
+      'import { Other as Foo, type Bar as LocalBar } from "@axonflux/cdr3po-wasm";',
+      'import { createDirect } from "@axonflux/cdr3po-wasm/direct";',
+      'import { createWorker } from "@axonflux/cdr3po-wasm/worker";',
     ].join('\n');
     assert.throws(
       () => assertInstalledTypeConsumerCoverage(wrongExportAlias, declarations),
@@ -6191,7 +6191,7 @@ test('M19/M20: validateCompletedEvidenceIdentity enforces format when verifyArti
         integrity: binding.candidate.integrity,
       };
       const cargoManifestPath = path.join(fixture.root, 'Cargo.toml');
-      fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.3.0"\n');
+      fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.4.0"\n');
       const freezeRecordPath = path.join(evidenceRoot, 'freeze-record.json');
       const postFreezeAttestationPath = path.join(evidenceRoot, 'post-freeze-attestation.json');
       fs.writeFileSync(freezeRecordPath, '{}\n');
@@ -6908,7 +6908,7 @@ test('Review5 Domain D M-3: validateDistributionReport enforces exact binding of
       integrity: binding.candidate.integrity,
     };
     const cargoManifestPath = path.join(fixture.root, 'Cargo.toml');
-    fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.3.0"\n');
+    fs.writeFileSync(cargoManifestPath, '[package]\nname = "cdr3po"\nversion = "1.4.0"\n');
     const freezeRecordPath = path.join(evidenceRoot, 'freeze-record.json');
     const postFreezeAttestationPath = path.join(evidenceRoot, 'post-freeze-attestation.json');
     fs.writeFileSync(freezeRecordPath, '{}\n');
@@ -7021,8 +7021,8 @@ test('Review5 Domain D L-2: storedCandidatePath rejects empty, dot, dot-dot, and
       );
     }
     assert.equal(
-      storedCandidatePath(workspace, { sha256, filename: 'obenno-cdr3po-wasm-1.3.0.tgz' }),
-      path.join(workspace.root, 'candidate', sha256, 'obenno-cdr3po-wasm-1.3.0.tgz'),
+      storedCandidatePath(workspace, { sha256, filename: 'axonflux-cdr3po-wasm-1.4.0.tgz' }),
+      path.join(workspace.root, 'candidate', sha256, 'axonflux-cdr3po-wasm-1.4.0.tgz'),
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

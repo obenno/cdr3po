@@ -9,8 +9,11 @@ const installation = 'getting-started/installation.md';
 const integration = 'agents/developer-integration.md';
 // The root package is the SDK, including on older releases before the CLI split.
 const requiredPins = new Map([[pkg.name, new Set([installation, 'agents.md', integration])]]);
-if (pkg.name === '@obenno/cdr3po-wasm') {
-  requiredPins.set('@obenno/cdr3po', new Set([installation, integration]));
+const scope = pkg.name.slice(0, pkg.name.indexOf('/'));
+const escapedScope = scope.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const scopedPinPattern = new RegExp(`(${escapedScope}\\/cdr3po(?:-wasm)?)@([~^<>=*\\w.+-]*[\\w*])`, 'g');
+if (pkg.name.endsWith('-wasm')) {
+  requiredPins.set(pkg.name.slice(0, -'-wasm'.length), new Set([installation, integration]));
 }
 const suffix = `?v=${encodeURIComponent(version)}`;
 
@@ -50,7 +53,7 @@ for (const file of readdirSync('dist', { recursive: true, withFileTypes: true })
     assert(text.split('\n---\n', 1)[0].includes(`\nversion: "${version}"`), `Wrong version in ${slug}`);
     // Reference pages intentionally cite historical package versions.
     if (!slug.startsWith('reference/')) {
-      for (const [, name, pin] of text.matchAll(/(@obenno\/cdr3po(?:-wasm)?)@([~^<>=*\w.+-]*[\w*])/g)) {
+      for (const [, name, pin] of text.matchAll(scopedPinPattern)) {
         assert.equal(pin, version, `Update the npm install pin in ${slug} for ${name}`);
         requiredPins.get(name)?.delete(slug);
       }

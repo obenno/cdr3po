@@ -9,7 +9,7 @@ When you submit a sequence, cdr3po annotates it against your chosen reference. I
 
 ## How release testing works
 
-1. **Save the expected results once per TRUST4 version.** Run the pinned standalone TRUST4 annotator twice on the same queries with the same references. The outputs must agree in both runs. Save the queries, expected results and checksums in the [golden oracle](https://github.com/obenno/cdr3po/blob/v1.3.0/qualification/oracle/golden/RUN_LOG.md). Regenerate it only when upgrading TRUST4.
+1. **Save the expected results once per TRUST4 version.** Run the pinned standalone TRUST4 annotator twice on the same queries with the same references. The outputs must agree in both runs. Save the queries, expected results and checksums in the [golden oracle](https://github.com/obenno/cdr3po/blob/v1.4.0/qualification/oracle/golden/RUN_LOG.md). Regenerate it only when upgrading TRUST4.
 2. **Test each cdr3po release.** Verify the saved files and reference checksums. Run each query twice through the Rust library, native CLI, Direct WebAssembly and Worker WebAssembly.
 3. **Require an exact match.** Compare [20 AIRR fields](/cdr3po/reference/output-format/#mapping-to-trust4---outputformat-1-airr-tsv-columns) per result. All 90,240 comparisons must match. Missing or extra rows, crashes, inconsistent repeats and unexpected warnings also fail the check.
 
@@ -18,9 +18,9 @@ When you submit a sequence, cdr3po annotates it against your chosen reference. I
 | Natural BCR sequences | 300 | 50 forward sequences per combination of human or mouse and `IGH`, `IGK` or `IGL`. Each contains only A, C, G and T. |
 | Ambiguous bases and controls | 264 | 88 groups based on two human `IGH` sequences. Each group tests an ambiguity code, an `N` at the same position and the original sequence. |
 
-### Comparison results for 1.3.0
+### Comparison results for 1.4.0
 
-The local regression run for 1.3.0 produced **zero mismatches**. The Rust library, native CLI, Direct WASM and Worker WASM returned identical records across both runs. The comparison used the source build. The release process checks the packaged software separately.
+The local regression run for 1.4.0 produced **zero mismatches**. The Rust library, native CLI, Direct WASM and Worker WASM returned identical records across both runs. The comparison used the source build. The release process checks the packaged software separately.
 
 | Test set | Field comparisons | Mismatches |
 |---|---:|---:|
@@ -34,7 +34,7 @@ Separate tests check that Direct and Worker each reject 146 deliberately altered
 
 ## Built-in profiles (`cdr3po.compatibility-profile/2`)
 
-Choose a profile that matches the organism your sample came from. Both profiles use revision 5 in cdr3po 1.3.0. Each requires its [exact Reference Pack](/cdr3po/guides/reference-packs/) and supports BCR loci `IGH`, `IGK` and `IGL`.
+Choose a profile that matches the organism your sample came from. Both profiles use revision 5 in cdr3po 1.4.0. Each requires its [exact Reference Pack](/cdr3po/guides/reference-packs/) and supports BCR loci `IGH`, `IGK` and `IGL`.
 
 | Profile ID | Organism (taxon ID) | Reference Pack | FASTA policy |
 |---|---|---|---|
@@ -69,4 +69,4 @@ The comparator matches rows by `sequence_id` and checks their order. Empty field
 
 The natural sequences came from [Observed Antibody Space](https://opig.stats.ox.ac.uk/webapps/oas/) ([Kovaltsuk et al.](https://doi.org/10.4049/jimmunol.1800708), [Olsen et al.](https://doi.org/10.1002/pro.4205), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). [Mor et al. (2021)](https://doi.org/10.1371/journal.ppat.1009165) contributed the human data and [Alsoussi et al. (2020)](https://doi.org/10.4049/jimmunol.2000583) the mouse data.
 
-See the [comparison run log](https://github.com/obenno/cdr3po/blob/v1.3.0/qualification/oracle/golden/RUN_LOG.md) for data selection and modifications, the [reference notices](/cdr3po/reference/licensing-and-notices/) for germline data credits, and the [TRUST4 paper and citation guidance](/cdr3po/getting-started/overview/#trust4-acknowledgment-and-citation) for the original method.
+See the [comparison run log](https://github.com/obenno/cdr3po/blob/v1.4.0/qualification/oracle/golden/RUN_LOG.md) for data selection and modifications, the [reference notices](/cdr3po/reference/licensing-and-notices/) for germline data credits, and the [TRUST4 paper and citation guidance](/cdr3po/getting-started/overview/#trust4-acknowledgment-and-citation) for the original method.

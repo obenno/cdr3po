@@ -79,9 +79,9 @@ export async function verifyBrowserBuild({ distRoot: distRootInput, installedRoo
     'browser import map contains unexpected top-level keys',
   );
   const expectedImports = Object.freeze({
-    '@obenno/cdr3po-wasm': './vendor/cdr3po/npm/dist/index.js',
-    '@obenno/cdr3po-wasm/direct': './vendor/cdr3po/npm/dist/direct.js',
-    '@obenno/cdr3po-wasm/worker': './vendor/cdr3po/npm/dist/worker.js',
+    '@axonflux/cdr3po-wasm': './vendor/cdr3po/npm/dist/index.js',
+    '@axonflux/cdr3po-wasm/direct': './vendor/cdr3po/npm/dist/direct.js',
+    '@axonflux/cdr3po-wasm/worker': './vendor/cdr3po/npm/dist/worker.js',
   });
   for (const [specifier, expectedPath] of Object.entries(expectedImports)) {
     const mapped = importMap.imports[specifier];

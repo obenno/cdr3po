@@ -2,14 +2,14 @@
 
 The runnable [browser template](../examples/browser/README.md) in the source
 repository demonstrates the public ESM root, Direct Annotator, and Worker
-Annotator with a sealed local `@obenno/cdr3po-wasm` tarball. Keep the validation
+Annotator with a sealed local `@axonflux/cdr3po-wasm` tarball. Keep the validation
 workspace and candidate on the authorized localhost system.
 
 cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
 
 ## Distribution Qualification
 
-The [1.3.0 browser walkthrough](../website/src/content/docs/guides/browser-integration.md) uses `@obenno/cdr3po-wasm`. Each SDK release requires its own Distribution Qualification. A pass verifies package behavior in the tested environments. You assess sequence quality and interpret the annotations.
+The [1.4.0 browser walkthrough](../website/src/content/docs/guides/browser-integration.md) uses `@axonflux/cdr3po-wasm`. Each SDK release requires its own Distribution Qualification. A pass verifies package behavior in the tested environments. You assess sequence quality and interpret the annotations.
 
 **Accepted result: version 1.3.0 passed all distribution checks.** The [accepted archive](reference-publication-gate.md#release-acceptance) from `fa2bcc3` passed clean offline npm and Bun installs, the Chrome `156.0.8078.47` browser test, leak audits, and the immutable freeze with all 41 installed files verified and no page or console errors.
 
@@ -66,7 +66,7 @@ pixi run --offline --locked --no-install distribution-qualification \
 
 Only the verified `terminal-evidence-envelope.json` attests completed
 Distribution Qualification. A source test, standalone browser pass, or
-historical result does not establish a final `1.3.0` result or clear the
+historical result does not establish a final `1.4.0` result or clear the
 Publication Gate.
 
 ## Standalone browser check
@@ -84,14 +84,14 @@ containing byte-identical copies of `tests/browser_example_smoke.mjs`,
 from the reviewed checkout, with their original basenames. The `--` forwards
 that directory to the runner after Pixi's seven declared arguments.
 
-For the 1.3.0 candidate, use the matching SDK tarball, inputs and tools from
+For the 1.4.0 candidate, use the matching SDK tarball, inputs and tools from
 the reviewed checkout. For the archived `1.2.0` run, follow the
 [instructions at `ebde0b7`](https://github.com/obenno/cdr3po/blob/ebde0b7/docs/browser-example.md#standalone-browser-check)
 with the runner files from that same checkout.
 
 ```bash
 pixi run --offline --locked --no-install browser-example-validate \
-  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-wasm-1.3.0.tgz \
+  /data/tmp/opencode/CONTROLLED/axonflux-cdr3po-wasm-1.4.0.tgz \
   /data/tmp/opencode/CONTROLLED/candidate-receipt.json \
   /data/tmp/opencode/CONTROLLED/browser-candidate-contract.json \
   /data/tmp/opencode/CONTROLLED/browser-installed-inventory.json \
@@ -116,7 +116,7 @@ workspace and rewrites only that copy's dependency to the absolute local `.tgz`:
 ```json
 {
   "dependencies": {
-    "@obenno/cdr3po-wasm": "file:/data/tmp/opencode/.../obenno-cdr3po-wasm-1.3.0.tgz"
+    "@axonflux/cdr3po-wasm": "file:/data/tmp/opencode/.../axonflux-cdr3po-wasm-1.4.0.tgz"
   }
 }
 ```
@@ -134,16 +134,16 @@ Bun consumers can use the same local artifact without rebuilding:
 
 ```bash
 bun add --ignore-scripts --no-save \
-  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-wasm-1.3.0.tgz
+  /data/tmp/opencode/CONTROLLED/axonflux-cdr3po-wasm-1.4.0.tgz
 ```
 
 No application module imports `npm/src`, `npm/dist` from the repository, or any
 other source-tree package path. Application code uses only:
 
 ```js
-import { COMPATIBILITY_PROFILES, Cdr3poError } from "@obenno/cdr3po-wasm";
-import { createDirectAnnotator } from "@obenno/cdr3po-wasm/direct";
-import { createWorkerAnnotator } from "@obenno/cdr3po-wasm/worker";
+import { COMPATIBILITY_PROFILES, Cdr3poError } from "@axonflux/cdr3po-wasm";
+import { createDirectAnnotator } from "@axonflux/cdr3po-wasm/direct";
+import { createWorkerAnnotator } from "@axonflux/cdr3po-wasm/worker";
 ```
 
 Vite externalizes those three bare specifiers. A generated import map resolves
@@ -190,7 +190,7 @@ instantiates WASM, and loads one retained Annotation Runtime. Calls to
 `annotate()` then return synchronously:
 
 ```js
-import { createDirectAnnotator } from "@obenno/cdr3po-wasm/direct";
+import { createDirectAnnotator } from "@axonflux/cdr3po-wasm/direct";
 
 const direct = await createDirectAnnotator({
   reference: { kind: "profile", profile: "human-bcr" },
@@ -209,7 +209,7 @@ same-origin module worker, runs one Direct Annotator inside it, accepts work in
 FIFO order, and rejects excess accepted-unsettled work immediately:
 
 ```js
-import { createWorkerAnnotator } from "@obenno/cdr3po-wasm/worker";
+import { createWorkerAnnotator } from "@axonflux/cdr3po-wasm/worker";
 
 const worker = await createWorkerAnnotator({
   reference: { kind: "profile", profile: "mouse-bcr" },

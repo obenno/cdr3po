@@ -7,12 +7,12 @@ import path from 'node:path';
 import test from 'node:test';
 
 const source = path.resolve(import.meta.dirname, '../npm/cli');
-const version = '1.3.0';
-const sdk = '@obenno/cdr3po-wasm';
+const version = '1.4.0';
+const sdk = '@axonflux/cdr3po-wasm';
 const platforms = ['linux-x64', 'linux-arm64', 'darwin-arm64', 'win32-x64'];
 const commands = ['cdr3po', 'compare-trust4'];
 const host = `${process.platform}-${process.arch}`;
-const native = `@obenno/cdr3po-${host}`;
+const native = `@axonflux/cdr3po-${host}`;
 const windows = process.platform === 'win32';
 const hostTest = platforms.includes(host) ? test : test.skip;
 
@@ -22,13 +22,13 @@ function manifest(dir) {
 
 test('public CLI pins the SDK and each native package without install scripts', () => {
   const pkg = manifest(source);
-  assert.equal(pkg.name, '@obenno/cdr3po');
+  assert.equal(pkg.name, '@axonflux/cdr3po');
   assert.equal(pkg.version, version);
   assert.equal(pkg.engines.node, '>=22');
   assert.equal(pkg.publishConfig.access, 'public');
   assert.deepEqual(pkg.dependencies, { [sdk]: version });
   assert.deepEqual(pkg.optionalDependencies, Object.fromEntries(
-    platforms.map((platform) => [`@obenno/cdr3po-${platform}`, version]),
+    platforms.map((platform) => [`@axonflux/cdr3po-${platform}`, version]),
   ));
   assert.deepEqual(Object.keys(pkg.bin).sort(), commands);
   for (const command of commands) {
@@ -44,7 +44,7 @@ function fixture(t) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'npm launcher #')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const modules = path.join(dir, 'install', 'node_modules');
-  const cli = path.join(modules, '@obenno/cdr3po');
+  const cli = path.join(modules, '@axonflux/cdr3po');
   const platform = path.join(modules, native);
   const wasm = path.join(cli, 'node_modules', sdk);
   const references = path.join(wasm, 'references');

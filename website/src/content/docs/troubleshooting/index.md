@@ -7,7 +7,7 @@ For annotation errors, start with `code` and `operation`. The native CLI writes 
 
 ## Imports fail after upgrading or the npm CLI cannot start
 
-Starting in 1.3.0, `@obenno/cdr3po` launches native commands. If a JavaScript import fails after an upgrade, check your lockfile. A `^1.2.0` range can select 1.3.0. [Pin the old SDK or migrate](/cdr3po/getting-started/installation/#migrate-from-120) to `@obenno/cdr3po-wasm`, including `/direct`, `/worker`, browser import maps and asset copy paths.
+Starting in 1.4.0, all npm packages publish under `@axonflux` (`@axonflux/cdr3po` for the native CLI and `@axonflux/cdr3po-wasm` for the JavaScript/TypeScript SDK; previously `@obenno/cdr3po` and `@obenno/cdr3po-wasm` in 1.3.0). If a JavaScript import fails after an upgrade, check your lockfile and [follow the migration guide](/cdr3po/getting-started/installation/#migrate-from-120) to update imports, `/direct`, `/worker`, browser import maps and asset copy paths.
 
 For the npm CLI, check `node --version` (≥22) and the [supported systems and architectures](/cdr3po/getting-started/installation/#native-cli-downloads). Linux requires glibc ≥2.27. If npm skipped optional dependencies, add `--include=optional` to the [CLI install command](/cdr3po/getting-started/installation/#native-cli-with-npm) so npm can select the native binary. Run `cdr3po --version` before retrying the query.
 
@@ -15,7 +15,7 @@ For the npm CLI, check `node --version` (≥22) and the [supported systems and a
 
 The SDK and prebuilt native `cdr3po` release binaries include both BCR packs. A raw Git checkout (or source build without `CDR3PO_EMBED_REFERENCES_DIR`) includes the manifest only. A root import can succeed before the first attempt to read WASM or a reference.
 
-1. For JavaScript, check `details.asset`. Verify that `npm/dist/cdr3po.wasm` and `references/<packId>.fa.gz` exist under the same `node_modules/@obenno/cdr3po-wasm/` installation.
+1. For JavaScript, check `details.asset`. Verify that `npm/dist/cdr3po.wasm` and `references/<packId>.fa.gz` exist under the same `node_modules/@axonflux/cdr3po-wasm/` installation.
 2. For `--profile` overrides or source builds, point `CDR3PO_REFERENCES_DIR` at the SDK's `references/` directory or unset it to restore the [default lookup](/cdr3po/guides/rust-and-cli/#verified-reference-pack) (embedded packs on prebuilt binaries, or the SDK dependency in the npm launcher). A stale `references/manifest.json` beside the executable takes precedence over embedded packs. To bypass discovery, pass both `--reference-pack` and `--manifest` with the profile.
 3. In a browser, inspect the final response URL. A `200` response carrying the application HTML instead of binary data is still wrong. Check relative paths in `locateAsset`.
 

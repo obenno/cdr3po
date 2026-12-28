@@ -1,6 +1,6 @@
 # Direct Annotator
 
-`@obenno/cdr3po-wasm/direct` is the in-process WebAssembly adapter for singleton V(D)J
+`@axonflux/cdr3po-wasm/direct` is the in-process WebAssembly adapter for singleton V(D)J
 annotation. Its factory is asynchronous; after successful initialization,
 `annotate()` is synchronous and reuses one Rust-owned Annotation Runtime.
 
@@ -8,14 +8,14 @@ This package is for research use only and is not validated for clinical diagnosi
 
 ## Install and import
 
-In 1.3.0, the JavaScript and TypeScript SDK moves to
-`@obenno/cdr3po-wasm`. The old name, `@obenno/cdr3po`, launches the native CLI.
-To keep existing SDK imports, pin `@obenno/cdr3po@1.2.0` exactly: `^1.2.0`
-allows the breaking upgrade.
+Starting in 1.4.0, all six npm packages publish under the `@axonflux` scope:
+install `@axonflux/cdr3po-wasm` for the JavaScript/TypeScript SDK and
+`@axonflux/cdr3po` for the native CLI launcher (previously `@obenno/cdr3po-wasm`
+and `@obenno/cdr3po` in 1.3.0; `@obenno/cdr3po@1.2.0` for pre-split SDK imports).
 
-With Node.js ≥22, run `npm install --save-exact @obenno/cdr3po-wasm@1.3.0`.
+With Node.js ≥22, run `npm install --save-exact @axonflux/cdr3po-wasm@1.4.0`.
 For Bun ≥1.4, use
-`bun add --exact @obenno/cdr3po-wasm@1.3.0`. The SDK is ESM-only. Importing
+`bun add --exact @axonflux/cdr3po-wasm@1.4.0`. The SDK is ESM-only. Importing
 the root loads no WebAssembly, references, network resources or workers.
 
 All closed metadata exported from the root is recursively frozen at runtime,
@@ -30,8 +30,8 @@ import {
   REFERENCE_PACKS,
   Cdr3poError,
   isCdr3poError,
-} from "@obenno/cdr3po-wasm";
-import { createDirectAnnotator } from "@obenno/cdr3po-wasm/direct";
+} from "@axonflux/cdr3po-wasm";
+import { createDirectAnnotator } from "@axonflux/cdr3po-wasm/direct";
 ```
 
 The `/direct` entry point also exports the error helpers and core request
@@ -138,7 +138,7 @@ the source baseline used by the port.
 
 Direct annotation runs on the caller's thread. Use it only when synchronous work
 is acceptable. For asynchronous FIFO work off the UI thread, use
-[`@obenno/cdr3po-wasm/worker`](worker-annotator.md), which owns one Direct Annotator
+[`@axonflux/cdr3po-wasm/worker`](worker-annotator.md), which owns one Direct Annotator
 inside a browser module worker and uses the same exact profiles and asset seam.
 
 ## Asset resolution
@@ -151,7 +151,7 @@ type LocateAsset = (
 ) => string | URL | Promise<string | URL>;
 ```
 
-Copy assets from `node_modules/@obenno/cdr3po-wasm/`. Keep `npm/dist/cdr3po.wasm`
+Copy assets from `node_modules/@axonflux/cdr3po-wasm/`. Keep `npm/dist/cdr3po.wasm`
 beside the modules and `references/*.fa.gz` at the SDK root. Relative strings
 resolve against `npm/dist/assets.js`. The adapter uses absolute strings and
 `URL` values as supplied. A bundler or static host may

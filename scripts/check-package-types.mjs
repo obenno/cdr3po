@@ -80,7 +80,7 @@ assert.ok(packedPaths.length > 0, 'npm pack must report packed files');
 
 const consumer = await mkdtemp(resolve(tmpdir(), 'cdr3po-types-'));
 try {
-  const installedPackage = resolve(consumer, 'node_modules/@obenno/cdr3po-wasm');
+  const installedPackage = resolve(consumer, 'node_modules/@axonflux/cdr3po-wasm');
   for (const relPath of packedPaths) {
     const destination = resolve(installedPackage, relPath);
     await mkdir(dirname(destination), { recursive: true });
@@ -105,11 +105,11 @@ try {
   type AnnotationRecord,
   type Organism,
   type ReceptorLocus,
-} from '@obenno/cdr3po-wasm';
+} from '@axonflux/cdr3po-wasm';
 // @ts-expect-error qualification provenance is no longer part of the SDK
-import type { QualificationProvenance } from '@obenno/cdr3po-wasm';
+import type { QualificationProvenance } from '@axonflux/cdr3po-wasm';
 // @ts-expect-error caller query scope is no longer part of the SDK
-import type { QueryScopeEvidence } from '@obenno/cdr3po-wasm';
+import type { QueryScopeEvidence } from '@axonflux/cdr3po-wasm';
 import {
   Cdr3poError as DirectCdr3poError,
   createDirectAnnotator,
@@ -117,7 +117,7 @@ import {
   type AnnotationRecord as DirectAnnotationRecord,
   type CreateDirectAnnotatorOptions,
   type DirectAnnotator,
-} from '@obenno/cdr3po-wasm/direct';
+} from '@axonflux/cdr3po-wasm/direct';
 import {
   Cdr3poError as WorkerCdr3poError,
   createWorkerAnnotator,
@@ -125,7 +125,7 @@ import {
   type AnnotationRecord as WorkerAnnotationRecord,
   type CreateWorkerAnnotatorOptions,
   type WorkerAnnotator,
-} from '@obenno/cdr3po-wasm/worker';
+} from '@axonflux/cdr3po-wasm/worker';
 
 const options: CreateDirectAnnotatorOptions = {
   reference: { kind: 'custom', bytes: new Uint8Array([62, 120, 10, 65, 10]) },

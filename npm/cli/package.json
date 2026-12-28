@@ -1,6 +1,6 @@
 {
-  "name": "@obenno/cdr3po",
-  "version": "1.3.0",
+  "name": "@axonflux/cdr3po",
+  "version": "1.4.0",
   "description": "Native command-line tools for research-only V(D)J annotation and TRUST4 comparison.",
   "type": "module",
   "engines": {
@@ -31,12 +31,12 @@
     "LICENSES.md"
   ],
   "dependencies": {
-    "@obenno/cdr3po-wasm": "1.3.0"
+    "@axonflux/cdr3po-wasm": "1.4.0"
   },
   "optionalDependencies": {
-    "@obenno/cdr3po-linux-x64": "1.3.0",
-    "@obenno/cdr3po-linux-arm64": "1.3.0",
-    "@obenno/cdr3po-darwin-arm64": "1.3.0",
-    "@obenno/cdr3po-win32-x64": "1.3.0"
+    "@axonflux/cdr3po-linux-x64": "1.4.0",
+    "@axonflux/cdr3po-linux-arm64": "1.4.0",
+    "@axonflux/cdr3po-darwin-arm64": "1.4.0",
+    "@axonflux/cdr3po-win32-x64": "1.4.0"
   }
 }

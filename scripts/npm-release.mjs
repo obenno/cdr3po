@@ -41,14 +41,11 @@ async function registryMetadata(name) {
 
 export function published(pkg, metadata) {
   assert.match(pkg.version, stable);
-  if (metadata === null) {
-    assert.notEqual(pkg.name, cli.name, 'Missing published stable npm baseline');
-    return false;
-  }
+  if (metadata === null) return false;
   assert.equal(metadata.name, pkg.name);
   assert.ok(metadata.versions && typeof metadata.versions === 'object' && !Array.isArray(metadata.versions));
   const versions = Object.keys(metadata.versions).filter(v => stable.test(v));
-  if (pkg.name === cli.name) assert.ok(versions.length, 'Missing published stable npm baseline');
+  assert.ok(versions.length, `Missing published stable npm baseline for ${pkg.name}`);
   for (const version of versions) {
     assert.ok(pkg.version.localeCompare(version, 'en', { numeric: true }) >= 0,
       `${pkg.name} already has a newer stable version`);

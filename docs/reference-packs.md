@@ -1,6 +1,6 @@
 # Exact Reference Packs and Controlled Package Assembly
 
-`@obenno/cdr3po-wasm` is for research use only and is not validated for clinical diagnosis or treatment.
+`@axonflux/cdr3po-wasm` is for research use only and is not validated for clinical diagnosis or treatment.
 
 The SDK contains the immutable `human-bcr@1` and `mouse-bcr@1` Reference Packs.
 Use the [Direct or Worker example](#built-in-direct-and-worker-initialization)
@@ -147,11 +147,11 @@ or repacks the candidate.
 
 ## Built-in Direct and Worker initialization
 
-With the 1.3.0 SDK and its packs installed, run this module with Node.js or
+With the 1.4.0 SDK and its packs installed, run this module with Node.js or
 Bun. Expect `human-bcr@1`.
 
 ```js
-import { createDirectAnnotator } from "@obenno/cdr3po-wasm/direct";
+import { createDirectAnnotator } from "@axonflux/cdr3po-wasm/direct";
 
 const annotator = await createDirectAnnotator({
   reference: { kind: "profile", profile: "human-bcr" },
@@ -175,7 +175,7 @@ contract. The host resolves WASM and the selected pack once, then the module
 worker owns one Direct Annotator and returns asynchronous records equivalent to
 Direct.
 
-In v1.3.0, `human-bcr` and `mouse-bcr` use `cdr3po.compatibility-profile/2`
+In v1.4.0, `human-bcr` and `mouse-bcr` use `cdr3po.compatibility-profile/2`
 revision 5. Both retain the same `@1` pack bytes. The `cdr3po.annotation/3`
 record identifies the selected pack by `provenance.reference.packId` and
 `provenance.reference.rawSha256`. A custom FASTA has `reference.kind: "custom"`,

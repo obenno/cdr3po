@@ -10,8 +10,8 @@ Run one example and check the V gene call and junction. Both the prebuilt CLI an
 Follow [Installation](/cdr3po/getting-started/installation/) for **one** of these paths. Each example includes the entire query. Do not append dots to indicate missing bases: each dot becomes `N`.
 
 - **Standalone CLI:** [Download the native archive and put `cdr3po` on `PATH`](/cdr3po/getting-started/installation/#native-cli-downloads). Both BCR profiles are embedded in the binary.
-- **CLI via npm:** Use Node.js ≥22 and `@obenno/cdr3po@1.3.0` installed globally on a [supported platform](/cdr3po/getting-started/installation/#native-cli-downloads).
-- **JavaScript:** Use a project with `@obenno/cdr3po-wasm@1.3.0` installed and Node.js ≥22 or Bun ≥1.4. For a Worker in a web page, use the [browser walkthrough](/cdr3po/guides/browser-integration/).
+- **CLI via npm:** Use Node.js ≥22 and `@axonflux/cdr3po@1.4.0` installed globally on a [supported platform](/cdr3po/getting-started/installation/#native-cli-downloads).
+- **JavaScript:** Use a project with `@axonflux/cdr3po-wasm@1.4.0` installed and Node.js ≥22 or Bun ≥1.4. For a Worker in a web page, use the [browser walkthrough](/cdr3po/guides/browser-integration/).
 
 ## 1. Run an annotation
 
@@ -49,8 +49,8 @@ If you [built from source](/cdr3po/getting-started/installation/#build-from-sour
 Save as `first.mjs` and run `node first.mjs` or `bun first.mjs`. The Direct Annotator loads the pack asynchronously. Once the factory resolves, `annotate()` returns a record synchronously.
 
 ```js
-import { isCdr3poError } from "@obenno/cdr3po-wasm";
-import { createDirectAnnotator } from "@obenno/cdr3po-wasm/direct";
+import { isCdr3poError } from "@axonflux/cdr3po-wasm";
+import { createDirectAnnotator } from "@axonflux/cdr3po-wasm/direct";
 
 let annotator;
 try {
@@ -69,7 +69,7 @@ try {
 
 ## 2. Check the record
 
-All three examples return `schema: "cdr3po.annotation/3"`. Check `provenance.cdr3poVersion` for `1.3.0`. The human pack column applies to both the CLI (standalone or npm) and JavaScript.
+All three examples return `schema: "cdr3po.annotation/3"`. Check `provenance.cdr3poVersion` for `1.4.0`. The human pack column applies to both the CLI (standalone or npm) and JavaScript.
 
 | Field | CLI toy query | Human pack fragment |
 |---|---|---|

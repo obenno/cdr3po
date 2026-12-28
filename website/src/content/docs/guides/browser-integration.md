@@ -7,14 +7,14 @@ Run one annotation in a browser module Worker and display the V gene call and re
 
 ## Prerequisites
 
-Start in a fresh JavaScript project directory. [Install `@obenno/cdr3po-wasm@1.3.0` with npm or Bun](/cdr3po/getting-started/installation/#javascript-sdk). The SDK includes the human reference pack. You need a POSIX shell with `cp`, Python 3 for the local server, and a browser with WebAssembly, import maps and module Workers. The standalone page needs no framework or build step.
+Start in a fresh JavaScript project directory. [Install `@axonflux/cdr3po-wasm@1.4.0` with npm or Bun](/cdr3po/getting-started/installation/#javascript-sdk). The SDK includes the human reference pack. You need a POSIX shell with `cp`, Python 3 for the local server, and a browser with WebAssembly, import maps and module Workers. The standalone page needs no framework or build step.
 
 ## 1. Copy the installed assets
 
 Run these commands from your project directory. Keep the entire `npm/dist/` tree together so the Worker can resolve its sibling modules. The `references/` directory belongs two levels above `dist/`.
 
 ```bash
-pkg=node_modules/@obenno/cdr3po-wasm
+pkg=node_modules/@axonflux/cdr3po-wasm
 mkdir -p public/vendor/cdr3po/npm
 cp -R "$pkg/npm/dist" public/vendor/cdr3po/npm/
 cp -R "$pkg/references" public/vendor/cdr3po/
@@ -37,9 +37,9 @@ Save this file as `public/index.html`. Place the import map before the module th
   <script type="importmap">
   {
     "imports": {
-      "@obenno/cdr3po-wasm": "./vendor/cdr3po/npm/dist/index.js",
-      "@obenno/cdr3po-wasm/direct": "./vendor/cdr3po/npm/dist/direct.js",
-      "@obenno/cdr3po-wasm/worker": "./vendor/cdr3po/npm/dist/worker.js"
+      "@axonflux/cdr3po-wasm": "./vendor/cdr3po/npm/dist/index.js",
+      "@axonflux/cdr3po-wasm/direct": "./vendor/cdr3po/npm/dist/direct.js",
+      "@axonflux/cdr3po-wasm/worker": "./vendor/cdr3po/npm/dist/worker.js"
     }
   }
   </script>
@@ -57,8 +57,8 @@ Save this file as `public/index.html`. Place the import map before the module th
 Save this module as `public/app.js`. The `pagehide` handler covers a user leaving while work is pending. If initialization finishes after `pagehide`, `finally` still disposes the late instance.
 
 ```js
-import { isCdr3poError } from "@obenno/cdr3po-wasm";
-import { createWorkerAnnotator } from "@obenno/cdr3po-wasm/worker";
+import { isCdr3poError } from "@axonflux/cdr3po-wasm";
+import { createWorkerAnnotator } from "@axonflux/cdr3po-wasm/worker";
 
 const output = document.querySelector("#result");
 let worker;
@@ -94,7 +94,7 @@ Serve only `public/` from the project root:
 python3 -m http.server 8000 --bind 127.0.0.1 --directory public
 ```
 
-Open `http://127.0.0.1:8000/`. Expect `IGHV3-11*01 / human-bcr@1 / 1.3.0`. The page shows the V gene call, reference pack ID and cdr3po version. Stop the local server with Ctrl+C.
+Open `http://127.0.0.1:8000/`. Expect `IGHV3-11*01 / human-bcr@1 / 1.4.0`. The page shows the V gene call, reference pack ID and cdr3po version. Stop the local server with Ctrl+C.
 
 If the page stays on “Loading reference…” or displays an error, first inspect the Network panel for module requests returning an HTML fallback. Then check [startup and integrity failures](/cdr3po/troubleshooting/).
 
@@ -121,11 +121,11 @@ location ~ ^/vendor/cdr3po/references/.*\.fa\.gz$ {
 
 ### Content Security Policy
 
-For same-origin hosting, the repository example allows `script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self'` and `connect-src 'self'`. Include the SHA-256 allowance for the exact inline import map in the document's `script-src` when enforcing CSP. Recompute the hash if whitespace changes. Allow WASM compilation and asset fetches in the Worker response policy as well. The [example server](https://github.com/obenno/cdr3po/blob/v1.3.0/scripts/serve-browser-example.mjs) computes the hash from the built HTML.
+For same-origin hosting, the repository example allows `script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self'` and `connect-src 'self'`. Include the SHA-256 allowance for the exact inline import map in the document's `script-src` when enforcing CSP. Recompute the hash if whitespace changes. Allow WASM compilation and asset fetches in the Worker response policy as well. The [example server](https://github.com/obenno/cdr3po/blob/v1.4.0/scripts/serve-browser-example.mjs) computes the hash from the built HTML.
 
 ### Vite and relocated assets
 
-For a Vite production build, keep the `public/vendor/` layout and externalize the three `@obenno/cdr3po-wasm` imports in the [1.3.0 import map](/cdr3po/guides/browser-integration/#2-map-the-package-imports). The matching checkout's `examples/browser/vite.config.js` uses a relative base, disables module preloading and injects that map during the build. Use a single map per page.
+For a Vite production build, keep the `public/vendor/` layout and externalize the three `@axonflux/cdr3po-wasm` imports in the [1.4.0 import map](/cdr3po/guides/browser-integration/#2-map-the-package-imports). The matching checkout's `examples/browser/vite.config.js` uses a relative base, disables module preloading and injects that map during the build. Use a single map per page.
 
 If WASM and the packs are under `assets/` instead, add this option to `createWorkerAnnotator` or `createDirectAnnotator`:
 
@@ -144,8 +144,8 @@ For a long-lived UI, keep the annotator until unmount. The optional hook below a
 
 ```tsx
 import { useEffect, useState } from "react";
-import { isCdr3poError } from "@obenno/cdr3po-wasm";
-import { createWorkerAnnotator, type WorkerAnnotator } from "@obenno/cdr3po-wasm/worker";
+import { isCdr3poError } from "@axonflux/cdr3po-wasm";
+import { createWorkerAnnotator, type WorkerAnnotator } from "@axonflux/cdr3po-wasm/worker";
 
 export function useHumanWorker() {
   const [worker, setWorker] = useState<WorkerAnnotator | null>(null);
@@ -170,4 +170,4 @@ export function useHumanWorker() {
 }
 ```
 
-Handle the returned value as unavailable while it is `null`. Handle rejected calls on teardown as described in [Worker lifecycle and queue limits](/cdr3po/guides/worker-annotator/). The repository's [browser validation harness](https://github.com/obenno/cdr3po/blob/v1.3.0/docs/browser-example.md) is a separate release check with additional inputs.
+Handle the returned value as unavailable while it is `null`. Handle rejected calls on teardown as described in [Worker lifecycle and queue limits](/cdr3po/guides/worker-annotator/). The repository's [browser validation harness](https://github.com/obenno/cdr3po/blob/v1.4.0/docs/browser-example.md) is a separate release check with additional inputs.
