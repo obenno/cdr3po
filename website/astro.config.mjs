@@ -77,7 +77,7 @@ export default defineConfig({
           description:
             `Rust and WebAssembly V(D)J annotation engine (v${pkg.version}) aligned with the standalone TRUST4 v1.1.10 path (commit 4032f90b). Research use only; not validated for clinical diagnosis or treatment.`,
           details: [
-            `For v${pkg.version}, install \`@obenno/cdr3po\` for the native CLI or \`${pkg.name}\` for the JavaScript/TypeScript SDK, WebAssembly and reference packs. Check [installation and migration](https://obenno.github.io/cdr3po/getting-started/installation.md) before upgrading. Pin the old SDK to exactly 1.2.0 to keep existing imports.`,
+            `For v${pkg.version}, install \`@axonflux/cdr3po\` for the native CLI or \`${pkg.name}\` for the JavaScript/TypeScript SDK, WebAssembly and reference packs. Check [installation and migration](https://obenno.github.io/cdr3po/getting-started/installation.md) before upgrading from \`@obenno/*\`.`,
             'Machine-readable mirrors: every documentation page is served as clean raw Markdown at `<page-path>.md` (for example, `https://obenno.github.io/cdr3po/reference/contracts-and-limits.md` and `https://obenno.github.io/cdr3po/guides/direct-annotator.md`).',
             'For a result in chat, use [Annotate a sequence with an AI agent](https://obenno.github.io/cdr3po/agents.md). For changes to an application, use the [Developer integration prompt](https://obenno.github.io/cdr3po/agents/developer-integration.md). See the [Quick start](https://obenno.github.io/cdr3po/getting-started/quickstart.md) and [Troubleshooting](https://obenno.github.io/cdr3po/troubleshooting.md) for examples and recovery steps.',
             'See the [example records](https://obenno.github.io/cdr3po/reference/output-format.md), [release tests and coverage limits](https://obenno.github.io/cdr3po/reference/compatibility-profiles.md) and [citation guidance](https://obenno.github.io/cdr3po/getting-started/overview.md).',
@@ -101,7 +101,7 @@ export default defineConfig({
             {
               label: 'Rust, CLI & Reference Packs',
               description:
-                'Native AnnotationRuntime Rust API, @obenno/cdr3po CLI modes, compare-trust4, exact reference packs, and strict FASTA rules.',
+                'Native AnnotationRuntime Rust API, @axonflux/cdr3po CLI modes, compare-trust4, exact reference packs, and strict FASTA rules.',
               paths: ['guides/rust-and-cli', 'guides/rust-library', 'guides/reference-packs'],
             },
             {
@@ -125,8 +125,8 @@ export default defineConfig({
             },
             {
               label: 'Native CLI on npm',
-              url: 'https://www.npmjs.com/package/@obenno/cdr3po',
-              description: 'Install @obenno/cdr3po for the cdr3po and compare-trust4 commands.',
+              url: 'https://www.npmjs.com/package/@axonflux/cdr3po',
+              description: 'Install @axonflux/cdr3po for the cdr3po and compare-trust4 commands.',
             },
             {
               label: 'JavaScript and TypeScript SDK on npm',

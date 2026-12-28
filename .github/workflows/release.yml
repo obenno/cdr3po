@@ -17,9 +17,9 @@ permissions:
 
 # Update together only after recording a new acceptance in docs/reference-publication-gate.md.
 env:
-  ACCEPTED_VERSION: '1.3.0'
-  ACCEPTED_TARBALL_SHA256: 'b09515ab74c11abc3b44213684654357e74d9a82ceb081d032ee13d066a86a2b'
-  ACCEPTED_INVENTORY_SHA256: 'e5c3ccd2d2e37f4589c5a76f04daeea329b7e7fa087da780227be849a9d3217f'
+  ACCEPTED_VERSION: '1.4.0'
+  ACCEPTED_TARBALL_SHA256: 'eb72f0866b2fbe632cce7d63ef54142e6c1844070d2413ac2ab58c1df3c739e9'
+  ACCEPTED_INVENTORY_SHA256: 'c0dfee34a80d6eb8fb84a2b59f57be782241d463f6746edc8873d18cab5172c8'
 
 concurrency:
   # Serialize production releases across tags, including the Pages deployment.
@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   build-and-verify:
-    name: Verify accepted SDK tarball (@obenno/cdr3po-wasm)
+    name: Verify accepted SDK tarball (@axonflux/cdr3po-wasm)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     outputs:
@@ -61,9 +61,9 @@ jobs:
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
             const cli = JSON.parse(fs.readFileSync("npm/cli/package.json", "utf8"));
             const manifest = JSON.parse(fs.readFileSync("references/manifest.json", "utf8"));
-            assert.equal(pkg.name, "@obenno/cdr3po-wasm");
+            assert.equal(pkg.name, "@axonflux/cdr3po-wasm");
             assert.equal(manifest.package.name, pkg.name);
-            assert.equal(cli.name, "@obenno/cdr3po");
+            assert.equal(cli.name, "@axonflux/cdr3po");
             assert.equal(cli.version, pkg.version);
             assert.equal(cli.dependencies[pkg.name], pkg.version);
             const cargo = fs.readFileSync("Cargo.toml", "utf8").match(/^version = "([^"]+)"$/m)?.[1];
@@ -130,9 +130,9 @@ jobs:
       - name: Verify acceptance and complete packed inventory
         id: pack
         run: |
-          TARBALL_NAME="obenno-cdr3po-wasm-${ACCEPTED_VERSION}.tgz"
+          TARBALL_NAME="axonflux-cdr3po-wasm-${ACCEPTED_VERSION}.tgz"
           TARBALL_PATH="/data/tmp/opencode/release-tarball/$TARBALL_NAME"
-          INVENTORY=qualification/reference-packs/wasm-packed-inventory.json
+          INVENTORY=qualification/reference-packs/axonflux-wasm-packed-inventory.json
           echo "$ACCEPTED_TARBALL_SHA256  $TARBALL_PATH" | sha256sum -c -
           echo "$ACCEPTED_INVENTORY_SHA256  $INVENTORY" | sha256sum -c -
           UNPACKED="$(mktemp -d /data/tmp/opencode/accepted.XXXXXXXX)"
@@ -363,16 +363,16 @@ jobs:
         run: |
           TAG="v${VERSION}"
           [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$VERSION" == "$ACCEPTED_VERSION" ]] || exit 1
-          NPM_LATEST="$(npm view @obenno/cdr3po version --prefer-online --registry=https://registry.npmjs.org/)"
+          NPM_LATEST="$(npm view @axonflux/cdr3po version --prefer-online --registry=https://registry.npmjs.org/)"
           [[ "$NPM_LATEST" == "$VERSION" ]] || { echo 'Expected npm latest to match the release.' >&2; exit 1; }
-          DIST_JSON="$(npm view "@obenno/cdr3po-wasm@${VERSION}" dist --json --prefer-online --registry=https://registry.npmjs.org/)"
+          DIST_JSON="$(npm view "@axonflux/cdr3po-wasm@${VERSION}" dist --json --prefer-online --registry=https://registry.npmjs.org/)"
           SHASUM="$(node -e 'console.log(JSON.parse(process.argv[1]).shasum ?? "")' "$DIST_JSON")"
           INTEGRITY="$(node -e 'console.log(JSON.parse(process.argv[1]).integrity ?? "")' "$DIST_JSON")"
 
           cp "docs/release-notes/$TAG.md" release-notes.md
           cat >> release-notes.md <<EOF
 
-          npm: [Native CLI](https://www.npmjs.com/package/@obenno/cdr3po/v/${VERSION}) · [JavaScript SDK](https://www.npmjs.com/package/@obenno/cdr3po-wasm/v/${VERSION}).
+          npm: [Native CLI](https://www.npmjs.com/package/@axonflux/cdr3po/v/${VERSION}) · [JavaScript SDK](https://www.npmjs.com/package/@axonflux/cdr3po-wasm/v/${VERSION}).
 
           ## Native CLI downloads
 
@@ -380,9 +380,9 @@ jobs:
 
           Each archive contains \`cdr3po\` (with \`human-bcr@1\` and \`mouse-bcr@1\` embedded), \`compare-trust4\`, instructions and notices. Built-in \`--profile human-bcr\` and \`--profile mouse-bcr\` work out of the box from any directory; use \`--reference\` for your FASTA or \`--references-dir\` for a custom pack. See the [CLI guide](https://obenno.github.io/cdr3po/guides/rust-and-cli/).
 
-          ## Upgrading from v1.2.0
+          ## Upgrading from v1.3.0
 
-          Update record readers to \`cdr3po.annotation/3\` and \`cdr3po.annotation-provenance/2\`. Remove checks for \`provenance.qualification\`, caller scope (\`organism\`/\`locus\`, \`QueryScopeEvidence\`, \`PROFILE_SCOPE_MISMATCH\`), and CLI \`--organism\`, \`--locus\`, and \`--engine\` flags. Deploy matching JavaScript, WebAssembly and reference assets together. See [release comparisons](https://obenno.github.io/cdr3po/reference/compatibility-profiles/).
+          Update npm package names from \`@obenno/cdr3po\` and \`@obenno/cdr3po-wasm\` to \`@axonflux/cdr3po\` and \`@axonflux/cdr3po-wasm\` across installs, imports, Vite aliases, and import maps. Annotation schemas (\`cdr3po.annotation/3\`, \`cdr3po.annotation-provenance/2\`, \`cdr3po.runtime-validation/4\`), CLI flags, and reference packs are unchanged from \`1.3.0\`. See [release comparisons](https://obenno.github.io/cdr3po/reference/compatibility-profiles/).
 
           ## Verification Summary
 
@@ -393,7 +393,7 @@ jobs:
 
           ## Published WASM SDK
 
-          - **Package:** \`@obenno/cdr3po-wasm@${VERSION}\` (ESM-only, 41 files, ${TARBALL_BYTES} B compressed)
+          - **Package:** \`@axonflux/cdr3po-wasm@${VERSION}\` (ESM-only, 41 files, ${TARBALL_BYTES} B compressed)
           - **Tarball SHA-256:** \`${TARBALL_SHA256}\`
           - **npm shasum:** \`${SHASUM}\`
           - **npm integrity:** \`${INTEGRITY}\`
@@ -427,7 +427,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$GITHUB_REF" == "refs/tags/v$ACCEPTED_VERSION" ]] || exit 1
-          NPM_LATEST="$(npm view @obenno/cdr3po version --prefer-online --registry=https://registry.npmjs.org/)"
+          NPM_LATEST="$(npm view @axonflux/cdr3po version --prefer-online --registry=https://registry.npmjs.org/)"
           GH_LATEST="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
           [[ "$NPM_LATEST" == "$ACCEPTED_VERSION" && "$GH_LATEST" == "v$ACCEPTED_VERSION" ]] || {
             echo 'npm and GitHub Releases must both point to this version.' >&2

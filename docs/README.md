@@ -4,7 +4,7 @@ Use the [documentation site](https://obenno.github.io/cdr3po/) to run cdr3po. Us
 
 ## Run or integrate cdr3po
 
-In the [1.3.0 preview](../website/src/content/docs/getting-started/installation.mdx), `@obenno/cdr3po` launches the native commands, prebuilt standalone `cdr3po` binaries embed both BCR reference packs, and `@obenno/cdr3po-wasm` supplies the SDK and packs. Source builds without `CDR3PO_EMBED_REFERENCES_DIR` need a separate pack installation for built-in profiles.
+In [1.4.0](../website/src/content/docs/getting-started/installation.mdx), `@axonflux/cdr3po` launches the native commands, prebuilt standalone `cdr3po` binaries embed both BCR reference packs, and `@axonflux/cdr3po-wasm` supplies the SDK and packs. Source builds without `CDR3PO_EMBED_REFERENCES_DIR` need a separate pack installation for built-in profiles.
 
 | Task | Start here |
 |---|---|

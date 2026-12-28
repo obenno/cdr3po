@@ -15,9 +15,10 @@ third-party data licensed under Creative Commons Attribution 4.0 (CC BY 4.0).
 
 ## 2. Bundled Reference Packs and Separate Governance
 
-The `@obenno/cdr3po-wasm` SDK (`@obenno/cdr3po` through v1.2.0) and prebuilt
-native `cdr3po` release binaries (in GitHub Release archives and
-`@obenno/cdr3po-*` platform packages starting in v1.3.0) distribute
+The `@axonflux/cdr3po-wasm` SDK (`@obenno/cdr3po-wasm` in v1.3.0;
+`@obenno/cdr3po` through v1.2.0) and prebuilt native `cdr3po` release binaries
+(in GitHub Release archives and `@axonflux/cdr3po-*` platform packages starting
+in v1.4.0, `@obenno/cdr3po-*` in v1.3.0) distribute
 deterministic gzip-compressed copies of the exact historical TRUST4 composite
 reference files (`human_IMGT+C.fa` as `human-bcr@1` and `mouse/mouse_IMGT+C.fa`
 as `mouse-bcr@1`). Decompression reproduces the upstream FASTA bytes verbatim

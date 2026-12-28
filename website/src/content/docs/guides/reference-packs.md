@@ -7,9 +7,9 @@ cdr3po verifies built-in Reference Packs against fixed TRUST4 bytes. For your ow
 
 ## Bundled Reference Packs (`cdr3po.reference-manifest/1`)
 
-The [JavaScript SDK](/cdr3po/getting-started/installation/) contains `references/manifest.json`, `references/human-bcr@1.fa.gz` and `references/mouse-bcr@1.fa.gz`. A local SDK install puts these files in `node_modules/@obenno/cdr3po-wasm/references/`.
+The [JavaScript SDK](/cdr3po/getting-started/installation/) contains `references/manifest.json`, `references/human-bcr@1.fa.gz` and `references/mouse-bcr@1.fa.gz`. A local SDK install puts these files in `node_modules/@axonflux/cdr3po-wasm/references/`.
 
-The 1.3.0 prebuilt native `cdr3po` binaries embed both packs directly, and the npm CLI uses the same files through its exact SDK dependency. A raw Git checkout includes only the manifest. See [CLI reference discovery](/cdr3po/guides/rust-and-cli/#verified-reference-pack) to select or override an installation. Compare both sizes and SHA-256 digests when checking a deployment:
+The 1.4.0 prebuilt native `cdr3po` binaries embed both packs directly, and the npm CLI uses the same files through its exact SDK dependency. A raw Git checkout includes only the manifest. See [CLI reference discovery](/cdr3po/guides/rust-and-cli/#verified-reference-pack) to select or override an installation. Compare both sizes and SHA-256 digests when checking a deployment:
 
 | Pack ID | Raw Bytes | Records | Raw SHA-256 (Pack Identity) | Gzip Bytes | Gzip SHA-256 (Transport Identity) |
 |---|---:|---:|---|---:|---|
@@ -114,4 +114,4 @@ Changing `>IGHV-port*01` to `> IGHV-port*01` leaves an empty ID and fails with `
 - **Unrecognized chain prefix** — combined FASTA headers must start with a supported receptor chain prefix (`IGH`, `IGK`, `IGL`, `TRA`, `TRB`, `TRD`, or `TRG`).
 - **Duplicate allele identifiers** — every header in a custom reference must be unique.
 
-See [Licensing and notices](/cdr3po/reference/licensing-and-notices/) for the terms that accompany the bundled data and the [reference pack runbook](https://github.com/obenno/cdr3po/blob/v1.3.0/docs/reference-packs.md) for release assembly.
+See [Licensing and notices](/cdr3po/reference/licensing-and-notices/) for the terms that accompany the bundled data and the [reference pack runbook](https://github.com/obenno/cdr3po/blob/v1.4.0/docs/reference-packs.md) for release assembly.

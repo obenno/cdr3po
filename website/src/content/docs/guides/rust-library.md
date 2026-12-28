@@ -7,7 +7,7 @@ Use `AnnotationRuntime` to load one reference and annotate multiple independent 
 
 ## Prerequisites
 
-To compile a Rust application, install Rust (or use the pinned toolchain from the [Linux source build instructions](/cdr3po/getting-started/installation/#build-from-source-on-linux-optional)). For the optional verified-pack example, install `@obenno/cdr3po-wasm@1.3.0` in your project directory.
+To compile a Rust application, install Rust (or use the pinned toolchain from the [Linux source build instructions](/cdr3po/getting-started/installation/#build-from-source-on-linux-optional)). For the optional verified-pack example, install `@axonflux/cdr3po-wasm@1.4.0` in your project directory.
 
 ## 1. Add the crate dependency
 
@@ -21,7 +21,7 @@ cd reader
 In `Cargo.toml`, add `cdr3po` under `[dependencies]` using the repository tag (or an absolute `path` to a local checkout):
 
 ```toml
-cdr3po = { git = "https://github.com/obenno/cdr3po.git", tag = "v1.3.0" }
+cdr3po = { git = "https://github.com/obenno/cdr3po.git", tag = "v1.4.0" }
 ```
 
 ## 2. Load one reference and handle each query
@@ -73,7 +73,7 @@ Look for `Skipping empty query` on stderr and `"sequence": "ACGTN"` in the stdou
 
 ## 3. Use a verified pack
 
-If you installed `@obenno/cdr3po-wasm@1.3.0` in `reader/`, replace `src/main.rs` with this program and run `cargo run`. The example reads the pack at runtime.
+If you installed `@axonflux/cdr3po-wasm@1.4.0` in `reader/`, replace `src/main.rs` with this program and run `cargo run`. The example reads the pack at runtime.
 
 ```rust
 use cdr3po::{
@@ -84,7 +84,7 @@ use std::{error::Error, fs, path::Path};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let refs = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("node_modules/@obenno/cdr3po-wasm/references");
+        .join("node_modules/@axonflux/cdr3po-wasm/references");
     let manifest = ReferencePackManifest::from_bytes(&fs::read(refs.join("manifest.json"))?)?;
     let pack = fs::read(refs.join("human-bcr@1.fa.gz"))?;
     let profile = ProfileId::HumanBcr;

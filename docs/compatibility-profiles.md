@@ -9,7 +9,7 @@ cdr3po is for research use only and is not validated for clinical diagnosis or t
 ## Built-in profile descriptors
 
 The Rust library exposes immutable `CompatibilityProfileDescriptor` values.
-In 1.3.0 both use `cdr3po.compatibility-profile/2` revision 5:
+In 1.4.0 both use `cdr3po.compatibility-profile/2` revision 5:
 
 - `human-bcr`: Homo sapiens IGH, IGK, and IGL with `human-bcr@1`;
 - `mouse-bcr`: Mus musculus IGH, IGK, and IGL with `mouse-bcr@1`.
@@ -108,7 +108,7 @@ example, a `human-bcr` call has this `provenance` object:
 ```json
 {
   "schema": "cdr3po.annotation-provenance/2",
-  "cdr3poVersion": "1.3.0",
+  "cdr3poVersion": "1.4.0",
   "algorithm": {
     "id": "trust4-standalone-port",
     "sourceBaselineVersion": "v1.1.10",
@@ -178,7 +178,7 @@ is absent from default builds, normal CLI profile parsing, and
 
 ## Native CLI
 
-The `@obenno/cdr3po` npm launcher uses the installed `@obenno/cdr3po-wasm` dependency for built-in references unless you override their location. The standalone binary uses the search order below.
+The `@axonflux/cdr3po` npm launcher uses the installed `@axonflux/cdr3po-wasm` dependency for built-in references unless you override their location. The standalone binary uses the search order below.
 
 Use one named reference source to get a `cdr3po.annotation/3` record. Failures use `cdr3po.error/1` on stderr. These alternatives assume the indicated reference files are available:
 
@@ -188,7 +188,7 @@ cdr3po --reference reference.fa 'ACGT'
 cdr3po --references-dir custom-packs --pack-id example 'ACGT'
 ```
 
-The CLI looks for installed profiles in `CDR3PO_REFERENCES_DIR` when set. Otherwise it checks `references/manifest.json` beside the canonicalized executable path; if absent, prebuilt release binaries use their embedded `human-bcr@1` and `mouse-bcr@1` packs, while source builds without embedded packs fall back to `node_modules/@obenno/cdr3po-wasm/references/` under the working directory. An incomplete installation fails without falling back. The pack must match the compiled profile. For a pinned job, override both paths together:
+The CLI looks for installed profiles in `CDR3PO_REFERENCES_DIR` when set. Otherwise it checks `references/manifest.json` beside the canonicalized executable path; if absent, prebuilt release binaries use their embedded `human-bcr@1` and `mouse-bcr@1` packs, while source builds without embedded packs fall back to `node_modules/@axonflux/cdr3po-wasm/references/` under the working directory. An incomplete installation fails without falling back. The pack must match the compiled profile. For a pinned job, override both paths together:
 
 ```bash
 cdr3po --profile human-bcr --reference-pack human-bcr@1.fa.gz \

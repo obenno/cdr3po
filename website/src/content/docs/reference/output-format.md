@@ -1,6 +1,6 @@
 ---
 title: Output Format & Field Reference
-description: Read two complete cdr3po 1.3.0 records, check provenance and missing fields, and export the 20 TRUST4 AIRR TSV columns.
+description: Read two complete cdr3po 1.4.0 records, check provenance and missing fields, and export the 20 TRUST4 AIRR TSV columns.
 ---
 
 `cdr3po.annotation/3` pairs gene calls and junctions in `result` with the software version and reference identity in `provenance`. Rust, Direct, Worker and [CLI calls with a named reference](/cdr3po/guides/rust-and-cli/) return this record.
@@ -9,7 +9,7 @@ The CLI includes provenance with `--profile`, `--reference` and `--references-di
 
 ## Complete example output
 
-Both records use the [1.3.0 quick start inputs](/cdr3po/getting-started/quickstart/#1-run-an-annotation). Compare `provenance.reference` to identify the reference behind each call.
+Both records use the [1.4.0 quick start inputs](/cdr3po/getting-started/quickstart/#1-run-an-annotation). Compare `provenance.reference` to identify the reference behind each call.
 
 ### Human profile with a short query
 
@@ -57,7 +57,7 @@ The CLI (`--profile human-bcr`) and JavaScript SDK use `human-bcr@1`. The 24-bas
   },
   "provenance": {
     "schema": "cdr3po.annotation-provenance/2",
-    "cdr3poVersion": "1.3.0",
+    "cdr3poVersion": "1.4.0",
     "algorithm": {
       "id": "trust4-standalone-port",
       "sourceBaselineVersion": "v1.1.10",
@@ -122,7 +122,7 @@ The toy-reference CLI example passes [the synthetic `toy.fa`](/cdr3po/getting-st
   },
   "provenance": {
     "schema": "cdr3po.annotation-provenance/2",
-    "cdr3poVersion": "1.3.0",
+    "cdr3poVersion": "1.4.0",
     "algorithm": {
       "id": "trust4-standalone-port",
       "sourceBaselineVersion": "v1.1.10",
@@ -220,10 +220,10 @@ The standalone TRUST4 TSV has a leading `sequence_id` followed by the **20 order
 
 ### Example: Exporting `AnnotationRecord` to TRUST4 AIRR TSV
 
-Use this TypeScript helper with the 1.3.0 SDK. `toTrust4AirrTsvRow` returns the comparison fields only. `toTrust4AirrTsv` adds the ID and header required by [the comparator CLI](/cdr3po/guides/rust-and-cli/). Supply unique, nonempty IDs in the same order as your query FASTA.
+Use this TypeScript helper with the 1.4.0 SDK. `toTrust4AirrTsvRow` returns the comparison fields only. `toTrust4AirrTsv` adds the ID and header required by [the comparator CLI](/cdr3po/guides/rust-and-cli/). Supply unique, nonempty IDs in the same order as your query FASTA.
 
 ```ts
-import { COMPARED_FIELDS, type AnnotationRecord } from "@obenno/cdr3po-wasm";
+import { COMPARED_FIELDS, type AnnotationRecord } from "@axonflux/cdr3po-wasm";
 
 export function toTrust4AirrTsvRow(record: AnnotationRecord): string {
   const { result } = record;
@@ -277,11 +277,11 @@ export function toTrust4AirrTsv(rows: { id: string; record: AnnotationRecord }[]
 | Field | Value / Meaning |
 |---|---|
 | `schema` | `"cdr3po.annotation-provenance/2"` |
-| `cdr3poVersion` | Version of the runtime that produced the record (`"1.3.0"` in both examples) |
+| `cdr3poVersion` | Version of the runtime that produced the record (`"1.4.0"` in both examples) |
 | `algorithm` | `{ id: "trust4-standalone-port", sourceBaselineVersion: "v1.1.10", sourceBaselineCommit: "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c" }` |
 | `queryPreparationPolicy` | `"iupac-query-preparation/1"` |
 | `runtimeLimitPolicy` | `"runtime-limits/2"` |
-| `compatibilityProfile` | `{ id: "human-bcr" \| "mouse-bcr", revision: 5 }` in 1.3.0 or `null` for a custom reference |
+| `compatibilityProfile` | `{ id: "human-bcr" \| "mouse-bcr", revision: 5 }` in 1.4.0 or `null` for a custom reference |
 | `reference` | `{ kind: "pack" \| "custom", packId: "human-bcr@1" \| "mouse-bcr@1" \| null, rawSha256 }` |
 | `trust4Baseline` | Profile baseline version and full commit, or `null` for a custom reference |
 

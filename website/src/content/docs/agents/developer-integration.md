@@ -10,21 +10,21 @@ Use this prompt when you want a coding agent to change an application. For an an
 Use an agent that can edit your project and run local commands. Describe the feature and supply the build and test commands if the project doesn't document them. Check the [tools and installation options](/cdr3po/getting-started/installation/) for your runtime. Use **View .md** to share a guide with the agent.
 
 ```text
-Implement the requested cdr3po 1.3.0 feature in my app. Inspect the manifest,
-lockfile and build configuration. Use local 1.3.0 docs or README unless
-https://obenno.github.io/cdr3po/llms.txt identifies both version 1.3.0
-and the @obenno/cdr3po-wasm SDK.
+Implement the requested cdr3po 1.4.0 feature in my app. Inspect the manifest,
+lockfile and build configuration. Use local 1.4.0 docs or README unless
+https://obenno.github.io/cdr3po/llms.txt identifies both version 1.4.0
+and the @axonflux/cdr3po-wasm SDK.
 Clarify ambiguous requirements. Ask before installs or hosting changes.
 
 Choose the interface that fits the project:
-- JS/TS: @obenno/cdr3po-wasm@1.3.0. Migrate imports, import maps and asset
+- JS/TS: @axonflux/cdr3po-wasm@1.4.0. Migrate imports, import maps and asset
   paths. Use /direct for Node.js or Bun scripts, /worker for browser UIs.
 - CLI: prebuilt native release archive (embeds both BCR packs; no Node.js
-  needed) or Node.js >=22 with @obenno/cdr3po@1.3.0 on a supported platform.
-- Rust: use the supplied 1.3.0 checkout or GitHub obenno/cdr3po tag v1.3.0.
+  needed) or Node.js >=22 with @axonflux/cdr3po@1.4.0 on a supported platform.
+- Rust: use the supplied 1.4.0 checkout or GitHub obenno/cdr3po tag v1.4.0.
   Verified profiles need matching SDK packs and manifest.
 
-Verify version 1.3.0. If setup fails twice, report the error and stop.
+Verify version 1.4.0. If setup fails twice, report the error and stop.
 Preserve provenance, handle errors by code and release resources. Test success
 and failure with synthetic data. Run the project's build and tests. Report the
 source, version, files changed and test results.

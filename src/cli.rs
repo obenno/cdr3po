@@ -176,7 +176,7 @@ impl ProfileSource {
                 }
                 ProfileFiles::in_directory(
                     profile,
-                    PathBuf::from("node_modules/@obenno/cdr3po-wasm/references"),
+                    PathBuf::from("node_modules/@axonflux/cdr3po-wasm/references"),
                 )
                 .map(Self::Files)
             }
@@ -740,7 +740,7 @@ the executable to override. No automatic downloads.";
     #[cfg(not(cdr3po_embedded_references))]
     let profile_note =
         "Profiles: set CDR3PO_REFERENCES_DIR or install manifest.json and the pack in
-references/ beside the executable or node_modules/@obenno/cdr3po-wasm/references/
+references/ beside the executable or node_modules/@axonflux/cdr3po-wasm/references/
 in the working directory. The first manifest wins. No automatic downloads.";
     format!(
         "usage: {program} --profile <human-bcr|mouse-bcr> [options] QUERY

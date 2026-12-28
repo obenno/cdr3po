@@ -135,7 +135,7 @@ function createFixture(workspace, { candidateExtraPath = null, differentWasm = f
   fs.writeFileSync(path.join(source, "pixi.toml"), "[workspace]\nname='fixture'\nchannels=[]\nplatforms=['linux-64']\n");
   fs.writeFileSync(path.join(source, "pixi.lock"), "fixture-lock\n");
   fs.writeFileSync(path.join(source, "Cargo.toml"), "[package]\nname='fixture'\nversion='0.1.0'\n");
-  fs.writeFileSync(path.join(source, "package.json"), JSON.stringify({ name: "@obenno/cdr3po-wasm", version: "0.1.0" }));
+  fs.writeFileSync(path.join(source, "package.json"), JSON.stringify({ name: "@axonflux/cdr3po-wasm", version: "0.1.0" }));
   fs.mkdirSync(path.join(source, "docs"));
   fs.writeFileSync(path.join(source, "docs", "reference-packs.md"), "fixture résumé π\n");
   fs.mkdirSync(path.join(source, "src"));
@@ -161,7 +161,7 @@ function createFixture(workspace, { candidateExtraPath = null, differentWasm = f
     fs.mkdirSync(path.join(packageArchive, directory), { recursive: true });
   }
   fs.writeFileSync(path.join(packageArchive, "docs/reference-packs.md"), "fixture résumé π\n");
-  fs.writeFileSync(path.join(packageArchive, "package.json"), JSON.stringify({ name: "@obenno/cdr3po-wasm", version: "0.1.0" }));
+  fs.writeFileSync(path.join(packageArchive, "package.json"), JSON.stringify({ name: "@axonflux/cdr3po-wasm", version: "0.1.0" }));
   fs.writeFileSync(path.join(packageArchive, "npm/dist/direct.js"), "export const fixture = true;\n");
   fs.writeFileSync(path.join(packageArchive, "npm/dist/worker.js"), "export const fixture = true;\n");
   fs.writeFileSync(path.join(packageArchive, "npm/dist/cdr3po.wasm"), "fixture-wasm\n");
@@ -180,7 +180,7 @@ function createFixture(workspace, { candidateExtraPath = null, differentWasm = f
     },
   };
   writeJson(path.join(packageArchive, "references/manifest.json"), {
-    package: { name: "@obenno/cdr3po-wasm", version: "0.1.0" },
+    package: { name: "@axonflux/cdr3po-wasm", version: "0.1.0" },
     packageVersion: "0.1.0",
     packs: [
       {
@@ -222,7 +222,7 @@ function createFixture(workspace, { candidateExtraPath = null, differentWasm = f
   writeJson(stageReceipt, {
     files: paths.map((relative) => ({ path: relative, ...measurement(path.join(packageArchive, relative)) })),
     package: {
-      name: "@obenno/cdr3po-wasm",
+      name: "@axonflux/cdr3po-wasm",
       publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
       researchOnly: true,
       version: "0.1.0",
@@ -252,9 +252,9 @@ function createFixture(workspace, { candidateExtraPath = null, differentWasm = f
         path: relative,
         size: fs.statSync(path.join(packageArchive, relative)).size,
       })),
-      id: "@obenno/cdr3po-wasm@0.1.0",
+      id: "@axonflux/cdr3po-wasm@0.1.0",
       integrity: `sha512-${crypto.createHash("sha512").update(candidateBytes).digest("base64")}`,
-      name: "@obenno/cdr3po-wasm",
+      name: "@axonflux/cdr3po-wasm",
       shasum: crypto.createHash("sha1").update(candidateBytes).digest("hex"),
       size: candidateBytes.length,
       unpackedSize: paths.reduce(
@@ -269,7 +269,7 @@ function createFixture(workspace, { candidateExtraPath = null, differentWasm = f
     artifact: {
       entryCount: paths.length,
       integrity: `sha512-${crypto.createHash("sha512").update(candidateBytes).digest("base64")}`,
-      package: "@obenno/cdr3po-wasm",
+      package: "@axonflux/cdr3po-wasm",
       path: candidate,
       sha1: crypto.createHash("sha1").update(candidateBytes).digest("hex"),
       sha256: sha256(candidateBytes),
@@ -713,7 +713,7 @@ test("prepares independently identified ambiguity-conformance and ACGT-regressio
   const output = path.join(workspace, "prepared");
   const packStdout = fs.readFileSync(fixture.actualPackJson);
   fs.writeFileSync(fixture.actualPackJson, Buffer.concat([
-    Buffer.from('prepack chatter\n> @obenno/cdr3po-wasm@1.3.0 prepack\n'),
+    Buffer.from('prepack chatter\n> @axonflux/cdr3po-wasm@1.4.0 prepack\n'),
     packStdout,
   ]));
   const sealedReceipt = JSON.parse(fs.readFileSync(fixture.receipt, "utf8"));
@@ -991,7 +991,7 @@ test("preparation rejects source, stage, and sole-pack provenance drift", () => 
     {
       message: /candidate package identity drift/,
       mutate({ actualPack, receipt, stageReceipt }) {
-        receipt.artifact.package = "@obenno/cdr3po";
+        receipt.artifact.package = "@axonflux/cdr3po";
         stageReceipt.package.name = receipt.artifact.package;
         actualPack[0].name = receipt.artifact.package;
         actualPack[0].id = `${receipt.artifact.package}@${receipt.artifact.version}`;
@@ -1171,7 +1171,7 @@ test("preparation rejects qualification-relevant integration source drift", () =
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cdr3po-candidate-stale-source-"));
   const fixture = createFixture(workspace);
   fs.writeFileSync(path.join(fixture.source, "package.json"), JSON.stringify({
-    name: "@obenno/cdr3po-wasm",
+    name: "@axonflux/cdr3po-wasm",
     version: "0.1.1",
   }));
   run("git", ["add", "package.json"], fixture.source);

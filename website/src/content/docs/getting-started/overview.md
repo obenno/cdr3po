@@ -29,13 +29,13 @@ See [how to read the output](/cdr3po/reference/output-format/) and [how the rele
 
 ## The three JavaScript entry points
 
-In 1.3.0, `@obenno/cdr3po-wasm` provides the SDK and `@obenno/cdr3po` launches the CLI. [Check the migration instructions](/cdr3po/getting-started/installation/#migrate-from-120) before upgrading. The SDK lets you read limits or classify an error without loading a reference or starting WebAssembly. Only the two factories initialize an annotator.
+Starting in 1.4.0, `@axonflux/cdr3po-wasm` provides the SDK and `@axonflux/cdr3po` launches the CLI (previously `@obenno/cdr3po-wasm` and `@obenno/cdr3po` in 1.3.0). [Check the migration instructions](/cdr3po/getting-started/installation/#migrate-from-120) before upgrading. The SDK lets you read limits or classify an error without loading a reference or starting WebAssembly. Only the two factories initialize an annotator.
 
 | Import | When to use it | After initialization |
 |---|---|---|
-| `@obenno/cdr3po-wasm` | Types, profiles, limits, error helpers | No initialization or annotation |
-| `@obenno/cdr3po-wasm/direct` | Node.js or Bun scripts, or an existing background thread | `annotate()` returns a record synchronously, blocking the caller during alignment |
-| `@obenno/cdr3po-wasm/worker` | Interactive browser applications or a bounded Bun queue | `annotate()` returns a promise. One Worker handles requests in submission order |
+| `@axonflux/cdr3po-wasm` | Types, profiles, limits, error helpers | No initialization or annotation |
+| `@axonflux/cdr3po-wasm/direct` | Node.js or Bun scripts, or an existing background thread | `annotate()` returns a record synchronously, blocking the caller during alignment |
+| `@axonflux/cdr3po-wasm/worker` | Interactive browser applications or a bounded Bun queue | `annotate()` returns a promise. One Worker handles requests in submission order |
 
 ```mermaid
 flowchart TD

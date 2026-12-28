@@ -22,8 +22,8 @@ export function platformPackage(host) {
   assert.ok(Object.hasOwn(platforms, host), `Unsupported platform: ${host}`);
   const [osName, cpu] = host.split('-');
   return {
-    name: `@obenno/cdr3po-${host}`, version: sdk.version,
-    description: `Native ${host} commands for @obenno/cdr3po. For research use only.`,
+    name: `@axonflux/cdr3po-${host}`, version: sdk.version,
+    description: `Native ${host} commands for @axonflux/cdr3po. For research use only.`,
     os: [osName], cpu: [cpu], ...(osName === 'linux' && { libc: ['glibc'] }),
     license: sdk.license, repository: sdk.repository, homepage: sdk.homepage,
     publishConfig: { access: 'public' }, files: ['bin', ...notices],
@@ -31,8 +31,8 @@ export function platformPackage(host) {
 }
 
 function validateNames() {
-  assert.equal(cli.name, '@obenno/cdr3po');
-  assert.equal(sdk.name, '@obenno/cdr3po-wasm');
+  assert.equal(cli.name, '@axonflux/cdr3po');
+  assert.equal(sdk.name, '@axonflux/cdr3po-wasm');
   assert.equal(cli.version, sdk.version);
   assert.deepEqual(cli.dependencies, { [sdk.name]: sdk.version });
   assert.deepEqual(cli.optionalDependencies,
@@ -78,7 +78,7 @@ function packPlatform(host, archive, scratch, dest) {
     checkBinary(bytes, triple, command);
     payload.set(`bin/${command}`, bytes);
   }
-  payload.set('README.md', Buffer.from(`# ${platformPackage(host).name}\n\nInstall \`@obenno/cdr3po\` to select this native package automatically.\n\ncdr3po is for research use only and is not validated for clinical diagnosis or treatment.\n`));
+  payload.set('README.md', Buffer.from(`# ${platformPackage(host).name}\n\nInstall \`@axonflux/cdr3po\` to select this native package automatically.\n\ncdr3po is for research use only and is not validated for clinical diagnosis or treatment.\n`));
   return pack(path.join(scratch, `package-${host}`), dest, platformPackage(host), payload);
 }
 

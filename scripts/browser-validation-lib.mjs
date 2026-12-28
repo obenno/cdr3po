@@ -5,7 +5,7 @@ import { lstat, open, readlink, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 
 export const CONTROLLED_ROOT = '/data/tmp/opencode';
-export const BROWSER_SDK_PACKAGE = '@obenno/cdr3po-wasm';
+export const BROWSER_SDK_PACKAGE = '@axonflux/cdr3po-wasm';
 const MAX_CANDIDATE_BYTES = 64 * 1024 * 1024;
 const MAX_JSON_BYTES = 16 * 1024 * 1024;
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });

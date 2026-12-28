@@ -3,19 +3,19 @@ title: Direct Annotator (JS/WASM)
 description: Load a reference once, annotate multiple sequences synchronously in Node.js or Bun, handle typed errors and release the WebAssembly runtime.
 ---
 
-Use `@obenno/cdr3po-wasm/direct` when the calling thread can wait for alignment. Direct loads the reference asynchronously, then returns one checked record per synchronous call.
+Use `@axonflux/cdr3po-wasm/direct` when the calling thread can wait for alignment. Direct loads the reference asynchronously, then returns one checked record per synchronous call.
 
 ## Prerequisites
 
-Use Node.js ≥22 or Bun ≥1.4 and [install `@obenno/cdr3po-wasm@1.3.0`](/cdr3po/getting-started/installation/) in a JavaScript project. The first example uses the bundled human pack and needs no other files. In a browser UI, prefer the [Worker Annotator](/cdr3po/guides/worker-annotator/).
+Use Node.js ≥22 or Bun ≥1.4 and [install `@axonflux/cdr3po-wasm@1.4.0`](/cdr3po/getting-started/installation/) in a JavaScript project. The first example uses the bundled human pack and needs no other files. In a browser UI, prefer the [Worker Annotator](/cdr3po/guides/worker-annotator/).
 
 ## Reuse one annotator across queries
 
 Save this example as `direct.mjs`. Run `node direct.mjs` or `bun direct.mjs`. The empty middle query exercises the error path without discarding the next request.
 
 ```js
-import { isCdr3poError } from "@obenno/cdr3po-wasm";
-import { createDirectAnnotator } from "@obenno/cdr3po-wasm/direct";
+import { isCdr3poError } from "@axonflux/cdr3po-wasm";
+import { createDirectAnnotator } from "@axonflux/cdr3po-wasm/direct";
 
 const sequences = ["CAGGTGCAGCTGGTGGAGTCTGGG", "  ", "ACGT"];
 let annotator;
@@ -60,7 +60,7 @@ Expected output:
 For an in-memory reference, encode a combined FASTA with a final newline. The following synthetic reference uses the same three records as the [CLI quick start](/cdr3po/getting-started/quickstart/).
 
 ```js
-import { createDirectAnnotator } from "@obenno/cdr3po-wasm/direct";
+import { createDirectAnnotator } from "@axonflux/cdr3po-wasm/direct";
 
 const fasta = `>IGHV-port*01
 ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT
@@ -84,7 +84,7 @@ Expect `ACGTN custom`. For compressed FASTA, pass the gzip bytes and set `encodi
 
 ## Direct API and options
 
-`createDirectAnnotator(options: CreateDirectAnnotatorOptions): Promise<DirectAnnotator>` initializes one runtime. The factory and its option types come from `/direct`. Import shared record types, `Cdr3poError` and `isCdr3poError` from `@obenno/cdr3po-wasm` or its `/direct` entry point.
+`createDirectAnnotator(options: CreateDirectAnnotatorOptions): Promise<DirectAnnotator>` initializes one runtime. The factory and its option types come from `/direct`. Import shared record types, `Cdr3poError` and `isCdr3poError` from `@axonflux/cdr3po-wasm` or its `/direct` entry point.
 
 | Option | Type | Requirement or default |
 |---|---|---|

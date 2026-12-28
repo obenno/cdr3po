@@ -1,7 +1,7 @@
 # Local browser example
 
-This template validates the `@obenno/cdr3po-wasm` SDK on localhost starting
-with `1.3.0`. The root, `/direct`, and `/worker` imports use the same
+This template validates the `@axonflux/cdr3po-wasm` SDK on localhost starting
+with `1.4.0`. The root, `/direct`, and `/worker` imports use the same
 `vendor/cdr3po/` layout as before.
 It does not contain the package tarball, WebAssembly, exact Reference Packs,
 controlled queries, `node_modules`, or built output.
@@ -24,7 +24,7 @@ scripts described in the [integration guide](../../docs/browser-example.md#stand
 Substitute approved paths below and use a fresh workspace disjoint from the
 inputs and checkout.
 
-For the 1.3.0 SDK, use the [standalone browser command](../../docs/browser-example.md#standalone-browser-check)
+For the 1.4.0 SDK, use the [standalone browser command](../../docs/browser-example.md#standalone-browser-check)
 with the matching tarball and tools. For the `@obenno/cdr3po@1.2.0` archive,
 run this command from the repository
 root at commit `ebde0b7`. Use the runner files from that same checkout for

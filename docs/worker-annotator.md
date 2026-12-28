@@ -1,6 +1,6 @@
 # Worker Annotator
 
-`@obenno/cdr3po-wasm/worker` is the browser module-worker adapter for asynchronous
+`@axonflux/cdr3po-wasm/worker` is the browser module-worker adapter for asynchronous
 Singleton Annotation. It owns exactly one Direct Annotator inside one worker,
 so reference loading, query preparation, Annotation Records, provenance, and
 typed failures still come from the shared Rust/WASM Annotation Runtime.
@@ -9,8 +9,8 @@ This package is for research use only and is not validated for clinical diagnosi
 
 ## Create, annotate, and dispose
 
-Install `@obenno/cdr3po-wasm@1.3.0` for the SDK.
-Version 1.3.0 of `@obenno/cdr3po` launches the native CLI.
+Install `@axonflux/cdr3po-wasm@1.4.0` for the SDK.
+Version 1.4.0 of `@axonflux/cdr3po` launches the native CLI.
 For upgrades, change the package name in runtime imports, type imports,
 browser import maps and asset copy paths. See
 [SDK installation and the 1.2.0 pin](direct-annotator.md#install-and-import).
@@ -20,8 +20,8 @@ imports and your server provides a combined custom FASTA at
 `/authorized-reference.fa` and the SDK's WASM file at `/assets/cdr3po.wasm`.
 
 ```js
-import { Cdr3poError } from "@obenno/cdr3po-wasm";
-import { createWorkerAnnotator } from "@obenno/cdr3po-wasm/worker";
+import { Cdr3poError } from "@axonflux/cdr3po-wasm";
+import { createWorkerAnnotator } from "@axonflux/cdr3po-wasm/worker";
 
 const referenceBytes = await fetch("/authorized-reference.fa").then((response) => {
   if (!response.ok) throw new Error("reference fetch failed");
@@ -132,7 +132,7 @@ startup. Both the worker-owned runtime and its validation-only host WASM
 instance consume those fixed absolute locations; neither calls host policy or
 creates a second resolution path.
 
-Default assets are relative to `node_modules/@obenno/cdr3po-wasm/`: keep
+Default assets are relative to `node_modules/@axonflux/cdr3po-wasm/`: keep
 `npm/dist/cdr3po.wasm` beside the modules and the packs in `references/`. A browser
 build or static host must:
 
@@ -155,6 +155,6 @@ preserves Direct `code`, `operation`, `message`, and safe structured `details`.
 Additional transport codes are `WORKER_START_FAILED`, `WORKER_PROTOCOL_ERROR`,
 `WORKER_TERMINATED`, and `WORKER_CAPACITY_EXCEEDED`.
 
-Exact `human-bcr@1` and `mouse-bcr@1` sidecars are part of `@obenno/cdr3po-wasm`
+Exact `human-bcr@1` and `mouse-bcr@1` sidecars are part of `@axonflux/cdr3po-wasm`
 under the reviewed notices (`NOTICE` and `LICENSES.md`) and remain for research
 use only; cdr3po is not validated for clinical diagnosis or treatment.

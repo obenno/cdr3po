@@ -3,7 +3,7 @@ title: Licensing & Notices
 description: Software MIT license, third-party biological reference pack notices (IMGT CC BY 4.0, GRCh38/GENCODE/INSDC), and research-only use limitation.
 ---
 
-The 1.3.0 SDK `@obenno/cdr3po-wasm` and prebuilt native `cdr3po` release binaries (in GitHub Release archives and npm platform packages) include both software and the deterministic gzip-compressed `human-bcr@1` and `mouse-bcr@1` reference packs (`"license": "SEE LICENSE IN LICENSES.md"`). The `@obenno/cdr3po` launcher also depends on the SDK for its reference directory. The standalone Rust crate (`Cargo.toml`) covers software source code only under the MIT License and does not bundle the reference packs.
+The 1.4.0 SDK `@axonflux/cdr3po-wasm` and prebuilt native `cdr3po` release binaries (in GitHub Release archives and `@axonflux/cdr3po-*` npm platform packages) include both software and the deterministic gzip-compressed `human-bcr@1` and `mouse-bcr@1` reference packs (`"license": "SEE LICENSE IN LICENSES.md"`). The `@axonflux/cdr3po` launcher also depends on the SDK for its reference directory. The standalone Rust crate (`Cargo.toml`) covers software source code only under the MIT License and does not bundle the reference packs.
 
 :::caution[Research Use Only]
 cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
@@ -11,8 +11,8 @@ cdr3po is for research use only and is not validated for clinical diagnosis or t
 
 ## Software Licenses
 
-- **`cdr3po` software (Rust, JavaScript, TypeScript, and WebAssembly):** Released under the MIT License — see [`LICENSE`](https://github.com/obenno/cdr3po/blob/v1.3.0/LICENSE).
-- **Adapted TRUST4 standalone annotation path (`v1.1.10`, commit `4032f90b`):** Copyright (c) 2018 Li Song, X. Shirley Liu. The [v1.3.0 software notice](https://github.com/obenno/cdr3po/blob/v1.3.0/NOTICE) reproduces the MIT license in full.
+- **`cdr3po` software (Rust, JavaScript, TypeScript, and WebAssembly):** Released under the MIT License — see [`LICENSE`](https://github.com/obenno/cdr3po/blob/v1.4.0/LICENSE).
+- **Adapted TRUST4 standalone annotation path (`v1.1.10`, commit `4032f90b`):** Copyright (c) 2018 Li Song, X. Shirley Liu. The [v1.4.0 software notice](https://github.com/obenno/cdr3po/blob/v1.4.0/NOTICE) reproduces the MIT license in full.
 
 cdr3po is an independent project. No affiliation or endorsement is implied. For research publications, see the [TRUST4 acknowledgment and citation](/cdr3po/getting-started/overview/#trust4-acknowledgment-and-citation).
 
@@ -20,7 +20,7 @@ cdr3po is an independent project. No affiliation or endorsement is implied. For 
 
 ## Bundled Reference Pack Notices
 
-Both exact reference packs (`human-bcr@1` and `mouse-bcr@1`) were reviewed and approved for public npm distribution under review record `trust4-npm-rights-review-2026-12-03` (`PUBLICATION_STATUS = "APPROVED_FOR_PUBLIC_NPM"`). Redistribution requires retaining all attribution, modification, provenance-uncertainty, and no-endorsement notices recorded in [`LICENSES.md`](https://github.com/obenno/cdr3po/blob/v1.3.0/LICENSES.md) and [`NOTICE`](https://github.com/obenno/cdr3po/blob/v1.3.0/NOTICE):
+Both exact reference packs (`human-bcr@1` and `mouse-bcr@1`) were reviewed and approved for public npm distribution under review record `trust4-npm-rights-review-2026-12-03` (`PUBLICATION_STATUS = "APPROVED_FOR_PUBLIC_NPM"`). Redistribution requires retaining all attribution, modification, provenance-uncertainty, and no-endorsement notices recorded in [`LICENSES.md`](https://github.com/obenno/cdr3po/blob/v1.4.0/LICENSES.md) and [`NOTICE`](https://github.com/obenno/cdr3po/blob/v1.4.0/NOTICE):
 
 | Component | Pack(s) | License / Reuse Basis | Required Notices |
 |---|---|---|---|
@@ -30,6 +30,6 @@ Both exact reference packs (`human-bcr@1` and `mouse-bcr@1`) were reviewed and a
 
 ## Excluded Artifacts
 
-The SDK excludes qualification corpora, TRUST4 oracle outputs, full upstream downloads and rights-research captures. The repository separately includes a [compressed golden comparison bundle](https://github.com/obenno/cdr3po/tree/v1.3.0/qualification/oracle/golden) for regression checks. Package approval does not cover redistribution of the qualification material.
+The SDK excludes qualification corpora, TRUST4 oracle outputs, full upstream downloads and rights-research captures. The repository separately includes a [compressed golden comparison bundle](https://github.com/obenno/cdr3po/tree/v1.4.0/qualification/oracle/golden) for regression checks. Package approval does not cover redistribution of the qualification material.
 
 Downstream redistributors must preserve `LICENSE`, `LICENSES.md`, `NOTICE`, and `README.md` alongside the package.

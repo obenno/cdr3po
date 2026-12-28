@@ -70,7 +70,7 @@ Annotator.cpp::main
 -> SeqSet::AnnotationToAirrAlign
 ```
 
-The typed Rust library, active CLI, low-level WASM adapter, ESM `@obenno/cdr3po-wasm`
+The typed Rust library, active CLI, low-level WASM adapter, ESM `@axonflux/cdr3po-wasm`
 Direct and Worker Annotator package adapters (with the tracked localhost browser
 example in `examples/browser/`), strict singleton comparator, and default
 diagnostic comparison path all enter the overlap-first TRUST4 annotation-step

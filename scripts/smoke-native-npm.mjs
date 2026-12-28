@@ -62,7 +62,7 @@ try {
   const env = { ...process.env };
   delete env.CDR3PO_REFERENCES_DIR;
   const bin = path.join(cwd, 'prefix', windows ? '' : 'bin');
-  const scope = path.join(cwd, 'prefix', windows ? '' : 'lib', 'node_modules', cli.name, 'node_modules', '@obenno');
+  const scope = path.join(cwd, 'prefix', windows ? '' : 'lib', 'node_modules', cli.name, 'node_modules', '@axonflux');
   assert.deepEqual(fs.readdirSync(scope).sort(), [platform.name.split('/')[1], 'cdr3po-wasm'].sort());
   const run = (cmd, args) => spawnSync(windows ? `${cmd}.cmd` : `./${cmd}`, args,
     { cwd: bin, env, encoding: 'utf8', timeout: 30_000, shell: windows });

@@ -132,7 +132,7 @@ fn retained_runtime_returns_annotation_3_and_reuses_one_context() {
         created["validation"]["schema"],
         "cdr3po.runtime-validation/4"
     );
-    assert_eq!(created["validation"]["cdr3poVersion"], "1.3.0");
+    assert_eq!(created["validation"]["cdr3poVersion"], "1.4.0");
     assert_eq!(
         created["validation"]["queryPreparationPolicy"],
         "iupac-query-preparation/1"
