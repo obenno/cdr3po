@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-22T15:59:47Z",
-  "updated_at": "2026-12-28T07:09:30Z",
+  "updated_at": "2026-12-28T08:03:58Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -23,15 +23,15 @@
     },
     ".github/workflows/native-dry-run.yml": {
       "role": "index",
-      "sha256": "d9521000a9e816efa34ce7043e8b510745a26fa81a3c10e71629a8d3013df7fb",
-      "size": 8671,
-      "normalized_sha256": "d9521000a9e816efa34ce7043e8b510745a26fa81a3c10e71629a8d3013df7fb"
+      "sha256": "23b4900c00e9b4d0ad22bfdcebe090ecf959472a916f5e6e73a2eab028e4751f",
+      "size": 8833,
+      "normalized_sha256": "23b4900c00e9b4d0ad22bfdcebe090ecf959472a916f5e6e73a2eab028e4751f"
     },
     ".github/workflows/release.yml": {
       "role": "index",
-      "sha256": "1a65f4fcb9e5f7deed56608c22078ed303f93ed31900a7be512293acc78dbc8d",
+      "sha256": "13981cd41cca961496cd86c0eeb4c0a29f04d17a46e427f3e0a8368400ab3f97",
       "size": 20681,
-      "normalized_sha256": "1a65f4fcb9e5f7deed56608c22078ed303f93ed31900a7be512293acc78dbc8d"
+      "normalized_sha256": "13981cd41cca961496cd86c0eeb4c0a29f04d17a46e427f3e0a8368400ab3f97"
     },
     ".gitignore": {
       "role": "index",
@@ -59,9 +59,9 @@
     },
     "DEVELOPMENT.md": {
       "role": "index",
-      "sha256": "8a1a13eb9fdf9d6b916cb28c718001830ee92334bc7bd8f81645e1a4ba896b01",
-      "size": 27848,
-      "normalized_sha256": "8a1a13eb9fdf9d6b916cb28c718001830ee92334bc7bd8f81645e1a4ba896b01"
+      "sha256": "36bb22da51f497b08d8b5a681c3a4baaf896bde3538352e871fb2f92e43606b7",
+      "size": 29100,
+      "normalized_sha256": "36bb22da51f497b08d8b5a681c3a4baaf896bde3538352e871fb2f92e43606b7"
     },
     "GLOSSARY.md": {
       "role": "index",
@@ -107,9 +107,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "1e031bdc226c024e34390a74340d6b656dd6b7df20072a86f80ecb660c1cbcdf",
-      "size": 132794,
-      "normalized_sha256": "1e031bdc226c024e34390a74340d6b656dd6b7df20072a86f80ecb660c1cbcdf"
+      "sha256": "63934dbbd7f12b1dc68b8499c62b57de2fd4304465d26cf534a45180d83c2458",
+      "size": 133034,
+      "normalized_sha256": "63934dbbd7f12b1dc68b8499c62b57de2fd4304465d26cf534a45180d83c2458"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -887,9 +887,9 @@
     },
     "scripts/native-release.mjs": {
       "role": "index",
-      "sha256": "c7bab6c809b0dba28e9f54429489c9ad109d4cc559c811b8bd20d79e43e776f6",
-      "size": 7091,
-      "normalized_sha256": "c7bab6c809b0dba28e9f54429489c9ad109d4cc559c811b8bd20d79e43e776f6"
+      "sha256": "c0a0fa94a3cef6bccbfcd4f4d798f2811a0a98508748c423e81ea7a4dd82656c",
+      "size": 7761,
+      "normalized_sha256": "c0a0fa94a3cef6bccbfcd4f4d798f2811a0a98508748c423e81ea7a4dd82656c"
     },
     "scripts/native-sysroot.sh": {
       "role": "index",
@@ -899,9 +899,9 @@
     },
     "scripts/npm-release.mjs": {
       "role": "index",
-      "sha256": "40d27a21f0abce9ede13ed1a9f625f81e8910e5335cecc786e7595c8c5c2cc58",
-      "size": 4147,
-      "normalized_sha256": "40d27a21f0abce9ede13ed1a9f625f81e8910e5335cecc786e7595c8c5c2cc58"
+      "sha256": "ac083d31bf81a692fd42b92960d62a2c7de71e52c750bd6fa45795631901ebfe",
+      "size": 4620,
+      "normalized_sha256": "ac083d31bf81a692fd42b92960d62a2c7de71e52c750bd6fa45795631901ebfe"
     },
     "scripts/pack-native-npm.mjs": {
       "role": "index",
@@ -1163,9 +1163,9 @@
     },
     "tests/native_release.test.mjs": {
       "role": "observe",
-      "sha256": "ed2b7f51dae45eced93dd429f02266b5fb1f995af2519f486df27b55380a8d8e",
-      "size": 9158,
-      "normalized_sha256": "ed2b7f51dae45eced93dd429f02266b5fb1f995af2519f486df27b55380a8d8e"
+      "sha256": "d919f22341c55aa5ab736c9286d1f0a131005d4feeb7bf5834aa1147f9d2ebba",
+      "size": 10849,
+      "normalized_sha256": "d919f22341c55aa5ab736c9286d1f0a131005d4feeb7bf5834aa1147f9d2ebba"
     },
     "tests/npm_launcher.test.mjs": {
       "role": "observe",
@@ -1175,9 +1175,9 @@
     },
     "tests/npm_release.test.mjs": {
       "role": "observe",
-      "sha256": "55ccdac73822aef3a85c859ea28db04d81560f33843a59bbe8c8ddda7fc51755",
-      "size": 6713,
-      "normalized_sha256": "55ccdac73822aef3a85c859ea28db04d81560f33843a59bbe8c8ddda7fc51755"
+      "sha256": "3042c338abd4e2c42aa1d581b5bffbb27868b8114e3c330adf8e11e92129b212",
+      "size": 7776,
+      "normalized_sha256": "3042c338abd4e2c42aa1d581b5bffbb27868b8114e3c330adf8e11e92129b212"
     },
     "tests/oracle_reproduction.test.mjs": {
       "role": "observe",
