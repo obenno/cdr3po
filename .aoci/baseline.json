@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-22T15:59:47Z",
-  "updated_at": "2026-12-28T11:32:34Z",
+  "updated_at": "2026-12-28T11:52:49Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -107,9 +107,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "d00dab3e232fde0d3ccbd6564e028839821ffb0a1f957e812f19441b6221ca42",
-      "size": 137269,
-      "normalized_sha256": "d00dab3e232fde0d3ccbd6564e028839821ffb0a1f957e812f19441b6221ca42"
+      "sha256": "cb5169bb97e11c992f56c71468c60dd5e26c48d6fe5c3fed8f3c2c052f2f927d",
+      "size": 137318,
+      "normalized_sha256": "cb5169bb97e11c992f56c71468c60dd5e26c48d6fe5c3fed8f3c2c052f2f927d"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -305,9 +305,9 @@
     },
     "docs/reference-packs.md": {
       "role": "index",
-      "sha256": "6d1c559b1e9552dd9156ed582277f01185d3ba5756f40e293c9371a8be052233",
-      "size": 10173,
-      "normalized_sha256": "6d1c559b1e9552dd9156ed582277f01185d3ba5756f40e293c9371a8be052233"
+      "sha256": "803ce8a08d8f881f37c7a3bd0919dee16ea275a676da246dcad565bfa18eadf5",
+      "size": 10182,
+      "normalized_sha256": "803ce8a08d8f881f37c7a3bd0919dee16ea275a676da246dcad565bfa18eadf5"
     },
     "docs/reference-publication-gate.md": {
       "role": "index",
@@ -803,15 +803,15 @@
     },
     "qualification/reference-packs/axonflux-wasm-package-inventory.json": {
       "role": "index",
-      "sha256": "af3832c5858ea220412dadfbf4d4c6db5e4346b8bd6c4c7472281d5932d8bf77",
+      "sha256": "0862996065ec06dbd07d5780cd2d897a05a9d0dc220ca25ce3085cc9a77b76e3",
       "size": 6259,
-      "normalized_sha256": "af3832c5858ea220412dadfbf4d4c6db5e4346b8bd6c4c7472281d5932d8bf77"
+      "normalized_sha256": "0862996065ec06dbd07d5780cd2d897a05a9d0dc220ca25ce3085cc9a77b76e3"
     },
     "qualification/reference-packs/axonflux-wasm-packed-inventory.json": {
       "role": "index",
-      "sha256": "b8fb2ef3d6acd5818c650d4353f18342621f90332759f7faff588de11e195ad9",
+      "sha256": "c0dfee34a80d6eb8fb84a2b59f57be782241d463f6746edc8873d18cab5172c8",
       "size": 5721,
-      "normalized_sha256": "b8fb2ef3d6acd5818c650d4353f18342621f90332759f7faff588de11e195ad9"
+      "normalized_sha256": "c0dfee34a80d6eb8fb84a2b59f57be782241d463f6746edc8873d18cab5172c8"
     },
     "qualification/reference-packs/contract.json": {
       "role": "index",
