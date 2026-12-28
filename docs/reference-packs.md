@@ -82,7 +82,7 @@ the absolute `npm-cli.js` from the same environment:
 "$NODE" scripts/stage-controlled-package.mjs \
   --source-root "$PWD" \
   --assets-root "$CONTROLLED_REFERENCE_ASSETS" \
-  --contract qualification/reference-packs/wasm-package-inventory.json \
+  --contract qualification/reference-packs/axonflux-wasm-package-inventory.json \
   --output "$STAGE_ROOT" \
   --receipt "$STAGE_RECEIPT"
 ```
