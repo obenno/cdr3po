@@ -11,7 +11,12 @@ cdr3po is for research use only and is not validated for clinical diagnosis or t
 
 The [1.4.0 browser walkthrough](../website/src/content/docs/guides/browser-integration.md) uses `@axonflux/cdr3po-wasm`. Each SDK release requires its own Distribution Qualification. A pass verifies package behavior in the tested environments. You assess sequence quality and interpret the annotations.
 
-**Accepted result: version 1.3.0 passed all distribution checks.** The [accepted archive](reference-publication-gate.md#release-acceptance) from `fa2bcc3` passed clean offline npm and Bun installs, the Chrome `156.0.8078.47` browser test, leak audits, and the immutable freeze with all 41 installed files verified and no page or console errors.
+**Accepted result: version 1.4.0 passed all distribution checks.** The [accepted archive](reference-publication-gate.md#release-acceptance) from `2865694` passed clean offline npm and Bun installs, the Chrome `156.0.8078.47` browser test, leak audits, and the immutable freeze with all 41 installed files verified and no page or console errors.
+
+- Candidate tarball SHA-256: `eb72f0866b2fbe632cce7d63ef54142e6c1844070d2413ac2ab58c1df3c739e9`
+- Verified terminal envelope SHA-256: `f6112986ab6836e7c027ad3d3a148050c36753f6d0ad4d57b17a5c138371736c`
+
+**Historical result: version 1.3.0 passed all distribution checks.** The [accepted archive](reference-publication-gate.md#release-acceptance) from `fa2bcc3` passed clean offline npm and Bun installs, the Chrome `156.0.8078.47` browser test, leak audits, and the immutable freeze with all 41 installed files verified and no page or console errors.
 
 - Candidate tarball SHA-256: `b09515ab74c11abc3b44213684654357e74d9a82ceb081d032ee13d066a86a2b`
 - Verified terminal envelope SHA-256: `7fc52c74e7b2be0e3742a639b9f4adc8693d2c0ba7d562eaeb92a91089d5dfd9`

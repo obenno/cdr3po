@@ -4,13 +4,14 @@ The release approver may approve redistribution of the exact `human-bcr@1` and `
 
 ## Current decision
 
-**Approved for public npm and native release publication:** the [exact 1.3.0 archive](#release-acceptance)
-(`@obenno/cdr3po-wasm@1.3.0`, `@obenno/cdr3po@1.3.0`, the four platform packages,
-and embedded prebuilt native `cdr3po` binaries) with both unchanged reference packs
-and the revised notices. The approval also covers retention of the sealed SDK archive
-in this repository's GitHub Actions release workflow. Keep the qualification evidence
-and individual reference assets out of the handoff. Prior approvals remain specific
-to their recorded archives.
+**Approved for public npm and native release publication:** the [exact 1.4.0 archive](#release-acceptance)
+(`@axonflux/cdr3po-wasm@1.4.0`, `@axonflux/cdr3po@1.4.0`, the four
+`@axonflux/cdr3po-*` platform packages, and embedded prebuilt native `cdr3po`
+binaries) with both unchanged reference packs and the revised notices. The
+approval also covers retention of the sealed SDK archive in this repository's
+GitHub Actions release workflow. Keep the qualification evidence and individual
+reference assets out of the handoff. Prior approvals remain specific to their
+recorded archives.
 
 ## Scope before acceptance
 
@@ -74,6 +75,39 @@ Recorded in `trust4-npm-rights-review-2026-12-03` ([accepted review](research/tr
 - [x] OAS qualification data are separately attributed and remain outside the npm inventory unless separately approved.
 
 ## Release acceptance
+
+### 1.4.0
+
+On December 28, 2026, the project maintainer explicitly approved the revised
+`NOTICE` and `LICENSES.md`, accepted the following frozen SDK archive for public
+npm distribution under the `@axonflux` organization scope
+(`@axonflux/cdr3po-wasm@1.4.0`, `@axonflux/cdr3po@1.4.0`, and the four
+`@axonflux/cdr3po-*` platform packages; see [ADR-0015](adr/0015-axonflux-npm-scope.md)),
+extended channel-agnostic rights coverage to the embedded prebuilt native
+`cdr3po` binaries in GitHub Release archives and `@axonflux/cdr3po-*` platform
+packages, and authorized the Actions handoff and publication after release
+checks. The decision covers `1.4.0` from
+`2865694e13c773fa899d9d2acf4316804115d168`.
+
+The [four component decisions](research/trust4-reference-redistribution.md#component-review-for-public-npm--december-3-2026)
+under `trust4-npm-rights-review-2026-12-03` apply to the same raw and compressed
+bytes. The revised notices preserve the TRUST4 MIT text and attribution,
+document modifications, `@axonflux` package naming, embedded native binary
+distribution, and component-specific terms. The corpus and oracle outputs remain
+excluded.
+
+| Accepted item | SHA-256 |
+|---|---|
+| `axonflux-cdr3po-wasm-1.4.0.tgz` (404,396 bytes, 41 files) | `eb72f0866b2fbe632cce7d63ef54142e6c1844070d2413ac2ab58c1df3c739e9` |
+| `qualification/reference-packs/axonflux-wasm-packed-inventory.json` | `c0dfee34a80d6eb8fb84a2b59f57be782241d463f6746edc8873d18cab5172c8` |
+| `references/manifest.json` | `39d8d0bf8e302e36de924c05bc8f06fcc7ef00d473d8019a26ca0330c76cafd3` |
+| `NOTICE` | `2c1cc4e053109417326623ebc91e260c7501eb5321ec9a37ea3c0d1c95897ff7` |
+| `LICENSES.md` | `2ee57b78ecbbe3824fa4bcc9f9fac9e99d136b54ef704a16073e2786c03cc8d5` |
+| Candidate qualification report (#13) | `4e1a9f3f917b029b37704a468417a18c06424da69f911f0b98c66459d7df6645` |
+| Verified distribution terminal envelope (#14) | `f6112986ab6836e7c027ad3d3a148050c36753f6d0ad4d57b17a5c138371736c` |
+
+- npm integrity: `sha512-Hjs0Awomi1bxgrd4zd2T13CSOtE4FTceVY/ZmgCx+3Nw9XHQnvptY1J6HNQvAduNtfWh0k5Vmkq2iwE9+lwk9w==`.
+- Revision 5 evidence (ADR-0013 / ADR-0014 / ADR-0015): With TRUST4 `v1.1.10` (`4032f90b`), `human-bcr@1` and `mouse-bcr@1`, all 90,240 comparisons matched (564 rows × 20 fields × four interfaces × two runs). All 292 altered adapter responses (146 cases × Direct/Worker) were rejected. All distribution qualification checks (clean offline npm, Bun, Chrome `156.0.8078.47` browser validation, leak audits, immutable freeze) passed on the same archive.
 
 ### 1.3.0
 
