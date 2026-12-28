@@ -4,8 +4,7 @@ import type {
   AssetId,
   AssetLocation,
   LocateAsset,
-  ProfileId,
-  QueryScopeEvidence
+  ProfileId
 } from "./contracts.js";
 import {
   assertAttachedBufferSource,
@@ -33,8 +32,7 @@ import {
   INTERNAL_RUNTIME_LIMIT_POLICY_ID,
   RUNTIME_LIMITS,
   manifestEntryForProfile,
-  profileDescriptor,
-  qualificationContractForReference
+  profileDescriptor
 } from "./metadata.js";
 import { enforceRawQueryTransportLimit } from "./query-transport.js";
 import {
@@ -48,7 +46,7 @@ import {
   type PreparedQueryBinding,
   type RuntimeValidationContract
 } from "./record-validation.js";
-import { annotationRequestSequence, encodeScope, normalizeAnnotationRequest } from "./request.js";
+import { annotationRequestSequence, normalizeAnnotationRequest } from "./request.js";
 
 export type {
   AnnotationRecord,
@@ -56,10 +54,7 @@ export type {
   AssetId,
   AssetLocation,
   LocateAsset,
-  Organism,
-  ProfileId,
-  QueryScopeEvidence,
-  ReceptorLocus
+  ProfileId
 } from "./contracts.js";
 export {
   Cdr3poError,
@@ -130,16 +125,12 @@ interface RuntimeExports extends WebAssembly.Exports {
   readonly cdr3po_runtime_annotate_json: (
     handle: number,
     queryPointer: number,
-    queryLength: number,
-    organism: number,
-    locus: number
+    queryLength: number
   ) => number;
   readonly cdr3po_runtime_annotate_bound_json: (
     handle: number,
     queryPointer: number,
-    queryLength: number,
-    organism: number,
-    locus: number
+    queryLength: number
   ) => number;
   readonly cdr3po_runtime_take_result_binding_json: () => number;
   readonly cdr3po_runtime_take_query_binding_json: () => number;
@@ -225,7 +216,6 @@ export async function createDirectAnnotator(
       const normalized = normalizeAnnotationRequest(request, sequence);
       const exports = requireReady();
       const query = encoder.encode(normalized.sequence);
-      const scope = encodeScope(normalized.scope);
       pendingBinding = null;
       try {
         const output = callWithAllocation(
@@ -235,9 +225,7 @@ export async function createDirectAnnotator(
             exports.cdr3po_runtime_annotate_bound_json(
               handle,
               queryAllocation.pointer,
-              queryAllocation.length,
-              scope.organism,
-              scope.locus
+              queryAllocation.length
             ),
           annotationAllocationFailure
         );
@@ -278,8 +266,7 @@ export async function createDirectAnnotator(
           exports,
           record,
           preparedQueryBinding,
-          runtimeValidation,
-          binding.scope
+          runtimeValidation
         );
         if (workerBindingEnabled) pendingBinding = binding;
         return record;
@@ -469,8 +456,7 @@ async function createRuntime(
       cdr3poVersion: PACKAGE_METADATA.version,
       algorithm: INTERNAL_RUNTIME_ALGORITHM,
       queryPreparationPolicy: INTERNAL_QUERY_PREPARATION_POLICY_ID,
-      runtimeLimitPolicy: INTERNAL_RUNTIME_LIMIT_POLICY_ID,
-      qualification: qualificationContractForReference()
+      runtimeLimitPolicy: INTERNAL_RUNTIME_LIMIT_POLICY_ID
     });
   }
 
@@ -512,8 +498,7 @@ async function createRuntime(
       algorithm: INTERNAL_RUNTIME_ALGORITHM,
       queryPreparationPolicy: descriptor.queryPreparationPolicy,
       runtimeLimitPolicy: descriptor.runtimeLimitPolicy,
-      trust4Baseline: descriptor.trust4Baseline,
-      qualification: qualificationContractForReference(descriptor)
+      trust4Baseline: descriptor.trust4Baseline
     });
   }
 
@@ -646,14 +631,12 @@ function validateAnnotationRecordInRust(
   exports: RuntimeExports,
   record: AnnotationRecord,
   preparedQueryBinding: PreparedQueryBinding,
-  runtimeValidation: RuntimeValidationContract,
-  scope: QueryScopeEvidence
+  runtimeValidation: RuntimeValidationContract
 ): void {
   const input = encoder.encode(JSON.stringify({
     record,
     preparedQueryBinding,
-    runtimeValidation,
-    scope
+    runtimeValidation
   }));
   const output = callWithAllocation(
     exports,

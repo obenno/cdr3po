@@ -403,6 +403,8 @@ contract consistency and profile-allowed loci; they are not treated as proof of
 the query's organism. Qualification tooling supplies provenance-bound scope
 evidence from the approved corpus manifest.
 
+> Post-`1.2.0` amendment: `docs/adr/0008-drop-required-scope-pairing-and-pure-trust4-qualification.md` drops required `organism`+`locus` pairing across Rust, WASM, JS, and CLI, retires `SCOPE_UNVERIFIED` in favor of TRUST4-aligned profile qualification on forward ACGT queries, and advances the private runtime handshake to `cdr3po.runtime-validation/3` with a single `qualification` contract.
+
 The current `human-bcr` and `mouse-bcr` definitions remain pending, not
 qualified, until the complete evidence chain passes. A custom reference has no
 Compatibility Profile.

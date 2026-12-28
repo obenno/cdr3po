@@ -259,11 +259,7 @@ async function run(args, rows) {
             fail(`corpus row has malformed ${field}`);
           }
         }
-        const request = {
-          sequence: row.sequence,
-          scope: { kind: "known", locus: row.locus, organism: row.organism },
-        };
-        const record = await annotator.annotate(request);
+        const record = await annotator.annotate({ sequence: row.sequence });
         records.push({ id: row.id, record });
       }
     }
@@ -274,10 +270,7 @@ async function run(args, rows) {
         annotator.dispose();
         let postDisposalFailure;
         try {
-          await annotator.annotate({
-            sequence: "ACGT",
-            scope: { kind: "known", locus: "IGH", organism: "human" },
-          });
+          await annotator.annotate({ sequence: "ACGT" });
         } catch (error) {
           postDisposalFailure = error;
         }

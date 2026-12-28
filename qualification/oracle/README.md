@@ -1,16 +1,84 @@
 # Deterministic TRUST4 oracle evidence
 
-This directory contains repository-safe contracts and tooling for generating the
-pinned TRUST4 `v1.1.10` standalone annotation oracle used by later cdr3po
-qualification. It does not contain exact references, selected natural query
-rows, TRUST4 binaries, or oracle output.
+Every cdr3po release compares its output with the saved TRUST4 `v1.1.10` results
+for 564 [golden queries](golden/RUN_LOG.md). Regenerate the snapshot only when
+upgrading TRUST4.
 
 cdr3po is for research use only and is not validated for clinical diagnosis or
 treatment.
 
+## Qualify a cdr3po release
+
+`qualification/candidate/prepare.mjs` automatically verifies the archived golden
+bundle and stages both suites. Supply the usual candidate, receipts, source,
+tooling, integration base and output arguments. Production accepts no oracle flags
+or external suite files. Keep the new controlled workspace through distribution
+qualification. No previous workspace or TRUST4 installation is required.
+
+The Rust library, native CLI, Direct WASM and Worker WASM each run twice. All
+90,240 field comparisons must match. Investigate any difference before releasing.
+See [ADR-0012](../../docs/adr/0012-golden-oracle-qualification.md).
+
+## Audit the pinned TRUST4 results separately
+
+`oracle-reproduce` is an optional reproducibility check. It leaves the saved
+snapshot unchanged and runs separately from release qualification.
+
+Use Linux x86-64 with Pixi (tested with 0.77.1), `/usr/bin/ldd`, and an approved,
+writable `/data/tmp/opencode` directory with no symlinks. Run from the repository
+root. The first install needs package access or a populated Pixi cache.
+Supply `human-bcr@1.fa.gz` and `mouse-bcr@1.fa.gz` from the `references/`
+directory of an approved SDK installation (including `@obenno/cdr3po@1.2.0`)
+outside Git. Both tasks check the [pack hashes](golden/bundle-manifest.json).
+Replace the example path below or pass `--references-dir DIR` to either task.
+
+```sh
+export CDR3PO_REFERENCES_DIR=/path/to/sdk/references
+pixi install --locked
+pixi install --locked --manifest-path qualification/oracle/environment/pixi.toml
+pixi run --locked oracle-reproduce
+```
+
+The separate Pixi environment pins the upstream executable and its three
+Conda libraries. The task checks the [recipe hashes](evidence/checksums.json)
+and runs TRUST4 twice on 300 natural and 264 ambiguity queries. Each pass
+must match the saved results and the hashes of the commands, per-row outputs
+and normalized diagnostics. Success prints a [JSON report](evidence/generation-manifest.json).
+Failure exits with status 1 and names the failed phase. If a checksum differs,
+check the installation and inputs before considering any baseline change.
+
+By default the task removes its private workspace. Add `--retain` to keep a
+successful run under the controlled root. The directory name goes to stderr.
+Archive the directory in approved, backed-up storage before local cleanup.
+Keep query files, references, raw logs and per-row evidence out of Git and npm.
+
+The receipt covers the committed queries. Dataset selection and reverse-result
+searches remain historical. Reproducing the oracle alone grants no release approval.
+
+## Check cdr3po against the golden results
+
+From the repository root, replace the example path with the SDK reference
+directory described above. The verifier needs the current native and WASM builds
+but can run without the TRUST4 installation. `TMPDIR` places the verifier's
+private staging directory under the approved root. The verifier removes it on exit.
+
+```sh
+export CDR3PO_REFERENCES_DIR=/path/to/sdk/references
+pixi install --locked
+pixi run --locked build
+pixi run --locked package-build
+TMPDIR=/data/tmp/opencode pixi run --locked oracle-verify
+```
+
+Expect 11,280 field comparisons with zero mismatches on each of the CLI,
+Direct WASM and Worker WASM, plus `crossSurfaceExactMatch: true`. The verifier
+exits with status 1 on failure. Release qualification also requires a separate
+Rust library check and tests on the exact release package.
+
 ## Tracked contract
 
-`contract.json` freezes:
+The historical controlled replay uses the stricter host and workspace checks
+below. `contract.json` freezes:
 
 - TRUST4 tag `v1.1.10` and commit
   `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`;
@@ -43,9 +111,8 @@ trace are far smaller, while a runaway process fails before it can exhaust
 replay memory.
 
 `build-ambiguity-corpus.mjs` and `ambiguity-replay.mjs` are the sibling ticket
-#19 workflow. They preserve the frozen `replay.mjs` bytes while generating and
-replaying a separate controlled ambiguity corpus. The corpus records remain
-outside Git; tracked source contains deterministic selection/mutation rules and
+#19 workflow. They generate and replay a separate controlled ambiguity corpus.
+Only the reviewed golden snapshot is in Git. Tracked source contains deterministic selection/mutation rules and
 repository-safe tests. The workflow binds every `RYSWKMBDHVN` class at each of
 eight required placement classes with raw-code/explicit-`N`/unchanged-source
 triplets. The production contract is exactly 88 Human IGH groups and 264 rows,
@@ -60,9 +127,9 @@ qualification scope.
 `ambiguity-contract.json` is the repository-safe identity for that controlled
 experiment. It records only contracts, coverage classes, byte counts, and
 SHA-256 identities for the generator, replay, corpus, controlled oracle
-contract, and deterministic evidence. Controlled paths, queries, generated
-sequences, references, search rows, and row-level oracle outputs remain outside
-Git. The tracked object includes only the reverse-result search arguments,
+contract, and deterministic evidence. Keep the full controlled workspace,
+references, search rows and raw job files outside Git.
+The tracked object includes only the reverse-result search arguments,
 counts, and byte identities needed to bind that limitation.
 
 ## Controlled inputs
@@ -165,5 +232,5 @@ approved controlled root for diagnosis.
 Deterministic upstream oracle evidence is not cdr3po TRUST4 Oracle Parity. It
 does not establish Cross-target Conformance, Distribution Qualification,
 clinical validity, or publication/redistribution authorization. Exact references
-remain subject to the Publication Gate, and selected natural corpus rows remain
-controlled-only pending separate corpus release review.
+remain subject to the Publication Gate. The [golden snapshot](golden/RUN_LOG.md)
+documents its source attribution. Keep all other corpus rows in controlled storage.

@@ -4,12 +4,13 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { assertAnnotation } from './smoke-provenance.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const readJson = (file) => JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
 const { version } = readJson('package.json');
 assert.match(version, /^\d+\.\d+\.\d+$/);
-const platforms = {
+export const platforms = {
   'linux-x64': ['linux-x86_64', 'x86_64-unknown-linux-gnu'],
   'linux-arm64': ['linux-arm64', 'aarch64-unknown-linux-gnu'],
   'darwin-arm64': ['macos-arm64', 'aarch64-apple-darwin'],
@@ -28,7 +29,7 @@ const cleanEnv = windows ? { SystemRoot: process.env.SystemRoot } : {};
 const linker = '/usr/bin/cc';
 const fields = readJson('qualification/oracle/contract.json').comparator.fields;
 const commands = ['cdr3po', 'compare-trust4'].map(exe);
-const documents = ['README.md', 'LICENSE', 'LICENSES.md', 'NOTICE', 'references/manifest.json'];
+const documents = ['README.md', 'LICENSE', 'LICENSES.md', 'NOTICE'];
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 function documentSource(file) {
@@ -38,9 +39,7 @@ function documentSource(file) {
 export function createArchive(bin, scratch) {
   const stage = path.join(scratch, name);
   fs.mkdirSync(stage);
-  fs.mkdirSync(path.join(stage, 'references'));
   fs.chmodSync(stage, 0o755);
-  fs.chmodSync(path.join(stage, 'references'), 0o755);
   for (const file of [...commands, ...documents]) {
     const executable = commands.includes(file);
     const source = executable ? path.join(bin, file) : documentSource(file);
@@ -139,7 +138,7 @@ const ubuntuImages = [
   ['24.04', '2.39', 'b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18'],
 ];
 
-export function smokeCommands(folder, { image, glibc, osId, release } = {}) {
+export function smokeCommands(folder, { image, glibc, osId, release, embeddedProfiles = false } = {}) {
   const mount = path.dirname(folder);
   const cwd = fs.mkdtempSync(path.join(mount, 'consumer files '));
   const docker = ['run', '--rm', '--network=none', '--read-only', '-v', `${mount}:${mount}:ro`, '-w', cwd];
@@ -178,13 +177,25 @@ export function smokeCommands(folder, { image, glibc, osId, release } = {}) {
   }
 
   const query = fs.readFileSync(reference, 'utf8').split('\n')[1];
+  assert.equal(run('cdr3po', ['--version']).trim(), `cdr3po ${version}`);
   const record = JSON.parse(run('cdr3po', ['--record', query, reference]));
-  assert.equal(record.schema, 'cdr3po.annotation/2');
+  assert.deepEqual(JSON.parse(run('cdr3po', ['--reference', reference, query])), record);
+  assertAnnotation(record);
+  assert.equal(record.provenance.cdr3poVersion, version);
+  assert.equal(record.provenance.reference.rawSha256, sha256(fs.readFileSync(reference)));
   assert.equal(record.result.airr.sequence, query);
   assert.equal(record.result.vCall.id, 'IGHV-port*01');
-  assert.equal(record.provenance.qualification.status, 'unqualified');
-  assert.equal(record.provenance.qualification.reason, 'CUSTOM_REFERENCE');
   run('cdr3po', ['--record', '', reference], 'QUERY_REQUIRED');
+
+  if (embeddedProfiles) {
+    const humanRecord = JSON.parse(run('cdr3po', ['--profile', 'human-bcr', 'CAGGTGCAGCTGGTGGAGTCTGGG']));
+    assertAnnotation(humanRecord, 'human-bcr');
+    assert.equal(humanRecord.provenance.cdr3poVersion, version);
+    assert.equal(humanRecord.result.vCall.id, 'IGHV3-11*01');
+    const mouseRecord = JSON.parse(run('cdr3po', ['--profile', 'mouse-bcr', 'ACGT']));
+    assertAnnotation(mouseRecord, 'mouse-bcr');
+    assert.equal(mouseRecord.provenance.cdr3poVersion, version);
+  }
 
   // Synthetic singleton and no-call AIRR row from tests/compare_trust4_cli.rs.
   const tsv = path.join(cwd, 'expected rows.tsv');
@@ -287,17 +298,18 @@ function main(args) {
   const scratch = fs.mkdtempSync(path.join(tmp, 'cdr3po-native-'));
   try {
     const targetDir = path.join(scratch, 'target');
+    const buildEnv = { ...(linux ? linuxBuildEnv() : process.env), CDR3PO_EMBED_REFERENCES_DIR: references };
     execFileSync('cargo', ['build', '--locked', '--release', '--bins', '--target', target, '--target-dir', targetDir], {
-      cwd: root, stdio: 'inherit', env: linux ? linuxBuildEnv() : process.env,
+      cwd: root, stdio: 'inherit', env: buildEnv,
     });
     const archive = createArchive(path.join(targetDir, target, 'release'), scratch);
     const digest = sha256(fs.readFileSync(archive));
     const folder = extractArchive(archive, digest, path.join(scratch, 'clean install'));
-    smokeCommands(folder);
+    smokeCommands(folder, { embeddedProfiles: true });
     const oracle = runOracle(folder, references, scratch);
     const filename = path.basename(archive);
     const evidence = {
-      ...build, archive: { filename, bytes: fs.statSync(archive).size, sha256: digest },
+      ...build, embeddedReferences: true, archive: { filename, bytes: fs.statSync(archive).size, sha256: digest },
       smoke: { cdr3po: 'passed', 'compare-trust4': 'passed' }, oracle,
     };
     fs.mkdirSync(output);
@@ -324,16 +336,18 @@ function verifyDownload() {
   assert.equal(JSON.parse(evidence).archive.sha256, EXPECTED);
   assert.equal(fs.readFileSync(path.join(download, 'SHA256SUMS'), 'utf8'), `${EXPECTED}  ${filename}\n`);
   const folder = extractArchive(path.join(download, filename), EXPECTED, path.join(RUNNER_TEMP, 'verified install'));
-  if (!linux) return smokeCommands(folder);
+  if (!linux) return smokeCommands(folder, { embeddedProfiles: true });
   smokeLinuxDownload(folder, BASELINE_IMAGE);
 }
 
 export function smokeLinuxDownload(folder, rockyImage) {
   assert.ok(rockyImage, 'Missing Rocky Linux image');
   for (const [release, glibc, digest] of ubuntuImages) {
-    smokeCommands(folder, { image: `docker.io/library/ubuntu@sha256:${digest}`, osId: 'ubuntu', release, glibc });
+    smokeCommands(folder, {
+      image: `docker.io/library/ubuntu@sha256:${digest}`, osId: 'ubuntu', release, glibc, embeddedProfiles: true,
+    });
   }
-  smokeCommands(folder, { image: rockyImage, osId: 'rocky', release: '9', glibc: '2.34' });
+  smokeCommands(folder, { image: rockyImage, osId: 'rocky', release: '9', glibc: '2.34', embeddedProfiles: true });
 }
 
 if (import.meta.main) {

@@ -22,7 +22,7 @@ export function annotationMutantRequest(mutantName) {
 }
 
 function mutateEnvelope(mutant, { record, binding }) {
-  if (record?.schema !== "cdr3po.annotation/2" || binding?.schema !== "cdr3po.result-binding/1") {
+  if (record?.schema !== "cdr3po.annotation/3" || binding?.schema !== "cdr3po.result-binding/1") {
     throw new Error("annotation mutant source lacked a bound Annotation Record");
   }
   // Clone separately so a record mutation cannot change the binding via an alias.

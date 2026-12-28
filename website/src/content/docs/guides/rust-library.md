@@ -7,47 +7,52 @@ Use `AnnotationRuntime` to load one reference and annotate multiple independent 
 
 ## Prerequisites
 
-Use the [Linux source checkout and Pixi toolchain](/cdr3po/getting-started/installation/). The example assumes sibling directories `cdr3po/` and `reader/` and uses the checkout's synthetic FASTA. The optional verified example also needs `@obenno/cdr3po@1.2.0` installed under `reader/node_modules/`.
+To compile a Rust application, install Rust (or use the pinned toolchain from the [Linux source build instructions](/cdr3po/getting-started/installation/#build-from-source-on-linux-optional)). For the optional verified-pack example, install `@obenno/cdr3po-wasm@1.3.0` in your project directory.
 
-## 1. Add a local crate dependency
+## 1. Add the crate dependency
 
-From the `cdr3po/` root, create a new binary project in an unused sibling directory:
+Create a new binary project:
 
 ```bash
-pixi run cargo new --bin ../reader
+cargo new --bin reader
+cd reader
 ```
 
-In `../reader/Cargo.toml`, add this line under the existing `[dependencies]` heading:
+In `Cargo.toml`, add `cdr3po` under `[dependencies]` using the repository tag (or an absolute `path` to a local checkout):
 
 ```toml
-cdr3po = { path = "../cdr3po" }
+cdr3po = { git = "https://github.com/obenno/cdr3po.git", tag = "v1.3.0" }
 ```
 
 ## 2. Load one reference and handle each query
 
-Replace `../reader/src/main.rs` with the following program. The first input demonstrates a recoverable error. The second produces a record without rebuilding the reference index.
+Replace `src/main.rs` with the following program. The first input demonstrates a recoverable error. The second produces a record without rebuilding the reference index.
 
 ```rust
 use cdr3po::{
     AnnotationRequest, AnnotationRuntime, Cdr3poError, Cdr3poErrorCode,
-    ProfileSelection, QueryScopeEvidence, ReferenceEncoding, ReferenceInput,
+    ProfileSelection, ReferenceEncoding, ReferenceInput,
     RuntimeConfig, RuntimeLimitPolicyId,
 };
 
+const TOY_FASTA: &[u8] = b"\
+>IGHV-port*01\n\
+ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGT\n\
+>IGHD1-port*01\n\
+GGGACGTT\n\
+>IGHJ-port*01\n\
+TGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG\n";
+
 fn main() -> Result<(), Cdr3poError> {
-    let fasta = include_bytes!("../../cdr3po/tests/fixtures/trust4_port_toy.fa");
     let runtime = AnnotationRuntime::load(RuntimeConfig {
-        reference: ReferenceInput::custom(fasta, ReferenceEncoding::Fasta),
+        reference: ReferenceInput::custom(TOY_FASTA, ReferenceEncoding::Fasta),
         profile: ProfileSelection::Custom,
         limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
     })?;
     for sequence in ["  ", "ac gt?"] {
-        let request = AnnotationRequest {
-            sequence,
-            scope: QueryScopeEvidence::Unspecified,
-        };
+        let request = AnnotationRequest { sequence };
         match runtime.annotate(request) {
-            Ok(record) => println!("{}", record.to_json()?),
+            Ok(record) => print!("{}", record.to_json()?),
             Err(err) if err.code() == Cdr3poErrorCode::QueryRequired => {
                 eprintln!("Skipping empty query");
             }
@@ -58,29 +63,28 @@ fn main() -> Result<(), Cdr3poError> {
 }
 ```
 
-Run from `cdr3po/`:
+Run from `reader/`:
 
 ```bash
-pixi run cargo run --manifest-path ../reader/Cargo.toml
+cargo run
 ```
 
-Look for `Skipping empty query` on stderr and `"sequence": "ACGTN"` in the stdout record. The reference is custom, so `qualification.reason` is `CUSTOM_REFERENCE`. For gzip bytes, choose `ReferenceEncoding::Gzip` instead of `Fasta`.
+Look for `Skipping empty query` on stderr and `"sequence": "ACGTN"` in the stdout record. Check `provenance.reference.kind` for `"custom"`. For gzip bytes, choose `ReferenceEncoding::Gzip` instead of `Fasta`.
 
-## 3. Use a verified pack when scope is known
+## 3. Use a verified pack
 
-If you installed the npm package in `reader/`, replace `main.rs` with this program. Run the same Cargo command from `cdr3po/`. The example reads a local installation at runtime rather than embedding a pack in your binary.
+If you installed `@obenno/cdr3po-wasm@1.3.0` in `reader/`, replace `src/main.rs` with this program and run `cargo run`. The example reads the pack at runtime.
 
 ```rust
 use cdr3po::{
-    AnnotationRequest, AnnotationRuntime, Organism, ProfileId, ProfileSelection,
-    QueryScopeEvidence, ReceptorLocus, ReferenceInput, ReferencePackManifest,
-    RuntimeConfig, RuntimeLimitPolicyId,
+    AnnotationRequest, AnnotationRuntime, ProfileId, ProfileSelection,
+    ReferenceInput, ReferencePackManifest, RuntimeConfig, RuntimeLimitPolicyId,
 };
 use std::{error::Error, fs, path::Path};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let refs = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("node_modules/@obenno/cdr3po/references");
+        .join("node_modules/@obenno/cdr3po-wasm/references");
     let manifest = ReferencePackManifest::from_bytes(&fs::read(refs.join("manifest.json"))?)?;
     let pack = fs::read(refs.join("human-bcr@1.fa.gz"))?;
     let profile = ProfileId::HumanBcr;
@@ -91,17 +95,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     })?;
     let record = runtime.annotate(AnnotationRequest {
         sequence: "CAGGTGCAGCTGGTGGAGTCTGGG",
-        scope: QueryScopeEvidence::Known {
-            organism: Organism::Human,
-            locus: ReceptorLocus::Igh,
-        },
     })?;
-    println!("{}", record.to_json()?);
+    print!("{}", record.to_json()?);
     Ok(())
 }
 ```
 
 Expect `packId: "human-bcr@1"` and `vCall.id: "IGHV3-11*01"`. A `null` junction is expected for this fragment. See [Reference Packs](/cdr3po/guides/reference-packs/) if verification fails.
+
+### Update a Rust caller from 1.2.0
+
+In 1.3.0, `QueryScopeEvidence`, `Cdr3poErrorCode::ProfileScopeMismatch`, `Cdr3poErrorDetails::{Scope, Locus}`, and `provenance.{organism, locus}` are removed. Construct requests as `AnnotationRequest { sequence }` and drop any match arms on `ProfileScopeMismatch` or `Scope`/`Locus` error details.
 
 ## Runtime API and ownership
 
@@ -112,7 +116,7 @@ The runtime owns the loaded context. Drop it when you no longer need the referen
 | `AnnotationRuntime::load(RuntimeConfig)` | Returns `Result<AnnotationRuntime, Cdr3poError>` after checking the reference and building the index |
 | `runtime.annotate(AnnotationRequest)` | Borrows the runtime and returns `Result<AnnotationRecord, Cdr3poError>` |
 | `record.result()`, `record.provenance()`, `record.to_json()` | Access checked data or serialize the full record. Record fields are private |
-| `runtime.annotate_batch(requests)` | Pass exactly one request. Version 1.2.0 rejects empty and multi-request batches with `RESOURCE_LIMIT_EXCEEDED`. Use a loop for multiple queries |
-| `err.code()`, `err.message()` | Match `Cdr3poErrorCode` variants such as `QueryInvalid` or `ProfileScopeMismatch`. Use messages for display |
+| `runtime.annotate_batch(requests)` | Pass exactly one request. Empty and multi-request batches return `RESOURCE_LIMIT_EXCEEDED`. Use a loop for multiple queries |
+| `err.code()`, `err.details()`, `err.message()` | Match `Cdr3poErrorCode` variants such as `QueryInvalid` or `QueryRequired`. Inspect `Cdr3poErrorDetails` for context. Use messages for display |
 | `runtime_limits_v2()`, `compatibility_profiles()`, `compatibility_profile(ProfileId)` | Inspect the [limits](/cdr3po/reference/contracts-and-limits/) and [profile definitions](/cdr3po/reference/compatibility-profiles/) |
 | `Annotator::from_combined_fasta` | Legacy custom-reference adapter. Use `AnnotationRuntime` for provenance |

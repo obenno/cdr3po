@@ -7,7 +7,6 @@ export const CDR3PO_ERROR_CODES = Object.freeze([
   "REFERENCE_FORMAT_INVALID",
   "REFERENCE_MANIFEST_INVALID",
   "REFERENCE_PROFILE_MISMATCH",
-  "PROFILE_SCOPE_MISMATCH",
   "PROFILE_UNSUPPORTED",
   "CONTEXT_BUILD_FAILED",
   "ANNOTATION_FAILED",
@@ -244,11 +243,6 @@ const WORKER_ERROR_CONTRACTS: Readonly<Partial<Record<Cdr3poErrorCode, WorkerErr
       referenceProfileMismatchMessage,
       optionalProfileDetails
     ),
-    PROFILE_SCOPE_MISMATCH: workerErrorContract(
-      "annotation.annotate",
-      profileScopeMessage,
-      profileScopeDetails
-    ),
     PROFILE_UNSUPPORTED: workerErrorContract(
       "reference.load",
       profileUnsupportedMessage,
@@ -325,11 +319,7 @@ function queryInvalidMessage(details: Readonly<Record<string, unknown>>): string
   if (field === "input") return "input bytes are invalid";
   if (field === "request") return "annotation request is invalid";
   if (field === "sequence") return "annotation request sequence is invalid";
-  if (field === "scope") return "annotation request scope is invalid";
-  if (field === "scope.kind" || field === "scope.organism" || field === "scope.locus") {
-    return "query scope value is unsupported";
-  }
-  return field.startsWith("scope.") ? "query scope is invalid" : "annotation request is invalid";
+  return "annotation request is invalid";
 }
 
 function queryInvalidDetails(value: Readonly<Record<string, unknown>>): boolean {
@@ -432,23 +422,6 @@ function profileDetails(value: Readonly<Record<string, unknown>>): boolean {
   return exactDetails(value, ["field", "value"]) &&
     value.field === "profile" &&
     isSafeDiagnosticValue(value.value);
-}
-
-function profileScopeDetails(value: Readonly<Record<string, unknown>>): boolean {
-  if (exactDetails(value, ["locus", "organism", "profile"])) {
-    return isProfile(value.profile) && isOrganism(value.organism) && isLocus(value.locus);
-  }
-  return exactDetails(value, ["actualOrganism", "expectedOrganism", "locus", "profile"]) &&
-    isProfile(value.profile) &&
-    isOrganism(value.actualOrganism) &&
-    isOrganism(value.expectedOrganism) &&
-    isLocus(value.locus);
-}
-
-function profileScopeMessage(details: Readonly<Record<string, unknown>>): string {
-  return Object.hasOwn(details, "expectedOrganism")
-    ? "query organism is outside the selected compatibility profile"
-    : "query receptor locus is outside the selected compatibility profile";
 }
 
 function profileUnsupportedMessage(details: Readonly<Record<string, unknown>>): string {
@@ -561,15 +534,6 @@ function isProfile(value: unknown): boolean {
   return value === "human-bcr" || value === "mouse-bcr" || value === "repository-test-bcr";
 }
 
-function isOrganism(value: unknown): boolean {
-  return value === "human" || value === "mouse";
-}
-
-function isLocus(value: unknown): boolean {
-  return value === "IGH" || value === "IGK" || value === "IGL" ||
-    value === "TRA" || value === "TRB" || value === "TRD" || value === "TRG";
-}
-
 function isAsset(value: unknown): boolean {
   return value === "wasm" || value === "human-bcr@1" || value === "mouse-bcr@1";
 }
@@ -626,18 +590,14 @@ function dataValue(value: Record<string, unknown>, key: string): unknown {
 
 const SAFE_DETAIL_KEYS = new Set([
   "actual",
-  "actualOrganism",
   "asset",
   "bytes",
   "capacity",
   "category",
   "expected",
-  "expectedOrganism",
   "field",
   "limit",
   "line",
-  "locus",
-  "organism",
   "path",
   "pending",
   "policy",

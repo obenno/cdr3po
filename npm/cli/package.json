@@ -1,0 +1,42 @@
+{
+  "name": "@obenno/cdr3po",
+  "version": "1.3.0",
+  "description": "Native command-line tools for research-only V(D)J annotation and TRUST4 comparison.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "SEE LICENSE IN LICENSES.md",
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://obenno.github.io/cdr3po/",
+  "bugs": {
+    "url": "https://github.com/obenno/cdr3po/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/obenno/cdr3po.git",
+    "directory": "npm/cli"
+  },
+  "bin": {
+    "cdr3po": "bin/cdr3po.mjs",
+    "compare-trust4": "bin/compare-trust4.mjs"
+  },
+  "files": [
+    "bin",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "LICENSES.md"
+  ],
+  "dependencies": {
+    "@obenno/cdr3po-wasm": "1.3.0"
+  },
+  "optionalDependencies": {
+    "@obenno/cdr3po-linux-x64": "1.3.0",
+    "@obenno/cdr3po-linux-arm64": "1.3.0",
+    "@obenno/cdr3po-darwin-arm64": "1.3.0",
+    "@obenno/cdr3po-win32-x64": "1.3.0"
+  }
+}

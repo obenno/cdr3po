@@ -1,4 +1,4 @@
-name: Release npm Package
+name: Release npm and native CLI
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Verify the accepted package and build docs without publishing to npm, GitHub Releases or Pages'
+        description: 'Verify npm, native downloads and docs without publishing to npm, GitHub Releases or Pages'
         type: boolean
         default: true
 
@@ -17,9 +17,9 @@ permissions:
 
 # Update together only after recording a new acceptance in docs/reference-publication-gate.md.
 env:
-  ACCEPTED_VERSION: '1.2.0'
-  ACCEPTED_TARBALL_SHA256: 'c16314b25cb858c639f196d27a39e141bd395b2af1bebcab94c0b4d7265c5952'
-  ACCEPTED_INVENTORY_SHA256: '1a12d15687e2af609ba4b7d7da7d3910b69cf3e25e5ea10c1076e49a1a4e0ecb'
+  ACCEPTED_VERSION: '1.3.0'
+  ACCEPTED_TARBALL_SHA256: 'b09515ab74c11abc3b44213684654357e74d9a82ceb081d032ee13d066a86a2b'
+  ACCEPTED_INVENTORY_SHA256: 'e5c3ccd2d2e37f4589c5a76f04daeea329b7e7fa087da780227be849a9d3217f'
 
 concurrency:
   # Serialize production releases across tags, including the Pages deployment.
@@ -28,8 +28,9 @@ concurrency:
 
 jobs:
   build-and-verify:
-    name: Verify accepted tarball (@obenno/cdr3po)
+    name: Verify accepted SDK tarball (@obenno/cdr3po-wasm)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     outputs:
       version: ${{ steps.meta.outputs.version }}
       # npm parses a bare directory/filename as GitHub shorthand. Keep the ./ prefix.
@@ -38,6 +39,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Pixi
         uses: prefix-dev/setup-pixi@v0.11.3
@@ -56,7 +59,13 @@ jobs:
             import assert from "node:assert/strict";
             import fs from "node:fs";
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const cli = JSON.parse(fs.readFileSync("npm/cli/package.json", "utf8"));
             const manifest = JSON.parse(fs.readFileSync("references/manifest.json", "utf8"));
+            assert.equal(pkg.name, "@obenno/cdr3po-wasm");
+            assert.equal(manifest.package.name, pkg.name);
+            assert.equal(cli.name, "@obenno/cdr3po");
+            assert.equal(cli.version, pkg.version);
+            assert.equal(cli.dependencies[pkg.name], pkg.version);
             const cargo = fs.readFileSync("Cargo.toml", "utf8").match(/^version = "([^"]+)"$/m)?.[1];
             const pixi = fs.readFileSync("pixi.toml", "utf8").match(/^version = "([^"]+)"$/m)?.[1];
             assert.equal(pkg.version, cargo, "package.json and Cargo.toml versions must match");
@@ -121,9 +130,9 @@ jobs:
       - name: Verify acceptance and complete packed inventory
         id: pack
         run: |
-          TARBALL_NAME="obenno-cdr3po-${ACCEPTED_VERSION}.tgz"
+          TARBALL_NAME="obenno-cdr3po-wasm-${ACCEPTED_VERSION}.tgz"
           TARBALL_PATH="/data/tmp/opencode/release-tarball/$TARBALL_NAME"
-          INVENTORY=qualification/reference-packs/packed-inventory.json
+          INVENTORY=qualification/reference-packs/wasm-packed-inventory.json
           echo "$ACCEPTED_TARBALL_SHA256  $TARBALL_PATH" | sha256sum -c -
           echo "$ACCEPTED_INVENTORY_SHA256  $INVENTORY" | sha256sum -c -
           UNPACKED="$(mktemp -d /data/tmp/opencode/accepted.XXXXXXXX)"
@@ -153,15 +162,18 @@ jobs:
     name: Smoke Packed Release (${{ matrix.os }})
     needs: build-and-verify
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     env:
       TARBALL: ${{ needs.build-and-verify.outputs.tarball_path }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-15, windows-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Download verified release tarball
         uses: actions/download-artifact@v4
@@ -196,16 +208,67 @@ jobs:
       release_version: ${{ needs.build-and-verify.outputs.version }}
       stage_pages: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
 
+  build-native:
+    name: Build and verify native downloads
+    needs: build-and-verify
+    uses: ./.github/workflows/native-dry-run.yml
+    with:
+      release_version: ${{ needs.build-and-verify.outputs.version }}
+
+  smoke-native-npm:
+    name: Install npm CLI (${{ matrix.host }})
+    needs: [build-and-verify, build-native]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { host: linux-x64, runner: ubuntu-24.04 }
+          - { host: linux-arm64, runner: ubuntu-24.04-arm }
+          - { host: darwin-arm64, runner: macos-15 }
+          - { host: win32-x64, runner: windows-2025 }
+    env:
+      EXPECTED_HOST: ${{ matrix.host }}
+      EXPECTED_NPM_SUMS: ${{ needs.build-native.outputs.npm_sums }}
+      TARBALL: ${{ needs.build-and-verify.outputs.tarball_path }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: release-tarball
+          path: release-artifact
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.build-native.outputs.npm_id }}
+          merge-multiple: true
+          path: native-npm
+      - name: Smoke installed commands and SDK reference discovery
+        shell: bash
+        run: node scripts/smoke-native-npm.mjs "$TARBALL" native-npm
+      - name: Rehearse the exact six npm uploads offline
+        if: matrix.host == 'linux-x64'
+        run: node scripts/npm-release.mjs rehearse
+
   publish:
-    name: Publish @obenno/cdr3po to npm
-    needs: [build-and-verify, smoke-cross-os, build-docs]
+    name: Publish platform packages, SDK and CLI to npm
+    needs: [build-and-verify, smoke-cross-os, build-docs, build-native, smoke-native-npm]
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
     runs-on: ubuntu-latest
     environment: npm-release
+    timeout-minutes: 15
     env:
       TARBALL: ${{ needs.build-and-verify.outputs.tarball_path }}
+      EXPECTED_NPM_SUMS: ${{ needs.build-native.outputs.npm_sums }}
     permissions:
       contents: read
+      actions: read
       id-token: write
     steps:
       - name: Require exact accepted release tag
@@ -215,6 +278,24 @@ jobs:
             echo 'Expected exact accepted release tag.' >&2
             exit 1
           }
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Require a complete native handoff before publishing npm
+        env:
+          NATIVE_ID: ${{ needs.build-native.outputs.artifact_id }}
+          NATIVE_SUMS: ${{ needs.build-native.outputs.sums_sha256 }}
+          NPM_ID: ${{ needs.build-native.outputs.npm_id }}
+        run: |
+          [[ "$NATIVE_ID" =~ ^[1-9][0-9]*$ && "$NATIVE_SUMS" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$NPM_ID" =~ ^[1-9][0-9]*$ && "$EXPECTED_NPM_SUMS" =~ ^[a-f0-9]{64}$ ]]
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.build-native.outputs.npm_id }}
+          merge-multiple: true
+          path: native-npm
 
       - name: Download verified release tarball
         uses: actions/download-artifact@v4
@@ -231,29 +312,9 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Require a new stable npm version
-        shell: bash
-        run: |
-          # Compare with published versions, not the parent commit or a mutable dist-tag.
-          npm view @obenno/cdr3po versions --json --prefer-online --registry=https://registry.npmjs.org/ |
-            node --input-type=module -e '
-              import assert from "node:assert/strict";
-              import { readFileSync } from "node:fs";
-              const candidate = process.env.ACCEPTED_VERSION;
-              const stable = /^(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}$/;
-              assert.match(candidate, stable, "Expected a stable major.minor.patch release");
-              const versions = JSON.parse(readFileSync(0, "utf8"));
-              assert(Array.isArray(versions) && versions.every(v => typeof v === "string"), "Invalid npm version list");
-              const published = versions.filter(v => stable.test(v));
-              assert(published.length, "Missing published stable npm baseline");
-              for (const version of published) {
-                assert(candidate.localeCompare(version, "en", { numeric: true }) > 0,
-                  "Expected a version bump: " + candidate + " must be newer than " + version);
-              }
-            '
-
-      - name: Publish exact tarball to npm
+      - name: Verify registry versions and publish exact tarballs with the CLI last
         env:
+          PUBLISH_SPLIT: 'true'
           NPM_TOKEN_INPUT: ${{ secrets.NPM_TOKEN }}
           IS_PRIVATE: ${{ github.event.repository.private }}
         run: |
@@ -263,29 +324,39 @@ jobs:
             # shellcheck disable=SC2016
             printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$RUNNER_TEMP/publish.npmrc"
             chmod 600 "$RUNNER_TEMP/publish.npmrc"
-            NODE_AUTH_TOKEN="$NPM_TOKEN_INPUT" npm publish "$TARBALL" --access public --userconfig "$RUNNER_TEMP/publish.npmrc"
+            export NODE_AUTH_TOKEN="$NPM_TOKEN_INPUT" NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/publish.npmrc"
           else
             echo "Publishing with npm Trusted Publishing (OIDC)..."
             unset NODE_AUTH_TOKEN
-            if [ "$IS_PRIVATE" = "false" ]; then
-              npm publish "$TARBALL" --access public --provenance
-            else
-              npm publish "$TARBALL" --access public
-            fi
           fi
+          unset NPM_TOKEN_INPUT
+          node scripts/npm-release.mjs publish
 
   # Keep retries of GitHub Release or Pages independent of npm publication.
   github-release:
-    name: Publish GitHub Release
-    needs: [build-and-verify, publish]
+    name: Publish verified native downloads to GitHub Releases
+    needs: [build-and-verify, build-native, publish]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
+      actions: read
     steps:
-      - name: Create GitHub Release
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.build-native.outputs.artifact_id }}
+          merge-multiple: true
+          path: native-assets
+      - name: Confirm npm publication and prepare release notes
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.build-and-verify.outputs.version }}
           TARBALL_SHA256: ${{ env.ACCEPTED_TARBALL_SHA256 }}
           TARBALL_BYTES: ${{ needs.build-and-verify.outputs.tarball_bytes }}
@@ -294,27 +365,24 @@ jobs:
           [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$VERSION" == "$ACCEPTED_VERSION" ]] || exit 1
           NPM_LATEST="$(npm view @obenno/cdr3po version --prefer-online --registry=https://registry.npmjs.org/)"
           [[ "$NPM_LATEST" == "$VERSION" ]] || { echo 'Expected npm latest to match the release.' >&2; exit 1; }
-          DIST_JSON="$(npm view "@obenno/cdr3po@${VERSION}" dist --json --prefer-online --registry=https://registry.npmjs.org/)"
+          DIST_JSON="$(npm view "@obenno/cdr3po-wasm@${VERSION}" dist --json --prefer-online --registry=https://registry.npmjs.org/)"
           SHASUM="$(node -e 'console.log(JSON.parse(process.argv[1]).shasum ?? "")' "$DIST_JSON")"
           INTEGRITY="$(node -e 'console.log(JSON.parse(process.argv[1]).integrity ?? "")' "$DIST_JSON")"
 
-          cat > release-notes.md <<EOF
-          # cdr3po ${TAG}
+          cp "docs/release-notes/$TAG.md" release-notes.md
+          cat >> release-notes.md <<EOF
 
-          > **Research use only:** cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
+          npm: [Native CLI](https://www.npmjs.com/package/@obenno/cdr3po/v/${VERSION}) · [JavaScript SDK](https://www.npmjs.com/package/@obenno/cdr3po-wasm/v/${VERSION}).
 
-          Published to npm as [\`@obenno/cdr3po@${VERSION}\`](https://www.npmjs.com/package/@obenno/cdr3po/v/${VERSION}).
+          ## Native CLI downloads
 
-          ## Highlights
+          Download the archive for Linux x86-64 or ARM64 (glibc 2.27+), macOS Apple Silicon or Windows x86-64. Check it against \`SHA256SUMS\`, extract it and run \`cdr3po --version\`. The binaries have no production code signature or notarization.
 
-          - Import \`Cdr3poError\`, \`isCdr3poError\` and shared record types directly from \`/direct\` and \`/worker\`. The root exports remain available.
-          - Check qualification on each result. Reverse results and ambiguity outside forward human IGH now return \`OUTSIDE_QUALIFIED_SCOPE\` with a null evidence ID. See the [comparison and limitations](https://obenno.github.io/cdr3po/reference/compatibility-profiles/).
-          - Worker startup includes asset resolution in its 30-second deadline. Terminal failures settle pending requests, and disposal releases the retained WebAssembly resources.
-          - Explore the [Rust library](https://obenno.github.io/cdr3po/guides/rust-library/), [browser example](https://obenno.github.io/cdr3po/guides/browser-integration/) and [troubleshooting](https://obenno.github.io/cdr3po/troubleshooting/) guides.
+          Each archive contains \`cdr3po\` (with \`human-bcr@1\` and \`mouse-bcr@1\` embedded), \`compare-trust4\`, instructions and notices. Built-in \`--profile human-bcr\` and \`--profile mouse-bcr\` work out of the box from any directory; use \`--reference\` for your FASTA or \`--references-dir\` for a custom pack. See the [CLI guide](https://obenno.github.io/cdr3po/guides/rust-and-cli/).
 
-          ## Upgrading from v1.1.0
+          ## Upgrading from v1.2.0
 
-          Deploy JavaScript, WebAssembly and reference packs together. Invalidate cached v1.1.0 WASM. The record format remains \`cdr3po.annotation/2\`; the two built-in profiles advance to revision 4. Rust callers should pass exactly one request to \`annotate_batch\`; empty and multi-request batches return \`RESOURCE_LIMIT_EXCEEDED\`.
+          Update record readers to \`cdr3po.annotation/3\` and \`cdr3po.annotation-provenance/2\`. Remove checks for \`provenance.qualification\`, caller scope (\`organism\`/\`locus\`, \`QueryScopeEvidence\`, \`PROFILE_SCOPE_MISMATCH\`), and CLI \`--organism\`, \`--locus\`, and \`--engine\` flags. Deploy matching JavaScript, WebAssembly and reference assets together. See [release comparisons](https://obenno.github.io/cdr3po/reference/compatibility-profiles/).
 
           ## Verification Summary
 
@@ -323,26 +391,29 @@ jobs:
           - **Release acceptance:** The archive and packed inventory match the approved SHA-256 values in \`docs/reference-publication-gate.md\`.
           - **Packed Consumer Smoke:** Verified 41-file inventory and clean offline install + execution on npm and Bun across Linux, macOS, and Windows against the exact published \`.tgz\`.
 
-          ## Published npm Artifact
+          ## Published WASM SDK
 
-          - **Package:** \`@obenno/cdr3po@${VERSION}\` (ESM-only, 41 files, ${TARBALL_BYTES} B compressed)
+          - **Package:** \`@obenno/cdr3po-wasm@${VERSION}\` (ESM-only, 41 files, ${TARBALL_BYTES} B compressed)
           - **Tarball SHA-256:** \`${TARBALL_SHA256}\`
           - **npm shasum:** \`${SHASUM}\`
           - **npm integrity:** \`${INTEGRITY}\`
           - **Licensing & notices:** \`SEE LICENSE IN LICENSES.md\` (\`LICENSE\`, \`LICENSES.md\`, \`NOTICE\`; component rights record \`trust4-npm-rights-review-2026-12-03\`).
           EOF
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --notes-file release-notes.md
-          else
-            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file release-notes.md --latest
-          fi
+      - name: Verify downloads and publish the completed draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.build-and-verify.outputs.version }}
+          EXPECTED_SUMS: ${{ needs.build-native.outputs.sums_sha256 }}
+        run: node scripts/native-release.mjs publish
 
   deploy-docs:
     name: Deploy released documentation to GitHub Pages
     needs: [build-docs, publish, github-release]
     if: needs.publish.result == 'success' && needs.github-release.result == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       pages: write

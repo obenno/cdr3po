@@ -2,13 +2,21 @@
 
 The runnable [browser template](../examples/browser/README.md) in the source
 repository demonstrates the public ESM root, Direct Annotator, and Worker
-Annotator with a sealed local `@obenno/cdr3po` tarball. It is for research use
-only and is not validated for clinical diagnosis or treatment. The Publication
-Gate still prohibits external distribution, including hosted previews.
+Annotator with a sealed local `@obenno/cdr3po-wasm` tarball. Keep the validation
+workspace and candidate on the authorized localhost system.
+
+cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
 
 ## Distribution Qualification
 
-**Version 1.2.0 passed all 17 distribution checks.** The [accepted archive](reference-publication-gate.md#release-acceptance) from `ebde0b7` passed clean npm and Bun installs, the Chrome 156 browser test, leak checks and the immutable freeze. The standalone [browser walkthrough](../website/src/content/docs/guides/browser-integration.md) also ran in Chrome against that same archive, with all 41 installed files verified and no page or console errors.
+The [1.3.0 browser walkthrough](../website/src/content/docs/guides/browser-integration.md) uses `@obenno/cdr3po-wasm`. Each SDK release requires its own Distribution Qualification. A pass verifies package behavior in the tested environments. You assess sequence quality and interpret the annotations.
+
+**Accepted result: version 1.3.0 passed all distribution checks.** The [accepted archive](reference-publication-gate.md#release-acceptance) from `fa2bcc3` passed clean offline npm and Bun installs, the Chrome `156.0.8078.47` browser test, leak audits, and the immutable freeze with all 41 installed files verified and no page or console errors.
+
+- Candidate tarball SHA-256: `b09515ab74c11abc3b44213684654357e74d9a82ceb081d032ee13d066a86a2b`
+- Verified terminal envelope SHA-256: `7fc52c74e7b2be0e3742a639b9f4adc8693d2c0ba7d562eaeb92a91089d5dfd9`
+
+**Historical result: version 1.2.0 passed all 17 distribution checks.** The [accepted archive](reference-publication-gate.md#release-acceptance) from `ebde0b7` passed clean npm and Bun installs, the Chrome 156 browser test, leak checks and the immutable freeze. The [1.2.0 browser walkthrough](https://github.com/obenno/cdr3po/blob/v1.2.0/website/src/content/docs/guides/browser-integration.md) also ran in Chrome against that same archive, with all 41 installed files verified and no page or console errors.
 
 - Candidate tarball SHA-256: `c16314b25cb858c639f196d27a39e141bd395b2af1bebcab94c0b4d7265c5952`
 - Verified terminal envelope SHA-256: `fa83369b1d2fe762c8421cfc272de43989a7242e4e3872ba35dec28dad3be685`
@@ -58,7 +66,7 @@ pixi run --offline --locked --no-install distribution-qualification \
 
 Only the verified `terminal-evidence-envelope.json` attests completed
 Distribution Qualification. A source test, standalone browser pass, or
-historical result does not establish a final `1.2.0` result or clear the
+historical result does not establish a final `1.3.0` result or clear the
 Publication Gate.
 
 ## Standalone browser check
@@ -74,11 +82,16 @@ Set `$BROWSER_TOOLING_ROOT` to an approved directory below `/data/tmp/opencode`
 containing byte-identical copies of `tests/browser_example_smoke.mjs`,
 `scripts/serve-browser-example.mjs`, and `tests/browser_example_playwright.py`
 from the reviewed checkout, with their original basenames. The `--` forwards
-that directory to the runner after Pixi's seven declared arguments:
+that directory to the runner after Pixi's seven declared arguments.
+
+For the 1.3.0 candidate, use the matching SDK tarball, inputs and tools from
+the reviewed checkout. For the archived `1.2.0` run, follow the
+[instructions at `ebde0b7`](https://github.com/obenno/cdr3po/blob/ebde0b7/docs/browser-example.md#standalone-browser-check)
+with the runner files from that same checkout.
 
 ```bash
 pixi run --offline --locked --no-install browser-example-validate \
-  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.2.0.tgz \
+  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-wasm-1.3.0.tgz \
   /data/tmp/opencode/CONTROLLED/candidate-receipt.json \
   /data/tmp/opencode/CONTROLLED/browser-candidate-contract.json \
   /data/tmp/opencode/CONTROLLED/browser-installed-inventory.json \
@@ -103,7 +116,7 @@ workspace and rewrites only that copy's dependency to the absolute local `.tgz`:
 ```json
 {
   "dependencies": {
-    "@obenno/cdr3po": "file:/data/tmp/opencode/.../obenno-cdr3po-1.2.0.tgz"
+    "@obenno/cdr3po-wasm": "file:/data/tmp/opencode/.../obenno-cdr3po-wasm-1.3.0.tgz"
   }
 }
 ```
@@ -121,16 +134,16 @@ Bun consumers can use the same local artifact without rebuilding:
 
 ```bash
 bun add --ignore-scripts --no-save \
-  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-1.2.0.tgz
+  /data/tmp/opencode/CONTROLLED/obenno-cdr3po-wasm-1.3.0.tgz
 ```
 
 No application module imports `npm/src`, `npm/dist` from the repository, or any
 other source-tree package path. Application code uses only:
 
 ```js
-import { COMPATIBILITY_PROFILES, Cdr3poError } from "@obenno/cdr3po";
-import { createDirectAnnotator } from "@obenno/cdr3po/direct";
-import { createWorkerAnnotator } from "@obenno/cdr3po/worker";
+import { COMPATIBILITY_PROFILES, Cdr3poError } from "@obenno/cdr3po-wasm";
+import { createDirectAnnotator } from "@obenno/cdr3po-wasm/direct";
+import { createWorkerAnnotator } from "@obenno/cdr3po-wasm/worker";
 ```
 
 Vite externalizes those three bare specifiers. A generated import map resolves
@@ -171,21 +184,20 @@ origin.
 
 ## Initialization and annotation
 
-Direct initialization is asynchronous because it resolves and fetches assets,
-instantiates WASM, and loads one retained Annotation Runtime. Direct annotation
-is synchronous after initialization:
+The examples below use the installed SDK's default asset locations. Direct
+initialization is asynchronous because it resolves and fetches assets,
+instantiates WASM, and loads one retained Annotation Runtime. Calls to
+`annotate()` then return synchronously:
 
 ```js
+import { createDirectAnnotator } from "@obenno/cdr3po-wasm/direct";
+
 const direct = await createDirectAnnotator({
   reference: { kind: "profile", profile: "human-bcr" },
-  locateAsset,
 });
 
 try {
-  const record = direct.annotate({
-    sequence,
-    scope: { kind: "known", organism: "human", locus: "IGH" },
-  });
+  const record = direct.annotate("CAGGTGCAGCTGGTGGAGTCTGGG");
   console.log(record.provenance);
 } finally {
   direct.dispose();
@@ -197,16 +209,15 @@ same-origin module worker, runs one Direct Annotator inside it, accepts work in
 FIFO order, and rejects excess accepted-unsettled work immediately:
 
 ```js
+import { createWorkerAnnotator } from "@obenno/cdr3po-wasm/worker";
+
 const worker = await createWorkerAnnotator({
   reference: { kind: "profile", profile: "mouse-bcr" },
   maxPending: 64,
 });
 
 try {
-  const record = await worker.annotate({
-    sequence,
-    scope: { kind: "known", organism: "mouse", locus: "IGH" },
-  });
+  const record = await worker.annotate("ACGT");
   console.log(record.provenance);
 } finally {
   worker.dispose();
@@ -228,11 +239,15 @@ The example initializes both immutable descriptors:
 - Human BCR Profile → `human-bcr@1`; and
 - Mouse BCR Profile → `mouse-bcr@1`.
 
-It renders complete Annotation Provenance but does not render or log query or
-reference sequence content. For the two covered test queries the 1.2.0 harness
-requires `qualified`, evidence ID `cdr3po-1.2.0-bcr-qualification-2026-12-20`
-and a null reason. A pending preview reports `PROFILE_NOT_QUALIFIED` and cannot
-pass this check. Publication requires separate acceptance of the tested archive.
+The example displays Annotation Provenance and omits sequence content from
+the page and logs. The calls pass bare sequences, and their
+`cdr3po.annotation/3` records identify the packs in `provenance.reference.packId`
+and `provenance.reference.rawSha256`. Direct and Worker must agree on the
+record in both asset layouts.
+
+**Historical result:** The archived 1.2.0
+harness required `qualified`, evidence ID `cdr3po-1.2.0-bcr-qualification-2026-12-20`
+and a null reason. Publication requires separate acceptance of the tested archive.
 
 ## Typed failures and lifecycle behavior
 
@@ -242,7 +257,6 @@ The page deliberately renders stable `cdr3po.error/1` envelopes for:
 |---|---|
 | missing WASM asset | `ASSET_LOAD_FAILED` |
 | one-byte Reference Pack transport mutant | `REFERENCE_INTEGRITY_MISMATCH` |
-| known organism/profile mismatch | `PROFILE_SCOPE_MISMATCH` |
 | injected Worker construction failure | `WORKER_START_FAILED` |
 | full accepted-unsettled queue | `WORKER_CAPACITY_EXCEEDED` |
 | Direct/Worker pending and future use after cleanup | `ANNOTATOR_DISPOSED` |
@@ -269,9 +283,9 @@ bytes. Recommended MIME types are:
 | controlled query/custom fixture `.fa` | `text/plain; charset=utf-8` |
 
 The Direct adapter fetches non-`file:` assets as bytes. Same-origin hosting is
-simplest. Cross-origin hosting would require explicit CORS and CSP permission,
-but it is prohibited for these exact sidecars while the Publication Gate is
-open. Do not rely on server-side decompression or `Content-Encoding: gzip`; the
+simplest. Cross-origin hosting requires explicit CORS and CSP permission.
+The controlled browser check permits only the localhost origin. Do not rely
+on server-side decompression or `Content-Encoding: gzip`; the
 `.fa.gz` response body must remain the exact deterministic gzip transport that
 Rust verifies and decompresses.
 
@@ -312,7 +326,7 @@ evaluation, so it works under the restrictive CSP. It checks:
 
 - semantic `main`, heading, note, and live status roles;
 - Direct and Worker completion;
-- Human/Mouse provenance and pending qualification status;
+- Human/Mouse reference identity in provenance;
 - default and relocated WASM/gzip fetches;
 - FIFO, capacity, pending/future disposal, and worker startup failure;
 - successful final cleanup before the page can report `passed`;
@@ -321,5 +335,4 @@ evaluation, so it works under the restrictive CSP. It checks:
 - no failed request, browser console error, or warning; and
 - a full-page screenshot plus machine-readable report under controlled storage.
 
-No hosted preview, static-hosting bucket, public URL, artifact upload, CDN,
-registry action, or external reference fetch is created by this workflow.
+The workflow keeps validation artifacts local and makes no external requests.

@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use cdr3po::{
     compatibility_profile, AnnotationEngine, AnnotationRequest, AnnotationResult,
     AnnotationResultErrorCode, AnnotationRuntime, Annotator, Cdr3poErrorCode, Cdr3poOperation,
-    Organism, ProfileId, ProfileSelection, QualificationStatus, QueryPreparationPolicyId,
-    QueryScopeEvidence, ReceptorLocus, ReferenceEncoding, ReferenceInput,
-    ReferencePackManifestEntry, RuntimeConfig, RuntimeLimitPolicyId,
+    Organism, ProfileId, ProfileSelection, QueryPreparationPolicyId, ReceptorLocus,
+    ReferenceEncoding, ReferenceInput, ReferencePackManifestEntry, RuntimeConfig,
+    RuntimeLimitPolicyId,
 };
 use flate2::write::GzEncoder;
 use flate2::Compression;
@@ -127,7 +127,7 @@ fn canonical_package_manifest_parses_package_publication_and_notice_metadata() {
     let manifest = cdr3po::ReferencePackManifest::from_bytes(&bytes)
         .expect("canonical package manifest should parse through the public runtime contract");
 
-    assert_eq!(manifest.package.name, "@obenno/cdr3po");
+    assert_eq!(manifest.package.name, "@obenno/cdr3po-wasm");
     assert_eq!(manifest.package.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(manifest.package_version, env!("CARGO_PKG_VERSION"));
     assert_eq!(manifest.publication.status, "APPROVED_FOR_PUBLIC_NPM");
@@ -195,13 +195,8 @@ fn verified_fixture_runtime() -> AnnotationRuntime {
 fn profile_descriptors_bind_the_approved_compatibility_contract() {
     let human = compatibility_profile(ProfileId::HumanBcr);
     assert_eq!(human.id, ProfileId::HumanBcr);
-    assert_eq!(human.revision, 4);
+    assert_eq!(human.revision, 5);
     assert_eq!(human.query_preparation_policy, "iupac-query-preparation/1");
-    assert_eq!(human.qualification_state, "qualified");
-    assert_eq!(
-        human.qualification_evidence_id,
-        Some("cdr3po-1.2.0-bcr-qualification-2026-12-20")
-    );
     assert_eq!(human.organism, Organism::Human);
     assert_eq!(
         human.loci,
@@ -264,40 +259,35 @@ fn profile_descriptors_bind_the_approved_compatibility_contract() {
     );
 
     let mouse = compatibility_profile(ProfileId::MouseBcr);
-    assert_eq!(mouse.revision, 4);
+    assert_eq!(mouse.revision, 5);
     assert_eq!(mouse.query_preparation_policy, "iupac-query-preparation/1");
-    assert_eq!(mouse.qualification_state, "qualified");
-    assert_eq!(
-        mouse.qualification_evidence_id,
-        Some("cdr3po-1.2.0-bcr-qualification-2026-12-20")
-    );
     assert_eq!(mouse.organism, Organism::Mouse);
     assert_eq!(mouse.reference_pack.id, "mouse-bcr@1");
     assert_eq!(
         mouse.reference_pack.raw_sha256,
         "76daf9a5d1374f815ff4dd44ca45ff9c6961b605af42945b836f7780069506e2"
     );
+    for profile in [human, mouse] {
+        let descriptor = serde_json::to_value(profile).unwrap();
+        assert_eq!(descriptor["schema"], "cdr3po.compatibility-profile/2");
+        assert!(descriptor.get("qualificationState").is_none());
+        assert!(descriptor.get("qualificationEvidenceId").is_none());
+    }
 }
 
 #[test]
-fn verified_profile_annotation_returns_deterministic_annotation_2_provenance() {
+fn verified_profile_annotation_returns_deterministic_annotation_3_provenance() {
     let runtime = verified_fixture_runtime();
     let annotate = || {
         runtime
-            .annotate(AnnotationRequest {
-                sequence: QUERY,
-                scope: QueryScopeEvidence::Known {
-                    organism: Organism::Human,
-                    locus: ReceptorLocus::Igh,
-                },
-            })
+            .annotate(AnnotationRequest { sequence: QUERY })
             .expect("fixture query should annotate")
     };
 
     let first = annotate();
     let second = annotate();
     assert_eq!(first, second);
-    assert_eq!(first.schema(), "cdr3po.annotation/2");
+    assert_eq!(first.schema(), "cdr3po.annotation/3");
     assert_eq!(first.result(), &annotation_result());
     assert_eq!(first.result().airr.sequence, QUERY);
     assert_eq!(
@@ -328,26 +318,23 @@ fn verified_profile_annotation_returns_deterministic_annotation_2_provenance() {
             .map(|profile| profile.revision),
         Some(3)
     );
-    assert_eq!(
-        first.provenance().qualification.status,
-        QualificationStatus::Unqualified
-    );
-    assert_eq!(
-        first.provenance().qualification.reason.as_deref(),
-        Some("PROFILE_NOT_QUALIFIED")
-    );
 
     let json = first.to_json().expect("record should serialize");
     let value: serde_json::Value = serde_json::from_str(&json).expect("record JSON should parse");
-    assert_eq!(value["schema"], "cdr3po.annotation/2");
+    assert_eq!(value["schema"], "cdr3po.annotation/3");
     assert_eq!(value["result"]["engine"], "trust4-port");
     assert_eq!(
         value["provenance"]["schema"],
-        "cdr3po.annotation-provenance/1"
+        "cdr3po.annotation-provenance/2"
     );
+    assert!(value["provenance"].get("organism").is_none());
+    assert!(value["provenance"].get("locus").is_none());
     assert_eq!(
-        value["provenance"]["qualification"]["status"],
-        "unqualified"
+        value["provenance"]["trust4Baseline"],
+        serde_json::json!({
+            "version": "v1.1.10",
+            "commit": "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c",
+        })
     );
 }
 
@@ -378,17 +365,13 @@ fn prepared_query_limit_counts_only_normalized_non_whitespace_bytes() {
     let record = runtime
         .annotate(AnnotationRequest {
             sequence: &formatted,
-            scope: QueryScopeEvidence::Unspecified,
         })
         .expect("discarded ECMAScript whitespace must not consume the prepared-byte budget");
     assert_eq!(record.result().query_length, limit);
 
     let over = format!("{}A", formatted);
     let error = runtime
-        .annotate(AnnotationRequest {
-            sequence: &over,
-            scope: QueryScopeEvidence::Unspecified,
-        })
+        .annotate(AnnotationRequest { sequence: &over })
         .expect_err("one additional prepared base must exceed the limit");
     assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
 }
@@ -402,7 +385,6 @@ fn runtime_preserves_the_supported_iupac_alphabet_and_maps_unsupported_scalars_o
     let record = runtime
         .annotate(AnnotationRequest {
             sequence: raw_query,
-            scope: QueryScopeEvidence::Unspecified,
         })
         .expect("the runtime should apply the preserving query preparation policy");
 
@@ -420,10 +402,7 @@ fn rust_runtime_applies_the_shared_query_preparation_matrix() {
 
     for case in query_preparation_cases::expanded_success_cases() {
         let record = runtime
-            .annotate(AnnotationRequest {
-                sequence: case.raw,
-                scope: QueryScopeEvidence::Unspecified,
-            })
+            .annotate(AnnotationRequest { sequence: case.raw })
             .unwrap_or_else(|error| panic!("case {} failed: {error}", case.id));
         assert_eq!(
             record.result().airr.sequence,
@@ -442,7 +421,6 @@ fn rust_runtime_applies_the_shared_query_preparation_matrix() {
     let error = runtime
         .annotate(AnnotationRequest {
             sequence: query_preparation_cases::EMPTY_AFTER_REMOVAL,
-            scope: QueryScopeEvidence::Unspecified,
         })
         .expect_err("formatting-only input should be rejected");
     assert_eq!(error.code(), Cdr3poErrorCode::QueryRequired);
@@ -458,7 +436,6 @@ fn rust_runtime_applies_the_shared_query_limit_matrix() {
     {
         let result = runtime.annotate(AnnotationRequest {
             sequence: &case.raw,
-            scope: QueryScopeEvidence::Unspecified,
         });
         match case.expectation {
             query_preparation_cases::QueryLimitExpectation::Success => {
@@ -548,32 +525,24 @@ fn rust_runtime_shared_matrix_matches_complete_records_and_typed_errors() {
         let expected = runtime
             .annotate(AnnotationRequest {
                 sequence: case.prepared,
-                scope: QueryScopeEvidence::Unspecified,
             })
             .unwrap_or_else(|error| panic!("prepared case {} failed: {error}", case.id));
 
         for run in 0..2 {
             let actual = runtime
-                .annotate(AnnotationRequest {
-                    sequence: case.raw,
-                    scope: QueryScopeEvidence::Unspecified,
-                })
+                .annotate(AnnotationRequest { sequence: case.raw })
                 .unwrap_or_else(|error| panic!("raw case {} run {run} failed: {error}", case.id));
             assert_eq!(actual, expected, "case {} run {run}", case.id);
         }
     }
 
     let expected_error = runtime
-        .annotate(AnnotationRequest {
-            sequence: "",
-            scope: QueryScopeEvidence::Unspecified,
-        })
+        .annotate(AnnotationRequest { sequence: "" })
         .expect_err("empty input should fail");
     for run in 0..2 {
         let actual_error = runtime
             .annotate(AnnotationRequest {
                 sequence: query_preparation_cases::EMPTY_AFTER_REMOVAL,
-                scope: QueryScopeEvidence::Unspecified,
             })
             .expect_err("formatting-only input should fail");
         assert_eq!(
@@ -590,42 +559,34 @@ fn repository_test_profile_stays_out_of_the_public_descriptor_list() {
 }
 
 #[test]
-fn profile_scope_uses_caller_evidence_and_fails_known_mismatches() {
-    let runtime = verified_fixture_runtime();
-    for scope in [
-        QueryScopeEvidence::Known {
-            organism: Organism::Mouse,
-            locus: ReceptorLocus::Igh,
-        },
-        QueryScopeEvidence::Known {
-            organism: Organism::Human,
-            locus: ReceptorLocus::Tra,
-        },
-    ] {
-        let error = runtime
-            .annotate(AnnotationRequest {
-                sequence: QUERY,
-                scope,
-            })
-            .expect_err("known out-of-profile scope must fail");
-        assert_eq!(error.code(), Cdr3poErrorCode::ProfileScopeMismatch);
-        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
-    }
-
-    let record = runtime
-        .annotate(AnnotationRequest {
-            sequence: QUERY,
-            scope: QueryScopeEvidence::Unspecified,
-        })
-        .expect("unspecified scope may annotate without qualification");
+fn annotation_record_deserialization_rejects_retired_scope_and_qualification_fields() {
+    let record = verified_fixture_runtime()
+        .annotate(AnnotationRequest { sequence: QUERY })
+        .unwrap();
+    let original = serde_json::to_value(&record).unwrap();
     assert_eq!(
-        record.provenance().qualification.reason.as_deref(),
-        Some("SCOPE_UNVERIFIED")
+        serde_json::from_value::<cdr3po::AnnotationRecord>(original.clone()).unwrap(),
+        record
     );
+    for (field, value) in [
+        ("organism", serde_json::json!("human")),
+        ("locus", serde_json::json!("IGH")),
+        ("organism", serde_json::Value::Null),
+        ("locus", serde_json::Value::Null),
+        ("qualification", serde_json::Value::Null),
+        ("scope", serde_json::Value::Null),
+    ] {
+        let mut mutated = original.clone();
+        mutated["provenance"][field] = value;
+        assert!(
+            serde_json::from_value::<cdr3po::AnnotationRecord>(mutated).is_err(),
+            "{field}"
+        );
+    }
 }
 
 #[test]
-fn custom_reference_is_strict_hash_identified_and_unqualified() {
+fn custom_reference_is_hash_identified_without_a_profile_or_comparison_baseline() {
     let reference =
         fs::read(fixture_path("trust4_port_toy.fa")).expect("fixture should be readable");
     let runtime = AnnotationRuntime::load(RuntimeConfig {
@@ -635,10 +596,7 @@ fn custom_reference_is_strict_hash_identified_and_unqualified() {
     })
     .expect("strict custom reference should load");
     let record = runtime
-        .annotate(AnnotationRequest {
-            sequence: QUERY,
-            scope: QueryScopeEvidence::Unspecified,
-        })
+        .annotate(AnnotationRequest { sequence: QUERY })
         .expect("custom reference should annotate");
 
     assert_eq!(record.provenance().compatibility_profile, None);
@@ -647,10 +605,13 @@ fn custom_reference_is_strict_hash_identified_and_unqualified() {
         record.provenance().reference.raw_sha256,
         "ad63696fedc5d69bbb6d0014d1f41b17862a94c8a60ad48557f8fb4866fc0d5c"
     );
+    let provenance = serde_json::to_value(record.provenance()).unwrap();
     assert_eq!(
-        record.provenance().qualification.reason.as_deref(),
-        Some("CUSTOM_REFERENCE")
+        provenance.get("trust4Baseline"),
+        Some(&serde_json::Value::Null)
     );
+    assert_eq!(provenance["algorithm"]["sourceBaselineVersion"], "v1.1.10");
+    assert!(provenance.get("qualification").is_none());
 }
 
 #[test]
@@ -789,7 +750,6 @@ fn runtime_limits_fail_before_unbounded_reference_or_query_work() {
     let error = runtime
         .annotate(AnnotationRequest {
             sequence: &oversized_query,
-            scope: QueryScopeEvidence::Unspecified,
         })
         .expect_err("query over the ceiling must fail before annotation");
     assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
@@ -894,7 +854,6 @@ fn generated_runtime_limit_fixture_matches_the_public_policy_and_runtime_seams()
     let error = runtime
         .annotate(AnnotationRequest {
             sequence: query_text,
-            scope: QueryScopeEvidence::Unspecified,
         })
         .expect_err("query limit case must fail");
     assert_eq!(
@@ -903,10 +862,8 @@ fn generated_runtime_limit_fixture_matches_the_public_policy_and_runtime_seams()
     );
 
     let public_batch = runtime_limit_cases::case(&fixture, "public-batch-size-over-limit");
-    let requests = (0..runtime_limit_cases::count(public_batch)).map(|_| AnnotationRequest {
-        sequence: QUERY,
-        scope: QueryScopeEvidence::Unspecified,
-    });
+    let requests = (0..runtime_limit_cases::count(public_batch))
+        .map(|_| AnnotationRequest { sequence: QUERY });
     let error = runtime
         .annotate_batch(requests)
         .expect_err("public batch limit case must fail");
@@ -932,16 +889,10 @@ fn public_batch_requires_one_request_even_for_an_empty_iterator() {
 fn public_batch_size_one_matches_singleton_annotation() {
     let runtime = verified_fixture_runtime();
     let singleton = runtime
-        .annotate(AnnotationRequest {
-            sequence: QUERY,
-            scope: QueryScopeEvidence::Unspecified,
-        })
+        .annotate(AnnotationRequest { sequence: QUERY })
         .expect("singleton annotation should succeed");
     let batch = runtime
-        .annotate_batch([AnnotationRequest {
-            sequence: QUERY,
-            scope: QueryScopeEvidence::Unspecified,
-        }])
+        .annotate_batch([AnnotationRequest { sequence: QUERY }])
         .expect("one-request public batch should succeed");
     assert_eq!(batch, [singleton]);
 }
@@ -1013,7 +964,6 @@ fn strict_reference_limits_accept_boundaries_and_reject_each_just_over_boundary(
     runtime
         .annotate(AnnotationRequest {
             sequence: &query_at_limit,
-            scope: QueryScopeEvidence::Unspecified,
         })
         .expect("query at the ceiling should annotate");
 }
@@ -1085,7 +1035,6 @@ fn runtime_uses_the_v110_j_anchor_alignment_endpoint() {
     let result = runtime
         .annotate(AnnotationRequest {
             sequence: TRUST4_V110_J_ANCHOR_QUERY,
-            scope: QueryScopeEvidence::Unspecified,
         })
         .expect("query should annotate")
         .into_result();
@@ -1113,10 +1062,7 @@ fn runtime_loads_a_custom_reference_and_returns_a_checked_singleton_record() {
     .expect("reference should load through the runtime");
 
     let record = runtime
-        .annotate(AnnotationRequest {
-            sequence: QUERY,
-            scope: QueryScopeEvidence::Unspecified,
-        })
+        .annotate(AnnotationRequest { sequence: QUERY })
         .expect("query should annotate through the runtime");
 
     assert_eq!(record.result().engine, AnnotationEngine::Trust4Port);
@@ -1139,10 +1085,7 @@ fn runtime_reuses_one_retained_reference_without_cross_query_state() {
     .expect("reference should load through the runtime");
     let annotate = |sequence| {
         runtime
-            .annotate(AnnotationRequest {
-                sequence,
-                scope: QueryScopeEvidence::Unspecified,
-            })
+            .annotate(AnnotationRequest { sequence })
             .expect("query should annotate")
             .into_result()
     };
@@ -1195,7 +1138,6 @@ fn runtime_reports_typed_construction_and_annotation_failures() {
     let error = runtime
         .annotate(AnnotationRequest {
             sequence: "\u{feff} \n\t",
-            scope: QueryScopeEvidence::Unspecified,
         })
         .expect_err("an empty prepared query must fail");
     assert_eq!(error.code(), Cdr3poErrorCode::QueryRequired);
@@ -1541,35 +1483,18 @@ fn verified_pack_rejects_malformed_blank_rights_metadata_fields() {
 fn public_batch_enforces_size_limit_before_executing_item_zero() {
     let runtime = verified_fixture_runtime();
 
-    for invalid_first in [
-        AnnotationRequest {
-            sequence: "",
-            scope: QueryScopeEvidence::Unspecified,
-        },
-        AnnotationRequest {
-            sequence: QUERY,
-            scope: QueryScopeEvidence::Known {
-                organism: Organism::Mouse,
-                locus: ReceptorLocus::Tra,
-            },
-        },
-    ] {
-        let error = runtime
-            .annotate_batch([
-                invalid_first,
-                AnnotationRequest {
-                    sequence: QUERY,
-                    scope: QueryScopeEvidence::Unspecified,
-                },
-            ])
-            .expect_err("oversized batch must fail before executing item 0");
-        assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
-        assert_eq!(error.operation(), Cdr3poOperation::Annotation);
-        let value = serde_json::to_value(error).expect("error should serialize");
-        assert_eq!(value["details"]["resource"], "public_batch_size");
-        assert_eq!(value["details"]["actual"], 2);
-        assert_eq!(value["details"]["limit"], 1);
-    }
+    let error = runtime
+        .annotate_batch([
+            AnnotationRequest { sequence: "" },
+            AnnotationRequest { sequence: QUERY },
+        ])
+        .expect_err("oversized batch must fail before executing item 0");
+    assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);
+    assert_eq!(error.operation(), Cdr3poOperation::Annotation);
+    let value = serde_json::to_value(error).expect("error should serialize");
+    assert_eq!(value["details"]["resource"], "public_batch_size");
+    assert_eq!(value["details"]["actual"], 2);
+    assert_eq!(value["details"]["limit"], 1);
 }
 
 #[test]
@@ -1589,7 +1514,6 @@ fn runtime_limits_v2_accepts_exact_8192_bp_query_and_rejects_8193_bp() {
     let record = runtime
         .annotate(AnnotationRequest {
             sequence: &exact_8192,
-            scope: QueryScopeEvidence::Unspecified,
         })
         .expect("exact 8,192 bp query must succeed under runtime-limits/2");
     assert_eq!(record.result().airr.sequence.len(), 8_192);
@@ -1600,7 +1524,6 @@ fn runtime_limits_v2_accepts_exact_8192_bp_query_and_rejects_8193_bp() {
     let error = runtime
         .annotate(AnnotationRequest {
             sequence: &over_8193,
-            scope: QueryScopeEvidence::Unspecified,
         })
         .expect_err("8,193 bp query must fail under runtime-limits/2");
     assert_eq!(error.code(), Cdr3poErrorCode::ResourceLimitExceeded);

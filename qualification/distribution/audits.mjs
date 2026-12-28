@@ -395,7 +395,7 @@ export function auditMetadataAndRights(binding, cargoManifestPath) {
     ? undefined
     : decodeUtf8(metadataBytes, 'packed runtime metadata module');
   assert.ok(metadataSource, 'runtime metadata module is missing');
-  assert.match(metadataSource, /VERSION\s*=\s*["']1\.2\.0["']/u, 'runtime metadata version drift');
+  assert.match(metadataSource, /VERSION\s*=\s*["']1\.3\.0["']/u, 'runtime metadata version drift');
   assert.ok(metadataSource.includes(PUBLICATION_STATUS), 'runtime metadata publication status drift');
   assert.ok(metadataSource.includes('iupac-query-preparation/1'), 'runtime metadata query policy drift');
   assert.ok(metadataSource.includes('runtime-limits/2'), 'runtime metadata limit policy drift');

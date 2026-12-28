@@ -1,16 +1,17 @@
 # Exact Reference Packs and Controlled Package Assembly
 
-`@obenno/cdr3po` is for research use only and is not validated for clinical
-diagnosis or treatment.
+`@obenno/cdr3po-wasm` is for research use only and is not validated for clinical diagnosis or treatment.
 
-The intended package candidate contains the immutable `human-bcr@1` and
-`mouse-bcr@1` Reference Packs. Their exact raw and compressed bytes are
-controlled biological assets: they are not tracked in Git and must not be sent
-to a registry, hosted CI artifact, release service, preview, CDN, object store,
-issue attachment, chat, email, or any other unapproved external system while the
-Publication Gate remains open.
+The SDK contains the immutable `human-bcr@1` and `mouse-bcr@1` Reference Packs.
+Use the [Direct or Worker example](#built-in-direct-and-worker-initialization)
+to select a pack. For release assembly, keep the raw and compressed bytes out
+of Git. Until a candidate clears the Publication Gate, do not send those bytes
+to a registry, hosted CI artifact, release service, static host, CDN, object
+store, issue attachment, chat, email or any other unapproved external system.
 
 ## Frozen identities
+
+Use these values to verify the exact reference files and gzip assets:
 
 | Pack | Raw bytes | Records | Raw SHA-256 | Gzip bytes | Gzip SHA-256 |
 |---|---:|---:|---|---:|---|
@@ -81,7 +82,7 @@ the absolute `npm-cli.js` from the same environment:
 "$NODE" scripts/stage-controlled-package.mjs \
   --source-root "$PWD" \
   --assets-root "$CONTROLLED_REFERENCE_ASSETS" \
-  --contract qualification/reference-packs/package-inventory.json \
+  --contract qualification/reference-packs/wasm-package-inventory.json \
   --output "$STAGE_ROOT" \
   --receipt "$STAGE_RECEIPT"
 ```
@@ -146,18 +147,18 @@ or repacks the candidate.
 
 ## Built-in Direct and Worker initialization
 
+With the 1.3.0 SDK and its packs installed, run this module with Node.js or
+Bun. Expect `human-bcr@1`.
+
 ```js
-import { createDirectAnnotator } from "@obenno/cdr3po/direct";
+import { createDirectAnnotator } from "@obenno/cdr3po-wasm/direct";
 
 const annotator = await createDirectAnnotator({
   reference: { kind: "profile", profile: "human-bcr" },
 });
 
 try {
-  const record = annotator.annotate({
-    sequence: query,
-    scope: { kind: "known", organism: "human", locus: "IGH" },
-  });
+  const record = annotator.annotate("CAGGTGCAGCTGGTGGAGTCTGGG");
   console.log(record.provenance.reference.packId);
 } finally {
   annotator.dispose();
@@ -174,11 +175,22 @@ contract. The host resolves WASM and the selected pack once, then the module
 worker owns one Direct Annotator and returns asynchronous records equivalent to
 Direct.
 
-In v1.2.0 both profiles use revision 4 and evidence ID
-`cdr3po-1.2.0-bcr-qualification-2026-12-20`. Coverage is limited to natural,
-forward-oriented BCR IGH/IGK/IGL queries. Ambiguous inputs require a forward
-human IGH result. Reverse results, unspecified scope and custom references
-remain unqualified. The release record binds evidence to an exact archive.
+In v1.3.0, `human-bcr` and `mouse-bcr` use `cdr3po.compatibility-profile/2`
+revision 5. Both retain the same `@1` pack bytes. The `cdr3po.annotation/3`
+record identifies the selected pack by `provenance.reference.packId` and
+`provenance.reference.rawSha256`. A custom FASTA has `reference.kind: "custom"`,
+its own raw digest and a null `packId`, even if the bytes match a built-in pack.
+
+## Release comparisons
+
+Release qualification compares 300 natural, forward-oriented human and mouse
+BCR `IGH`/`IGK`/`IGL` queries and 264 human `IGH` ambiguity cases with forward
+TRUST4 results. The comparison covers only those cases and exact references.
+You assess the suitability of a reference and interpret each annotation.
+
+The frozen v1.2.0 release used revision 4 and
+evidence ID `cdr3po-1.2.0-bcr-qualification-2026-12-20`. The release record binds
+evidence to an exact archive.
 
 ## Cleanup and continuing gate
 
@@ -193,6 +205,7 @@ corpus, oracle, manifest, notice, metadata, or package inventory invalidates the
 candidate and dependent evidence. Post-candidate browser tooling, repository
 governance, and native diagnostic-only changes may be reviewed and validated
 against the immutable tarball when source reconciliation proves that they do not
-change any packed or qualified annotation path. Public or private npm upload of a newly packed candidate tarball requires every
+change any packed or tested annotation path. Public or private npm upload of a
+newly packed candidate tarball requires every
 item in `docs/reference-publication-gate.md` to be accepted and bound to that
 exact tarball SHA-256.

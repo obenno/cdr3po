@@ -1,17 +1,25 @@
-name: Native archive dry run
+name: Verify native archives
 
 on:
   pull_request:
     branches: [dev]
     paths:
       - '.github/workflows/native-dry-run.yml'
+      - '.github/workflows/release.yml'
       - 'scripts/native-*'
+      - 'scripts/pack-native-npm.mjs'
+      - 'scripts/npm-release.mjs'
+      - 'scripts/smoke-native-npm.mjs'
+      - 'scripts/smoke-provenance.mjs'
+      - 'tests/smoke_provenance.test.mjs'
+      - 'npm/cli/**'
       - 'scripts/verify-golden-oracle.mjs'
       - 'docs/native/**'
       - 'tests/**'
       - 'qualification/oracle/**'
       - 'references/manifest.json'
       - 'src/**'
+      - 'build.rs'
       - 'Cargo.*'
       - '.gitattributes'
       - 'package.json'
@@ -22,6 +30,19 @@ on:
       - 'NOTICE'
   workflow_dispatch:
   workflow_call:
+    inputs:
+      release_version:
+        type: string
+        required: true
+    outputs:
+      artifact_id:
+        value: ${{ jobs.stage.outputs.artifact_id }}
+      sums_sha256:
+        value: ${{ jobs.stage.outputs.sums_sha256 }}
+      npm_id:
+        value: ${{ jobs.stage.outputs.npm_id }}
+      npm_sums:
+        value: ${{ jobs.stage.outputs.npm_sums }}
 
 permissions:
   contents: read
@@ -29,19 +50,30 @@ permissions:
 jobs:
   native:
     name: Native (${{ matrix.target }})
+    # Each matrix leg sets exactly one distinct output after verifying its
+    # download. This also preserves successful legs on a failed-job retry.
+    outputs:
+      linux_x86_64: ${{ steps.verified.outputs.linux_x86_64 }}
+      linux_arm64: ${{ steps.verified.outputs.linux_arm64 }}
+      macos_arm64: ${{ steps.verified.outputs.macos_arm64 }}
+      windows_x86_64: ${{ steps.verified.outputs.windows_x86_64 }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
+            key: linux_x86_64
             runner: ubuntu-24.04
             baseline: docker.io/library/rockylinux@sha256:3f8f354df146a8e8fab1224b03a1062a3cf35c297410afab31f88dd1e83b0821
           - target: aarch64-unknown-linux-gnu
+            key: linux_arm64
             runner: ubuntu-24.04-arm
             baseline: docker.io/library/rockylinux@sha256:cbd7706894ee8a1cdb41f5892b40d80d30df776e8b381b766662d98e7ef87b4d
           - target: aarch64-apple-darwin
+            key: macos_arm64
             runner: macos-15
           - target: x86_64-pc-windows-msvc
+            key: windows_x86_64
             runner: windows-2025
     runs-on: ${{ matrix.runner }}
     env:
@@ -71,7 +103,7 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           cargo test --locked --all-features --all-targets
           if [[ "$NATIVE_TARGET" == x86_64-unknown-linux-gnu ]]; then
-            node --test tests/native_archive.test.mjs
+            node --test tests/native_archive.test.mjs tests/native_release.test.mjs tests/npm_launcher.test.mjs tests/npm_release.test.mjs tests/smoke_provenance.test.mjs
           fi
 
       - name: Prepare pinned Ubuntu 18.04 link libraries (glibc 2.27)
@@ -84,7 +116,7 @@ jobs:
         id: build
         shell: bash
         run: |
-          # The approved npm archive supplies test inputs only. Never upload it or its packs.
+          # The approved npm archive supplies exact pinned packs for embedding in the native CLI and verifying the golden oracle. Never upload the source archive or standalone packs as CI artifacts.
           refs=$(mktemp -d "$RUNNER_TEMP/refs.XXXXXXXX")
           trap 'rm -rf "$refs"' EXIT
           cd "$refs"
@@ -94,11 +126,11 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           node scripts/native-archive.mjs "$refs/package/references" "$RUNNER_TEMP/native"
 
-      - name: Retain the verified dry run for one day
+      - name: Retain the archive with its build evidence
         id: store
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
-          name: native-dry-run-${{ matrix.target }}-${{ github.sha }}-${{ github.run_attempt }}
+          name: native-${{ matrix.target }}-${{ github.sha }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/native/cdr3po-v*.tar.gz
             ${{ runner.temp }}/native/cdr3po-v*.zip
@@ -106,7 +138,7 @@ jobs:
             ${{ runner.temp }}/native/evidence.json
           if-no-files-found: error
           compression-level: 0
-          retention-days: 1
+          retention-days: ${{ inputs.release_version && 7 || 1 }}
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -115,7 +147,75 @@ jobs:
           path: ${{ runner.temp }}/downloaded
 
       - name: Verify retained bytes and smoke the download (Ubuntu 18.04–24.04 and Rocky 9 on Linux)
+        id: verified
         env:
+          KEY: ${{ matrix.key }}
+          ARTIFACT_ID: ${{ steps.store.outputs.artifact-id }}
           EXPECTED: ${{ steps.build.outputs.digest }}
           BASELINE_IMAGE: ${{ matrix.baseline }}
-        run: node scripts/native-archive.mjs --verify-download
+        run: |
+          node scripts/native-archive.mjs --verify-download
+          echo "$KEY=$ARTIFACT_ID:$EXPECTED" >> "$GITHUB_OUTPUT"
+
+  stage:
+    name: Verify all four downloads and stage SHA256SUMS
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      artifact_id: ${{ steps.store.outputs.artifact-id }}
+      sums_sha256: ${{ steps.stage.outputs.sums }}
+      npm_id: ${{ steps.npm_store.outputs.artifact-id }}
+      npm_sums: ${{ steps.npm_pack.outputs.sums }}
+    env:
+      NATIVE_RECEIPTS: ${{ toJSON(needs.native.outputs) }}
+      RELEASE_VERSION: ${{ inputs.release_version }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - id: receipts
+        run: node scripts/native-release.mjs ids
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ steps.receipts.outputs.ids }}
+          path: native-input
+      - id: stage
+        run: node scripts/native-release.mjs stage
+      - id: store
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: native-assets-${{ github.sha }}-${{ github.run_attempt }}
+          path: native-assets/
+          retention-days: ${{ inputs.release_version && 7 || 1 }}
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ steps.store.outputs.artifact-id }}
+          merge-multiple: true
+          path: retained/native-assets
+      - name: Check the exact staged release files before allowing publication
+        working-directory: retained
+        env:
+          EXPECTED_SUMS: ${{ steps.stage.outputs.sums }}
+        run: node ../scripts/native-release.mjs verify
+
+      - name: Pack npm executables from the verified archives and stage the launcher
+        id: npm_pack
+        env:
+          EXPECTED_SUMS: ${{ steps.stage.outputs.sums }}
+        run: node scripts/pack-native-npm.mjs retained/native-assets native-npm
+      - id: npm_store
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: native-npm-${{ github.sha }}-${{ github.run_attempt }}
+          path: native-npm/
+          retention-days: ${{ inputs.release_version && 7 || 1 }}
+          compression-level: 0
+          if-no-files-found: error

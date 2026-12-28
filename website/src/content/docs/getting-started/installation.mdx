@@ -1,57 +1,108 @@
 ---
 title: Installation
-description: Install @obenno/cdr3po 1.2.0 with npm or Bun, or build and check the native binaries with the locked Linux Pixi workspace.
+description: Choose the cdr3po native CLI or JavaScript SDK, migrate from 1.2.0 and check an npm, Bun, standalone or Linux source installation.
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Use the [npm package](https://www.npmjs.com/package/@obenno/cdr3po) for agent-assisted annotation, Node.js, Bun or browser apps. Use the [GitHub source](https://github.com/obenno/cdr3po) to build the native CLI or Rust library.
+To run cdr3po on Linux, macOS or Windows, [download the prebuilt CLI](/cdr3po/getting-started/installation/#native-cli-downloads) — `human-bcr@1` and `mouse-bcr@1` are embedded directly inside the `cdr3po` binary. **No Pixi, Rust, Node.js or npm installation is required.**
 
-**Only the npm package includes both compressed BCR Reference Packs.** A standard local npm install puts them in `node_modules/@obenno/cdr3po/references/` alongside `manifest.json`. The Git checkout includes the manifest and a synthetic FASTA for testing.
+If you already use Node.js ≥22, you can install the [npm CLI](/cdr3po/getting-started/installation/#native-cli-with-npm). For JavaScript and TypeScript projects, install the [WebAssembly SDK](/cdr3po/getting-started/installation/#javascript-sdk).
 
-## Prerequisites
+## Migrate from 1.2.0
 
-Choose one path. The first install needs access to the package sources or a populated cache. The quick start uses example inputs and requires no account, token or personal sequence data.
+:::caution[Breaking change for 1.2.0 SDK users]
+The range `^1.2.0` allows 1.3.0, which breaks existing imports. To keep them, pin `"@obenno/cdr3po": "1.2.0"` in `package.json` and update your lockfile. Follow the [1.2.0 installation instructions](https://github.com/obenno/cdr3po/blob/v1.2.0/website/src/content/docs/getting-started/installation.mdx) and [1.2.0 quick start](https://github.com/obenno/cdr3po/blob/v1.2.0/website/src/content/docs/getting-started/quickstart.mdx) together. That version requires both scope fields when you supply either one.
+:::
+
+To migrate, replace the old SDK dependency with `@obenno/cdr3po-wasm` in your project. Update runtime imports, type imports and [browser import maps](/cdr3po/guides/browser-integration/#2-map-the-package-imports):
+
+| 1.2.0 import | 1.3.0 import |
+|---|---|
+| `@obenno/cdr3po` | `@obenno/cdr3po-wasm` |
+| `@obenno/cdr3po/direct` | `@obenno/cdr3po-wasm/direct` |
+| `@obenno/cdr3po/worker` | `@obenno/cdr3po-wasm/worker` |
+
+Copy assets from `node_modules/@obenno/cdr3po-wasm/` and replace cached files together. Update record readers to `cdr3po.annotation/3` and `cdr3po.annotation-provenance/2`. Remove checks for `provenance.qualification`, per-request `scope` (`QueryScopeEvidence`), `PROFILE_SCOPE_MISMATCH`, and CLI `--organism`, `--locus`, and `--engine` flags.
+
+## Native CLI with npm
+
+Use Node.js ≥22 and npm on one of the [four supported platforms](/cdr3po/getting-started/installation/#native-cli-downloads). You need registry access or a populated npm cache. Allow optional dependencies so npm can install the native package for your OS and CPU. To check the version without a global install, run:
+
+```bash
+npx @obenno/cdr3po@1.3.0 --version
+```
+
+To put both `cdr3po` and `compare-trust4` on your `PATH`, use a writable global npm installation. For the sample query, leave `CDR3PO_REFERENCES_DIR` unset to use the default packs.
+
+```bash
+npm install -g @obenno/cdr3po@1.3.0
+cdr3po --version
+cdr3po --profile human-bcr CAGGTGCAGCTGGTGGAGTCTGGG
+```
+
+Expect `cdr3po 1.3.0`, then a JSON record with `result.vCall.id` equal to `IGHV3-11*01`. The launcher runs the native executable and depends on the same version of the SDK for the manifest and both BCR Reference Packs. It has no `postinstall` script. If you set `CDR3PO_REFERENCES_DIR`, the launcher respects your directory. See [profile lookup and explicit overrides](/cdr3po/guides/rust-and-cli/#verified-reference-pack).
+
+## Native CLI downloads
+
+Download the archive for your platform and `SHA256SUMS` from the [v1.3.0 GitHub release](https://github.com/obenno/cdr3po/releases/tag/v1.3.0). Each archive includes the compiled `cdr3po` and `compare-trust4` commands.
+
+On Linux, run `uname -m` to identify your CPU. Choose `linux-x86_64` for `x86_64` or `linux-arm64` for `aarch64`. Run `getconf GNU_LIBC_VERSION` to check for glibc 2.27 or later.
+
+| Platform | Archive suffix | Automatic npm dependency | Local SHA-256 command |
+|---|---|---|---|
+| Linux x86-64, glibc 2.27+ | `linux-x86_64.tar.gz` | `@obenno/cdr3po-linux-x64` | `sha256sum` |
+| Linux ARM64, glibc 2.27+ | `linux-arm64.tar.gz` | `@obenno/cdr3po-linux-arm64` | `sha256sum` |
+| macOS Apple Silicon | `macos-arm64.tar.gz` | `@obenno/cdr3po-darwin-arm64` | `shasum -a 256` |
+| Windows x86-64 | `windows-x86_64.zip` | `@obenno/cdr3po-win32-x64` | PowerShell `Get-FileHash -Algorithm SHA256` |
+
+1. Download both files from the same release. Run the command for your platform with the archive filename as its last argument. Compare the digest with the line for that filename in `SHA256SUMS`. Stop if the digests differ.
+2. Extract the archive and place `cdr3po` and `compare-trust4` in a directory on your `PATH` (for example, `~/.local/bin` or `/usr/local/bin`). The binaries have no production code signature or notarization. Follow your organization's software trust policy.
+3. Run `cdr3po --version` and `cdr3po --profile human-bcr CAGGTGCAGCTGGTGGAGTCTGGG`. Check the version against the release tag and `result.vCall.id` for `IGHV3-11*01`.
+
+For example, after verifying the Linux x86-64 archive, run these commands in the download directory (ensure `~/.local/bin` is on your `PATH`). On ARM64, replace `x86_64` with `arm64` in both names.
+
+```bash
+tar -xzf cdr3po-v1.3.0-linux-x86_64.tar.gz
+mkdir -p ~/.local/bin
+install -m 755 cdr3po-v1.3.0-linux-x86_64/cdr3po cdr3po-v1.3.0-linux-x86_64/compare-trust4 ~/.local/bin/
+cdr3po --version
+cdr3po --profile human-bcr CAGGTGCAGCTGGTGGAGTCTGGG
+```
+
+Expect `cdr3po 1.3.0`, then a `cdr3po.annotation/3` record with `provenance.reference.packId` equal to `human-bcr@1`.
+
+The prebuilt `cdr3po` binary embeds both `human-bcr@1` and `mouse-bcr@1`, so `--profile human-bcr` and `--profile mouse-bcr` work from any working directory with no extra files. Retain `LICENSE`, `LICENSES.md` and `NOTICE` when redistributing the binary. To override the embedded packs, set `CDR3PO_REFERENCES_DIR` or pass `--reference-pack` and `--manifest` ([reference lookup](/cdr3po/guides/rust-and-cli/#verified-reference-pack)).
+
+## JavaScript SDK
+
+Use npm or Bun in your JavaScript project. Both install the same ESM package. The first install requires registry access or a populated cache.
 
 | Path | Tools and working directory |
 |---|---|
 | Node.js | Node.js ≥22 and npm in a JavaScript project |
 | Bun | Bun ≥1.4 in a JavaScript project |
 | Browser | Either package manager, a browser with WebAssembly and module Workers, and [a local HTTP server](/cdr3po/guides/browser-integration/) |
-| CLI or Rust | `linux-64`, Git and [Pixi](https://pixi.sh/). The workspace pins the Rust toolchain |
-
-## 1. Install the package or build the binaries
-
-The npm and Bun commands install the same ESM package. The native example builds the matching release source. If you already have that checkout, run the build command from its root.
 
 <Tabs>
-  <TabItem label="npm">
+  <TabItem label="SDK with npm">
 ```bash
-npm install --save-exact @obenno/cdr3po@1.2.0
+npm install --save-exact @obenno/cdr3po-wasm@1.3.0
 ```
   </TabItem>
-  <TabItem label="Bun">
+  <TabItem label="SDK with Bun">
 ```bash
-bun add --exact @obenno/cdr3po@1.2.0
-```
-  </TabItem>
-  <TabItem label="Native Linux">
-```bash
-git clone --branch v1.2.0 https://github.com/obenno/cdr3po.git
-cd cdr3po
-pixi run --locked build
+bun add --exact @obenno/cdr3po-wasm@1.3.0
 ```
   </TabItem>
 </Tabs>
 
-The native build creates `target/release/cdr3po` and `target/release/compare-trust4` in the checkout. Use their paths directly. The build does not install a system command.
+### Check the SDK installation
 
-## 2. Check the installation
-
-For npm or Bun, save the following as `check.mjs` in the project where you installed the package. Run `node check.mjs` or `bun check.mjs`.
+For the SDK, save the following as `check.mjs` in the project where you installed it. Run `node check.mjs` or `bun check.mjs`.
 
 ```js
-import { VERSION, COMPATIBILITY_PROFILES, RUNTIME_LIMITS } from "@obenno/cdr3po";
+import { VERSION, COMPATIBILITY_PROFILES, RUNTIME_LIMITS } from "@obenno/cdr3po-wasm";
 
 console.log(VERSION, COMPATIBILITY_PROFILES.map(p => p.id).join(","), RUNTIME_LIMITS.queryBytes);
 ```
@@ -59,21 +110,30 @@ console.log(VERSION, COMPATIBILITY_PROFILES.map(p => p.id).join(","), RUNTIME_LI
 Expected output:
 
 ```text
-1.2.0 human-bcr,mouse-bcr 8192
+1.3.0 human-bcr,mouse-bcr 8192
 ```
 
 The root import checks package resolution without reading WASM or references. For browsers, follow the [static hosting guide](/cdr3po/guides/browser-integration/) to exercise those files over HTTP.
 
-For the native build, run the binary against the synthetic FASTA included in the checkout:
+Deploy the JavaScript modules, WASM and packs from one installation together. Invalidate cached v1.1.0 or v1.2.0 assets when upgrading: v1.3.0 requires the `cdr3po.runtime-validation/4` handshake. See the [output format](/cdr3po/reference/output-format/).
+
+## Build from source on Linux (optional)
+
+Skip this section if you downloaded the CLI or installed it with npm. To compile the tools yourself on Linux x86-64, use Git and [Pixi](https://pixi.sh/). The project supplies a pinned Rust toolchain through Pixi. The first build needs network access or cached dependencies.
 
 ```bash
-./target/release/cdr3po --record 'ac gt?' tests/fixtures/trust4_port_toy.fa
+git clone --branch v1.3.0 https://github.com/obenno/cdr3po.git
+cd cdr3po
+pixi run --locked build
+export PATH="$PWD/target/release:$PATH"
+cdr3po --version
+cdr3po --reference tests/fixtures/trust4_port_toy.fa 'ac gt?'
 ```
 
-Look for `"schema": "cdr3po.annotation/2"` and `"sequence": "ACGTN"`. The short input produces no gene calls. A [custom reference](/cdr3po/guides/reference-packs/) always produces an unqualified record.
+Expect `cdr3po 1.3.0`, then a record with `"schema": "cdr3po.annotation/3"` and `"sequence": "ACGTN"`. The short input produces no gene calls. Check `provenance.reference.kind` for `"custom"`.
 
-## 3. Run a complete query
+The build creates `cdr3po` and `compare-trust4` in `target/release/`. Adding that directory to `PATH` makes both commands available directly. For `--profile`, follow the [reference lookup instructions](/cdr3po/guides/rust-and-cli/#verified-reference-pack).
+
+## Run a complete query
 
 Use the [quick start](/cdr3po/getting-started/quickstart/) to check an actual gene call. If a pack is missing or initialization fails, check the [asset troubleshooting steps](/cdr3po/troubleshooting/).
-
-Deploy the JavaScript modules, WASM and packs from one installation together. Invalidate cached v1.1.0 assets when upgrading: v1.2.0 requires a newer internal validator. See [result qualification](/cdr3po/reference/compatibility-profiles/).

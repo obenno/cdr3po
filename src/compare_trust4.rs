@@ -16,9 +16,9 @@ use crate::trust4::port::{
 };
 use crate::trust4::seq_set::{GeneType, Overlap, SeqWrapper};
 use crate::{
-    runtime_limits_v2, AnnotationRequest, AnnotationRuntime, Cdr3poError, Cdr3poOperation,
-    JunctionAnnotation, ProfileSelection, QueryScopeEvidence, ReferenceEncoding, ReferenceInput,
-    RuntimeConfig, RuntimeLimitPolicyId, SegmentAssignment,
+    runtime_limits_v2, AnnotationEngine, AnnotationRequest, AnnotationRuntime, Cdr3poError,
+    Cdr3poOperation, ProfileSelection, ReferenceEncoding, ReferenceInput, RuntimeConfig,
+    RuntimeLimitPolicyId,
 };
 
 #[derive(Debug)]
@@ -55,12 +55,6 @@ struct Mismatch {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Engine {
-    Prototype,
-    Trust4Port,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CompareMode {
     Diagnostic,
     Singleton,
@@ -69,7 +63,6 @@ enum CompareMode {
 #[derive(Debug)]
 struct CompareArgs {
     mode: CompareMode,
-    engine: Engine,
     airr_path: PathBuf,
     reference_path: PathBuf,
     query_path: Option<PathBuf>,
@@ -185,23 +178,12 @@ fn run() -> Result<(), Cdr3poError> {
                 )
             })?;
         let row = &rows[row_index];
-        match args.engine {
-            Engine::Prototype => print_prototype_diagnostics(row, &runtime)?,
-            Engine::Trust4Port => {
-                let annotations = trust4_port_annotations(&rows, &runtime)?;
-                print_trust4_port_diagnostics(
-                    row,
-                    runtime.diagnostic_context(),
-                    &annotations[row_index],
-                )?;
-            }
-        }
+        let annotations = trust4_port_annotations(&rows, &runtime)?;
+        print_trust4_port_diagnostics(row, runtime.diagnostic_context(), &annotations[row_index])?;
         return Ok(());
     }
 
-    let trust4_port_annotations = (args.engine == Engine::Trust4Port)
-        .then(|| trust4_port_annotations(&rows, &runtime))
-        .transpose()?;
+    let trust4_port_annotations = trust4_port_annotations(&rows, &runtime)?;
     let mut rev_comp = Counter::default();
     let mut v_call = Counter::default();
     let mut d_call = Counter::default();
@@ -211,33 +193,15 @@ fn run() -> Result<(), Cdr3poError> {
     let mut junction = Counter::default();
     let mut junction_aa = Counter::default();
     let mut productive = Counter::default();
-    let mut airr_counters = if args.engine == Engine::Trust4Port {
-        Some(AirrCounters::default())
-    } else {
-        None
-    };
+    let mut airr_counters = AirrCounters::default();
     let mut mismatches = Vec::new();
 
     for (row_index, row) in rows.iter().enumerate() {
-        let result = match args.engine {
-            Engine::Prototype => prototype_comparable_result(&row.sequence, &runtime)?,
-            Engine::Trust4Port => {
-                let context = runtime.diagnostic_context();
-                let annotation = &trust4_port_annotations
-                    .as_ref()
-                    .expect("trust4-port annotations are built above")[row_index];
-                trust4_port_comparable_result(annotation, context)?
-            }
-        };
-
-        if let (Engine::Trust4Port, Some(counters)) = (args.engine, airr_counters.as_mut()) {
-            let context = runtime.diagnostic_context();
-            let annotation = &trust4_port_annotations
-                .as_ref()
-                .expect("trust4-port annotations are built above")[row_index];
-            let airr_result = trust4_port_annotation_to_airr_result(annotation, context)?;
-            compare_trust4_port_airr_fields(row, &airr_result, counters, &mut mismatches)?;
-        }
+        let context = runtime.diagnostic_context();
+        let annotation = &trust4_port_annotations[row_index];
+        let result = trust4_port_comparable_result(annotation, context)?;
+        let airr_result = trust4_port_annotation_to_airr_result(annotation, context)?;
+        compare_trust4_port_airr_fields(row, &airr_result, &mut airr_counters, &mut mismatches)?;
 
         compare_field(
             row,
@@ -306,7 +270,7 @@ fn run() -> Result<(), Cdr3poError> {
         )?;
     }
 
-    println!("Engine\t{}", engine_name(args.engine));
+    println!("Engine\t{}", AnnotationEngine::TRUST4_PORT_NAME);
     println!("Compared {} TRUST4 rows", rows.len());
     print_counter("rev_comp", &rev_comp);
     print_counter("v_call", &v_call);
@@ -318,21 +282,19 @@ fn run() -> Result<(), Cdr3poError> {
     print_counter("junction_aa", &junction_aa);
     print_counter("productive", &productive);
 
-    if let Some(counters) = airr_counters.as_ref() {
-        println!("\nAIRR");
-        print_counter("sequence", &counters.sequence);
-        print_counter("v_cigar", &counters.v_cigar);
-        print_counter("d_cigar", &counters.d_cigar);
-        print_counter("j_cigar", &counters.j_cigar);
-        print_counter("c_cigar", &counters.c_cigar);
-        print_counter("sequence_alignment", &counters.sequence_alignment);
-        print_counter("germline_alignment", &counters.germline_alignment);
-        print_counter("cdr1", &counters.cdr1);
-        print_counter("cdr2", &counters.cdr2);
-        print_counter("v_identity", &counters.v_identity);
-        print_counter("j_identity", &counters.j_identity);
-        print_counter("complete_vdj", &counters.complete_vdj);
-    }
+    println!("\nAIRR");
+    print_counter("sequence", &airr_counters.sequence);
+    print_counter("v_cigar", &airr_counters.v_cigar);
+    print_counter("d_cigar", &airr_counters.d_cigar);
+    print_counter("j_cigar", &airr_counters.j_cigar);
+    print_counter("c_cigar", &airr_counters.c_cigar);
+    print_counter("sequence_alignment", &airr_counters.sequence_alignment);
+    print_counter("germline_alignment", &airr_counters.germline_alignment);
+    print_counter("cdr1", &airr_counters.cdr1);
+    print_counter("cdr2", &airr_counters.cdr2);
+    print_counter("v_identity", &airr_counters.v_identity);
+    print_counter("j_identity", &airr_counters.j_identity);
+    print_counter("complete_vdj", &airr_counters.complete_vdj);
 
     if !mismatches.is_empty() {
         print_mismatches(&mismatches);
@@ -374,7 +336,6 @@ fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CompareArgs, Cdr3poErr
         .map(|arg| arg.to_string_lossy())
         .unwrap_or(Cow::Borrowed("compare-trust4"));
     let mut mode = CompareMode::Diagnostic;
-    let mut engine = Engine::Trust4Port;
     let mut positional = checked::try_vec_with_capacity(
         raw_args.len().min(3),
         "comparator_positional_arguments",
@@ -420,20 +381,6 @@ fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CompareArgs, Cdr3poErr
                     mode = parse_mode(value)?;
                 }
                 "--strict" => mode = CompareMode::Singleton,
-                "--engine" => {
-                    index += 1;
-                    let Some(value) = raw_args.get(index) else {
-                        return Err(comparator_invalid("arguments", compare_usage(&program)));
-                    };
-                    engine = parse_engine(require_utf8_option(value)?)?;
-                }
-                value if value.starts_with("--engine=") => {
-                    let value = value
-                        .split_once('=')
-                        .map(|(_, value)| value)
-                        .unwrap_or_default();
-                    engine = parse_engine(value)?;
-                }
                 _ => {
                     return Err(comparator_invalid(
                         "arguments",
@@ -478,7 +425,7 @@ fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CompareArgs, Cdr3poErr
             )
         }
         CompareMode::Singleton => {
-            if engine != Engine::Trust4Port || positional.len() != 3 {
+            if positional.len() != 3 {
                 return Err(comparator_invalid("arguments", compare_usage(&program)));
             }
             (
@@ -492,7 +439,6 @@ fn parse_args_from(mut raw_args: Vec<OsString>) -> Result<CompareArgs, Cdr3poErr
 
     Ok(CompareArgs {
         mode,
-        engine,
         airr_path,
         reference_path,
         query_path,
@@ -508,7 +454,7 @@ fn require_utf8_option(argument: &OsStr) -> Result<&str, Cdr3poError> {
 
 fn compare_usage(program: &str) -> String {
     format!(
-        "usage: {program} [--engine trust4-port|prototype] <trust4-airr.tsv> <combined-vdj-c.fasta> [sequence_id]\n       {program} --mode singleton <trust4-airr.tsv> <queries.fasta> <combined-vdj-c.fasta>"
+        "usage: {program} [--mode diagnostic] <trust4-airr.tsv> <combined-vdj-c.fasta> [sequence_id]\n       {program} --mode singleton <trust4-airr.tsv> <queries.fasta> <combined-vdj-c.fasta>"
     )
 }
 
@@ -520,24 +466,6 @@ fn parse_mode(value: &str) -> Result<CompareMode, Cdr3poError> {
             "arguments.mode",
             format!("unknown mode {value}; expected diagnostic or singleton"),
         )),
-    }
-}
-
-fn parse_engine(value: &str) -> Result<Engine, Cdr3poError> {
-    match value {
-        "prototype" => Ok(Engine::Prototype),
-        "trust4-port" => Ok(Engine::Trust4Port),
-        _ => Err(comparator_invalid(
-            "arguments.engine",
-            format!("unknown engine {value}; expected trust4-port or prototype"),
-        )),
-    }
-}
-
-fn engine_name(engine: Engine) -> &'static str {
-    match engine {
-        Engine::Prototype => "prototype",
-        Engine::Trust4Port => "trust4-port",
     }
 }
 
@@ -586,7 +514,6 @@ fn run_singleton_comparison(
     for (index, (row, query)) in rows.iter().zip(queries).enumerate() {
         let record = runtime.annotate(AnnotationRequest {
             sequence: &query.sequence,
-            scope: QueryScopeEvidence::Unspecified,
         })?;
         validate_expected_sequence(row, &record.result().airr.sequence, index)
             .map_err(|message| comparator_invalid("singleton.order", message))?;
@@ -1155,45 +1082,6 @@ fn trust4_port_annotations(
     runtime.diagnostic_batch(&sequences)
 }
 
-fn prototype_comparable_result(
-    sequence: &str,
-    runtime: &AnnotationRuntime,
-) -> Result<ComparableResult, Cdr3poError> {
-    let result = runtime.prototype_annotation(sequence)?;
-    let copy = |value: &str| {
-        checked::try_string_from_str(
-            value,
-            "comparator_prototype_result_bytes",
-            crate::Cdr3poOperation::Annotation,
-        )
-    };
-    Ok(ComparableResult {
-        rev_comp: copy(if result.rev_comp { "T" } else { "F" })?,
-        v_call: copy(assignment_id(&result.v_call))?,
-        d_call: copy(assignment_id(&result.d_call))?,
-        j_call: copy(assignment_id(&result.j_call))?,
-        c_call: copy(assignment_id(&result.c_call))?,
-        junction: result
-            .junction
-            .as_ref()
-            .map(|junction| copy(&junction.sequence))
-            .transpose()?
-            .unwrap_or_default(),
-        junction_aa: result
-            .junction
-            .as_ref()
-            .map(|junction| copy(&junction.amino_acids))
-            .transpose()?
-            .unwrap_or_default(),
-        productive: result
-            .junction
-            .as_ref()
-            .map(|junction| copy(if junction.productive { "T" } else { "F" }))
-            .transpose()?
-            .unwrap_or_default(),
-    })
-}
-
 fn trust4_port_comparable_result(
     annotation: &Trust4PortAnnotationResult,
     context: &Trust4PortContext,
@@ -1211,34 +1099,6 @@ fn trust4_port_comparable_result(
     })
 }
 
-fn print_prototype_diagnostics(
-    row: &OracleRow,
-    runtime: &AnnotationRuntime,
-) -> Result<(), Cdr3poError> {
-    let diagnostics = runtime.prototype_diagnostics(&row.sequence)?;
-
-    print_oracle_diagnostics(row, engine_name(Engine::Prototype));
-    println!("Rust Selected");
-    println!(
-        "rev_comp\t{}",
-        if diagnostics.result.rev_comp {
-            "T"
-        } else {
-            "F"
-        }
-    );
-    print_selected_assignment("v_call", diagnostics.result.v_call.as_ref());
-    print_selected_assignment("d_call", diagnostics.result.d_call.as_ref());
-    print_selected_assignment("j_call", diagnostics.result.j_call.as_ref());
-    print_selected_assignment("c_call", diagnostics.result.c_call.as_ref());
-    print_selected_junction(diagnostics.result.junction.as_ref());
-    println!();
-    print_candidates("Top V Candidates", &diagnostics.v_candidates);
-    print_candidates("Top J Candidates", &diagnostics.j_candidates);
-    print_candidates("Top D Candidates", &diagnostics.d_candidates);
-    Ok(())
-}
-
 fn print_trust4_port_diagnostics(
     row: &OracleRow,
     context: &Trust4PortContext,
@@ -1247,7 +1107,7 @@ fn print_trust4_port_diagnostics(
     let result = trust4_port_comparable_result(annotation, context)?;
     let airr = trust4_port_annotation_to_airr_result(annotation, context)?;
 
-    print_oracle_diagnostics(row, engine_name(Engine::Trust4Port));
+    print_oracle_diagnostics(row, AnnotationEngine::TRUST4_PORT_NAME);
     println!("Trust4 Port Selected");
     println!("rev_comp\t{}", result.rev_comp);
     print_port_overlap(
@@ -1400,68 +1260,6 @@ fn print_port_gene_candidates(
 
     if printed == 0 {
         println!("none");
-    }
-}
-
-fn print_selected_assignment(label: &str, assignment: Option<&SegmentAssignment>) {
-    match assignment {
-        Some(assignment) => println!("{label}\t{}", format_assignment(assignment)),
-        None => println!("{label}\tnull"),
-    }
-}
-
-fn print_selected_junction(junction: Option<&JunctionAnnotation>) {
-    match junction {
-        Some(junction) => println!(
-            "junction\t{}\tjunction_aa\t{}\tproductive\t{}\tq\t{}-{}",
-            junction.sequence,
-            junction.amino_acids,
-            if junction.productive { "T" } else { "F" },
-            junction.query_start + 1,
-            junction.query_end,
-        ),
-        None => println!("junction\tnull"),
-    }
-}
-
-fn print_candidates(title: &str, candidates: &[SegmentAssignment]) {
-    println!();
-    println!("{title}");
-
-    if candidates.is_empty() {
-        println!("none");
-        return;
-    }
-
-    for (index, candidate) in candidates.iter().enumerate() {
-        println!("{}\t{}", index + 1, format_assignment(candidate));
-    }
-}
-
-fn format_assignment(assignment: &SegmentAssignment) -> String {
-    format!(
-        "{}\tscore\t{}\tseeds\t{}\tmatches\t{}\tidentity\t{:.2}\tq\t{}-{}\tr\t{}-{}\tspan\t{}",
-        assignment.id,
-        assignment.score,
-        assignment.seed_count,
-        assignment.identity_matches,
-        assignment_similarity(assignment) * 100.0,
-        assignment.query_start + 1,
-        assignment.query_end,
-        assignment.reference_start + 1,
-        assignment.reference_end,
-        assignment.query_end.saturating_sub(assignment.query_start),
-    )
-}
-
-fn assignment_similarity(assignment: &SegmentAssignment) -> f64 {
-    let denominator = (assignment.reference_end - assignment.reference_start)
-        + (assignment.query_end - assignment.query_start);
-
-    if denominator == 0 {
-        0.0
-    } else {
-        (2 * assignment.identity_matches) as f64 / denominator as f64
     }
 }
 
@@ -1784,13 +1582,6 @@ fn compare_alternative_field(
     }
     counter.total = total;
     Ok(())
-}
-
-fn assignment_id(assignment: &Option<SegmentAssignment>) -> &str {
-    assignment
-        .as_ref()
-        .map(|assignment| assignment.id.as_str())
-        .unwrap_or("")
 }
 
 fn print_counter(label: &str, counter: &Counter) {
@@ -2330,24 +2121,5 @@ mod tests {
         assert_eq!(counter.total, usize::MAX);
         assert_eq!(counter.exact, usize::MAX);
         assert!(mismatches.is_empty());
-    }
-
-    #[test]
-    fn prototype_result_copy_failure_is_typed() {
-        let reference = include_bytes!("../tests/fixtures/trust4_port_toy.fa");
-        let runtime = load_runtime(reference).expect("fixture runtime should load");
-        let query = "ATGGCTACTGGATCTGGCTTCAGTGGTGGTACCACTTGTAACCGGGACGTTTTTGGGGCCAAGGGACCACGGTCACCGTCTCCTCAG";
-
-        let error = {
-            let _failure = crate::runtime::checked::inject_allocation_failure(
-                "comparator_prototype_result_bytes",
-                1,
-            );
-            prototype_comparable_result(query, &runtime)
-                .expect_err("injected prototype comparator copy must fail")
-        };
-
-        assert_eq!(error.code(), crate::Cdr3poErrorCode::ResourceLimitExceeded);
-        assert_eq!(error.operation(), crate::Cdr3poOperation::Annotation);
     }
 }

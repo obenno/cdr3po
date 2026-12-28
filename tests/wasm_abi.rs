@@ -706,10 +706,7 @@ fn wasm_abi_repeated_calls_match_the_retained_runtime_result() {
     })
     .expect("reference should load");
     let expected = runtime
-        .annotate(cdr3po::AnnotationRequest {
-            sequence: QUERY,
-            scope: cdr3po::QueryScopeEvidence::Unspecified,
-        })
+        .annotate(cdr3po::AnnotationRequest { sequence: QUERY })
         .expect("query should annotate")
         .result()
         .to_json()

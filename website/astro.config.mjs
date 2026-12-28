@@ -10,7 +10,7 @@ export default defineConfig({
     starlight({
       title: 'cdr3po',
       description:
-        'Product-neutral Rust and WebAssembly V(D)J annotation engine source-aligned to the TRUST4 v1.1.10 standalone path.',
+        'Run V(D)J annotation with the native cdr3po CLI or embed the Rust engine through the JavaScript and WebAssembly SDK.',
       favicon: '/favicon.svg',
       social: [
         {
@@ -22,6 +22,7 @@ export default defineConfig({
       customCss: ['./src/styles/custom.css'],
       components: {
         Head: './src/components/Head.astro',
+        SiteTitle: './src/components/SiteTitle.astro',
         PageTitle: './src/components/PageTitle.astro',
       },
       editLink: {
@@ -76,9 +77,10 @@ export default defineConfig({
           description:
             `Rust and WebAssembly V(D)J annotation engine (v${pkg.version}) aligned with the standalone TRUST4 v1.1.10 path (commit 4032f90b). Research use only; not validated for clinical diagnosis or treatment.`,
           details: [
+            `For v${pkg.version}, install \`@obenno/cdr3po\` for the native CLI or \`${pkg.name}\` for the JavaScript/TypeScript SDK, WebAssembly and reference packs. Check [installation and migration](https://obenno.github.io/cdr3po/getting-started/installation.md) before upgrading. Pin the old SDK to exactly 1.2.0 to keep existing imports.`,
             'Machine-readable mirrors: every documentation page is served as clean raw Markdown at `<page-path>.md` (for example, `https://obenno.github.io/cdr3po/reference/contracts-and-limits.md` and `https://obenno.github.io/cdr3po/guides/direct-annotator.md`).',
             'For a result in chat, use [Annotate a sequence with an AI agent](https://obenno.github.io/cdr3po/agents.md). For changes to an application, use the [Developer integration prompt](https://obenno.github.io/cdr3po/agents/developer-integration.md). See the [Quick start](https://obenno.github.io/cdr3po/getting-started/quickstart.md) and [Troubleshooting](https://obenno.github.io/cdr3po/troubleshooting.md) for examples and recovery steps.',
-            'Use caller-supplied scope. Check qualification on each result. Only forward human or mouse BCR (IGH, IGK, IGL) is in scope; ambiguity requires a forward human IGH result. See the [Overview](https://obenno.github.io/cdr3po/getting-started/overview.md) for the original TRUST4 citation and the [TRUST4 comparison](https://obenno.github.io/cdr3po/reference/compatibility-profiles.md) for the release results, compatibility profiles and comparison data credits.',
+            'See the [example records](https://obenno.github.io/cdr3po/reference/output-format.md), [release tests and coverage limits](https://obenno.github.io/cdr3po/reference/compatibility-profiles.md) and [citation guidance](https://obenno.github.io/cdr3po/getting-started/overview.md).',
           ].join('\n\n'),
           customSelectors: {
             all: ['.sl-anchor-link', '.cdr3po-agent-bar'],
@@ -87,7 +89,7 @@ export default defineConfig({
             {
               label: 'JS & Browser API',
               description:
-                'Installation, quickstart, Direct Annotator, Worker Annotator, and browser hosting/CSP setup for @obenno/cdr3po.',
+                `Installation, quickstart, Direct Annotator, Worker Annotator, and browser hosting/CSP setup for ${pkg.name}.`,
               paths: [
                 'getting-started/**',
                 'guides/direct-annotator',
@@ -99,7 +101,7 @@ export default defineConfig({
             {
               label: 'Rust, CLI & Reference Packs',
               description:
-                'Native AnnotationRuntime Rust API, cdr3po CLI modes, compare-trust4, exact reference packs, and strict FASTA rules.',
+                'Native AnnotationRuntime Rust API, @obenno/cdr3po CLI modes, compare-trust4, exact reference packs, and strict FASTA rules.',
               paths: ['guides/rust-and-cli', 'guides/rust-library', 'guides/reference-packs'],
             },
             {
@@ -122,9 +124,14 @@ export default defineConfig({
               description: 'Source code, Rust crate, browser example, and qualification harnesses.',
             },
             {
-              label: 'npm Package (@obenno/cdr3po)',
+              label: 'Native CLI on npm',
               url: 'https://www.npmjs.com/package/@obenno/cdr3po',
-              description: 'Versioned ESM + WASM + exact BCR reference pack distribution.',
+              description: 'Install @obenno/cdr3po for the cdr3po and compare-trust4 commands.',
+            },
+            {
+              label: 'JavaScript and TypeScript SDK on npm',
+              url: `https://www.npmjs.com/package/${pkg.name}`,
+              description: `Install ${pkg.name} for Direct and Worker annotation with WebAssembly.`,
             },
           ],
         }),

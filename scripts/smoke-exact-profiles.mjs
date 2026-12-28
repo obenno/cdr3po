@@ -6,6 +6,7 @@ import { copyFile, lstat, mkdir, readFile, readlink, realpath, rm, writeFile } f
 import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { assertAnnotation } from './smoke-provenance.mjs';
 
 const QUERY_ROOT_SHA256 = Object.freeze({
   'human-igh.fa': '2bee3e236d1a01f66b55b644a94c5da4ef37b4699896d34b17ae18973ddf56d1',
@@ -92,10 +93,7 @@ try {
             return pathToFileURL(resolve(relocated, filename));
           },
         });
-        const request = {
-          sequence: query,
-          scope: { kind: 'known', organism: profile.organism, locus: 'IGH' },
-        };
+        const request = { sequence: query };
         const directRecord = direct.annotate(request);
         assert.ok(
           isDeepStrictEqual(await defaultWorker.annotate(request), directRecord),
@@ -125,24 +123,14 @@ async function exerciseProfile(createDirectAnnotator, profile, query, locateAsse
     ...(locateAsset === undefined ? {} : { locateAsset }),
   });
   try {
-    const record = annotator.annotate({
-      sequence: query,
-      scope: { kind: 'known', organism: profile.organism, locus: 'IGH' },
-    });
-    assert.equal(record.schema, 'cdr3po.annotation/2');
+    const record = annotator.annotate({ sequence: query });
+    assertAnnotation(record, profile.profile);
     assert.ok(
       record.result.airr.sequence === query,
       `${profile.profile} annotated sequence differed from input query`,
     );
-    assert.equal(record.provenance.compatibilityProfile.id, profile.profile);
     assert.equal(record.provenance.reference.packId, profile.pack);
     assert.equal(record.provenance.reference.rawSha256, profile.rawSha256);
-    assert.equal(record.provenance.qualification.status, 'qualified');
-    assert.equal(
-      record.provenance.qualification.evidenceId,
-      'cdr3po-1.2.0-bcr-qualification-2026-12-20',
-    );
-    assert.equal(record.provenance.qualification.reason, null);
   } finally {
     annotator.dispose();
   }

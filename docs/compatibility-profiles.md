@@ -1,52 +1,49 @@
 # Compatibility Profiles and Reference Packs
 
-cdr3po is for research use only and is not validated for clinical diagnosis or
-treatment.
+Choose a Compatibility Profile to load a specific verified BCR reference pack.
+You assess sequence quality, confirm the sample's origin and orientation, and
+interpret the annotation.
+
+cdr3po is for research use only and is not validated for clinical diagnosis or treatment.
 
 ## Built-in profile descriptors
 
-The Rust library exposes immutable `CompatibilityProfileDescriptor` values for:
+The Rust library exposes immutable `CompatibilityProfileDescriptor` values.
+In 1.3.0 both use `cdr3po.compatibility-profile/2` revision 5:
 
 - `human-bcr`: Homo sapiens IGH, IGK, and IGL with `human-bcr@1`;
 - `mouse-bcr`: Mus musculus IGH, IGK, and IGL with `mouse-bcr@1`.
 
-Each descriptor binds the exact raw Reference Pack SHA-256, deterministic gzip
-transport identity, TRUST4 `v1.1.10` commit, `qualification-natural-v1` corpus
-source/selection/manifest identities plus all six FASTA byte/digest identities,
-isolated oracle invocation, ordered 20-field comparator contract,
-query-preparation policy, and `runtime-limits/2` (profile revision 4). The historical revision-1
-local candidate identified by SHA-256
-`60669f7a37f864942af915b0dced1a18fe1f64c7dda7274923b1b94522994d0a`
-passed the complete 300-row × 20-field Rust-library, native-CLI, Direct, and
-Worker qualification twice with zero mismatches, then passed clean npm, Bun,
-and localhost-browser consumer checks for those historical bytes. The immutable
-controlled report is
-`/data/tmp/opencode/cdr3po-ticket16-qualification-4de8ebd-v1/qualification-report.json`
-with SHA-256
-`0780c990579f0f34c4f4588f4cd27a76df9c1101eb862d327b3747d4dff81532`.
-The superseded candidates with SHA-256
-`58967baaf7452bcde213f89b815fc357592ed30a2de2cd3707f1d5c2aca3b953`,
-`f2e4e4081ed5b298017ba18dceb118bd513b51040a713fb098f5915e28b524e9`,
-and `f04f6022588327af1320c0a2f1deaa5f7e48873700875be30b351aa02a11eb79`
-remain immutable evidence only for their historical bytes.
+Each descriptor identifies the [raw and compressed reference bytes](reference-packs.md#frozen-identities),
+query preparation policy and `runtime-limits/2`. It also records the TRUST4
+baseline, isolated invocation, ordered comparison fields and the source,
+selection, manifest and six FASTA identities for `qualification-natural-v1`.
+Descriptors carry no qualification state or evidence ID. Get the exact packs
+from the matching SDK. The compressed assets are absent from Git.
 
-Those historical candidate bytes have embedded descriptors marked `pending` and
-Annotation Provenance marked `PROFILE_NOT_QUALIFIED`. Their controlled report,
-rather than embedded metadata, is technical evidence only for those exact local
-historical bytes. Successful loading or annotation alone still does not
-establish qualification. Publication and redistribution remain blocked by the
-separate Publication Gate.
+## Release qualification
 
-Following the ticket #5 reconciliation, implementation provenance and the
-profile comparator baseline both identify TRUST4 `v1.1.10` commit
+Each release compares the Rust library, native CLI, Direct WASM and Worker WASM
+against [saved TRUST4 results](../qualification/oracle/README.md) twice. Each
+pass must match all 20 AIRR fields for all 564 cases. The implementation and
+comparison baseline both identify TRUST4 `v1.1.10` commit
 `4032f90b82b3cca6d56aaa7645cc7ee51dd3889c`.
 
-The exact sidecars are deliberately absent from Git. They remain subject to the
-open Publication Gate in `docs/reference-publication-gate.md`.
+- **300 natural queries:** 50 forward-oriented `ACGT` queries per organism and
+  locus for human and mouse `IGH`, `IGK` and `IGL`.
+- **264 ambiguity cases:** human `IGH` only, with forward TRUST4 results
+  (`revComp: "F"`). The suite excludes mouse and `IGK`/`IGL` ambiguity.
+
+The comparison covers the exact inputs, references, invocation and fields.
+It does not cover reverse-oriented queries, reverse results, TCR or custom
+references. [Distribution Qualification](browser-example.md#distribution-qualification)
+also checks the sealed package in clean consumers. Neither test assigns
+biological validity to a sequence or annotation. Qualification belongs to the
+release and never appears on an individual record.
 
 ## Query Preparation Policy
 
-Human and Mouse Compatibility Profile revisions 2 through 4 bind
+Human and Mouse Compatibility Profile revisions 2 through 5 bind
 `iupac-query-preparation/1`. The policy is owned and applied once by the Rust
 Annotation Runtime:
 
@@ -67,32 +64,6 @@ The typed Rust policy value serializes and deserializes only as
 `iupac-query-preparation/1`. The incidental spelling
 `iupac-query-preparation-v1` is not a compatibility alias and is rejected.
 
-The revision-4 descriptors (`1.2.0`, `runtime-limits/2`) use the identifier
-`cdr3po-1.2.0-bcr-qualification-2026-12-20`. The release gate requires fresh
-qualification of the exact archive. The revision-3 descriptors bind
-`cdr3po-1.1.0-bcr-qualification-2026-12-06` for the `1.1.0` release line; prior
-`1.0.0` revision-2 evidence (`cdr3po-1.0.0-bcr-qualification-2026-12-06`) binds
-only the frozen `1.0.0` tarball (`runtime-limits/1`). Any controlled qualification report is
-authoritative only for the exact immutable candidate tarball to which it binds
-the 264-row ambiguity conformance suite and fresh 300-row `ACGT` regression
-(see `docs/browser-example.md` for recorded freeze status). Earlier `0.2.0` ticket #19 candidate SHA-256
-`42490fd14c79a425d02201984471b65746963f4214af69e72a5f1920e622fa5a`
-and its dependent evidence remain immutable historical evidence only.
-
-The accepted ambiguity scope is Human IGH with `forward-result` oracle output.
-Two controlled searches checked 1,200 original/reverse-complement inputs and
-found no approved `rev_comp=T` source. The report binds that result through
-`cdr3po.reverse-result-unavailability/1`; it does not qualify reverse-result or
-reverse-oriented input behavior. Mouse ambiguity and IGK/IGL ambiguity remain
-outside the claim.
-
-Version 1.2.0 enforces these exclusions on each checked result. For a
-qualified profile with matching known scope, `revComp: "T"` or a prepared
-symbol outside `ACGT` without a human IGH forward result (`revComp: "F"`) yields `unqualified`,
-`evidenceId: null`, and `reason: "OUTSIDE_QUALIFIED_SCOPE"`. Original input
-orientation is still the caller's responsibility. The frozen v1.1.0 runtime
-reported profile-level status and did not enforce these per-result exclusions.
-
 ## Loading a verified pack in Rust
 
 A verified pack is supplied as compressed bytes plus the matching entry from a
@@ -100,9 +71,8 @@ canonical `cdr3po.reference-manifest/1` document:
 
 ```rust,no_run
 use cdr3po::{
-    AnnotationRequest, AnnotationRuntime, Organism, ProfileId, ProfileSelection,
-    QueryScopeEvidence, ReceptorLocus, ReferenceInput, ReferencePackManifest,
-    RuntimeConfig, RuntimeLimitPolicyId,
+    AnnotationRequest, AnnotationRuntime, ProfileId, ProfileSelection,
+    ReferenceInput, ReferencePackManifest, RuntimeConfig, RuntimeLimitPolicyId,
 };
 
 # fn example(pack_gzip: &[u8], manifest_json: &str, query: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -113,14 +83,8 @@ let runtime = AnnotationRuntime::load(RuntimeConfig {
     profile: ProfileSelection::BuiltIn(ProfileId::HumanBcr),
     limits: RuntimeLimitPolicyId::RuntimeLimitsV2,
 })?;
-let record = runtime.annotate(AnnotationRequest {
-    sequence: query,
-    scope: QueryScopeEvidence::Known {
-        organism: Organism::Human,
-        locus: ReceptorLocus::Igh,
-    },
-})?;
-assert_eq!(record.schema(), "cdr3po.annotation/2");
+let record = runtime.annotate(AnnotationRequest { sequence: query })?;
+assert_eq!(record.schema(), "cdr3po.annotation/3");
 # Ok(())
 # }
 ```
@@ -135,31 +99,32 @@ research-only values are parsed as canonical manifest fields but do not control
 biological loading or enter provenance. Package/release tooling owns those
 publication checks.
 
-## Scope evidence
-
-`QueryScopeEvidence` is caller-supplied provenance, not a best-hit inference.
-A known organism or receptor locus outside the selected profile fails with
-`PROFILE_SCOPE_MISMATCH`. Unspecified evidence may be annotated, but provenance
-is unqualified with `SCOPE_UNVERIFIED`. TCR loci, other organisms, reverse-
-orientation qualification, and unsupported/ambiguous scope never inherit a BCR
-Compatibility Profile claim.
-
 ## Annotation records and custom references
 
-`cdr3po.annotation/2` is an explicit envelope around the unchanged checked
-`cdr3po.annotation/1` result semantics:
+`cdr3po.annotation/3` wraps the unchanged `cdr3po.annotation/1` result in
+`result` and records the runtime and reference identity in `provenance`. For
+example, a `human-bcr` call has this `provenance` object:
 
 ```json
 {
-  "schema": "cdr3po.annotation/2",
-  "result": { "engine": "trust4-port" },
-  "provenance": {
-    "schema": "cdr3po.annotation-provenance/1",
-    "qualification": {
-      "status": "unqualified",
-      "evidenceId": null,
-      "reason": "CUSTOM_REFERENCE"
-    }
+  "schema": "cdr3po.annotation-provenance/2",
+  "cdr3poVersion": "1.3.0",
+  "algorithm": {
+    "id": "trust4-standalone-port",
+    "sourceBaselineVersion": "v1.1.10",
+    "sourceBaselineCommit": "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c"
+  },
+  "queryPreparationPolicy": "iupac-query-preparation/1",
+  "runtimeLimitPolicy": "runtime-limits/2",
+  "compatibilityProfile": { "id": "human-bcr", "revision": 5 },
+  "reference": {
+    "kind": "pack",
+    "packId": "human-bcr@1",
+    "rawSha256": "f9bb920092a2b4aab4b17d81057f8e1cda35403e743123d4f9c39b02a4c2a8a2"
+  },
+  "trust4Baseline": {
+    "version": "v1.1.10",
+    "commit": "4032f90b82b3cca6d56aaa7645cc7ee51dd3889c"
   }
 }
 ```
@@ -171,20 +136,25 @@ The Direct and Worker package adapters both validate this complete closed
 record before exposing it: AIRR identity values are empty or fixed two-decimal
 strings from `0.00` through `100.00`, coordinates are safe and bounded by the
 Rust-prepared query length,
-and provenance must match the runtime's initialized profile/reference identity
-and caller-supplied scope evidence. A validation-only Rust/WASM pass then checks
-the accepted record against that exact runtime contract, prepared-query
-attestation, custom or packed reference identity, and the qualification branch
-selected by the result scope.
+and provenance must match the runtime's initialized profile/reference identity.
+A validation-only Rust/WASM pass then checks the accepted record against that
+exact runtime contract, prepared-query attestation, and custom or packed
+reference identity. Use matching SDK modules and WASM for the private
+`cdr3po.runtime-validation/4` protocol.
 
-Caller-provided custom references use the same strict FASTA and bounded loading
-path under `runtime-limits/2`, receive an exact raw SHA-256 identity, and are
-always unqualified. Combined custom FASTA must classify every identifier as
+Custom references use strict FASTA parsing and `runtime-limits/2`. Their
+`reference.kind` is `"custom"` and `reference.rawSha256` identifies the raw
+input. `reference.packId`, `compatibilityProfile` and `trust4Baseline` are
+`null` even if the bytes match a built-in pack. `algorithm` still identifies
+the implementation and its source baseline.
+
+Combined custom FASTA must classify every identifier as
 V/D/J/C. The three-file CLI form is a strict migration adapter: file position
 supplies the V, D, or J kind, but every file still uses the same byte, syntax,
 identifier, duplicate, alphabet, record, and aggregate limit checks. Its custom
-raw identity is SHA-256 over the exact `V || D || J` byte concatenation in CLI
-argument order; no separator or normalized representation is inserted. It
+raw identity is SHA-256 over `cdr3po.split-fasta/1` followed by a zero byte,
+then each file's unsigned 64-bit little-endian byte length and exact bytes
+in V, D, J order. The length prefixes preserve file boundaries. It
 cannot bind a Compatibility Profile. The native CLI reads all untrusted files
 through a limit-plus-one sentinel before parsing or runtime construction:
 combined custom FASTA is capped at the decompressed-reference ceiling, split
@@ -208,35 +178,31 @@ is absent from default builds, normal CLI profile parsing, and
 
 ## Native CLI
 
-Legacy output remains available:
+The `@obenno/cdr3po` npm launcher uses the installed `@obenno/cdr3po-wasm` dependency for built-in references unless you override their location. The standalone binary uses the search order below.
+
+Use one named reference source to get a `cdr3po.annotation/3` record. Failures use `cdr3po.error/1` on stderr. These alternatives assume the indicated reference files are available:
 
 ```bash
-cdr3po 'ATGC...' reference.fa
+cdr3po --profile human-bcr 'ACGT'
+cdr3po --reference reference.fa 'ACGT'
+cdr3po --references-dir custom-packs --pack-id example 'ACGT'
 ```
 
-Use `--record` to emit the `cdr3po.annotation/2` envelope for a strict custom
-reference:
+The CLI looks for installed profiles in `CDR3PO_REFERENCES_DIR` when set. Otherwise it checks `references/manifest.json` beside the canonicalized executable path; if absent, prebuilt release binaries use their embedded `human-bcr@1` and `mouse-bcr@1` packs, while source builds without embedded packs fall back to `node_modules/@obenno/cdr3po-wasm/references/` under the working directory. An incomplete installation fails without falling back. The pack must match the compiled profile. For a pinned job, override both paths together:
 
 ```bash
-cdr3po --record 'ATGC...' reference.fa
+cdr3po --profile human-bcr --reference-pack human-bcr@1.fa.gz \
+  --manifest manifest.json 'ACGT'
 ```
 
-A verified production pack is selected explicitly:
+Custom pack directories use strict custom FASTA rules, even when the manifest contains a built-in profile name. With one pack, omit `--pack-id`. See [CLI reference selection](adr/0009-cli-reference-selection.md).
+
+Positional FASTA calls retain the legacy `cdr3po.annotation/1` output. Use `--record` to include provenance:
 
 ```bash
-cdr3po \
-  --profile human-bcr \
-  --reference-pack human-bcr@1.fa.gz \
-  --manifest manifest.json \
-  --organism human \
-  --locus IGH \
-  'ATGC...'
+cdr3po 'ACGT' reference.fa
+cdr3po --record 'ACGT' reference.fa
 ```
-
-Verified-profile mode always emits `cdr3po.annotation/2`; typed failures are
-rendered as `cdr3po.error/1` JSON on stderr. `--organism` and `--locus` must be
-provided together. Omitting both records unspecified scope and cannot produce a
-Compatibility-qualified result.
 
 ## `runtime-limits/2`
 
@@ -291,8 +257,8 @@ guarantee.
 
 The public Rust batch boundary accepts exactly one request, matching the
 singleton runtime contract. The 2,048-row diagnostic batch is crate-private and
-exists only for diagnostic comparator evidence; admission is identical for the
-Trust4Port and prototype engines and does not constrain singleton oracle rows.
+exists only for diagnostic comparator evidence; it does not constrain singleton
+oracle rows.
 Comparator AIRR and query FASTA evidence streams use
 limit-plus-one reads with independent 16 MiB ceilings. Comparator references
 use the same 524,288-byte decompressed-reference ceiling as every other custom
@@ -347,3 +313,50 @@ matrix so these envelopes cannot drift by adapter.
 These are reference byte-acceptance contracts, separate from the public query
 alphabet. Acceptance in a Reference Pack does not establish a broader query or
 biological compatibility claim.
+
+## Historical release evidence
+
+The frozen revision-4 descriptors (`1.2.0`, `runtime-limits/2`) use the identifier
+`cdr3po-1.2.0-bcr-qualification-2026-12-20`. The release gate requires fresh
+qualification of the exact archive. The revision-3 descriptors bind
+`cdr3po-1.1.0-bcr-qualification-2026-12-06` for the `1.1.0` release line; prior
+`1.0.0` revision-2 evidence (`cdr3po-1.0.0-bcr-qualification-2026-12-06`) binds
+only the frozen `1.0.0` tarball (`runtime-limits/1`). Any controlled qualification report is
+authoritative only for the exact immutable candidate tarball to which it binds
+the 264-row ambiguity conformance suite and fresh 300-row `ACGT` regression
+(see `docs/browser-example.md` for recorded freeze status). Earlier `0.2.0` ticket #19 candidate SHA-256
+`42490fd14c79a425d02201984471b65746963f4214af69e72a5f1920e622fa5a`
+and its dependent evidence remain immutable historical evidence only.
+
+Version 1.2.0 introduced result-level exclusions on each checked result.
+The frozen v1.1.0 runtime reported profile-level status and did
+not enforce these per-result exclusions.
+
+The accepted ambiguity scope is Human IGH with `forward-result` oracle output.
+Two controlled searches checked 1,200 original/reverse-complement inputs and
+found no approved `rev_comp=T` source. The report binds that result through
+`cdr3po.reverse-result-unavailability/1`; it does not qualify reverse-result or
+reverse-oriented input behavior. Mouse ambiguity and IGK/IGL ambiguity remain
+outside the claim.
+
+The historical revision-1 local candidate identified by SHA-256
+`60669f7a37f864942af915b0dced1a18fe1f64c7dda7274923b1b94522994d0a`
+passed the complete 300-row × 20-field Rust-library, native-CLI, Direct, and
+Worker qualification twice with zero mismatches, then passed clean npm, Bun,
+and localhost-browser consumer checks for those historical bytes. The immutable
+controlled report is
+`/data/tmp/opencode/cdr3po-ticket16-qualification-4de8ebd-v1/qualification-report.json`
+with SHA-256
+`0780c990579f0f34c4f4588f4cd27a76df9c1101eb862d327b3747d4dff81532`.
+The superseded candidates with SHA-256
+`58967baaf7452bcde213f89b815fc357592ed30a2de2cd3707f1d5c2aca3b953`,
+`f2e4e4081ed5b298017ba18dceb118bd513b51040a713fb098f5915e28b524e9`,
+and `f04f6022588327af1320c0a2f1deaa5f7e48873700875be30b351aa02a11eb79`
+remain immutable evidence only for their historical bytes.
+
+Those historical candidate bytes have embedded descriptors marked `pending` and
+Annotation Provenance marked `PROFILE_NOT_QUALIFIED`. Their controlled report,
+rather than embedded metadata, is technical evidence only for those exact local
+historical bytes. Successful loading or annotation alone still does not
+establish qualification. The separate [Publication Gate](reference-publication-gate.md)
+governs redistribution.

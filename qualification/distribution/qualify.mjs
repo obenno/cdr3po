@@ -13,6 +13,7 @@ import {
   browserCandidateContract,
   browserInstalledInventory,
   canonicalJson,
+  FINAL_PACKAGE,
   measurement,
   preflightControlledInputs,
   preflightControlledDirectories,
@@ -32,6 +33,7 @@ import {
   installedTypeConsumerSource,
   verifyBunConsumerLock,
   verifyInstalledInventory,
+  verifyInstalledProfileEvidence,
   verifyInstalledRuntimeExports,
   verifyNpmConsumerLock,
 } from './consumer.mjs';
@@ -1167,7 +1169,7 @@ async function qualifyConsumer({
     ? verifyNpmConsumerLock(fs.readFileSync(lockPath), binding, root)
     : verifyBunConsumerLock(fs.readFileSync(lockPath), binding, root);
   assert.deepEqual(verifiedLock, expectedLockBinding, `${runtime} lock binding drift after install`);
-  const installedRoot = path.join(root, 'node_modules', '@obenno', 'cdr3po');
+  const installedRoot = path.join(root, 'node_modules', FINAL_PACKAGE);
   checkCandidate(`${runtime} installed inventory`);
   const installedInventory = verifyInstalledInventory(installedRoot, binding, {
     recordedRoot: path.join(evidenceRoot, 'consumers', `${runtime}-installed-package`),
@@ -1305,6 +1307,7 @@ async function qualifyConsumer({
   const behavior = parseSingleJson(smoke.stdout, `${runtime} consumer output`);
   assert.equal(behavior.status, 'passed', `${runtime} consumer behavior failed`);
   assert.equal(behavior.runtime, runtime, `${runtime} consumer runtime drift`);
+  verifyInstalledProfileEvidence(behavior.exactProfiles, runtime);
   assert.equal(behavior.cleanup?.complete, true, `${runtime} consumer cleanup did not complete`);
   assert.equal(behavior.cleanup?.unsettled, 0, `${runtime} consumer left unsettled resources`);
   assert.equal(
@@ -2049,6 +2052,8 @@ function collectToolchains(
     [
       'pixi.lock',
       'pixi.toml',
+      'qualification/candidate/frozen-suites.mjs',
+      'qualification/candidate/golden-suites.mjs',
       'qualification/candidate/pack-provenance.mjs',
       'qualification/candidate/pack-tar.mjs',
       'qualification/candidate/sealed-pack.mjs',
@@ -2626,6 +2631,8 @@ function plannedCommandManifest({ binding, options }) {
   );
   const npmRoot = path.join(stagingRoot, 'work', 'npm');
   const bunRoot = path.join(stagingRoot, 'work', 'bun');
+  const npmInstalledRoot = path.join(npmRoot, 'node_modules', FINAL_PACKAGE);
+  const bunInstalledRoot = path.join(bunRoot, 'node_modules', FINAL_PACKAGE);
   const browserWorkspace = path.join(stagingRoot, 'work', 'browser');
   const browserProject = path.join(browserWorkspace, 'project');
   const browserToolingRoot = path.join(browserWorkspace, 'tooling');
@@ -2663,14 +2670,14 @@ function plannedCommandManifest({ binding, options }) {
         npmRoot,
       ),
       commandPlan(
-        rootImportCommandPrefix(path.join(npmRoot, 'node_modules/@obenno/cdr3po'), binding, 'npm'),
-        path.join(npmRoot, 'node_modules/@obenno'),
+        rootImportCommandPrefix(npmInstalledRoot, binding, 'npm'),
+        path.dirname(npmInstalledRoot),
         {
           prefix: true,
-          tailMatcher: rootImportTailMatcher(path.join(npmRoot, 'node_modules/@obenno/cdr3po'), binding),
+          tailMatcher: rootImportTailMatcher(npmInstalledRoot, binding),
         },
       ),
-      ...installedExportImportCommandPlans(npmRoot, binding, 'npm'),
+      ...installedExportImportCommandPlans(npmInstalledRoot, binding, 'npm'),
       commandPlan(
         [
           DISTRIBUTION_EXECUTABLES.node,
@@ -2701,14 +2708,14 @@ function plannedCommandManifest({ binding, options }) {
         bunRoot,
       ),
       commandPlan(
-        rootImportCommandPrefix(path.join(bunRoot, 'node_modules/@obenno/cdr3po'), binding, 'bun'),
-        path.join(bunRoot, 'node_modules/@obenno'),
+        rootImportCommandPrefix(bunInstalledRoot, binding, 'bun'),
+        path.dirname(bunInstalledRoot),
         {
           prefix: true,
-          tailMatcher: rootImportTailMatcher(path.join(bunRoot, 'node_modules/@obenno/cdr3po'), binding),
+          tailMatcher: rootImportTailMatcher(bunInstalledRoot, binding),
         },
       ),
-      ...installedExportImportCommandPlans(bunRoot, binding, 'bun'),
+      ...installedExportImportCommandPlans(bunInstalledRoot, binding, 'bun'),
       commandPlan(
         [
           DISTRIBUTION_EXECUTABLES.bun,
@@ -2862,8 +2869,7 @@ function rootImportRuntimeFiles(installedRoot, binding) {
   return relativeFiles.map((relative) => path.resolve(installedRoot, relative));
 }
 
-function installedExportImportCommandPlans(consumerRoot, binding, runtime) {
-  const installedRoot = path.join(consumerRoot, 'node_modules/@obenno/cdr3po');
+function installedExportImportCommandPlans(installedRoot, binding, runtime) {
   const executable = runtime === 'npm'
     ? DISTRIBUTION_EXECUTABLES.node
     : DISTRIBUTION_EXECUTABLES.bun;

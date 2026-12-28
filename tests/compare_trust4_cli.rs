@@ -128,18 +128,34 @@ fn comparator_diagnostic_batch_limit_uses_the_typed_error_contract() {
     ]);
     let error = typed_error(&output);
     assert_eq!(error, runtime_limit_cases::expected_error(case));
-
-    let prototype_output = run_comparator(&[
-        "--engine",
-        "prototype",
-        airr.to_str().expect("UTF-8 path"),
-        fixture_path("trust4_port_toy.fa")
-            .to_str()
-            .expect("UTF-8 path"),
-    ]);
-    let prototype_error = typed_error(&prototype_output);
-    assert_eq!(prototype_error, runtime_limit_cases::expected_error(case));
     fs::remove_dir_all(&directory).expect("temporary directory should be removed");
+}
+
+#[test]
+fn comparator_rejects_removed_engine_option() {
+    let reference = fixture_path("trust4_port_toy.fa");
+    for args in [
+        &[
+            "--engine",
+            "trust4-port",
+            "airr.tsv",
+            reference.to_str().unwrap(),
+        ][..],
+        &[
+            "--engine=prototype",
+            "airr.tsv",
+            reference.to_str().unwrap(),
+        ][..],
+    ] {
+        let output = run_comparator(args);
+        let error = typed_error(&output);
+        assert_eq!(error["code"], "ANNOTATION_FAILED");
+        assert_eq!(error["details"]["field"], "arguments");
+        assert!(error["message"]
+            .as_str()
+            .expect("typed error message")
+            .contains("unknown option"));
+    }
 }
 
 #[test]
@@ -160,24 +176,13 @@ fn comparator_accepts_the_exact_diagnostic_batch_boundary() {
             .to_str()
             .expect("UTF-8 path"),
     ]);
-
-    let prototype_output = run_comparator(&[
-        "--engine",
-        "prototype",
-        airr.to_str().expect("UTF-8 path"),
-        fixture_path("trust4_port_toy.fa")
-            .to_str()
-            .expect("UTF-8 path"),
-    ]);
     fs::remove_dir_all(&directory).expect("temporary directory should be removed");
 
-    for output in [&output, &prototype_output] {
-        let error = typed_error(output);
-        assert_eq!(error["code"], "ANNOTATION_FAILED");
-        assert_eq!(error["details"]["field"], "comparison");
-        assert_ne!(error["details"]["resource"], "diagnostic_batch_size");
-        assert!(String::from_utf8_lossy(&output.stdout).contains("Compared 2048 TRUST4 rows"));
-    }
+    let error = typed_error(&output);
+    assert_eq!(error["code"], "ANNOTATION_FAILED");
+    assert_eq!(error["details"]["field"], "comparison");
+    assert_ne!(error["details"]["resource"], "diagnostic_batch_size");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Compared 2048 TRUST4 rows"));
 }
 
 #[test]
