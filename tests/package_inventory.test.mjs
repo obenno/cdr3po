@@ -2786,6 +2786,7 @@ test('release requires a stable bump over every published stable npm version', a
   const prior = { name, versions: { '1.10.0': {}, '0.0.0-stage': {}, '1.9.9': {} } };
   const check = (version, metadata = prior) => published({ name, version, integrity: 'test' }, metadata);
   assert.equal(check('1.4.0', null), false);
+  assert.equal(check('1.4.0', { name, versions: { '0.0.0-stage': {} } }), false);
   assert.equal(check('1.10.1'), false);
   assert.equal(check('2.0.0'), false);
   for (const version of ['1.10.0', '1.9.10', '1.11.0-beta', 'bad']) {

@@ -120,10 +120,24 @@ function registry(seeded = true) {
   return { plan, lookup, write, written };
 }
 
-test('initial publish of brand-new scoped packages succeeds when all six return 404', async () => {
+test('initial publish of brand-new scoped packages succeeds when all six return 404 or 0.0.0-stage placeholders', async () => {
   const { plan, lookup, write, written } = registry(false);
   await publishPackages(plan, lookup, write);
   assert.deepEqual(written, plan.map(p => p.name));
+
+  const staged = registry(false);
+  const stageMeta = new Map(staged.plan.map(p => [p.name, { name: p.name, versions: { '0.0.0-stage': {} }, 'dist-tags': { latest: '0.0.0-stage' } }]));
+  const stagedWritten = [];
+  await publishPackages(
+    staged.plan,
+    name => stageMeta.get(name) ?? null,
+    ({ name, version, integrity }) => {
+      stagedWritten.push(name);
+      const prev = stageMeta.get(name);
+      stageMeta.set(name, { name, versions: { ...prev.versions, [version]: { dist: { integrity } } }, 'dist-tags': { latest: version } });
+    },
+  );
+  assert.deepEqual(stagedWritten, staged.plan.map(p => p.name));
 });
 
 test('a retry only publishes missing packages, and confirms each dependency before the CLI', async () => {

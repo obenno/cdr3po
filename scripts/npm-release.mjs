@@ -44,8 +44,9 @@ export function published(pkg, metadata) {
   if (metadata === null) return false;
   assert.equal(metadata.name, pkg.name);
   assert.ok(metadata.versions && typeof metadata.versions === 'object' && !Array.isArray(metadata.versions));
-  const versions = Object.keys(metadata.versions).filter(v => stable.test(v));
-  assert.ok(versions.length, `Missing published stable npm baseline for ${pkg.name}`);
+  const allVersions = Object.keys(metadata.versions);
+  assert.ok(allVersions.length, `Missing published npm versions for ${pkg.name}`);
+  const versions = allVersions.filter(v => stable.test(v));
   for (const version of versions) {
     assert.ok(pkg.version.localeCompare(version, 'en', { numeric: true }) >= 0,
       `${pkg.name} already has a newer stable version`);
