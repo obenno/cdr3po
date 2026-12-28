@@ -261,7 +261,7 @@ jobs:
     needs: [build-and-verify, smoke-cross-os, build-docs, build-native, smoke-native-npm]
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
     runs-on: ubuntu-latest
-    environment: npm-release
+    environment: npm-publish
     timeout-minutes: 15
     env:
       TARBALL: ${{ needs.build-and-verify.outputs.tarball_path }}

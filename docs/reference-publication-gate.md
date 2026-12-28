@@ -193,11 +193,11 @@ preserving historical qualification evidence.
 Before the first release with this workflow, configure the `github-pages`
 environment to allow release **tags** matching `v*.*.*`. A `main` or `dev`
 branch rule alone cannot authorize a tag deployment. Keep Pages configured
-to publish through GitHub Actions. Check the `npm-release` environment's
+to publish through GitHub Actions. Check the `npm-publish` environment's
 tag policy and the approved handoff before publishing. Confirm npm publish
 access for the SDK, the four platform packages and the CLI launcher. Check
 each package's trusted publisher configuration against `release.yml` and
-the `npm-release` environment. Remove preview-only wording in the guides
+the `npm-publish` environment. Remove preview-only wording in the guides
 before approving the final bytes.
 
 1. Run **Release npm and native CLI** with `dry_run` enabled. The workflow
