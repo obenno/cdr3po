@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-22T15:59:47Z",
-  "updated_at": "2026-12-28T13:12:46Z",
+  "updated_at": "2026-12-28T17:04:11Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -107,9 +107,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "5c335a694ca33788fae84140701707fb8fde7f3df3fd0d545fad80e474f6946a",
-      "size": 137296,
-      "normalized_sha256": "5c335a694ca33788fae84140701707fb8fde7f3df3fd0d545fad80e474f6946a"
+      "sha256": "24309875f3bc8cc6769357066b494276a69e6f57379246a6d48955adf62712d1",
+      "size": 137275,
+      "normalized_sha256": "24309875f3bc8cc6769357066b494276a69e6f57379246a6d48955adf62712d1"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -923,9 +923,9 @@
     },
     "scripts/npm-release.mjs": {
       "role": "index",
-      "sha256": "c049a7b84e9484bf43048de1e1ec31b024cd26d1fa18b2141419587a1154f837",
-      "size": 4517,
-      "normalized_sha256": "c049a7b84e9484bf43048de1e1ec31b024cd26d1fa18b2141419587a1154f837"
+      "sha256": "b9a87cc68955432232ee56eaf6d005ff89ca954fed39f31bb2e920deded80fe5",
+      "size": 4548,
+      "normalized_sha256": "b9a87cc68955432232ee56eaf6d005ff89ca954fed39f31bb2e920deded80fe5"
     },
     "scripts/pack-native-npm.mjs": {
       "role": "index",
@@ -1199,9 +1199,9 @@
     },
     "tests/npm_release.test.mjs": {
       "role": "observe",
-      "sha256": "f412b3951f603591c9c3f8596701f762df659fbd74c900adc54a11affedd00d8",
-      "size": 8074,
-      "normalized_sha256": "f412b3951f603591c9c3f8596701f762df659fbd74c900adc54a11affedd00d8"
+      "sha256": "001f7699a905fb4a244a459129f8708156630c5f81263a80c0257dbf2fa5888c",
+      "size": 8728,
+      "normalized_sha256": "001f7699a905fb4a244a459129f8708156630c5f81263a80c0257dbf2fa5888c"
     },
     "tests/oracle_reproduction.test.mjs": {
       "role": "observe",
@@ -1211,9 +1211,9 @@
     },
     "tests/package_inventory.test.mjs": {
       "role": "observe",
-      "sha256": "21ecd8f267e8e9317516fff6ee9444b959ae9ae4e5f634ef908c792a58c37a23",
-      "size": 198623,
-      "normalized_sha256": "21ecd8f267e8e9317516fff6ee9444b959ae9ae4e5f634ef908c792a58c37a23"
+      "sha256": "c591218892efc49915e45ca01cb1abe7be18b1e611708f8cb620fa78be7da6ba",
+      "size": 198705,
+      "normalized_sha256": "c591218892efc49915e45ca01cb1abe7be18b1e611708f8cb620fa78be7da6ba"
     },
     "tests/qualification_ambiguity_oracle.test.mjs": {
       "role": "observe",
