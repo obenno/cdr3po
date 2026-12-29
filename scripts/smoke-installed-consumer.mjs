@@ -30,16 +30,16 @@ const inputRoot = path.resolve(inputRootInput);
 const queryRoot = path.join(inputRoot, 'queries');
 const fixturePath = path.join(inputRoot, 'fixture.fa');
 const workerHostPath = path.join(inputRoot, 'worker-node-host.mjs');
-const installedRoot = path.resolve(projectRoot, 'node_modules/@obenno/cdr3po-wasm');
+const installedRoot = path.resolve(projectRoot, 'node_modules/@axonflux/cdr3po-wasm');
 assert.equal(
   path.resolve(fileURLToPath(import.meta.url)),
   path.resolve(projectRoot, 'smoke-installed-consumer.mjs'),
   'installed consumer harness must execute from the clean consumer project',
 );
 phase = 'package-import';
-const root = await import('@obenno/cdr3po-wasm');
-const directModule = await import('@obenno/cdr3po-wasm/direct');
-const workerModule = await import('@obenno/cdr3po-wasm/worker');
+const root = await import('@axonflux/cdr3po-wasm');
+const directModule = await import('@axonflux/cdr3po-wasm/direct');
+const workerModule = await import('@axonflux/cdr3po-wasm/worker');
 assert.strictEqual(
   root,
   await import(pathToFileURL(path.join(installedRoot, 'npm/dist/index.js')).href),
@@ -63,8 +63,8 @@ const workerResources = { active: 0, created: 0, terminated: 0 };
 const mutationRoot = path.join(projectRoot, '.cdr3po-installed-consumer-mutations');
 
 phase = 'package-metadata';
-assert.equal(root.PACKAGE_NAME, '@obenno/cdr3po-wasm');
-assert.equal(root.VERSION, '1.3.0');
+assert.equal(root.PACKAGE_NAME, '@axonflux/cdr3po-wasm');
+assert.equal(root.VERSION, '1.4.0');
 assert.equal(root.PACKAGE_METADATA.publicationStatus, 'APPROVED_FOR_PUBLIC_NPM');
 assert.equal(root.COMPATIBILITY_PROFILES[0].queryPreparationPolicy, 'iupac-query-preparation/1');
 assert.equal(root.COMPATIBILITY_PROFILES[0].runtimeLimitPolicy, 'runtime-limits/2');

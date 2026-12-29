@@ -7,9 +7,9 @@ Your agent can set up cdr3po and verify it before you supply a sequence. To add 
 
 ## Before you start
 
-Use an agent that can run local commands with Node.js ≥22 and npm. The JavaScript SDK, `@obenno/cdr3po-wasm`, includes WebAssembly and both reference packs. No GitHub checkout is needed.
+Use an agent that can run local commands with Node.js ≥22 and npm. The JavaScript SDK, `@axonflux/cdr3po-wasm`, includes WebAssembly and both reference packs. No GitHub checkout is needed.
 
-The prompt uses SDK version 1.3.0. A fresh [installation](/cdr3po/getting-started/installation/) needs a writable temporary directory and registry access or a populated npm cache. If your project pins the older SDK, use the [1.2.0 annotation prompt](https://github.com/obenno/cdr3po/blob/v1.2.0/website/src/content/docs/agents/index.md).
+The prompt uses SDK version 1.4.0. A fresh [installation](/cdr3po/getting-started/installation/) needs a writable temporary directory and registry access or a populated npm cache. If your project pins the older SDK, use the [1.2.0 annotation prompt](https://github.com/obenno/cdr3po/blob/v1.2.0/website/src/content/docs/agents/index.md).
 
 ## Copy the annotation prompt
 
@@ -17,16 +17,16 @@ Paste the block into your agent. The setup report should include the package loc
 
 ```text
 Return a cdr3po annotation table in chat. Check Node.js >=22, npm and the
-installed @obenno/cdr3po-wasm SDK version. If 1.3.0 is missing, run this
+installed @axonflux/cdr3po-wasm SDK version. If 1.4.0 is missing, run this
 command in a fresh temporary directory:
-npm install --save-exact @obenno/cdr3po-wasm@1.3.0
+npm install --save-exact @axonflux/cdr3po-wasm@1.4.0
 Leave my project unchanged. If setup fails twice, report the error and stop.
 Never substitute a different version or the CLI.
 
 Use the supplied quick start or the installed SDK's docs/direct-annotator.md.
 For https://obenno.github.io/cdr3po/getting-started/quickstart.md, check that
-version is 1.3.0 and package is @obenno/cdr3po-wasm before using it.
-Report VERSION and the SDK path. Use @obenno/cdr3po-wasm/direct with human-bcr
+version is 1.4.0 and package is @axonflux/cdr3po-wasm before using it.
+Report VERSION and the SDK path. Use @axonflux/cdr3po-wasm/direct with human-bcr
 to annotate CAGGTGCAGCTGGTGGAGTCTGGG. Report the V call. Say “Ready” only for
 IGHV3-11*01; otherwise explain and stop. Dispose of the annotator after use.
 

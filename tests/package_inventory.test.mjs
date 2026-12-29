@@ -330,7 +330,7 @@ test('production package staging rejects assets outside the workspace before cre
         stageControlledPackage,
         '--source-root', root,
         '--assets-root', assetsRoot,
-        '--contract', resolve(root, 'qualification/reference-packs/wasm-package-inventory.json'),
+        '--contract', resolve(root, 'qualification/reference-packs/axonflux-wasm-package-inventory.json'),
         '--output', output,
         '--receipt', receipt,
       ], { cwd: root }),
@@ -2076,14 +2076,14 @@ test('packed-consumer smoke checks both installed and exported versions against 
     const tarball = resolve(fixture, 'candidate.tgz');
     const version = '2.3.4';
     const pkg = {
-      name: '@obenno/cdr3po-wasm', version, type: 'module',
+      name: '@axonflux/cdr3po-wasm', version, type: 'module',
       exports: { '.': './index.js', './direct': './direct.js' },
     };
     // Stop at the first adapter import so this inventory test needs no WASM build.
     const pack = exported => writeFile(tarball, createPackageTarball([
       { path: 'package.json', bytes: Buffer.from(JSON.stringify(pkg)) },
       { path: 'index.js', bytes: Buffer.from(`
-        export const PACKAGE_NAME = '@obenno/cdr3po-wasm', VERSION = '${exported}';
+        export const PACKAGE_NAME = '@axonflux/cdr3po-wasm', VERSION = '${exported}';
         export const COMPATIBILITY_PROFILES = [1, 2], REFERENCE_PACKS = [1, 2];`) },
       { path: 'direct.js', bytes: Buffer.from('throw new Error("reached adapter smoke")') },
     ]));
@@ -2718,7 +2718,7 @@ test('release workflow pins the version and archive recorded in the latest accep
   const [workflow, gate, inventory] = await Promise.all([
     readFile(resolve(root, '.github/workflows/release.yml'), 'utf8'),
     readFile(resolve(root, 'docs/reference-publication-gate.md'), 'utf8'),
-    readFile(resolve(root, 'qualification/reference-packs/wasm-packed-inventory.json')),
+    readFile(resolve(root, 'qualification/reference-packs/axonflux-wasm-packed-inventory.json')),
   ]);
   const version = JSON.parse(inventory).package.version;
   const acceptance = gate.split('## Release acceptance\n')[1].split('\n### ')[1];
@@ -2748,7 +2748,7 @@ test('release smoke and publication pass npm the same explicit local tarball pat
   assert.ok(publish.includes('"$ACCEPTED_TARBALL_SHA256  $TARBALL" | sha256sum -c -'));
   assert.ok(publish.includes('node scripts/npm-release.mjs publish'));
   assert.ok(workflow.includes('node scripts/npm-release.mjs rehearse'));
-  assert.ok(workflow.includes('TARBALL_NAME="obenno-cdr3po-wasm-${ACCEPTED_VERSION}.tgz"'));
+  assert.ok(workflow.includes('TARBALL_NAME="axonflux-cdr3po-wasm-${ACCEPTED_VERSION}.tgz"'));
   assert.ok(workflow.includes('cp "docs/release-notes/$TAG.md" release-notes.md'));
 });
 
@@ -2782,15 +2782,17 @@ test('release requires the exact accepted tag for push and non-dry dispatch', as
 
 test('release requires a stable bump over every published stable npm version', async () => {
   const { published } = await import('../scripts/npm-release.mjs');
-  const name = '@obenno/cdr3po';
+  const name = '@axonflux/cdr3po';
   const prior = { name, versions: { '1.10.0': {}, '0.0.0-stage': {}, '1.9.9': {} } };
   const check = (version, metadata = prior) => published({ name, version, integrity: 'test' }, metadata);
+  assert.equal(check('1.4.0', null), false);
+  assert.equal(check('1.4.0', { name, versions: { '0.0.0-stage': {} } }), false);
   assert.equal(check('1.10.1'), false);
   assert.equal(check('2.0.0'), false);
   for (const version of ['1.10.0', '1.9.10', '1.11.0-beta', 'bad']) {
     assert.throws(() => check(version), undefined, version);
   }
-  for (const response of [null, {}, { name, versions: [] }, { name, versions: {} }, { error: 'unavailable' }]) {
+  for (const response of [{}, { name, versions: [] }, { name, versions: {} }, { error: 'unavailable' }]) {
     assert.throws(() => check('2.0.0', response));
   }
 });
@@ -2867,11 +2869,11 @@ test('site build keys local downloads by release and rejects stale install instr
   const script = resolve(site, 'scripts/prepare-site.mjs');
   await mkdir(dirname(script), { recursive: true });
   await copyFile(resolve(root, 'website/scripts/prepare-site.mjs'), script);
-  await writeFile(resolve(workspace, 'package.json'), JSON.stringify({ name: '@obenno/cdr3po', version: '1.2.3' }));
+  await writeFile(resolve(workspace, 'package.json'), JSON.stringify({ name: '@axonflux/cdr3po', version: '1.2.3' }));
   const prepare = (origin = '') => execFileAsync(process.execPath, [script], {
     cwd: site, env: { CDR3PO_DOCS_ORIGIN: origin },
   });
-  const guide = '---\nversion: "1.2.3"\n---\nUse @obenno/cdr3po@1.2.3.\n';
+  const guide = '---\nversion: "1.2.3"\n---\nUse @axonflux/cdr3po@1.2.3.\n';
   for (const name of ['agents.md', 'agents/developer-integration.md', 'getting-started/installation.md']) {
     await mkdir(dirname(resolve(dist, name)), { recursive: true });
     await writeFile(resolve(dist, name), guide);
@@ -2905,7 +2907,7 @@ test('site build keys local downloads by release and rejects stale install instr
   }
   await writeFile(resolve(dist, 'agents.md'), guide + 'Check release qualification and pending requests.\n');
   await prepare(origin);
-  await writeFile(resolve(dist, 'agents.md'), guide + 'npm install @obenno/cdr3po@1.2.30\n');
+  await writeFile(resolve(dist, 'agents.md'), guide + 'npm install @axonflux/cdr3po@1.2.30\n');
   await assert.rejects(prepare(), /Update the npm install pin in agents.md/u);
   await writeFile(resolve(dist, 'agents.md'), guide + 'Use GitHub tag v1.1.0.\n');
   await assert.rejects(prepare(), /Update the native release tag in agents.md/u);
@@ -3011,7 +3013,7 @@ test('packed-consumer smoke rejects ..-prefixed overlapping tarball inside works
 test('installed-consumer smoke cleans up .cdr3po-installed-consumer-mutations on failure', async () => {
   const fixture = await mkdtemp('/data/tmp/opencode/cdr3po-installed-mutation-cleanup-');
   try {
-    const installed = resolve(fixture, 'node_modules/@obenno/cdr3po-wasm');
+    const installed = resolve(fixture, 'node_modules/@axonflux/cdr3po-wasm');
     const dist = resolve(installed, 'npm/dist');
     const inputs = resolve(fixture, 'inputs');
     await mkdir(dist, { recursive: true });
@@ -3020,8 +3022,8 @@ test('installed-consumer smoke cleans up .cdr3po-installed-consumer-mutations on
     await writeFile(
       resolve(installed, 'package.json'),
       JSON.stringify({
-        name: '@obenno/cdr3po-wasm',
-        version: '1.3.0',
+        name: '@axonflux/cdr3po-wasm',
+        version: '1.4.0',
         type: 'module',
         exports: {
           '.': './npm/dist/index.js',
@@ -3032,9 +3034,9 @@ test('installed-consumer smoke cleans up .cdr3po-installed-consumer-mutations on
     );
     await writeFile(
       resolve(dist, 'index.js'),
-      `export const PACKAGE_NAME = '@obenno/cdr3po-wasm';
-export const VERSION = '1.3.0';
-export const PACKAGE_METADATA = Object.freeze({ version: '1.3.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
+      `export const PACKAGE_NAME = '@axonflux/cdr3po-wasm';
+export const VERSION = '1.4.0';
+export const PACKAGE_METADATA = Object.freeze({ version: '1.4.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
 export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/2', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
 export const REFERENCE_PACKS = Object.freeze([Object.freeze({ asset: 'human-bcr@1.fa.gz' })]);
 export const RUNTIME_LIMITS = Object.freeze({ queryBytes: 1024, queryTransportBytes: 2048 });
@@ -3401,7 +3403,7 @@ test('installed and packed consumer smoke harnesses guard queued capacity promis
   // smoke-installed-consumer must not trigger unhandledRejection.
   const fixture = await mkdtemp('/data/tmp/opencode/cdr3po-installed-capacity-guard-');
   try {
-    const installed = resolve(fixture, 'node_modules/@obenno/cdr3po-wasm');
+    const installed = resolve(fixture, 'node_modules/@axonflux/cdr3po-wasm');
     const dist = resolve(installed, 'npm/dist');
     const inputs = resolve(fixture, 'inputs');
     await mkdir(dist, { recursive: true });
@@ -3410,8 +3412,8 @@ test('installed and packed consumer smoke harnesses guard queued capacity promis
     await writeFile(
       resolve(installed, 'package.json'),
       JSON.stringify({
-        name: '@obenno/cdr3po-wasm',
-        version: '1.3.0',
+        name: '@axonflux/cdr3po-wasm',
+        version: '1.4.0',
         type: 'module',
         exports: {
           '.': './npm/dist/index.js',
@@ -3422,9 +3424,9 @@ test('installed and packed consumer smoke harnesses guard queued capacity promis
     );
     await writeFile(
       resolve(dist, 'index.js'),
-      `export const PACKAGE_NAME = '@obenno/cdr3po-wasm';
-export const VERSION = '1.3.0';
-export const PACKAGE_METADATA = Object.freeze({ version: '1.3.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
+      `export const PACKAGE_NAME = '@axonflux/cdr3po-wasm';
+export const VERSION = '1.4.0';
+export const PACKAGE_METADATA = Object.freeze({ version: '1.4.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
 export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/2', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
 export const REFERENCE_PACKS = Object.freeze([Object.freeze({ asset: 'human-bcr@1.fa.gz' })]);
 export const RUNTIME_LIMITS = Object.freeze({ queryBytes: 1024, queryTransportBytes: 2048 });
@@ -3908,7 +3910,7 @@ test('M7: smoke-installed-consumer fails fast on leaked workers and smoke script
 
     // Runtime check: a callback that returns normally while leaving an active worker un-terminated
     // must terminate the leaked worker and fail quickly instead of hanging forever.
-    const installed = resolve(fixture, 'node_modules/@obenno/cdr3po-wasm');
+    const installed = resolve(fixture, 'node_modules/@axonflux/cdr3po-wasm');
     const dist = resolve(installed, 'npm/dist');
     const inputs = resolve(fixture, 'inputs');
     await mkdir(dist, { recursive: true });
@@ -3917,8 +3919,8 @@ test('M7: smoke-installed-consumer fails fast on leaked workers and smoke script
     await writeFile(
       resolve(installed, 'package.json'),
       JSON.stringify({
-        name: '@obenno/cdr3po-wasm',
-        version: '1.3.0',
+        name: '@axonflux/cdr3po-wasm',
+        version: '1.4.0',
         type: 'module',
         exports: {
           '.': './npm/dist/index.js',
@@ -3929,9 +3931,9 @@ test('M7: smoke-installed-consumer fails fast on leaked workers and smoke script
     );
     await writeFile(
       resolve(dist, 'index.js'),
-      `export const PACKAGE_NAME = '@obenno/cdr3po-wasm';
-export const VERSION = '1.3.0';
-export const PACKAGE_METADATA = Object.freeze({ version: '1.3.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
+      `export const PACKAGE_NAME = '@axonflux/cdr3po-wasm';
+export const VERSION = '1.4.0';
+export const PACKAGE_METADATA = Object.freeze({ version: '1.4.0', publicationStatus: 'APPROVED_FOR_PUBLIC_NPM' });
 export const COMPATIBILITY_PROFILES = Object.freeze([Object.freeze({ queryPreparationPolicy: 'iupac-query-preparation/1', runtimeLimitPolicy: 'runtime-limits/2', trust4Baseline: Object.freeze({ commit: '4032f90' }) })]);
 export const REFERENCE_PACKS = Object.freeze([Object.freeze({ asset: 'human-bcr@1.fa.gz' })]);
 export const RUNTIME_LIMITS = Object.freeze({ queryBytes: 1024, queryTransportBytes: 2048 });
@@ -4131,7 +4133,7 @@ async function createCandidatePackFixture(label, options = {}) {
     await mkdir(dirname(resolve(sourceRoot, path)), { recursive: true });
     await writeFile(resolve(sourceRoot, path), bytes);
   }
-  const committedInventory = resolve(sourceRoot, 'qualification/reference-packs/wasm-package-inventory.json');
+  const committedInventory = resolve(sourceRoot, 'qualification/reference-packs/axonflux-wasm-package-inventory.json');
   await mkdir(dirname(committedInventory), { recursive: true });
   const contractBytes = `${JSON.stringify(contract, null, 2)}\n`;
   await writeFile(committedInventory, contractBytes);

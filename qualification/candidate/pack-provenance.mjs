@@ -3,8 +3,8 @@ import { isAbsolute } from 'node:path';
 import { identityForBytes } from '../controlled-files.mjs';
 import { decodeUtf8 } from './subprocess.mjs';
 
-export const COMMITTED_PACK_INVENTORY = 'qualification/reference-packs/wasm-package-inventory.json';
-export const SDK_PACKAGE = '@obenno/cdr3po-wasm';
+export const COMMITTED_PACK_INVENTORY = 'qualification/reference-packs/axonflux-wasm-package-inventory.json';
+export const SDK_PACKAGE = '@axonflux/cdr3po-wasm';
 
 export function browserChromeIdentity(identity) {
   const match = /^(Google Chrome \d+(?:\.\d+){3})\s+(\/\S+)$/u.exec(identity);

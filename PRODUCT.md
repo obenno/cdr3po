@@ -34,9 +34,9 @@ On December 3, 2026, the project requester approved both pinned reference packs 
 - Native and WASM output must pass the same conformance corpus and contract checks.
 - Through `1.2.0`, JavaScript and Bun consumers used the ESM-only SDK named `@obenno/cdr3po`. The `1.0.0` release had no CommonJS build, Bun-specific engine, crates.io publication or distributed native binary.
 - The SDK root exports metadata, types, and profile/reference descriptors without loading WASM, references, networks, or workers.
-- Starting in 1.3.0, `@obenno/cdr3po` is the native CLI launcher. The SDK moves to `@obenno/cdr3po-wasm`. The launcher depends on the exact SDK for Reference Packs and selects one of four exact optional native packages. See [ADR-0011](docs/adr/0011-npm-package-split.md).
-- `@obenno/cdr3po-wasm/direct` initializes asynchronously, annotates synchronously after initialization, and disposes synchronously and idempotently.
-- `@obenno/cdr3po-wasm/worker` initializes and annotates asynchronously through a FIFO queue, defaults to `maxPending=64`, and disposes synchronously and idempotently with deterministic rejection of pending and future work.
+- Starting in 1.3.0, `@obenno/cdr3po` became the native CLI launcher and the SDK moved to `@obenno/cdr3po-wasm`. Starting in 1.4.0, all six npm packages publish under the `@axonflux` org scope (`@axonflux/cdr3po`, `@axonflux/cdr3po-wasm`, and `@axonflux/cdr3po-{linux-x64,linux-arm64,darwin-arm64,win32-x64}`). The launcher depends on the exact SDK for Reference Packs and selects one of four exact optional native packages. See [ADR-0011](docs/adr/0011-npm-package-split.md) and [ADR-0015](docs/adr/0015-axonflux-npm-scope.md).
+- `@axonflux/cdr3po-wasm/direct` initializes asynchronously, annotates synchronously after initialization, and disposes synchronously and idempotently.
+- `@axonflux/cdr3po-wasm/worker` initializes and annotates asynchronously through a FIFO queue, defaults to `maxPending=64`, and disposes synchronously and idempotently with deterministic rejection of pending and future work.
 - `locateAsset(asset: "wasm" | ReferencePackId)` is the public relocation seam for WASM and reference assets.
 - The SDK candidate includes its JavaScript loader, TypeScript declarations, `cdr3po.wasm`, exact reference sidecars, and `references/manifest.json`.
 - Rust owns reference decompression, compressed and decompressed limits, digest verification, FASTA parsing, profile validation, and annotation. JavaScript remains a transport and lifecycle adapter.

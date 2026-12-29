@@ -209,7 +209,7 @@ function buildRegressionFixture(workspace) {
     },
   };
   writeCanonicalJson(referenceManifest, {
-    package: { name: "@obenno/cdr3po-wasm", version: "0.1.0" },
+    package: { name: "@axonflux/cdr3po-wasm", version: "0.1.0" },
     packs: [
       {
         compressed: referencePacks.human.compressed,
@@ -244,7 +244,7 @@ function buildRegressionFixture(workspace) {
       publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
       researchOnly: true,
     },
-    name: "@obenno/cdr3po-wasm",
+    name: "@axonflux/cdr3po-wasm",
     version: "0.1.0",
   });
   const tar = spawnSync("/usr/bin/tar", ["-czf", candidate, "-C", workspace, "package"], { encoding: "utf8" });
@@ -253,7 +253,7 @@ function buildRegressionFixture(workspace) {
   writeCanonicalJson(stageReceipt, {
     files: packageFiles,
     package: {
-      name: "@obenno/cdr3po-wasm",
+      name: "@axonflux/cdr3po-wasm",
       publicationStatus: "APPROVED_FOR_PUBLIC_NPM",
       researchOnly: true,
       version: "0.1.0",
@@ -280,9 +280,9 @@ function buildRegressionFixture(workspace) {
       entryCount: packageFiles.length,
       filename: path.basename(candidate),
       files: packageFiles.map(({ path, bytes }) => ({ mode: 0o644, path, size: bytes })),
-      id: "@obenno/cdr3po-wasm@0.1.0",
+      id: "@axonflux/cdr3po-wasm@0.1.0",
       integrity,
-      name: "@obenno/cdr3po-wasm",
+      name: "@axonflux/cdr3po-wasm",
       shasum,
       size: candidateBytes.length,
       unpackedSize,
@@ -293,7 +293,7 @@ function buildRegressionFixture(workspace) {
     artifact: {
       entryCount: packageFiles.length,
       integrity,
-      package: "@obenno/cdr3po-wasm",
+      package: "@axonflux/cdr3po-wasm",
       path: candidate,
       sha1: shasum,
       sha256: measurement(candidate).sha256,
@@ -1266,7 +1266,7 @@ function writeFixturePreparationReceipt(fixture, contract) {
     package: {
       files: fixture.packageFileCount,
       manifest: { path: fixture.referenceManifest, ...measurement(fixture.referenceManifest) },
-      name: "@obenno/cdr3po-wasm",
+      name: "@axonflux/cdr3po-wasm",
       version: contract.runtime.cdr3po_version,
       wasm: { path: fixture.packedWasm, ...measurement(fixture.packedWasm) },
     },
@@ -1401,7 +1401,7 @@ test("qualification re-attests raw pack and source provenance before execution",
     {
       message: /candidate package identity drift/,
       mutate({ actualPack, receipt, stageReceipt }) {
-        receipt.artifact.package = "@obenno/cdr3po";
+        receipt.artifact.package = "@axonflux/cdr3po";
         stageReceipt.package.name = receipt.artifact.package;
         actualPack[0].name = receipt.artifact.package;
         actualPack[0].id = `${receipt.artifact.package}@${receipt.artifact.version}`;
@@ -2751,9 +2751,9 @@ test("Review4 Medium #11: candidate qualification rejects preparation.package.ma
 
 test("Review4 Medium #12: parseActualPackOutput rejects concatenated pack JSON arrays while allowing prepack chatter", () => {
   const single = parseActualPackOutput(
-    Buffer.from('> @obenno/cdr3po-wasm@1.3.0 prepublishOnly\nnpm notice filename: pkg.tgz\n[{"name":"@obenno/cdr3po-wasm"}]\n'),
+    Buffer.from('> @axonflux/cdr3po-wasm@1.4.0 prepublishOnly\nnpm notice filename: pkg.tgz\n[{"name":"@axonflux/cdr3po-wasm"}]\n'),
   );
-  assert.deepEqual(single, [{ name: "@obenno/cdr3po-wasm" }]);
+  assert.deepEqual(single, [{ name: "@axonflux/cdr3po-wasm" }]);
 
   assert.throws(
     () => parseActualPackOutput(Buffer.from('[{"name":"first"}]\n[{"name":"second"}]\n')),
@@ -2768,7 +2768,7 @@ test("Review4 Medium #12: parseActualPackOutput rejects concatenated pack JSON a
     /npm pack stdout must contain exactly one terminal JSON array/,
   );
   assert.throws(
-    () => parseActualPackOutput(Buffer.from('[{"a":1}]\n[{"name":"@obenno/cdr3po-wasm"}]\n')),
+    () => parseActualPackOutput(Buffer.from('[{"a":1}]\n[{"name":"@axonflux/cdr3po-wasm"}]\n')),
     /npm pack stdout must contain exactly one terminal JSON array/,
   );
 });
@@ -2915,9 +2915,9 @@ test("Review6 H1/L1/Scripts-H3: pack-tar enforces 8-byte magic+version, required
 test("Review6 M4: parseActualPackOutput scans unbalanced '[' in linear time", () => {
   const prefix = "[".repeat(100_000);
   const start = performance.now();
-  const parsed = parseActualPackOutput(Buffer.from(`${prefix}\n[{"name":"@obenno/cdr3po-wasm"}]\n`));
+  const parsed = parseActualPackOutput(Buffer.from(`${prefix}\n[{"name":"@axonflux/cdr3po-wasm"}]\n`));
   const elapsedMs = performance.now() - start;
-  assert.deepEqual(parsed, [{ name: "@obenno/cdr3po-wasm" }]);
+  assert.deepEqual(parsed, [{ name: "@axonflux/cdr3po-wasm" }]);
   assert.ok(elapsedMs < 2000, `expected linear-time scan, took ${elapsedMs}ms`);
 });
 

@@ -680,7 +680,7 @@ pub extern "C" fn cdr3po_package_metadata_json() -> *mut c_char {
     }
 
     let metadata = PackageMetadata {
-        package_name: "@obenno/cdr3po-wasm",
+        package_name: "@axonflux/cdr3po-wasm",
         version: env!("CARGO_PKG_VERSION"),
         research_only: true,
         license: "SEE LICENSE IN LICENSES.md",
@@ -1176,7 +1176,7 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(&raw).expect("package metadata should be valid JSON");
         let expected = serde_json::json!({
-            "packageName": "@obenno/cdr3po-wasm",
+            "packageName": "@axonflux/cdr3po-wasm",
             "version": env!("CARGO_PKG_VERSION"),
             "researchOnly": true,
             "license": "SEE LICENSE IN LICENSES.md",

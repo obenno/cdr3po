@@ -2,7 +2,7 @@
 /**
  * Slim cross-OS (Linux/macOS/Windows) packed-tarball consumer smoke test.
  *
- * Clean-installs a packed `@obenno/cdr3po-wasm` `.tgz` with npm and/or Bun inside a
+ * Clean-installs a packed `@axonflux/cdr3po-wasm` `.tgz` with npm and/or Bun inside a
  * fresh OS temp directory and verifies:
  *   1. Optional exact SHA-256 of the `.tgz` artifact.
  *   2. Side-effect-free root import + shared error helpers (root only on the frozen 1.1.0 artifact).
@@ -33,7 +33,8 @@ const tarballBytes = await readFile(tarballPath);
 const actualSha256 = createHash('sha256').update(tarballBytes).digest('hex');
 const frozenV110 = actualSha256 === '7f9b82633c92c538e23d9f60e76884504cb7d83fc6226458dc580b873ec573fb';
 const frozen = frozenV110 || actualSha256 === 'c16314b25cb858c639f196d27a39e141bd395b2af1bebcab94c0b4d7265c5952';
-const sdk = frozen ? '@obenno/cdr3po' : '@obenno/cdr3po-wasm';
+const frozenV130 = actualSha256 === 'b09515ab74c11abc3b44213684654357e74d9a82ceb081d032ee13d066a86a2b';
+const sdk = frozen ? '@obenno/cdr3po' : frozenV130 ? '@obenno/cdr3po-wasm' : '@axonflux/cdr3po-wasm';
 
 if (options.expectedSha256 !== null) {
   assert.equal(

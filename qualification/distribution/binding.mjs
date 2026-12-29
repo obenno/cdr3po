@@ -18,7 +18,7 @@ import {
 } from "../../scripts/browser-validation-lib.mjs";
 
 export const FINAL_PACKAGE = SDK_PACKAGE;
-export const FINAL_VERSION = "1.3.0";
+export const FINAL_VERSION = "1.4.0";
 export const FINAL_TARBALL = `${FINAL_PACKAGE.slice(1).replace("/", "-")}-${FINAL_VERSION}.tgz`;
 export const PUBLICATION_STATUS = "APPROVED_FOR_PUBLIC_NPM";
 export const USE_LIMITATION = "not-validated-for-clinical-diagnosis-or-treatment";

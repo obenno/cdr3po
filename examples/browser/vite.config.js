@@ -1,9 +1,9 @@
 import { defineConfig } from 'vite';
 
 const cdr3poImports = Object.freeze({
-  '@obenno/cdr3po-wasm': './vendor/cdr3po/npm/dist/index.js',
-  '@obenno/cdr3po-wasm/direct': './vendor/cdr3po/npm/dist/direct.js',
-  '@obenno/cdr3po-wasm/worker': './vendor/cdr3po/npm/dist/worker.js',
+  '@axonflux/cdr3po-wasm': './vendor/cdr3po/npm/dist/index.js',
+  '@axonflux/cdr3po-wasm/direct': './vendor/cdr3po/npm/dist/direct.js',
+  '@axonflux/cdr3po-wasm/worker': './vendor/cdr3po/npm/dist/worker.js',
 });
 
 export default defineConfig({

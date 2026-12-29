@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { stageNative, verifyAssets, publishNative } from '../scripts/native-release.mjs';
+import { RELEASE_VISIBILITY_DELAYS_MS, stageNative, verifyAssets, publishNative } from '../scripts/native-release.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json')));
@@ -148,6 +148,38 @@ test('resume a partial draft by adding missing files without overwriting the res
   remote.files.set('SHA256SUMS', fs.readFileSync(path.join(inputs.dir, 'SHA256SUMS')));
   publish();
   assert.deepEqual(remote.actions, ['upload', 'download', 'edit']);
+});
+
+test('polling handles delayed GitHub Releases draft and publish visibility', t => {
+  const { stage, output } = fixture(t);
+  const inputs = { dir: output, version, source, ref: `refs/tags/${tag}`, sums: stage() };
+  const remote = { files: new Map(), draft: null, actions: [], commit: source, createLag: 2, publishLag: 2 };
+  const delays = [];
+  function gh(command, op, releaseTag, ...args) {
+    if (command === 'api') {
+      if (op.endsWith(`/commits/${inputs.ref}`)) return remote.commit;
+      assert.equal(op, 'repos/{owner}/{repo}/releases');
+      if (remote.draft === null) return '';
+      if (remote.draft === true && remote.createLag > 0) {
+        remote.createLag -= 1;
+        return '';
+      }
+      const visibleDraft = remote.draft === false && remote.publishLag > 0 ? (remote.publishLag -= 1, true) : remote.draft;
+      return JSON.stringify({ draft: visibleDraft, prerelease: false, files: [...remote.files.keys()] });
+    }
+    assert.equal(command, 'release');
+    assert.equal(releaseTag, tag);
+    remote.actions.push(op);
+    if (op === 'create') remote.draft = true;
+    else if (op === 'upload') {
+      for (const asset of args) remote.files.set(path.basename(asset), fs.readFileSync(asset));
+    } else if (op === 'download') {
+      for (const [name, bytes] of remote.files) fs.writeFileSync(path.join(args[1], name), bytes);
+    } else if (op === 'edit') remote.draft = false;
+  }
+  publishNative(inputs, gh, { pollDelaysMs: RELEASE_VISIBILITY_DELAYS_MS, sleep: ms => delays.push(ms) });
+  assert.deepEqual(remote.actions, ['create', 'upload', 'download', 'edit']);
+  assert.deepEqual(delays, [1000, 2000, 1000, 2000]);
 });
 
 test('stop before publishing on conflicting downloads, stale commits or incomplete public releases', t => {

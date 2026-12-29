@@ -3,7 +3,7 @@ title: Contracts, Limits & Errors
 description: Look up the cdr3po request shape, query preparation rules, runtime-limits/2 ceilings, JavaScript exports and all 20 error codes.
 ---
 
-Use this reference to check inputs and handle failures in the v1.3.0 SDK, native CLI and Rust library. Rust owns query preparation, reference checks and the Annotation Record. JavaScript adds asset, lifecycle and Worker errors.
+Use this reference to check inputs and handle failures in the v1.4.0 SDK, native CLI and Rust library. Rust owns query preparation, reference checks and the Annotation Record. JavaScript adds asset, lifecycle and Worker errors.
 
 ## Request and response contracts
 
@@ -87,9 +87,9 @@ JavaScript exposes `Cdr3poError` and `isCdr3poError(value)` from the root. The g
 
 ## Package root exports
 
-The v1.3.0 SDK root `@obenno/cdr3po-wasm` reads no assets on import. The `/direct` and `/worker` entry points also export `Cdr3poError`, `isCdr3poError` and shared record types, as they did in v1.2.0. Version 1.1.0 requires the root exports.
+The v1.4.0 SDK root `@axonflux/cdr3po-wasm` reads no assets on import. The `/direct` and `/worker` entry points also export `Cdr3poError`, `isCdr3poError` and shared record types, as they did in v1.2.0 and v1.3.0. Version 1.1.0 requires the root exports.
 
-For the previous SDK, pin `@obenno/cdr3po@1.2.0` exactly. Version 1.3.0 of `@obenno/cdr3po` launches the native CLI. See [SDK migration and installation](/cdr3po/getting-started/installation/).
+For older releases under the `@obenno` scope, `@obenno/cdr3po-wasm@1.3.0` is the v1.3.0 SDK, `@obenno/cdr3po@1.3.0` launches the v1.3.0 native CLI, and `@obenno/cdr3po@1.2.0` is the pre-split SDK. See [SDK migration and installation](/cdr3po/getting-started/installation/).
 
 | Value exports | Purpose |
 |---|---|

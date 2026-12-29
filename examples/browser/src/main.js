@@ -45,7 +45,7 @@ try {
     RUNTIME_LIMITS,
   } = rootModule;
   Cdr3poError = rootModule.Cdr3poError;
-  assert(PACKAGE_METADATA.name === '@obenno/cdr3po-wasm', 'root metadata must identify the WASM SDK');
+  assert(PACKAGE_METADATA.name === '@axonflux/cdr3po-wasm', 'root metadata must identify the WASM SDK');
   assert(PACKAGE_METADATA.researchOnly === true, 'root metadata must state research-only use');
   assert(
     PACKAGE_METADATA.publicationStatus === 'APPROVED_FOR_PUBLIC_NPM',
@@ -62,8 +62,8 @@ try {
   pass('root-import', 'Package root imported without initializing WASM or a worker.');
 
   nativeWorkers = installNativeWorkerTracker();
-  ({ createDirectAnnotator } = await import('@obenno/cdr3po-wasm/direct'));
-  ({ createWorkerAnnotator } = await import('@obenno/cdr3po-wasm/worker'));
+  ({ createDirectAnnotator } = await import('@axonflux/cdr3po-wasm/direct'));
+  ({ createWorkerAnnotator } = await import('@axonflux/cdr3po-wasm/worker'));
 
   const customReference = await fetchOk('./fixtures/trust4_port_toy.fa', 'custom fixture');
   const customBytes = await customReference.arrayBuffer();
@@ -321,7 +321,7 @@ async function importRootWithoutSideEffects() {
     },
   });
   try {
-    const rootModule = await import('@obenno/cdr3po-wasm');
+    const rootModule = await import('@axonflux/cdr3po-wasm');
     assert(fetchCalls === 0, `root import unexpectedly invoked fetch (${fetchCalls})`);
     assert(
       wasmInstantiateCalls === 0,

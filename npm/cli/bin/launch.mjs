@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const { version, optionalDependencies } = require('../package.json');
-const native = `@obenno/cdr3po-${process.platform}-${process.arch}`;
-const sdk = '@obenno/cdr3po-wasm';
+const native = `@axonflux/cdr3po-${process.platform}-${process.arch}`;
+const sdk = '@axonflux/cdr3po-wasm';
 const targets = 'Linux x64/arm64 (glibc 2.27+), macOS arm64 or Windows x64';
 const windows = process.platform === 'win32';
 
@@ -23,10 +23,10 @@ function packageRoot(name) {
     pkg = JSON.parse(readFileSync(file, 'utf8'));
   } catch {
     const hint = name === native ? ` with --include=optional on ${targets}` : '';
-    throw new Error(`Cannot find or read ${name}@${version}. Reinstall @obenno/cdr3po@${version}${hint}.`);
+    throw new Error(`Cannot find or read ${name}@${version}. Reinstall @axonflux/cdr3po@${version}${hint}.`);
   }
   if (pkg?.name !== name || pkg.version !== version) {
-    throw new Error(`Expected ${name}@${version}, found ${pkg?.name}@${pkg?.version}. Reinstall @obenno/cdr3po@${version}.`);
+    throw new Error(`Expected ${name}@${version}, found ${pkg?.name}@${pkg?.version}. Reinstall @axonflux/cdr3po@${version}.`);
   }
   return dirname(file);
 }

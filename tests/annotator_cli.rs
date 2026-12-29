@@ -240,7 +240,7 @@ fn cli_combined_reference_rejects_the_shared_malformed_fasta_matrix() {
 fn fixture_manifest_json() -> String {
     r#"{
   "schema": "cdr3po.reference-manifest/1",
-  "package": {"name":"@obenno/cdr3po-wasm","version":"0.1.0"},
+  "package": {"name":"@axonflux/cdr3po-wasm","version":"0.1.0"},
   "packageVersion": "0.1.0",
   "publication": {"status":"PUBLICATION_BLOCKED_PENDING_QUALIFICATION","researchOnly":true},
   "notices": ["LICENSE","LICENSES.md","NOTICE","README.md"],
@@ -1181,7 +1181,7 @@ fn cli_named_profile_prefers_explicit_paths_then_environment_then_sibling_then_p
     let executable = root.join(built.file_name().unwrap());
     fs::hard_link(built, &executable).expect("link CLI for sibling discovery");
     let project = root.join("project");
-    let package = project.join("node_modules/@obenno/cdr3po-wasm/references");
+    let package = project.join("node_modules/@axonflux/cdr3po-wasm/references");
     let sibling = root.join("references");
     let configured = root.join("configured");
     let run = |directory: Option<&Path>, extra: &[&str]| {

@@ -127,7 +127,7 @@ fn canonical_package_manifest_parses_package_publication_and_notice_metadata() {
     let manifest = cdr3po::ReferencePackManifest::from_bytes(&bytes)
         .expect("canonical package manifest should parse through the public runtime contract");
 
-    assert_eq!(manifest.package.name, "@obenno/cdr3po-wasm");
+    assert_eq!(manifest.package.name, "@axonflux/cdr3po-wasm");
     assert_eq!(manifest.package.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(manifest.package_version, env!("CARGO_PKG_VERSION"));
     assert_eq!(manifest.publication.status, "APPROVED_FOR_PUBLIC_NPM");

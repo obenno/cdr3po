@@ -38,9 +38,9 @@ import {
 
 const controlledRoot = '/data/tmp/opencode';
 const sdkImports = Object.freeze({
-  '@obenno/cdr3po-wasm': './vendor/cdr3po/npm/dist/index.js',
-  '@obenno/cdr3po-wasm/direct': './vendor/cdr3po/npm/dist/direct.js',
-  '@obenno/cdr3po-wasm/worker': './vendor/cdr3po/npm/dist/worker.js',
+  '@axonflux/cdr3po-wasm': './vendor/cdr3po/npm/dist/index.js',
+  '@axonflux/cdr3po-wasm/direct': './vendor/cdr3po/npm/dist/direct.js',
+  '@axonflux/cdr3po-wasm/worker': './vendor/cdr3po/npm/dist/worker.js',
 });
 const importMapScript = `<script type="importmap">${JSON.stringify({ imports: sdkImports })}</script>`;
 
@@ -210,7 +210,7 @@ test('browser validation binds candidate bytes to an exact receipt', async () =>
     assert.equal(verified.receiptSha256, receiptSha256);
 
     const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
-    const cli = { ...receipt.artifact, package: '@obenno/cdr3po' };
+    const cli = { ...receipt.artifact, package: '@axonflux/cdr3po' };
     await writeFile(receiptPath, JSON.stringify({ ...receipt, artifact: cli }));
     await assert.rejects(verifyCandidateBinding({ candidatePath: candidate, receiptPath, contract: {
       ...contract,
@@ -324,7 +324,7 @@ test('controlled install rewrites only the sealed-candidate lock entry for npm c
       `${JSON.stringify({
         name: 'fixture',
         version: '0.0.0',
-        dependencies: { '@obenno/cdr3po-wasm': `file:${candidatePath}` },
+        dependencies: { '@axonflux/cdr3po-wasm': `file:${candidatePath}` },
         devDependencies: { vite: '8.3.5' },
       }, null, 2)}\n`,
     );
@@ -339,10 +339,10 @@ test('controlled install rewrites only the sealed-candidate lock entry for npm c
           '': {
             name: 'fixture',
             version: '0.0.0',
-            dependencies: { '@obenno/cdr3po-wasm': 'file:__CDR3PO_CANDIDATE__' },
+            dependencies: { '@axonflux/cdr3po-wasm': 'file:__CDR3PO_CANDIDATE__' },
             devDependencies: { vite: '8.3.5' },
           },
-          'node_modules/@obenno/cdr3po-wasm': {
+          'node_modules/@axonflux/cdr3po-wasm': {
             version: '0.1.0',
             resolved: 'file:__CDR3PO_CANDIDATE__',
             integrity: '__CDR3PO_CANDIDATE_INTEGRITY__',
@@ -362,13 +362,13 @@ test('controlled install rewrites only the sealed-candidate lock entry for npm c
       projectRoot,
       candidatePath,
       candidateIntegrity,
-      candidateVersion: '1.3.0',
+      candidateVersion: '1.4.0',
     });
     const lock = JSON.parse(await readFile(resolve(projectRoot, 'package-lock.json'), 'utf8'));
-    assert.equal(lock.packages[''].dependencies['@obenno/cdr3po-wasm'], `file:${candidatePath}`);
-    assert.equal(lock.packages['node_modules/@obenno/cdr3po-wasm'].resolved, `file:${candidatePath}`);
-    assert.equal(lock.packages['node_modules/@obenno/cdr3po-wasm'].integrity, candidateIntegrity);
-    assert.equal(lock.packages['node_modules/@obenno/cdr3po-wasm'].version, '1.3.0');
+    assert.equal(lock.packages[''].dependencies['@axonflux/cdr3po-wasm'], `file:${candidatePath}`);
+    assert.equal(lock.packages['node_modules/@axonflux/cdr3po-wasm'].resolved, `file:${candidatePath}`);
+    assert.equal(lock.packages['node_modules/@axonflux/cdr3po-wasm'].integrity, candidateIntegrity);
+    assert.equal(lock.packages['node_modules/@axonflux/cdr3po-wasm'].version, '1.4.0');
     assert.equal(lock.packages['node_modules/vite'].integrity, 'sha512-vite');
     assert.equal(result.candidateSpecifier, `file:${candidatePath}`);
     assert.equal(result.candidateIntegrity, candidateIntegrity);
@@ -479,7 +479,7 @@ test('browser build contract requires exact copied assets, module graph, and no 
     const files = {
       'npm/dist/assets.js': 'export const asset = true;\n',
       'npm/dist/contracts.js': 'export const contract = true;\n',
-      'npm/dist/index.js': 'export const PACKAGE_NAME = "@obenno/cdr3po-wasm";\n',
+      'npm/dist/index.js': 'export const PACKAGE_NAME = "@axonflux/cdr3po-wasm";\n',
       'npm/dist/direct.js': 'export const direct = true;\n',
       'npm/dist/errors.js': 'export const error = true;\n',
       'npm/dist/metadata.js': 'export const metadata = true;\n',
@@ -515,7 +515,7 @@ test('browser build contract requires exact copied assets, module graph, and no 
     await mkdir(resolve(distRoot, 'assets'), { recursive: true });
     await writeFile(
       resolve(distRoot, 'assets/app.js'),
-      'import "@obenno/cdr3po-wasm"; import "@obenno/cdr3po-wasm/direct"; import "@obenno/cdr3po-wasm/worker";\n',
+      'import "@axonflux/cdr3po-wasm"; import "@axonflux/cdr3po-wasm/direct"; import "@axonflux/cdr3po-wasm/worker";\n',
     );
 
     const report = await verifyBrowserBuild({ distRoot, installedRoot });
@@ -550,12 +550,12 @@ test('browser build contract requires exact copied assets, module graph, and no 
 
 test('browser setup copies only verified installed package assets and creates an integrity mutant', async () => {
   const workspace = resolve(controlledRoot, `cdr3po-browser-copy-test-${process.pid}`);
-  const installedRoot = resolve(workspace, 'node_modules/@obenno/cdr3po-wasm');
+  const installedRoot = resolve(workspace, 'node_modules/@axonflux/cdr3po-wasm');
   const publicRoot = resolve(workspace, 'public');
   await rm(workspace, { recursive: true, force: true });
   try {
     const files = {
-      'npm/dist/index.js': 'export const PACKAGE_NAME = "@obenno/cdr3po-wasm";\n',
+      'npm/dist/index.js': 'export const PACKAGE_NAME = "@axonflux/cdr3po-wasm";\n',
       'npm/dist/direct.js': 'export const direct = true;\n',
       'npm/dist/worker.js': 'export const worker = true;\n',
       'npm/dist/worker-runtime.js': 'post({ schema: WORKER_PROTOCOL_SCHEMA, type: "result", id: message.id, record, binding });\n',
@@ -570,8 +570,8 @@ test('browser setup copies only verified installed package assets and creates an
     }
     const inventory = {
       schema: 'cdr3po.browser-installed-inventory/1',
-      package: '@obenno/cdr3po-wasm',
-      version: '1.3.0',
+      package: '@axonflux/cdr3po-wasm',
+      version: '1.4.0',
       candidateSha256: 'test-candidate',
       paths: Object.keys(files).sort(),
       sha256: Object.fromEntries(
@@ -581,10 +581,10 @@ test('browser setup copies only verified installed package assets and creates an
       ),
     };
 
-    const verified = await verifyInstalledPackageInventory(installedRoot, inventory, '1.3.0');
+    const verified = await verifyInstalledPackageInventory(installedRoot, inventory, '1.4.0');
     assert.deepEqual(verified.paths, inventory.paths);
     await assert.rejects(
-      verifyInstalledPackageInventory(installedRoot, { ...inventory, package: '@obenno/cdr3po' }, '1.3.0'),
+      verifyInstalledPackageInventory(installedRoot, { ...inventory, package: '@axonflux/cdr3po' }, '1.4.0'),
       /installed package name mismatch/,
     );
     const copied = await copyInstalledPackageForBrowser({ installedRoot, publicRoot });
@@ -608,7 +608,7 @@ test('browser setup copies only verified installed package assets and creates an
 
     await writeFile(resolve(installedRoot, 'unexpected.txt'), 'unexpected');
     await assert.rejects(
-      verifyInstalledPackageInventory(installedRoot, inventory, '1.3.0'),
+      verifyInstalledPackageInventory(installedRoot, inventory, '1.4.0'),
       /installed package inventory mismatch/,
     );
   } finally {
@@ -844,7 +844,7 @@ test('browser setup cleans up mkdtemp staging on failure and accepts dot-prefixe
     });
     assert.equal(result.projectRoot, resolve(workspace, 'project'));
     const manifest = JSON.parse(await readFile(resolve(result.projectRoot, 'package.json'), 'utf8'));
-    assert.deepEqual(manifest.dependencies, { '@obenno/cdr3po-wasm': `file:${candidate}` });
+    assert.deepEqual(manifest.dependencies, { '@axonflux/cdr3po-wasm': `file:${candidate}` });
     const afterSuccessEntries = await readdir(fixtureRoot);
     assert.ok(!afterSuccessEntries.some((name) => name.includes('staging')));
   } finally {
@@ -916,7 +916,7 @@ test('browser build contract scans .mjs, .cjs, .svg, and .map files case-insensi
   await rm(workspace, { recursive: true, force: true });
   try {
     const files = {
-      'npm/dist/index.js': 'export const PACKAGE_NAME = "@obenno/cdr3po-wasm";\n',
+      'npm/dist/index.js': 'export const PACKAGE_NAME = "@axonflux/cdr3po-wasm";\n',
       'npm/dist/cdr3po.wasm': Buffer.from([0, 97, 115, 109]),
       'references/human-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 1]),
       'references/mouse-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 2]),
@@ -1013,7 +1013,7 @@ test('browser verification rejects symlinked installed root, extra vendor dist f
   await rm(workspace, { recursive: true, force: true });
   try {
     const files = {
-      'npm/dist/index.js': 'export const PACKAGE_NAME = "@obenno/cdr3po-wasm";\n',
+      'npm/dist/index.js': 'export const PACKAGE_NAME = "@axonflux/cdr3po-wasm";\n',
       'npm/dist/cdr3po.wasm': Buffer.from([0, 97, 115, 109]),
       'references/human-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 1]),
       'references/mouse-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 2]),
@@ -1027,8 +1027,8 @@ test('browser verification rejects symlinked installed root, extra vendor dist f
     await symlink(installedRoot, installedLink, 'dir');
     const inventory = {
       schema: 'cdr3po.browser-installed-inventory/1',
-      package: '@obenno/cdr3po-wasm',
-      version: '1.3.0',
+      package: '@axonflux/cdr3po-wasm',
+      version: '1.4.0',
       candidateSha256: 'test-candidate',
       paths: Object.keys(files).sort(),
       sha256: Object.fromEntries(
@@ -1038,7 +1038,7 @@ test('browser verification rejects symlinked installed root, extra vendor dist f
       ),
     };
     await assert.rejects(
-      verifyInstalledPackageInventory(installedLink, inventory, '1.3.0'),
+      verifyInstalledPackageInventory(installedLink, inventory, '1.4.0'),
       /installed package root must be a directory/,
     );
 
@@ -1576,7 +1576,7 @@ test('browser build contract rejects extra top-level importmap keys and symlinke
   await rm(workspace, { recursive: true, force: true });
   try {
     const files = {
-      'npm/dist/index.js': 'export const PACKAGE_NAME = "@obenno/cdr3po-wasm";\n',
+      'npm/dist/index.js': 'export const PACKAGE_NAME = "@axonflux/cdr3po-wasm";\n',
       'npm/dist/cdr3po.wasm': Buffer.from([0, 97, 115, 109]),
       'references/human-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 1]),
       'references/mouse-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 2]),
@@ -1602,7 +1602,7 @@ test('browser build contract rejects extra top-level importmap keys and symlinke
       resolve(distRoot, 'index.html'),
       `<script type="importmap">${JSON.stringify({
         imports: sdkImports,
-        scopes: { './': { '@obenno/cdr3po-wasm': './other.js' } },
+        scopes: { './': { '@axonflux/cdr3po-wasm': './other.js' } },
       })}</script><script type="module" src="./assets/app.js"></script>`,
     );
     await assert.rejects(
@@ -1658,10 +1658,10 @@ test('localhost server attaches strict worker CSP to JS, validates root dir, set
 
     const commentedHtml = [
       '<!-- <script type="importmap">{"imports":{"evil":"./evil.js"}}</script> -->',
-      '<script data-note="a>b" type=importmap>{"imports":{"@obenno/cdr3po-wasm":"./vendor/cdr3po/npm/dist/index.js"}}</script>',
+      '<script data-note="a>b" type=importmap>{"imports":{"@axonflux/cdr3po-wasm":"./vendor/cdr3po/npm/dist/index.js"}}</script>',
     ].join('\n');
     const expectedHash = createHash('sha256')
-      .update('{"imports":{"@obenno/cdr3po-wasm":"./vendor/cdr3po/npm/dist/index.js"}}')
+      .update('{"imports":{"@axonflux/cdr3po-wasm":"./vendor/cdr3po/npm/dist/index.js"}}')
       .digest('base64');
     const evilHash = createHash('sha256')
       .update('{"imports":{"evil":"./evil.js"}}')
@@ -1716,7 +1716,7 @@ test('browser build contract strips HTML comments and detects ws/protocol-relati
   await rm(workspace, { recursive: true, force: true });
   try {
     const files = {
-      'npm/dist/index.js': 'export const PACKAGE_NAME = "@obenno/cdr3po-wasm";\n',
+      'npm/dist/index.js': 'export const PACKAGE_NAME = "@axonflux/cdr3po-wasm";\n',
       'npm/dist/cdr3po.wasm': Buffer.from([0, 97, 115, 109]),
       'references/human-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 1]),
       'references/mouse-bcr@1.fa.gz': Buffer.from([31, 139, 8, 0, 2]),
@@ -1991,11 +1991,11 @@ test('browser example harness checks dynamic root-import, disposes unexpected as
   const playwrightPy = await readFile(resolve(import.meta.dirname, '../tests/browser_example_playwright.py'), 'utf8');
   const smokeJs = await readFile(resolve(import.meta.dirname, '../tests/browser_example_smoke.mjs'), 'utf8');
 
-  assert.doesNotMatch(mainJs, /^import\s+[\s\S]*?from\s+['"]@obenno\/cdr3po/mu);
+  assert.doesNotMatch(mainJs, /^import\s+[\s\S]*?from\s+['"]@axonflux\/cdr3po/mu);
   assert.match(mainJs, /importRootWithoutSideEffects/u);
-  assert.match(mainJs, /await import\('@obenno\/cdr3po-wasm'\)/u);
-  assert.match(mainJs, /await import\('@obenno\/cdr3po-wasm\/direct'\)/u);
-  assert.match(mainJs, /await import\('@obenno\/cdr3po-wasm\/worker'\)/u);
+  assert.match(mainJs, /await import\('@axonflux\/cdr3po-wasm'\)/u);
+  assert.match(mainJs, /await import\('@axonflux\/cdr3po-wasm\/direct'\)/u);
+  assert.match(mainJs, /await import\('@axonflux\/cdr3po-wasm\/worker'\)/u);
   assert.match(mainJs, /typeof resolved\.dispose === 'function'/u);
   assert.match(html, /<output id="overall-status">Starting…<\/output>/u);
   assert.match(playwrightPy, /wait_until="domcontentloaded",\s*timeout=120_000/u);
@@ -2025,8 +2025,8 @@ async function createCandidateFixture(
     artifact: {
       path: candidate,
       filename: 'candidate.tgz',
-      package: '@obenno/cdr3po-wasm',
-      version: '1.3.0',
+      package: '@axonflux/cdr3po-wasm',
+      version: '1.4.0',
       size: 22,
       sha256: candidateSha256,
       integrity: `sha512-${createHash('sha512').update('sealed candidate bytes').digest('base64')}`,

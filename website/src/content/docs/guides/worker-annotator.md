@@ -3,19 +3,19 @@ title: Worker Annotator (Browser/Bun)
 description: Queue asynchronous annotations in a browser or Bun, bound pending work with maxPending and release the Worker on teardown.
 ---
 
-Use `@obenno/cdr3po-wasm/worker` to run alignment off the UI thread. One module Worker executes requests in first-in, first-out order, so multiple pending promises do not run alignments in parallel.
+Use `@axonflux/cdr3po-wasm/worker` to run alignment off the UI thread. One module Worker executes requests in first-in, first-out order, so multiple pending promises do not run alignments in parallel.
 
 ## Prerequisites
 
-Use [`@obenno/cdr3po-wasm@1.3.0`](/cdr3po/getting-started/installation/) with Bun ≥1.4 or set up [browser hosting with the package import map](/cdr3po/guides/browser-integration/). The example needs the bundled human pack. In standard Node.js use the [Direct Annotator](/cdr3po/guides/direct-annotator/) instead of assuming a browser `Worker` global.
+Use [`@axonflux/cdr3po-wasm@1.4.0`](/cdr3po/getting-started/installation/) with Bun ≥1.4 or set up [browser hosting with the package import map](/cdr3po/guides/browser-integration/). The example needs the bundled human pack. In standard Node.js use the [Direct Annotator](/cdr3po/guides/direct-annotator/) instead of assuming a browser `Worker` global.
 
 ## Process a bounded queue
 
 Save as `queue.mjs` and run `bun queue.mjs`, or use this code as the browser example's module. The loop assumes a single producer. The same constant limits both the Worker queue and the number of requests the loop submits before awaiting completion.
 
 ```js
-import { isCdr3poError } from "@obenno/cdr3po-wasm";
-import { createWorkerAnnotator } from "@obenno/cdr3po-wasm/worker";
+import { isCdr3poError } from "@axonflux/cdr3po-wasm";
+import { createWorkerAnnotator } from "@axonflux/cdr3po-wasm/worker";
 
 const sequences = ["CAGGTGCAGCTGGTGGAGTCTGGG", "  ", "ACGT"];
 const maxPending = 2;
